@@ -70,7 +70,6 @@ func TestUpgrade_BareSecretNotAdopted(t *testing.T) {
 	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch, "a secret that carries our owner is never adopted again")
 }
 
-
 // An adopted secret keeps its bare name, and Delete removes it under that
 // name: the secret is gone from the vault, not only its record (go-xkms#3292).
 func TestUpgrade_AdoptedSecretDeletedByItsName(t *testing.T) {
