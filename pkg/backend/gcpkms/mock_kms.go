@@ -62,6 +62,13 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 	// ENCRYPT_DECRYPT key reports it as its primary; asymmetric keys have no
 	// primary.
 	name := req.Parent + "/cryptoKeys/" + req.CryptoKeyId
+	// Like Cloud KMS, a label value of anything but lowercase letters,
+	// digits, '_' and '-' (at most 63 characters) is refused.
+	for k, v := range req.GetCryptoKey().GetLabels() {
+		if !validLabelValue(v) {
+			return nil, status.Errorf(codes.InvalidArgument, "label %q has an invalid value %q", k, v)
+		}
+	}
 	if _, exists := m.keys[name]; exists {
 		// Like Cloud KMS, a CryptoKey name is never created twice.
 		return nil, status.Errorf(codes.AlreadyExists, "CryptoKey %s already exists", name)
@@ -92,6 +99,20 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 	m.versions[key.Name] = []*kmspb.CryptoKeyVersion{version}
 
 	return key, nil
+}
+
+// validLabelValue reports whether v is a value Cloud KMS accepts for a
+// label.
+func validLabelValue(v string) bool {
+	if len(v) > 63 {
+		return false
+	}
+	for _, c := range v {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // GetCryptoKey mocks retrieving a crypto key from GCP KMS.
