@@ -558,7 +558,21 @@ func TestListTenantsHandler_TenantFiltering(t *testing.T) {
 		assert.Equal(t, "tenant-a", resp.Tenants[0].ID)
 	})
 
-	t.Run("no identity returns all tenants", func(t *testing.T) {
+	t.Run("no identity is refused as unauthenticated", func(t *testing.T) {
+		_, router := setupTenantTestHandlers(t)
+
+		rec := createTenantViaAPI(t, router, "tenant-a", "Tenant A")
+		require.Equal(t, http.StatusCreated, rec.Code)
+
+		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "a request with no caller identity must not list tenants")
+		assert.NotContains(t, rec.Body.String(), "tenant-a")
+	})
+
+	t.Run("platform caller returns all tenants", func(t *testing.T) {
 		_, router := setupTenantTestHandlers(t)
 
 		rec := createTenantViaAPI(t, router, "tenant-a", "Tenant A")
