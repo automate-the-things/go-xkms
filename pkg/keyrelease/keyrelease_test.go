@@ -760,7 +760,7 @@ func TestJudge_RootClassTable(t *testing.T) {
 	for minimum, row := range want {
 		for _, class := range classes {
 			t.Run(fmt.Sprintf("%s/min=%s", class, minimum), func(t *testing.T) {
-				var expect error = ErrReleaseClassRefused
+				expect := ErrReleaseClassRefused
 				if row[class] {
 					expect = nil
 				}
