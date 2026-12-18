@@ -225,6 +225,8 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 	if cn == "" {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
+	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	defer unlock()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -257,6 +259,8 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
+	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	defer unlock()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -651,6 +655,28 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// storage failure is never silently swallowed.
 	var cleanupErrs []error
 
+	// Resolve the exact KeyAttributes the CA generated or resolved for this
+	// certificate's key at issuance (go-xkms#751): the certificate alone
+	// carries only its CN and public key algorithm, which is not enough to
+	// satisfy types.KeyAttributes.Validate (StoreType, KeyType are also
+	// required) or to name the same key ID generation stored it under. A
+	// certificate signed from a caller-supplied CSR (SignCSR) -- or one
+	// issued before this recording existed -- has no such record: the CA
+	// never held that key, so deletion is correctly a no-op rather than a
+	// failure.
+	attrs, attrsErr := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
+
+	// Hold the name and the key across the whole cleanup, the locks issuance
+	// and import take: an issuance under the same name or key either
+	// finishes (published and recorded) before the cleanup looks, or waits
+	// until it is done.
+	lockKeys := []string{nameLockKey(cert.Subject.CommonName)}
+	if attrs != nil {
+		lockKeys = append(lockKeys, keyLockKey(attrs.CN))
+	}
+	ctx, unlock := ca.issueLocks.lock(ctx, lockKeys...)
+	defer unlock()
+
 	// The certificate currently stored under the revoked certificate's
 	// common name decides what the cleanup may touch: it may be a
 	// replacement issued under the same name after the revoked one. When the
@@ -661,19 +687,9 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return err
 	}
 
-	// Resolve the exact KeyAttributes the CA generated or resolved for this
-	// certificate's key at issuance (go-xkms#751): the certificate alone
-	// carries only its CN and public key algorithm, which is not enough to
-	// satisfy types.KeyAttributes.Validate (StoreType, KeyType are also
-	// required) or to name the same key ID generation stored it under. A
-	// certificate signed from a caller-supplied CSR (SignCSR) -- or one
-	// issued before this recording existed -- has no such record: the CA
-	// never held that key, so deletion is correctly a no-op rather than a
-	// failure.
-	attrs, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
 	switch {
-	case err != nil:
-		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
+	case attrsErr != nil:
+		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: attrsErr})
 	case attrs == nil:
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)

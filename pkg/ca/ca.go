@@ -341,6 +341,11 @@ type CA struct {
 	// crlMu serializes CRL generation so each CRL number is read and persisted as one step.
 	crlMu sync.Mutex
 
+	// issueLocks serialises key acquisition and certificate publication
+	// under a name with revocation cleanup under the same name (see
+	// issuance_lock.go). The zero value is ready to use.
+	issueLocks issuanceLocks
+
 	// fetchClient downloads the PKI objects certificate extensions point at
 	// (AIA caIssuers certificates, CRL distribution points). nil in
 	// production, which uses the address-filtered pkiFetchClient (see
@@ -2796,7 +2801,12 @@ func (ca *CA) issueSignedSpec(
 	// and it stays revocable: RevokeCert takes the certificate itself, and
 	// its tenant is recorded below by serial.
 	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		// Publication under the name waits for a revocation cleanup of the
+		// same name; an issuance that already holds the name lock goes on.
+		_, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+		err := ca.certStore.StoreCertificate(cert)
+		unlock()
+		if err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 		}
 	}
@@ -2860,6 +2870,12 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
+
+	// Hold the name and the key from the existence check until the issued
+	// key is recorded, so a revocation cleanup under the same name or key
+	// waits for this issuance and then sees what it published.
+	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
+	defer unlock()
 
 	// Check if certificate already exists
 	exists, err := ca.certStore.GetCertificate(request.Subject.CommonName)
@@ -2949,6 +2965,8 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
+	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName))
+	defer unlock()
 
 	// The SANs travel on the sign options alone: signVerifiedCSR appends them
 	// to the request's own, so naming them on both would list each twice.
