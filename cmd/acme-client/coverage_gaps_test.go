@@ -720,7 +720,9 @@ func TestRootCmd_Run_NoDisplayFallback(t *testing.T) {
 	rootCmd.SetOut(buf)
 	rootCmd.SetErr(buf)
 
-	rootCmd.Run(rootCmd, nil)
+	if err := rootCmd.RunE(rootCmd, nil); err != nil {
+		t.Fatalf("RunE: %v", err)
+	}
 
 	out := buf.String()
 	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "Available Commands") {
