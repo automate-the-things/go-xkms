@@ -58,6 +58,15 @@ type tpmProvider interface {
 // provisionTrustedCA resolves the node identity issued by the TrustedCA, in
 // ACME-attested and local-CA mode: cached material when still valid,
 // otherwise first-node in-process issuance or (ACME only) joiner enrollment.
+// offlineRequestsDir and offlineIssuedDir, under the data directory, hold the
+// waiting state of a first node under an offline root: the signing request
+// of each child of the root, and the certificates the offline root signed
+// for them, which the next start imports.
+const (
+	offlineRequestsDir = "offline-ca-requests"
+	offlineIssuedDir   = "offline-ca-issued"
+)
+
 func (p *Provisioner) provisionTrustedCA(ctx context.Context) (*Result, error) {
 	if leafChainPEM, anchorPEM, ok := p.loadCachedIdentity(); ok {
 		res, err := p.resultFromCache(ctx, leafChainPEM, anchorPEM)
