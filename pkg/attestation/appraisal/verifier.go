@@ -1363,7 +1363,6 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 	return evidenceCheck(AppraisalCheckEventLog, evidence.VerifyEventLog(log, quote.Bank, boot))
 }
 
-
 // extendsRegister reports whether log records an event that extends
 // register idx (any event but EV_NO_ACTION).
 func extendsRegister(log *evidence.EventLog, idx int) bool {

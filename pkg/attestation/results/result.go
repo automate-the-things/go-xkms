@@ -61,17 +61,17 @@ type Basis struct {
 // Result is one layer's attestation result, the JWS payload the Issuer
 // signs.
 type Result struct {
-	ID          string      `json:"jti"`
-	Issuer      string      `json:"iss"`
-	Tenant      string      `json:"tenant"`
-	IssuedAt    int64       `json:"iat"`
-	ExpiresAt   int64       `json:"exp"`
-	AppraisedAt time.Time   `json:"appraised-at"`
+	ID          string    `json:"jti"`
+	Issuer      string    `json:"iss"`
+	Tenant      string    `json:"tenant"`
+	IssuedAt    int64     `json:"iat"`
+	ExpiresAt   int64     `json:"exp"`
+	AppraisedAt time.Time `json:"appraised-at"`
 	// Appraisal is the ID of the appraisal the result was issued for
 	// (AttestationResult.ID): the results of one appraisal, its os result
 	// among them, share it, so a relying party ties them together and an
 	// audit finds the stored result. Empty when the appraisal has none.
-	Appraisal string `json:"appraisal,omitempty"`
+	Appraisal   string      `json:"appraisal,omitempty"`
 	Layer       Layer       `json:"layer"`
 	Class       string      `json:"class"`
 	Status      Tier        `json:"status"`
