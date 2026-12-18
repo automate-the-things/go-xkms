@@ -20,12 +20,12 @@ import (
 	"testing"
 
 	pkgusb "github.com/jeremyhahn/go-xkms/pkg/api/transport/usb"
-	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 )
 
 // TestVaultErrorIsTheTransportType pins that an SDK consumer can match the
 // phone's vault refusal the transport returns with errors.As on the SDK
-// name, and read its code through the SDK's pairingproto.
+// name and read the vault code it carries.
 func TestVaultErrorIsTheTransportType(t *testing.T) {
 	if reflect.TypeOf(VaultError{}) != reflect.TypeOf(pkgusb.VaultError{}) {
 		t.Fatal("usb.VaultError is not pkg/api/transport/usb.VaultError")

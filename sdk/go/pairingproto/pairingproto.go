@@ -182,19 +182,6 @@ const (
 	ErrorCodeSyncVersionMismatch   = pairingproto.ErrorCodeSyncVersionMismatch
 	ErrorCodeUnsupportedAlg        = pairingproto.ErrorCodeUnsupportedAlg
 	ErrorCodeUserCancelled         = pairingproto.ErrorCodeUserCancelled
-
-	// Password-vault refusals (SPEC row password-vault-usb).
-	ErrorCodeVaultNotInitialized       = pairingproto.ErrorCodeVaultNotInitialized
-	ErrorCodeVaultCredentialRejected   = pairingproto.ErrorCodeVaultCredentialRejected
-	ErrorCodeVaultInvalidCredential    = pairingproto.ErrorCodeVaultInvalidCredential
-	ErrorCodeVaultFactorNotFound       = pairingproto.ErrorCodeVaultFactorNotFound
-	ErrorCodeVaultLastFactor           = pairingproto.ErrorCodeVaultLastFactor
-	ErrorCodeVaultRecoveryFactor       = pairingproto.ErrorCodeVaultRecoveryFactor
-	ErrorCodeVaultPasskeyExists        = pairingproto.ErrorCodeVaultPasskeyExists
-	ErrorCodeVaultKeyExists            = pairingproto.ErrorCodeVaultKeyExists
-	ErrorCodeVaultRelyingPartyMismatch = pairingproto.ErrorCodeVaultRelyingPartyMismatch
-	ErrorCodeVaultPasskeyUnavailable   = pairingproto.ErrorCodeVaultPasskeyUnavailable
-	ErrorCodeVaultLocked               = pairingproto.ErrorCodeVaultLocked
 )
 
 // Envelope, transport, framing and error types.
@@ -374,8 +361,6 @@ var (
 	BuildVerifyUserTranscript              = pairingproto.BuildVerifyUserTranscript
 	ValidateVerifyUserRPName               = pairingproto.ValidateVerifyUserRPName
 	MapVerifyUserRPCError                  = pairingproto.MapVerifyUserRPCError
-
-	VaultErrorCode = pairingproto.VaultErrorCode
 )
 
 // DecodeResult decodes the result of a successful response into a T. A
@@ -472,17 +457,4 @@ var (
 	ErrUnsupportedAlgorithm             = pairingproto.ErrUnsupportedAlgorithm
 	ErrUntrustedDevice                  = pairingproto.ErrUntrustedDevice
 	ErrUserCancelled                    = pairingproto.ErrUserCancelled
-
-	// Password-vault refusals, one per vault error code.
-	ErrVaultNotInitialized       = pairingproto.ErrVaultNotInitialized
-	ErrVaultCredentialRejected   = pairingproto.ErrVaultCredentialRejected
-	ErrVaultInvalidCredential    = pairingproto.ErrVaultInvalidCredential
-	ErrVaultFactorNotFound       = pairingproto.ErrVaultFactorNotFound
-	ErrVaultLastFactor           = pairingproto.ErrVaultLastFactor
-	ErrVaultRecoveryFactor       = pairingproto.ErrVaultRecoveryFactor
-	ErrVaultPasskeyExists        = pairingproto.ErrVaultPasskeyExists
-	ErrVaultKeyExists            = pairingproto.ErrVaultKeyExists
-	ErrVaultRelyingPartyMismatch = pairingproto.ErrVaultRelyingPartyMismatch
-	ErrVaultPasskeyUnavailable   = pairingproto.ErrVaultPasskeyUnavailable
-	ErrVaultLocked               = pairingproto.ErrVaultLocked
 )
