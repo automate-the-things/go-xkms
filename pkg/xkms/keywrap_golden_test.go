@@ -16,6 +16,7 @@ package xkms
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -213,7 +214,7 @@ func importGoldenWrapKey(t *testing.T, keyMaterial []byte) *KeyWrapProvider {
 // construction opens; GODEBUG=fips140=only refuses that construction, so
 // under it the check runs in a fips140=off child.
 func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
-	if !runUnderFIPS140(t, "off") {
+	if !keyBlobGoldenUnderFIPS140(t, "off") {
 		return
 	}
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
@@ -241,7 +242,7 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
 // It runs outside fips140=only for the reason the unwrap test above does, so
 // the refusal comes from the wrong key and not from the regime.
 func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
-	if !runUnderFIPS140(t, "off") {
+	if !keyBlobGoldenUnderFIPS140(t, "off") {
 		return
 	}
 	p := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
@@ -250,6 +251,79 @@ func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
 	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
 	var failed *KeyWrapUnwrapFailedError
 	require.ErrorAs(t, err, &failed)
+}
+
+// keyBlobSoftwareFIPSGoldenPath is a key blob the software backend wrote,
+// through Wrap, under GODEBUG=fips140=only, the setting a FIPS deployment
+// runs with. fips140=only refuses the explicit-nonce GCM construction, so
+// the backend writes the random-nonce form instead: a different stored
+// shape from keyBlobSoftwareGoldenPath, kept and checked on its own.
+const keyBlobSoftwareFIPSGoldenPath = "testdata/stored-format/key-blob-v1-software-fips.json"
+
+// TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedFIPSBlob runs in a
+// GODEBUG=fips140=only child. There it checks that Wrap still writes the
+// shape of the committed FIPS blob (format number and GCM nonce mode), and
+// that the backend unwraps the committed bytes under the fixed test
+// wrapping key and refuses them under any other key.
+func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedFIPSBlob(t *testing.T) {
+	if !keyBlobGoldenUnderFIPS140(t, "only") {
+		return
+	}
+	require.True(t, fips140.Enforced(), "GODEBUG=fips140=only was not honored")
+	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
+	ctx := context.Background()
+
+	written, err := p.Wrap(ctx, keyBlobSoftwareKeyRef, keyBlobSoftwareDEK)
+	require.NoError(t, err, "Wrap under fips140=only")
+	if *updateKeyBlobGolden {
+		require.NoError(t, os.MkdirAll(filepath.Dir(keyBlobSoftwareFIPSGoldenPath), 0o750))
+		require.NoError(t, os.WriteFile(keyBlobSoftwareFIPSGoldenPath, append(written, '\n'), 0o600))
+	}
+	golden := readStoredFormatGolden(t, keyBlobSoftwareFIPSGoldenPath)
+
+	var got, want keyWrapEnvelope
+	require.NoError(t, json.Unmarshal(written, &got))
+	require.NoError(t, json.Unmarshal(golden, &want))
+	require.EqualValues(t, keyWrapFormat, want.Format, "format of the committed FIPS blob")
+	require.Equal(t, want.Format, got.Format, "the format Wrap writes under fips140=only changed")
+	require.Equal(t, want.GCMNonceMode, got.GCMNonceMode,
+		"the GCM nonce mode Wrap writes under fips140=only changed")
+	require.Equal(t, len(want.Nonce) == 0, len(got.Nonce) == 0,
+		"whether Wrap under fips140=only stores the nonce on its own changed")
+
+	dek, err := p.Unwrap(ctx, keyBlobSoftwareKeyRef, golden)
+	require.NoError(t, err, "the software backend under fips140=only no longer unwraps the committed FIPS key blob")
+	require.Equal(t, keyBlobSoftwareDEK, dek)
+
+	other := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
+	_, err = other.Unwrap(ctx, keyBlobSoftwareKeyRef, golden)
+	var failed *KeyWrapUnwrapFailedError
+	require.ErrorAs(t, err, &failed, "the committed FIPS blob must need its wrapping key")
+}
+
+// keyBlobGoldenUnderFIPS140 is runUnderFIPS140 for the key-blob golden
+// tests: when the test must run in a GODEBUG=fips140=<mode> child, the
+// child also gets -update, so the fixture is regenerated where it is
+// written and -update is never dropped on the way.
+func keyBlobGoldenUnderFIPS140(t *testing.T, mode string) bool {
+	t.Helper()
+	inProcess := os.Getenv("XKMS_FIPS_SUBPROCESS") == mode || (mode == "off" && !fips140.Enabled())
+	if !*updateKeyBlobGolden || inProcess {
+		return runUnderFIPS140(t, mode)
+	}
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GODEBUG=") || strings.HasPrefix(kv, "XKMS_FIPS_SUBPROCESS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-update")
+	cmd.Env = append(env, "XKMS_FIPS_SUBPROCESS="+mode, "GODEBUG=fips140="+mode)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "fips140=%s -update child failed:\n%s", mode, out)
+	require.Contains(t, string(out), "--- PASS: "+t.Name(), "fips140=%s -update child:\n%s", mode, out)
+	return false
 }
 
 // TestKeyBlobGolden_SoftwareBlobTestsPassUnderFIPSOnly runs the two
