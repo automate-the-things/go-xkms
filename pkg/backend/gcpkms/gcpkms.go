@@ -1565,15 +1565,22 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 // That failure is confined to this key, and the key is never reported as
 // one whose scheme is chosen per operation. A read that fails for any other
 // reason (a transport fault, throttling, an authorization denial, an empty
-// reply) says nothing about the key: it is returned as
+// reply, a version name Cloud KMS reports malformed) says nothing about the key: it is returned as
 // ErrKeyRetrievalFailed, never turned into an algorithm.
 func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) (x509.SignatureAlgorithm, error) {
 	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
-	if errors.Is(err, ErrKeyRetrievalFailed) {
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrKeyRetrievalFailed):
 		return x509.UnknownSignatureAlgorithm, err
-	}
-	if err != nil {
+	case errors.Is(err, backend.ErrKeyNotFound), errors.Is(err, ErrNoUsableVersion), errors.Is(err, ErrNoPrimaryVersion):
+		// What Cloud KMS states about the key: gone, or no enabled version.
 		return types.UnsupportedSignatureAlgorithm, nil
+	default:
+		// Anything else (a version name Cloud KMS reports malformed,
+		// ErrInvalidVersionName) is metadata that could not be read, not a
+		// statement that the key is unusable.
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
 	}
 	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
 	if err != nil {
