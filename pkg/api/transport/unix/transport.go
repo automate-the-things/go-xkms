@@ -770,14 +770,16 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	}
 
 	pbReq := &pb.SignRequest{
-		KeyId:        req.KeyID,
-		Backend:      req.Backend,
-		Data:         req.Data,
-		Hash:         req.Hash,
-		Padding:      req.Padding,
-		SaltLength:   int32(req.SaltLength),
-		DataIsDigest: req.DataIsDigest,
-		KeyStore:     req.KeyStore,
+		KeyId:              req.KeyID,
+		Backend:            req.Backend,
+		Data:               req.Data,
+		Hash:               req.Hash,
+		Padding:            req.Padding,
+		SaltLength:         int32(req.SaltLength),
+		DataIsDigest:       req.DataIsDigest,
+		KeyStore:           req.KeyStore,
+		KeyVersion:         req.KeyVersion,
+		SignatureAlgorithm: req.SignatureAlgorithm,
 	}
 
 	resp, err := t.client.Sign(ctx, pbReq)
