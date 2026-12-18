@@ -81,7 +81,9 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	// with svc's key material.
 	if s.config.Attestation != nil && s.config.Attestation.Results != nil {
 		if err := s.pairResultKeyStores(svc); err != nil {
-			return nil, &ErrServiceInit{Service: "attestation result issuer", Err: err}
+			// The same sentinel every other refused attestation.results
+			// section carries (config.AttestationConfig.ResultIssuer).
+			return nil, &ErrServiceInit{Service: "attestation result issuer", Err: fmt.Errorf("%w: %w", config.ErrAttestationResults, err)}
 		}
 	}
 	var issuer appraisal.ResultIssuer
