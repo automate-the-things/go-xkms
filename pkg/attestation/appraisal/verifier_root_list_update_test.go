@@ -380,3 +380,41 @@ func TestVerifier_PositionOrderIsNotAChange(t *testing.T) {
 		t.Fatalf("appraisal reported list positions %+v, want two", result.TrustRootLists)
 	}
 }
+
+
+// A tenant ak-root the operator quarantined stays refused once a
+// tpm-manufacturer list carries it, and the operator's attempt to remove
+// the quarantined root is refused rather than put the root back in use:
+// the verdict is the same before and after the removal attempt.
+func TestVerifier_RemovingAQuarantinedListCarriedRootKeepsItRefused(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	backend := storage.NewMemory()
+	t.Cleanup(func() { backend.Close() })
+	kv, err := kvadapter.New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := truststore.NewDAOStore(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Add(w.ctx, w.akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeSynced}); err != nil {
+		t.Fatal(err)
+	}
+	auth := newUpdateListAuthority(t)
+	if _, err := store.ApplyRootList(w.ctx, auth.authority(), auth.list(t, 1, w.akCA.Certificate)); err != nil {
+		t.Fatal(err)
+	}
+	w.withPlatformRoots(t, store)
+	if result := w.appraise(t, w.pcrs, []byte("n"), []byte("n")); result.Verified {
+		t.Fatal("a quarantined ak-root the TPM list carries verified before the removal")
+	}
+	if err := store.Delete(w.ctx, truststore.Fingerprint(w.akCA.Certificate)); !errors.Is(err, truststore.ErrRootListManaged) {
+		t.Fatalf("removing the quarantined list-carried root: %v, want ErrRootListManaged", err)
+	}
+	if result := w.appraise(t, w.pcrs, []byte("n"), []byte("n")); result.Verified {
+		t.Fatal("a quarantined ak-root the TPM list carries verified after the removal attempt")
+	}
+}
