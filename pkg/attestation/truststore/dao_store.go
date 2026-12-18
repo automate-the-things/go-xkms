@@ -549,37 +549,9 @@ func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certifica
 		return nil, nil, err
 	}
 
-	managed, listed, err := s.listedRoots(ctx)
+	entity, err := s.effectiveRecord(ctx, fingerprint)
 	if err != nil {
 		return nil, nil, err
-	}
-	if s.snapshotRead != nil {
-		s.snapshotRead()
-	}
-
-	entityID := s.computeID(fingerprint)
-
-	entity, err := s.dao.Get(ctx, entityID)
-	if err != nil && !qrdbsdk.IsDAONotFound(err) {
-		return nil, nil, err
-	}
-	if err != nil || isTombstone(entity) {
-		entity = nil
-	} else if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
-		entity = nil
-	}
-	// A root a held list carries is current even when no record of its
-	// own is (or a superseded one is).
-	if entity == nil {
-		for _, root := range listed {
-			if root.Fingerprint == fingerprint {
-				entity = root
-				break
-			}
-		}
-	}
-	if entity == nil {
-		return nil, nil, ErrCertificateNotFound
 	}
 
 	cert, parseErr := parsePEMBytes([]byte(entity.PEM))
@@ -590,6 +562,53 @@ func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certifica
 	meta := entityToMetadata(entity)
 
 	return cert, meta, nil
+}
+
+// effectiveRecord returns the record of fingerprint in the effective root
+// set, judged by one state of the lists: the lists are read again after the
+// record, and the read is repeated when a list was applied in between, so a
+// root a list takes over from its record between the two reads is never
+// reported missing.
+func (s *DAOStore) effectiveRecord(ctx context.Context, fingerprint string) (*TrustCertEntity, error) {
+	entityID := s.computeID(fingerprint)
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		lists, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if s.snapshotRead != nil {
+			s.snapshotRead()
+		}
+		entity, getErr := s.dao.Get(ctx, entityID)
+		if getErr != nil && !qrdbsdk.IsDAONotFound(getErr) {
+			return nil, getErr
+		}
+		after, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !sameLists(lists, after) {
+			continue
+		}
+		managed, listed := s.rootsOfLists(lists)
+		if getErr != nil || isTombstone(entity) {
+			entity = nil
+		} else if _, superseded := managed[CertPurpose(entity.Purpose)]; superseded {
+			entity = nil
+		}
+		if entity != nil {
+			return entity, nil
+		}
+		// A root a held list carries is current even when no record of
+		// its own is (or a superseded one is).
+		for _, root := range listed {
+			if root.Fingerprint == fingerprint {
+				return root, nil
+			}
+		}
+		return nil, ErrCertificateNotFound
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
 }
 
 // GetByPurpose returns all trusted certificates matching the given purpose.
@@ -644,6 +663,13 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 	if err != nil || purpose != PurposeSynced {
 		return certs, err
 	}
+	// A root quarantined one by one stays quarantined beside a held
+	// quarantine list, so its record's certificate is named too.
+	stored, err := s.storedByPurpose(ctx, PurposeSynced)
+	if err != nil {
+		return nil, err
+	}
+	certs = append(certs, stored...)
 	_, quarantined, _, err := s.platformWithdrawals(ctx)
 	if err != nil {
 		return nil, err
@@ -656,6 +682,9 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 	named := make(map[string]struct{}, len(quarantined))
 	for _, cert := range certs {
 		fingerprint := Fingerprint(cert)
+		if _, dup := named[fingerprint]; dup {
+			continue
+		}
 		if _, ok := withdrawn[fingerprint]; ok {
 			kept = append(kept, cert)
 			named[fingerprint] = struct{}{}
@@ -728,6 +757,9 @@ const maxSnapshotReads = 5
 // list.
 func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
 	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		lists, quarantined, removed, err := s.platformWithdrawalsOnce(ctx)
 		if err != nil {
 			return nil, nil, nil, err
@@ -736,8 +768,10 @@ func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEnt
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if sameLists(lists, after) {
-			return lists, quarantined, removed, nil
+		// Only the lists the judgement reads must hold still: a list of
+		// another purpose neither withdraws nor restores a root for it.
+		if sameLists(judgedLists(lists), judgedLists(after)) {
+			return judgedLists(lists), quarantined, removed, nil
 		}
 	}
 	return nil, nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
@@ -757,6 +791,18 @@ func sameLists(a, b []*TrustRootListEntity) bool {
 	return true
 }
 
+// judgedLists returns the lists an attestation-key judgement reads: the
+// quarantine list and the attestationKeyRootPurpose list.
+func judgedLists(lists []*TrustRootListEntity) []*TrustRootListEntity {
+	judged := make([]*TrustRootListEntity, 0, 2)
+	for _, list := range lists {
+		if purpose := CertPurpose(list.Purpose); purpose == PurposeSynced || purpose == attestationKeyRootPurpose {
+			judged = append(judged, list)
+		}
+	}
+	return judged
+}
+
 // platformWithdrawalsOnce reads the list records once and returns them
 // with the fingerprints quarantine withdraws and the fingerprints removed,
 // for an appraisal judged by attestationKeyRootPurpose. A withdrawal keeps
@@ -767,8 +813,8 @@ func sameLists(a, b []*TrustRootListEntity) bool {
 //     newer list of that purpose restores it. A list of any other purpose
 //     neither withdraws nor restores a root for this judgement;
 //   - a removed record's tombstone, a root the quarantine list dropped, and
-//     a quarantined root (the quarantine list's roots, or the PurposeSynced
-//     records while no quarantine list is held) are withdrawn unless the
+//     a quarantined root (the quarantine list's roots and the PurposeSynced
+//     records) are withdrawn unless the
 //     current attestationKeyRootPurpose list carries the root (listCarried).
 func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootListEntity, []string, []string, error) {
 	lists, err := s.allRootLists(ctx)
@@ -830,8 +876,10 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 			}
 			// A quarantine record is named by its stored fingerprint, so
 			// a record whose certificate no longer parses stays
-			// quarantined.
-			if syncedList == nil && entity.Purpose == string(PurposeSynced) {
+			// quarantined. A held quarantine list never lifts it: a list
+			// that did not account for it (a record of an older build)
+			// would otherwise put the root back in use.
+			if entity.Purpose == string(PurposeSynced) {
 				unlessCarried(&quarantined, seenQuarantined, entity.Fingerprint)
 			}
 		}
