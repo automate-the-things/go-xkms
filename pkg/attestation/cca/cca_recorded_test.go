@@ -13,6 +13,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/fxamacker/cbor/v2"
 )
 
 // The recorded token is a CCA attestation token TF-RMM produced on the Arm
@@ -374,6 +376,30 @@ func TestVerifyRefusesLegacyProfileBeforeTheRealmKey(t *testing.T) {
 	_, err = Verify(token, opts)
 	if !errors.Is(err, ErrMalformed) || !errors.Is(err, errRealmKey) || errors.Is(err, errLegacyProfile) {
 		t.Fatalf("opt-in Verify error = %v, want the RAK parsing error", err)
+	}
+}
+
+// TestVerifyRefusesMalformedCurrentRealmKey: a current-profile realm token
+// whose RAK does not decode as a COSE_Key, or decodes to a key that yields
+// no public key, is refused as malformed with the realm-key cause.
+func TestVerifyRefusesMalformedCurrentRealmKey(t *testing.T) {
+	v := newVendor(t)
+	symmetric, err := cbor.Marshal(map[int]any{1: 4, -1: []byte("0123456789abcdef")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rak := range map[string][]byte{
+		"not a COSE_Key": {0xff},
+		"no public key":  symmetric,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			p.rakClaim = rak
+			_, err := Verify(p.build(t), v.options(testChallenge))
+			if !errors.Is(err, ErrMalformed) || !errors.Is(err, errRealmKey) {
+				t.Fatalf("Verify error = %v, want ErrMalformed and the realm-key cause", err)
+			}
+		})
 	}
 }
 

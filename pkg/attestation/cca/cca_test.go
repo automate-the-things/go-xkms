@@ -130,6 +130,9 @@ type tokenParts struct {
 	// rawRAK carries the RAK as the raw uncompressed P-384 point the
 	// legacy realm token carries, not as a COSE_Key.
 	rawRAK bool
+	// rakClaim, when set, replaces the RAK claim's bytes (and the hash
+	// the platform challenge binds), so a malformed RAK reaches parsing.
+	rakClaim []byte
 	// textLabels adds a claim with a text label to both claims maps, as
 	// a token may carry claims this package does not read.
 	textLabels bool
@@ -206,6 +209,9 @@ func (p *tokenParts) build(t *testing.T) []byte {
 			t.Fatal(err)
 		}
 		rakPub = raw
+	}
+	if p.rakClaim != nil {
+		rakPub = p.rakClaim
 	}
 	bindPub := rakPub
 	if p.bindKey != nil {
