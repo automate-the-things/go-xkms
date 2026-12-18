@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,7 +130,23 @@ func KeyName(tenantID, caID string) string {
 	return keyPrefix + strconv.Itoa(len(name)) + "-" + name + "-" + caID
 }
 
-func (s *Service) tenant(tenantID, caID string) (*xkms.TenantScopedBackend, error) {
+// tenantView is a tenant's scoped view of the backend, with the unscoped
+// backend beside it for listing.
+type tenantView struct {
+	*xkms.TenantScopedBackend
+	base     xkms.Backend
+	tenantID string
+}
+
+// listKeys lists the backend's keys unscoped. The tenant-scoped list keeps
+// only keys tagged with the tenant, and some backends (GCP KMS) list keys
+// with no tenant tag, so a tenant CA key is found by its name, which carries
+// the tenant and which only this service may use.
+func (v *tenantView) listKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	return v.base.ListKeys(ctx)
+}
+
+func (s *Service) tenant(tenantID, caID string) (*tenantView, error) {
 	if tenantID == "" || caID == "" {
 		return nil, fmt.Errorf("%w: tenant and CA identifier are required", kms.ErrInvalidInput)
 	}
@@ -150,7 +167,7 @@ func (s *Service) tenant(tenantID, caID string) (*xkms.TenantScopedBackend, erro
 	if keyslot.Fixed(base.KeyProvider()) {
 		return nil, ErrFixedSlot
 	}
-	return xkms.NewTenantScopedBackend(base, tenantID), nil
+	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(base, tenantID), base: base, tenantID: tenantID}, nil
 }
 
 func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
@@ -209,7 +226,7 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	} else if existing != nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
 	}
-	attrs, err := genAttrs(b, name, spec)
+	attrs, err := genAttrs(b.TenantScopedBackend, name, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -226,20 +243,42 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
-		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
+		// No caller holds the new key: delete it, so the CA has no key no
+		// one can use and a retry can create it.
+		err = fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
+		if delErr := b.DeleteKey(ctx, attrs); delErr != nil {
+			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
+		}
+		return nil, err
 	}
-	return signer, nil
+	return opaqueSigner{signer}, nil
+}
+
+// opaqueSigner exposes only Public and Sign of a tenant CA key's signer: a
+// backend whose signer is the private key itself (the software backend)
+// hands no caller the key to read, copy or decrypt with.
+type opaqueSigner struct {
+	s crypto.Signer
+}
+
+// Public returns the CA key's public key.
+func (o opaqueSigner) Public() crypto.PublicKey { return o.s.Public() }
+
+// Sign signs digest with the CA key.
+func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return o.s.Sign(rand, digest, opts)
 }
 
 // findKey returns the attributes of the tenant's key named name, or nil when
 // the tenant has none.
-func findKey(ctx context.Context, b *xkms.TenantScopedBackend, name string) (*types.KeyAttributes, error) {
-	keys, err := b.ListKeys(ctx)
+func findKey(ctx context.Context, b *tenantView, name string) (*types.KeyAttributes, error) {
+	keys, err := b.listKeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: list keys: %w", err)
 	}
 	for _, k := range keys {
-		if k != nil && k.CN == name {
+		// A key tagged with another tenant is never this tenant's.
+		if k != nil && k.CN == name && (k.TenantID == "" || k.TenantID == b.tenantID) {
 			return k, nil
 		}
 	}
@@ -263,7 +302,7 @@ func (s *Service) CASigner(ctx context.Context, tenantID, caID string) (crypto.S
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
 	}
-	return signer, nil
+	return opaqueSigner{signer}, nil
 }
 
 // StoreCACertificate saves a tenant CA's certificate beside its key.
@@ -385,7 +424,7 @@ func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.
 	if err != nil {
 		return nil, err
 	}
-	keys, err := b.ListKeys(ctx)
+	keys, err := b.listKeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: list keys: %w", err)
 	}
