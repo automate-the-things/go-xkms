@@ -167,3 +167,11 @@ func TestSealedRootKeyGolden_PKCS11RenamedNonceRefuses(t *testing.T) {
 		t.Fatalf("UnsealRootKey with nonce renamed: err = %v, want a sealed-data authentication error", err)
 	}
 }
+
+// TestSealedRootKeyGolden_PKCS11SealerWritesTheGoldenFields holds the
+// PKCS#11 sealer's fresh output to the golden's payload fields and metadata
+// keys.
+func TestSealedRootKeyGolden_PKCS11SealerWritesTheGoldenFields(t *testing.T) {
+	seal.RequireSealerWritesFields(t, goldenPKCS11Strategy(t), seal.StrategyPKCS11,
+		sealedRootKeyPKCS11Fields, sealedRootKeyPKCS11Metadata)
+}

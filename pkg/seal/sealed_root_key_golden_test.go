@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -165,4 +166,50 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// fixedPayloadStrategy is a rootKeyStrategy whose sealer writes payload as
+// the hardware payload, so the fresh-blob field check can be shown a sealer
+// that no longer writes the golden's fields.
+type fixedPayloadStrategy struct {
+	id      StrategyID
+	payload string
+}
+
+func (f fixedPayloadStrategy) SealRootKey(context.Context, []byte, Credentials) (*SealedRootKey, error) {
+	return &SealedRootKey{Strategy: f.id, Version: sealedRootKeyVersion, HardwarePayload: []byte(f.payload)}, nil
+}
+
+func (fixedPayloadStrategy) UnsealRootKey(context.Context, *SealedRootKey, Credentials) ([]byte, error) {
+	return nil, errors.New("fixedPayloadStrategy does not unseal")
+}
+
+// TestSealerFieldFaults_ChecksTheFreshBlob holds the field check to what the
+// sealer writes now, not only to the committed golden: a sealer that adds a
+// payload field, drops one, or writes another metadata key is reported.
+func TestSealerFieldFaults_ChecksTheFreshBlob(t *testing.T) {
+	fields := []string{"backend", "ciphertext", "key_id", "metadata"}
+	metadata := []string{"awskms:algorithm"}
+	cases := []struct {
+		name    string
+		payload string
+		faults  bool
+	}{
+		{"same fields", `{"backend":"x","ciphertext":"AA==","key_id":"k","metadata":{"awskms:algorithm":"YQ=="}}`, false},
+		{"added field", `{"backend":"x","ciphertext":"AA==","key_id":"k","nonce":"AA==","metadata":{"awskms:algorithm":"YQ=="}}`, true},
+		{"dropped field", `{"backend":"x","ciphertext":"AA==","metadata":{"awskms:algorithm":"YQ=="}}`, true},
+		{"other metadata key", `{"backend":"x","ciphertext":"AA==","key_id":"k","metadata":{"awskms:alg":"YQ=="}}`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			strategy := fixedPayloadStrategy{id: StrategyAWSKMS, payload: c.payload}
+			faults, err := sealerFieldFaults(context.Background(), strategy, StrategyAWSKMS, fields, metadata)
+			if err != nil {
+				t.Fatalf("sealerFieldFaults: %v", err)
+			}
+			if got := len(faults) > 0; got != c.faults {
+				t.Fatalf("faults = %v, want faults: %v", faults, c.faults)
+			}
+		})
+	}
 }
