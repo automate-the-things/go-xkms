@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -78,6 +79,36 @@ func TestVerifier_PlatformQuarantinedAKRootRefused(t *testing.T) {
 	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
 	if result.Verified || outcomeOf(result, AppraisalCheckAKCertificate) == AppraisalPass {
 		t.Fatalf("a quarantined ak-root still chained the attestation key: %+v", result)
+	}
+}
+
+
+// An endorsement intermediate the platform trust-root store holds in
+// quarantine or has removed establishes no platform-rooted status: an EK
+// under it gets no root class.
+func TestRootClass_WithdrawnEndorsementIntermediateNotPlatformRooted(t *testing.T) {
+	for name, roots := range map[string]func(w *rootClassWorld) *platformRoots{
+		"quarantined": func(w *rootClassWorld) *platformRoots {
+			return &platformRoots{byPurpose: map[truststore.CertPurpose][]*x509.Certificate{
+				truststore.PurposeSynced: {w.intermediate.Certificate},
+			}}
+		},
+		"removed": func(w *rootClassWorld) *platformRoots {
+			return &platformRoots{removed: []string{truststore.Fingerprint(w.intermediate.Certificate)}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRootClassWorld(t)
+			ek := issueEK(t, w.intermediate, false)
+			w.akNamingEK(t, ek, false)
+			if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootPlatformRooted {
+				t.Fatalf("before the withdrawal: root class = %q, want %q", got, claims.RootPlatformRooted)
+			}
+			WithPlatformRoots(roots(w))(w.app)
+			if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+				t.Fatalf("a withdrawn endorsement intermediate: root class = %q, want none", got)
+			}
+		})
 	}
 }
 
