@@ -529,6 +529,42 @@ func TestVerifyRegisteredDeviceEndorsedPathCarriesTheDeviceID(t *testing.T) {
 	assert.Nil(t, attested)
 }
 
+
+// TestVerifyRegisteredDeviceEndorsedMalformedEvidence: an alias whose critical
+// DICE evidence does not decode is a malformed attestation, not a fault in
+// the device's registration, on the endorsed path as on the raw-key path.
+func TestVerifyRegisteredDeviceEndorsedMalformedEvidence(t *testing.T) {
+	fixture := newDICEFixture(t, nil, true, true, true)
+	vectorUeid := mustHex(t, vectorDeviceID)
+	deviceID := fixture.issueDeviceID(t, vectorUeid)
+	ueid, err := dice.CreateUeidExtension(vectorUeid)
+	require.NoError(t, err)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	require.NoError(t, err)
+	// A critical DiceTcbInfo whose value is an OCTET STRING, not the
+	// structure's SEQUENCE.
+	malformed := pkix.Extension{Id: dice.OIDTcbInfo, Critical: true, Value: []byte{0x04, 0x01, 0xff}}
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(7),
+		Subject:         pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{ueid, uccs, malformed},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, template, deviceID, newP256Key(t).Public(), fixture.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	registry := testRegistry{vectorDeviceID: {DeviceIDCertificate: deviceID.Raw}}
+	verifier := registryVerifier(t, TrustAnchors{DICERoots: []*x509.Certificate{fixture.root}, Devices: registry})
+	_, err = verifier.VerifyRegisteredDevice(context.Background(), leaf, diceKeyAuth)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCertificateChainInvalid, "the alias's evidence is malformed")
+	assert.NotErrorIs(t, err, ErrDeviceEndorsementInvalid, "the registration is not at fault")
+	assert.NotErrorIs(t, err, ErrDeviceNotAuthorized, "the registration is not at fault")
+}
+
 func TestVerifyRegisteredDeviceRegistryFailures(t *testing.T) {
 	ctx := context.Background()
 	deviceKey := newP256Key(t)
