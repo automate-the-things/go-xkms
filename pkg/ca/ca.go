@@ -378,6 +378,12 @@ type CA struct {
 	// operation that needs a working CA then reports ErrAwaitingIssuedCA.
 	awaiting atomic.Bool
 
+	// offlineChainNotAfter is the earliest NotAfter, in Unix seconds, of
+	// the active offline chain (the selected issuer, its ancestors and the
+	// offline root), set when the hierarchy is activated; 0 when there is
+	// none. Issuance is refused once it passes (#3405).
+	offlineChainNotAfter atomic.Int64
+
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
 }
@@ -1326,8 +1332,8 @@ func (ca *CA) Public() crypto.PublicKey {
 //
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if !ca.resumeAwaiting(context.Background(), true) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(context.Background(), true); err != nil {
+		return nil, err
 	}
 
 	signer, err := ca.getSigner(context.Background())
@@ -1414,8 +1420,8 @@ func (ca *CA) Identity() string {
 //
 // Thread-safe: Yes
 func (ca *CA) CACertificate() (*x509.Certificate, error) {
-	if !ca.resumeAwaiting(context.Background(), false) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()
@@ -1441,8 +1447,8 @@ func (ca *CA) CACertificate() (*x509.Certificate, error) {
 //
 // Thread-safe: Yes
 func (ca *CA) CABundle() ([]byte, error) {
-	if !ca.resumeAwaiting(context.Background(), false) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()
@@ -2390,8 +2396,8 @@ func (ca *CA) SignCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x
 // The certificate itself is built and signed by Issuer.Issue, the single
 // implementer of CA certificate creation in this project.
 func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, request *CertificateRequest) (*x509.Certificate, error) {
-	if !ca.resumeAwaiting(ctx, true) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 
 	// Parse the CSR
@@ -2910,8 +2916,8 @@ func (ca *CA) IssueCertificate(ctx context.Context, request *CertificateRequest)
 //
 // Thread-safe: Yes
 func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *CertificateRequest, profile string) (*IssuedCertificate, error) {
-	if !ca.resumeAwaiting(ctx, true) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	if err := refuseAKProfile(profile); err != nil {
 		return nil, err
@@ -3000,8 +3006,8 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 // SPIFFE binding and extra extensions as IssueCertificate does, and records
 // the issuance the same way.
 func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRequest, publicKey crypto.PublicKey) (*IssuedCertificate, error) {
-	if !ca.resumeAwaiting(ctx, true) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	if publicKey == nil {
 		return nil, ErrPublicKeyRequired
@@ -3074,8 +3080,8 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 //
 // Thread-safe: Yes
 func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x509.Certificate, error) {
-	if !ca.resumeAwaiting(context.Background(), false) {
-		return nil, ca.notReady()
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	if cert == nil {
@@ -3159,8 +3165,8 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 //
 // Thread-safe: Yes
 func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
-	if !ca.resumeAwaiting(ctx, true) {
-		return ca.notReady()
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return err
 	}
 
 	// recordRevocation performs the serial-nil guard, the already-revoked
@@ -3186,8 +3192,10 @@ func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
 //
 // Thread-safe: Yes
 func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
-	if !ca.resumeAwaiting(ctx, true) {
-		return nil, ca.notReady()
+	// CRL generation is read-authorized (certs:read): it adopts the stored
+	// hierarchy and never keys or issues a descendant (#3405).
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return nil, err
 	}
 	return ca.generateAndPersistCRL(ctx)
 }
@@ -3207,8 +3215,8 @@ func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
 //
 // Thread-safe: Yes
 func (ca *CA) IsRevoked(serial *big.Int) (bool, error) {
-	if !ca.resumeAwaiting(context.Background(), false) {
-		return false, ca.notReady()
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return false, err
 	}
 
 	if serial == nil {

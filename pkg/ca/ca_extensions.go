@@ -49,8 +49,10 @@ import (
 //
 // Thread-safe: Yes
 func (ca *CA) Signer(ctx context.Context) (crypto.Signer, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A waiting replica adopts a hierarchy another node completed
+	// (#3403, #3405): the cluster signer is ready at its first request.
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	return ca.getSigner(ctx)
 }
@@ -507,8 +509,8 @@ var _ IdentityIssuer = (*CA)(nil)
 //
 // Thread-safe: Yes
 func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, *x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, nil, err
 	}
 
 	var identity *Identity

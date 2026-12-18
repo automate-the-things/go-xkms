@@ -27,10 +27,14 @@ const offlinePolicyCN = "Offline Policy CA"
 type cnFailingCertStore struct {
 	certstore.CertStore
 	fail func(*x509.Certificate) bool
+	err  error // assert.AnError when nil
 }
 
 func (s *cnFailingCertStore) StoreCertificate(cert *x509.Certificate) error {
 	if s.fail(cert) {
+		if s.err != nil {
+			return s.err
+		}
 		return assert.AnError
 	}
 	return s.CertStore.StoreCertificate(cert)
@@ -240,9 +244,9 @@ func TestOfflineRoot3400_UnstoredClaimIsRecoverable(t *testing.T) {
 		// one) on every attempt.
 		ca.certStore = &cnFailingCertStore{CertStore: certs, fail: func(c *x509.Certificate) bool {
 			return string(c.Raw) == string(block.Bytes)
-		}}
+		}, err: certstore.ErrCertRevoked}
 		_, err := ca.ImportIssuedCA(ctx, first)
-		require.ErrorIs(t, err, assert.AnError)
+		require.ErrorIs(t, err, certstore.ErrCertRevoked)
 
 		corrected := f.root.sign(t, requests[offlineIssuingCN], nil)
 		cn, err := ca.ImportIssuedCA(ctx, corrected)

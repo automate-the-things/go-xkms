@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -65,26 +66,44 @@ func (ca *CA) notReady() error {
 	return ErrNotInitialized
 }
 
-// resumeAwaiting reports whether the CA is ready, first completing a
+// resumeAwaiting returns nil when the CA is ready, first completing a
 // waiting offline hierarchy from storage (#3400): a replica that waits while
 // another node completes the import becomes ready at its next issuance,
 // without anyone calling the import endpoints on it. It never waits for
 // ca.mu: while another call holds it, the CA is reported as not ready yet.
 // provision is false for a read-only request (the CA certificate, the
 // bundle, a verification, a revocation lookup): it only adopts what is
-// stored, and never creates a key or issues a descendant.
-func (ca *CA) resumeAwaiting(ctx context.Context, provision bool) bool {
+// stored, and never creates a key or issues a descendant. It returns
+// ErrAwaitingIssuedCA (joined with ErrNotInitialized) while the hierarchy
+// waits for a signature, and the refresh's own error when it fails.
+func (ca *CA) resumeAwaiting(ctx context.Context, provision bool) error {
 	if ca.initialized.Load() {
-		return true
+		// A node keeps running past its issuer's validity: an issuing
+		// request is refused once the earliest certificate of the active
+		// offline chain expires, on the importing node as on a restarted
+		// one (#3405).
+		if provision {
+			if notAfter := ca.offlineChainNotAfter.Load(); notAfter != 0 && time.Now().Unix() > notAfter {
+				return &errs.Detail{Err: ErrCertificateExpired, Detail: fmt.Sprintf(
+					"the offline CA chain expired at %s; import a renewed certificate", time.Unix(notAfter, 0).UTC().Format(time.RFC3339))}
+			}
+		}
+		return nil
 	}
 	if !ca.awaiting.Load() || !ca.mu.TryLock() {
-		return false
+		return ca.notReady()
 	}
 	defer ca.mu.Unlock()
+	// A refresh failure (storage, keys, audit, revocations) is the
+	// caller's error, never reported as a missing signature (#3403,
+	// #3405); ErrAwaitingIssuedCA is kept for a hierarchy that waits.
 	if _, err := ca.offlinePending(ctx, provision); err != nil {
-		return false
+		return err
 	}
-	return ca.initialized.Load()
+	if !ca.initialized.Load() {
+		return ca.notReady()
+	}
+	return nil
 }
 
 // offlineImportKeyPrefix keys, in the replicated revocation store, the
@@ -172,7 +191,11 @@ func (ca *CA) OfflineSigningRequests(ctx context.Context) ([]OfflineSigningReque
 func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
-	pending, err := ca.offlinePending(ctx, true)
+	// The pending state is read without provisioning (#3405): a refused
+	// import stores nothing, not even a descendant an earlier import left
+	// unprovisioned. Writes resume only once the certificate is recognized
+	// as a valid import or a retry of an accepted one.
+	pending, err := ca.offlinePending(ctx, false)
 	if err != nil {
 		return "", err
 	}
@@ -188,7 +211,13 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 	// or its activation failed) reports the identity it was imported for,
 	// however many siblings are still awaited (#3400).
 	if cn, err := ca.importedFor(ctx, cert.Raw); err != nil || (cn != "" && !slices.Contains(pending, cn)) {
-		return cn, err
+		if err != nil || ca.initialized.Load() {
+			return cn, err
+		}
+		if _, err := ca.resumeOfflineHierarchy(ctx, true); err != nil && !errors.Is(err, ErrAwaitingIssuedCA) {
+			return cn, err
+		}
+		return cn, nil
 	}
 	if len(pending) == 0 {
 		return "", refuse("no certificate is awaited")
@@ -226,8 +255,8 @@ func (ca *CA) ImportIssuedCA(ctx context.Context, data []byte) (string, error) {
 	if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
 		return "", err
 	}
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
-		return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
+	if err := ca.publishOfflineClaim(ctx, cn, cert); err != nil {
+		return "", err
 	}
 	if _, err := ca.resumeOfflineHierarchy(ctx, true); err != nil && !errors.Is(err, ErrAwaitingIssuedCA) {
 		return cn, err
@@ -294,20 +323,28 @@ func (ca *CA) recoverOfflineClaim(ctx context.Context, identity *Identity, pub c
 	cn := identity.Subject.CommonName
 	refused := &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: another certificate was imported for it", cn)}
 	if prior, err := x509.ParseCertificate(held); err == nil {
-		now := time.Now()
 		depth := issuerDepths(offlineIssuerParents(ca.config))[cn]
-		if checkIssuedCA(identity, depth, ca.rootCert, prior, pub) == nil &&
-			!now.Before(prior.NotBefore) && !now.After(prior.NotAfter) {
+		// checkIssuedCA includes the validity window.
+		if checkIssuedCA(identity, depth, ca.rootCert, prior, pub) == nil {
 			// The mandatory audit record precedes the store here as on
 			// the import path: a failed write stores nothing.
 			if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
 				return err
 			}
-			if ca.certStore.StoreCertificate(prior) == nil {
+			err := ca.publishOfflineClaim(ctx, cn, prior)
+			switch {
+			case err == nil:
 				return refused
+			case !permanentStoreRefusal(err):
+				// A transient or ambiguous failure (#3403, #3405) never
+				// replaces a claim its owner may still be storing.
+				return err
 			}
 		}
 	}
+	// The held certificate can never be stored: unparsable, refused by the
+	// import checks (expired among them) or permanently refused by the
+	// certificate store. It is replaced through a guarded swap.
 	swapper, ok := ca.revocationStore.(storage.CompareAndSwapper)
 	if !ok {
 		return refused
@@ -320,6 +357,47 @@ func (ca *CA) recoverOfflineClaim(ctx context.Context, identity *Identity, pub c
 		return refused
 	}
 	return nil
+}
+
+// permanentStoreRefusal reports whether the certificate store refused a
+// certificate for what it is (invalid, outside its validity, revoked),
+// which no retry changes, as opposed to a transient or ambiguous failure.
+func permanentStoreRefusal(err error) bool {
+	for _, refusal := range []error{certstore.ErrCertInvalid, certstore.ErrCertExpired, certstore.ErrCertNotYetValid,
+		certstore.ErrCertRevoked, certstore.ErrInvalidCN, certstore.ErrInvalidIssuer} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// publishOfflineClaim stores cert, the certificate the import claim of the
+// root's child cn held, and then reads the claim again (#3403, #3405): the
+// certificate write is unconditional, so a claim replaced meanwhile by
+// another node is published over this write, and the import is refused.
+// Each writer reads the claim after its own write, so the last write is
+// always the claim's certificate and the claim and the served certificate
+// agree.
+func (ca *CA) publishOfflineClaim(ctx context.Context, cn string, cert *x509.Certificate) error {
+	if err := ca.certStore.StoreCertificate(cert); err != nil {
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
+	}
+	held, err := ca.revocationStore.Get(ctx, offlineImportKey(cn))
+	if err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
+	}
+	if bytes.Equal(held, cert.Raw) {
+		return nil
+	}
+	winner, err := x509.ParseCertificate(held)
+	if err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "parse the import claim of " + cn, Cause: err}
+	}
+	if err := ca.certStore.StoreCertificate(winner); err != nil {
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
+	}
+	return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: another certificate replaced this import's claim", cn)}
 }
 
 // initOfflineRoot is Init under an offline root: it stores the root
@@ -500,6 +578,13 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 	ca.intermediateCert = selected
 	ca.issuerAncestors = ancestors
 	ca.endorsementCert = endorsement
+	notAfter := ca.rootCert.NotAfter
+	for _, cert := range append([]*x509.Certificate{selected}, ancestors...) {
+		if cert != nil && cert.NotAfter.Before(notAfter) {
+			notAfter = cert.NotAfter
+		}
+	}
+	ca.offlineChainNotAfter.Store(notAfter.Unix())
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
 		return nil, err
 	}
