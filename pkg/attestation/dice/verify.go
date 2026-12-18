@@ -139,15 +139,20 @@ type VerifyOptions struct {
 	// digest's shape is checked.
 	SecurityEventRecord []byte
 
-	// layerReferences, when set, are the references of the model the
+	// LayerReferences, when set, are the references of the model the
 	// caller registered the device as. Verify then requires a
 	// trusted-firmware claims set and appraises its layers against them
 	// with AppraiseModelLayers, refusing any other set with
-	// ErrLayerReferenceNotFound. Nil leaves the appraisal to the caller,
-	// which reads the layers from Evidence.ClaimsTrustedFirmware. It is
-	// unexported until a SPEC row lists it: DICEVerifyOptions in the SDK
-	// aliases this struct.
-	layerReferences []LayerReference
+	// ErrLayerReferenceNotFound and a layer that differs with
+	// ErrLayerMismatch. Nil leaves the appraisal to the caller, which reads
+	// the layers from Evidence.ClaimsTrustedFirmware.
+	//
+	// Migration: before the references were scoped to a model this field
+	// was []refvalue.SoftwareTag. A caller wraps each tag in a
+	// LayerReference naming the oemid and hwmodel of the model the device is
+	// registered as (the SDK's DICELayerReference and DICEOEMID); the
+	// device's own claims never choose the model it is appraised against.
+	LayerReferences []LayerReference
 }
 
 // Evidence is what a verified DICE chain established.
@@ -322,11 +327,11 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 			return nil, err
 		}
 	}
-	if opts.layerReferences != nil {
+	if opts.LayerReferences != nil {
 		if claimsTFW == nil {
 			return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "layer references are given and the claims set carries no trusted-firmware layers"}
 		}
-		if err := AppraiseModelLayers(claimsTFW, opts.layerReferences); err != nil {
+		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
 			return nil, err
 		}
 	}

@@ -344,13 +344,13 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 	t.Run("Verify appraises the layers when the caller gives the model's references", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
 		opts := v2Options(chain)
-		opts.layerReferences = []LayerReference{tfwModelReference(reference)}
+		opts.LayerReferences = []LayerReference{tfwModelReference(reference)}
 		got, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		require.NotNil(t, got.ClaimsTrustedFirmware)
 
 		opts = v2Options(chain)
-		opts.layerReferences = []LayerReference{tfwModelReference(other)}
+		opts.LayerReferences = []LayerReference{tfwModelReference(other)}
 		_, err = Verify(chain.certs(), opts)
 		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
 	})
@@ -358,7 +358,7 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 	t.Run("Verify refuses a set without layers when the caller requires their appraisal", func(t *testing.T) {
 		chain := v2Chain(t, nil)
 		opts := v2Options(chain)
-		opts.layerReferences = []LayerReference{tfwModelReference(reference)}
+		opts.LayerReferences = []LayerReference{tfwModelReference(reference)}
 		_, err := Verify(chain.certs(), opts)
 		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
 	})
@@ -604,19 +604,19 @@ func TestEATProfile_DeviceDoesNotSelectItsModel(t *testing.T) {
 		// measurements match the bound model's reference digest for digest,
 		// so only the model check stands between them and acceptance.
 		opts := v2Options(chain)
-		opts.layerReferences = []LayerReference{own}
+		opts.LayerReferences = []LayerReference{own}
 		refused, err := Verify(chain.certs(), opts)
 		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
 		assert.Nil(t, refused)
 
 		opts = v2Options(chain)
-		opts.layerReferences = []LayerReference{own, other}
+		opts.LayerReferences = []LayerReference{own, other}
 		refused, err = Verify(chain.certs(), opts)
 		assert.ErrorIs(t, err, ErrMalformedLayerReference)
 		assert.Nil(t, refused)
 
 		opts = v2Options(chain)
-		opts.layerReferences = []LayerReference{other}
+		opts.LayerReferences = []LayerReference{other}
 		accepted, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		require.NotNil(t, accepted.ClaimsTrustedFirmware)
