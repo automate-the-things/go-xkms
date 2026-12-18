@@ -13,6 +13,7 @@ package ca
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -77,31 +78,47 @@ func (ca *CA) notReady() error {
 // ErrAwaitingIssuedCA (joined with ErrNotInitialized) while the hierarchy
 // waits for a signature, and the refresh's own error when it fails.
 func (ca *CA) resumeAwaiting(ctx context.Context, provision bool) error {
-	if ca.initialized.Load() {
-		// A node keeps running past its issuer's validity: an issuing
-		// request is refused once the earliest certificate of the active
-		// offline chain expires, on the importing node as on a restarted
-		// one (#3405).
-		if provision {
-			if notAfter := ca.offlineChainNotAfter.Load(); notAfter != 0 && time.Now().Unix() > notAfter {
-				return &errs.Detail{Err: ErrCertificateExpired, Detail: fmt.Sprintf(
-					"the offline CA chain expired at %s; import a renewed certificate", time.Unix(notAfter, 0).UTC().Format(time.RFC3339))}
-			}
+	return ca.resumeAwaitingFor(ctx, provision, "")
+}
+
+// resumeAwaitingFor is resumeAwaiting for an issuing request signed by the
+// CA named issuerCN ("" for the selected issuer): the request is refused
+// once the earliest certificate of that issuer's own offline chain expires
+// (#3405, #3413), a sibling's chain never deciding it.
+func (ca *CA) resumeAwaitingFor(ctx context.Context, provision bool, issuerCN string) error {
+	if !ca.initialized.Load() {
+		if !ca.awaiting.Load() || !ca.mu.TryLock() {
+			return ca.notReady()
 		}
+		// A refresh failure (storage, keys, audit, revocations) is the
+		// caller's error, never reported as a missing signature (#3403,
+		// #3405); ErrAwaitingIssuedCA is kept for a hierarchy that waits.
+		_, err := ca.offlinePending(ctx, provision)
+		ca.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if !ca.initialized.Load() {
+			return ca.notReady()
+		}
+	}
+	// A node keeps running past its issuer's validity: an issuing request
+	// is refused once the earliest certificate of the issuer's offline
+	// chain expires, on the importing node as on a restarted one (#3405).
+	if !provision {
 		return nil
 	}
-	if !ca.awaiting.Load() || !ca.mu.TryLock() {
-		return ca.notReady()
+	notAfter := ca.offlineChainNotAfter.Load()
+	if issuerCN != "" {
+		notAfter = 0
+		if chains := ca.offlineIssuerNotAfter.Load(); chains != nil {
+			notAfter = (*chains)[issuerCN]
+		}
 	}
-	defer ca.mu.Unlock()
-	// A refresh failure (storage, keys, audit, revocations) is the
-	// caller's error, never reported as a missing signature (#3403,
-	// #3405); ErrAwaitingIssuedCA is kept for a hierarchy that waits.
-	if _, err := ca.offlinePending(ctx, provision); err != nil {
-		return err
-	}
-	if !ca.initialized.Load() {
-		return ca.notReady()
+	if notAfter != 0 && time.Now().Unix() > notAfter {
+		return &errs.Detail{Err: ErrCertificateExpired, Detail: fmt.Sprintf(
+			"the offline CA chain of %s expired at %s; import a renewed certificate",
+			cmp.Or(issuerCN, "the selected issuer"), time.Unix(notAfter, 0).UTC().Format(time.RFC3339))}
 	}
 	return nil
 }
@@ -585,6 +602,17 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 		}
 	}
 	ca.offlineChainNotAfter.Store(notAfter.Unix())
+	chainNotAfter := make(map[string]int64, len(ready))
+	for cn := range ready {
+		earliest := ca.rootCert.NotAfter
+		for c := cn; c != "" && c != rootCN; c = parents[c] {
+			if r, ok := ready[c]; ok && r.cert != nil && r.cert.NotAfter.Before(earliest) {
+				earliest = r.cert.NotAfter
+			}
+		}
+		chainNotAfter[cn] = earliest.Unix()
+	}
+	ca.offlineIssuerNotAfter.Store(&chainNotAfter)
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
 		return nil, err
 	}

@@ -509,7 +509,8 @@ var _ IdentityIssuer = (*CA)(nil)
 //
 // Thread-safe: Yes
 func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, *x509.Certificate, error) {
-	if err := ca.resumeAwaiting(ctx, true); err != nil {
+	// The named issuer's own chain decides its expiry (#3413).
+	if err := ca.resumeAwaitingFor(ctx, true, cn); err != nil {
 		return nil, nil, err
 	}
 
