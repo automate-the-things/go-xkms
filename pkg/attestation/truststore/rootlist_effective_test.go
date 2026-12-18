@@ -278,7 +278,7 @@ func TestApplyRootList_DamagedHeldListIsRefused(t *testing.T) {
 
 	_, err = store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 2))
 	require.ErrorIs(t, err, ErrStorageRead)
-	position, ok, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
+	position, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, uint64(1), position.Sequence, "the replacement committed")
@@ -600,7 +600,7 @@ func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	winner := 0
 	results := []struct{ pos RootListPosition }{{pos: pos}}
 
-	held, ok, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
+	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, results[winner].pos, held)

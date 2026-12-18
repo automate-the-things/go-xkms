@@ -236,9 +236,9 @@ func parseRootPEMs(pems []string) []*x509.Certificate {
 	return certs
 }
 
-// rootListPosition returns the position of the list held for purpose and
+// RootListPosition returns the position of the list held for purpose and
 // whether one is held.
-func (s *DAOStore) rootListPosition(ctx context.Context, purpose CertPurpose) (RootListPosition, bool, error) {
+func (s *DAOStore) RootListPosition(ctx context.Context, purpose CertPurpose) (RootListPosition, bool, error) {
 	if s.closed.Load() {
 		return RootListPosition{}, false, ErrStoreClosed
 	}
