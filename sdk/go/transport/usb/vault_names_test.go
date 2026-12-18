@@ -14,145 +14,88 @@
 package usb_test
 
 import (
-	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
-
-	pkg "github.com/jeremyhahn/go-xkms/pkg/pairingproto"
-	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
-
-	"github.com/jeremyhahn/go-xkms/sdk/go/transport/usb"
 )
 
-// vaultNames lists, code by code, the wire code and the sentinel of every
-// refusal a phone can answer with from the vault block (-32044 down).
-var vaultNames = [][2]string{
-	{"ErrorCodeVaultNotInitialized", "ErrVaultNotInitialized"},
-	{"ErrorCodeVaultCredentialRejected", "ErrVaultCredentialRejected"},
-	{"ErrorCodeVaultInvalidCredential", "ErrVaultInvalidCredential"},
-	{"ErrorCodeVaultFactorNotFound", "ErrVaultFactorNotFound"},
-	{"ErrorCodeVaultLastFactor", "ErrVaultLastFactor"},
-	{"ErrorCodeVaultRecoveryFactor", "ErrVaultRecoveryFactor"},
-	{"ErrorCodeVaultPasskeyExists", "ErrVaultPasskeyExists"},
-	{"ErrorCodeVaultKeyExists", "ErrVaultKeyExists"},
-	{"ErrorCodeVaultRelyingPartyMismatch", "ErrVaultRelyingPartyMismatch"},
-	{"ErrorCodeVaultPasskeyUnavailable", "ErrVaultPasskeyUnavailable"},
-	{"ErrorCodeVaultLocked", "ErrVaultLocked"},
+// vaultCodeNames are the vault error codes, their sentinels and their
+// encoder. They live in pkg/pairingproto; the SPEC row password-vault-usb
+// names no SDK copy of them, so this package must not export them.
+var vaultCodeNames = []string{
+	"ErrorCodeVaultNotInitialized", "ErrVaultNotInitialized",
+	"ErrorCodeVaultCredentialRejected", "ErrVaultCredentialRejected",
+	"ErrorCodeVaultInvalidCredential", "ErrVaultInvalidCredential",
+	"ErrorCodeVaultFactorNotFound", "ErrVaultFactorNotFound",
+	"ErrorCodeVaultLastFactor", "ErrVaultLastFactor",
+	"ErrorCodeVaultRecoveryFactor", "ErrVaultRecoveryFactor",
+	"ErrorCodeVaultPasskeyExists", "ErrVaultPasskeyExists",
+	"ErrorCodeVaultKeyExists", "ErrVaultKeyExists",
+	"ErrorCodeVaultRelyingPartyMismatch", "ErrVaultRelyingPartyMismatch",
+	"ErrorCodeVaultPasskeyUnavailable", "ErrVaultPasskeyUnavailable",
+	"ErrorCodeVaultLocked", "ErrVaultLocked",
+	"VaultErrorCode",
 }
 
-// TestVaultNames_InSDK proves the SDK's USB transport re-exports the wire
-// code and the sentinel of every vault refusal, so an SDK caller can tell
-// them apart with errors.Is.
-func TestVaultNames_InSDK(t *testing.T) {
-	declared := sdkDeclaredNames(t)
-	for _, pair := range vaultNames {
-		for _, name := range pair {
-			if !declared[name] {
-				t.Errorf("sdk/go/transport/usb does not declare %s", name)
-			}
+// TestVaultCodeNames_NotInSDK proves the SDK's USB transport declares none
+// of the vault error codes, sentinels or their encoder: the package's
+// non-test files declare no top-level name from vaultCodeNames.
+func TestVaultCodeNames_NotInSDK(t *testing.T) {
+	declared := packageDeclaredNames(t, ".")
+	for _, name := range vaultCodeNames {
+		if declared[name] {
+			t.Errorf("sdk/go/transport/usb declares %s; it belongs to pkg/pairingproto only", name)
 		}
 	}
 }
 
-// TestVaultNames_AreIdenticalToPkg proves each SDK re-export is the go-xkms
-// symbol itself, so an errors.Is on an SDK sentinel matches what the
-// transport returns.
-func TestVaultNames_AreIdenticalToPkg(t *testing.T) {
-	codes := map[string][2]int{
-		"ErrorCodeVaultNotInitialized":       {usb.ErrorCodeVaultNotInitialized, pkg.ErrorCodeVaultNotInitialized},
-		"ErrorCodeVaultCredentialRejected":   {usb.ErrorCodeVaultCredentialRejected, pkg.ErrorCodeVaultCredentialRejected},
-		"ErrorCodeVaultInvalidCredential":    {usb.ErrorCodeVaultInvalidCredential, pkg.ErrorCodeVaultInvalidCredential},
-		"ErrorCodeVaultFactorNotFound":       {usb.ErrorCodeVaultFactorNotFound, pkg.ErrorCodeVaultFactorNotFound},
-		"ErrorCodeVaultLastFactor":           {usb.ErrorCodeVaultLastFactor, pkg.ErrorCodeVaultLastFactor},
-		"ErrorCodeVaultRecoveryFactor":       {usb.ErrorCodeVaultRecoveryFactor, pkg.ErrorCodeVaultRecoveryFactor},
-		"ErrorCodeVaultPasskeyExists":        {usb.ErrorCodeVaultPasskeyExists, pkg.ErrorCodeVaultPasskeyExists},
-		"ErrorCodeVaultKeyExists":            {usb.ErrorCodeVaultKeyExists, pkg.ErrorCodeVaultKeyExists},
-		"ErrorCodeVaultRelyingPartyMismatch": {usb.ErrorCodeVaultRelyingPartyMismatch, pkg.ErrorCodeVaultRelyingPartyMismatch},
-		"ErrorCodeVaultPasskeyUnavailable":   {usb.ErrorCodeVaultPasskeyUnavailable, pkg.ErrorCodeVaultPasskeyUnavailable},
-		"ErrorCodeVaultLocked":               {usb.ErrorCodeVaultLocked, pkg.ErrorCodeVaultLocked},
-	}
-	for name, v := range codes {
-		if v[0] != v[1] {
-			t.Errorf("usb.%s = %d, want %d", name, v[0], v[1])
-		}
-	}
-
-	sentinels := map[string][2]error{
-		"ErrVaultNotInitialized":       {usb.ErrVaultNotInitialized, pkg.ErrVaultNotInitialized},
-		"ErrVaultCredentialRejected":   {usb.ErrVaultCredentialRejected, pkg.ErrVaultCredentialRejected},
-		"ErrVaultInvalidCredential":    {usb.ErrVaultInvalidCredential, pkg.ErrVaultInvalidCredential},
-		"ErrVaultFactorNotFound":       {usb.ErrVaultFactorNotFound, pkg.ErrVaultFactorNotFound},
-		"ErrVaultLastFactor":           {usb.ErrVaultLastFactor, pkg.ErrVaultLastFactor},
-		"ErrVaultRecoveryFactor":       {usb.ErrVaultRecoveryFactor, pkg.ErrVaultRecoveryFactor},
-		"ErrVaultPasskeyExists":        {usb.ErrVaultPasskeyExists, pkg.ErrVaultPasskeyExists},
-		"ErrVaultKeyExists":            {usb.ErrVaultKeyExists, pkg.ErrVaultKeyExists},
-		"ErrVaultRelyingPartyMismatch": {usb.ErrVaultRelyingPartyMismatch, pkg.ErrVaultRelyingPartyMismatch},
-		"ErrVaultPasskeyUnavailable":   {usb.ErrVaultPasskeyUnavailable, pkg.ErrVaultPasskeyUnavailable},
-		"ErrVaultLocked":               {usb.ErrVaultLocked, pkg.ErrVaultLocked},
-	}
-	for name, v := range sentinels {
-		if v[0] != v[1] {
-			t.Errorf("usb.%s is not pkg.%s", name, name)
-		}
-	}
-}
-
-// TestVaultErrorCode_InSDK proves an SDK caller that embeds the vault can
-// encode the vault's own refusals to their wire codes: VaultErrorCode is
-// re-exported and maps the vault's typed errors, wrapped or not, and the
-// vault sentinels to their vault codes, and nothing else.
-func TestVaultErrorCode_InSDK(t *testing.T) {
-	if !sdkDeclaredNames(t)["VaultErrorCode"] {
-		t.Fatal("sdk/go/transport/usb does not declare VaultErrorCode")
-	}
-
-	cases := []struct {
-		name string
-		err  error
-		code int
-		ok   bool
-	}{
-		{"vault locked", staticpw.ErrStoreLocked, usb.ErrorCodeVaultLocked, true},
-		{"wrapped credential rejected", fmt.Errorf("unlock: %w", staticpw.ErrVaultCredentialRejected), usb.ErrorCodeVaultCredentialRejected, true},
-		{"last factor", staticpw.ErrVaultLastFactor, usb.ErrorCodeVaultLastFactor, true},
-		{"sdk sentinel", usb.ErrVaultPasskeyExists, usb.ErrorCodeVaultPasskeyExists, true},
-		{"other error", errors.New("disk full"), 0, false},
-		{"nil", nil, 0, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			code, ok := usb.VaultErrorCode(tc.err)
-			if code != tc.code || ok != tc.ok {
-				t.Errorf("VaultErrorCode(%v) = %d, %v; want %d, %v", tc.err, code, ok, tc.code, tc.ok)
-			}
-		})
-	}
-}
-
-// sdkDeclaredNames returns every constant and variable name declared in the
-// SDK's transport.go.
-func sdkDeclaredNames(t *testing.T) map[string]bool {
+// packageDeclaredNames returns every top-level name the non-test Go files
+// of dir declare: constants, variables, types and functions.
+func packageDeclaredNames(t *testing.T, dir string) map[string]bool {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "transport.go", nil, 0)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("parse transport.go: %v", err)
+		t.Fatalf("read %s: %v", dir, err)
 	}
 	names := make(map[string]bool)
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
+	fset := token.NewFileSet()
+	parsed := 0
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
 			continue
 		}
-		for _, spec := range gen.Specs {
-			if vs, ok := spec.(*ast.ValueSpec); ok {
-				for _, ident := range vs.Names {
-					names[ident.Name] = true
+		file, err := parser.ParseFile(fset, filepath.Join(dir, n), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", n, err)
+		}
+		parsed++
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					names[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch sp := spec.(type) {
+					case *ast.ValueSpec:
+						for _, ident := range sp.Names {
+							names[ident.Name] = true
+						}
+					case *ast.TypeSpec:
+						names[sp.Name.Name] = true
+					}
 				}
 			}
 		}
+	}
+	if parsed == 0 {
+		t.Fatalf("no non-test Go files in %s", dir)
 	}
 	return names
 }
