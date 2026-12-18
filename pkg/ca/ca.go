@@ -3165,7 +3165,9 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 //
 // Thread-safe: Yes
 func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
-	if err := ca.resumeAwaiting(ctx, true); err != nil {
+	// A revocation never provisions an offline descendant (#3413): the
+	// refresh only activates a hierarchy whose certificates are all stored.
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
 		return err
 	}
 
