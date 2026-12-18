@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
@@ -425,10 +426,11 @@ func TestNew_FailedRestartDetachesTheNonceStore(t *testing.T) {
 		[]byte("failed-restart-nonce-key"), []byte("failed-restart-nonce")))
 }
 
-// TestServer_ResultKeyProbeLeavesABorrowedServiceAlone pins that a build
-// with no results key leaves a service the server did not build unchanged,
-// that the results key probe reads this server's persisted key state, and
-// that a probe that fails puts back the stores that service held.
+// TestServer_ResultKeyProbeLeavesABorrowedServiceAlone pins that neither a
+// build without a results key nor the results key probe changes the stores
+// of a service the server did not build: the probe refuses one that carries
+// no admission records, and otherwise reads the records it carries, on
+// failure and on success alike.
 func TestServer_ResultKeyProbeLeavesABorrowedServiceAlone(t *testing.T) {
 	cfg := createMinimalConfig(t)
 	cfg.CA = testFirstBootCAConfig()
@@ -461,10 +463,31 @@ func TestServer_ResultKeyProbeLeavesABorrowedServiceAlone(t *testing.T) {
 		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
 	}}
 	_, err = srv.buildAttestationAppraiser(borrowed)
-	var unavailable *keypolicy.KeyUnavailableError
-	require.ErrorAs(t, err, &unavailable, "the probe reads this server's persisted key state")
+	require.ErrorIs(t, err, errResultKeyStoresMissing, "a borrowed service without admission records is refused, not admitted unchecked")
 	assert.Nil(t, borrowed.KeyVersionStore())
 	assert.Nil(t, borrowed.KeyPolicyStore())
+
+	// With its own records, the borrowed service's key resolves under them
+	// and its stores stay the ones it carried.
+	versions, policies := own.KeyVersionStore(), own.KeyPolicyStore()
+	require.NotNil(t, versions)
+	require.NotNil(t, policies)
+	borrowed.SetKeyVersionStore(versions)
+	borrowed.SetKeyPolicyStore(policies)
+	_, err = srv.buildAttestationAppraiser(borrowed)
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable, "the probe reads the borrowed service's persisted key state")
+	assert.Same(t, versions, borrowed.KeyVersionStore())
+	assert.Same(t, policies, borrowed.KeyPolicyStore())
+
+	_, err = own.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+		Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusEnabled,
+	})
+	require.NoError(t, err)
+	_, err = srv.buildAttestationAppraiser(borrowed)
+	require.NoError(t, err)
+	assert.Same(t, versions, borrowed.KeyVersionStore(), "a successful probe left a borrowed service's key-version store")
+	assert.Same(t, policies, borrowed.KeyPolicyStore(), "a successful probe left a borrowed service's key-policy store")
 }
 
 // TestNew_ResultKeySignsInThePublishedService (#3233): a server that finds
@@ -510,10 +533,52 @@ func TestNew_ResultKeySignsInThePublishedService(t *testing.T) {
 	}
 }
 
-// TestNew_FailedResultKeyProbeRestoresThePublishedServiceStores (#3233): a
-// server whose results key does not resolve in the service it found already
-// built leaves that service on the key-version and key-policy stores it had.
-func TestNew_FailedResultKeyProbeRestoresThePublishedServiceStores(t *testing.T) {
+// TestNew_ResultKeyResolvesUnderTheRunningServicesRecords (#3233): a
+// server that finds the service another server built and publishes resolves
+// its results key under that service's own key-version and key-policy
+// records, the ones its key material belongs with: a key the running
+// service disabled refuses the start, and the service keeps its stores.
+func TestNew_ResultKeyResolvesUnderTheRunningServicesRecords(t *testing.T) {
+	first := createMinimalConfig(t)
+	first.CA = testFirstBootCAConfig()
+	srv1, err := New(first)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv1.Shutdown()) })
+	published := srv1.XKMSService()
+	require.NotNil(t, published)
+	ctx := context.Background()
+	_, err = published.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	_, err = published.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+		Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+	})
+	require.NoError(t, err)
+	versions, policies := published.KeyVersionStore(), published.KeyPolicyStore()
+
+	// The second server's own datastore holds no record of the key: were
+	// its stores swapped in, the disabled key would be admitted.
+	second := createMinimalConfig(t)
+	second.CA = testFirstBootCAConfig()
+	second.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	srv2, err := New(second)
+	require.Nil(t, srv2)
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable, "a key the running service disabled must not sign")
+	assert.Same(t, versions, published.KeyVersionStore())
+	assert.Same(t, policies, published.KeyPolicyStore())
+}
+
+// TestNew_FailedStartLeavesThePublishedServiceStores proves a second
+// server whose start fails, at the results-key probe or at a step after it,
+// leaves the key-version and key-policy stores of the service a running
+// server publishes as they were: no step that can fail runs after this
+// server's stores reach that service.
+func TestNew_FailedStartLeavesThePublishedServiceStores(t *testing.T) {
 	first := createMinimalConfig(t)
 	first.CA = testFirstBootCAConfig()
 	srv1, err := New(first)
@@ -525,17 +590,26 @@ func TestNew_FailedResultKeyProbeRestoresThePublishedServiceStores(t *testing.T)
 	require.NotNil(t, versions)
 	require.NotNil(t, policies)
 
-	second := createMinimalConfig(t)
-	second.CA = testFirstBootCAConfig()
-	second.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+	probe := createMinimalConfig(t)
+	probe.CA = testFirstBootCAConfig()
+	probe.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
 		Issuer: "xkms-verifier", Backend: "software", KeyID: "no-such-results-key",
 		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
 	}}
-	srv2, err := New(second)
+	srv2, err := New(probe)
 	require.Nil(t, srv2)
 	require.ErrorIs(t, err, config.ErrAttestationResults)
 	assert.Same(t, versions, published.KeyVersionStore())
 	assert.Same(t, policies, published.KeyPolicyStore())
+
+	anchors := createMinimalConfig(t)
+	anchors.CA = testFirstBootCAConfig()
+	anchors.Attestation = &config.AttestationConfig{Formats: map[string]*truststore.Config{"tpm": nil}}
+	srv3, err := New(anchors)
+	require.Nil(t, srv3)
+	require.ErrorIs(t, err, config.ErrAttestationTrustStoreMissing)
+	assert.Same(t, versions, published.KeyVersionStore(), "a start failing after the probe left its key-version store in the running service")
+	assert.Same(t, policies, published.KeyPolicyStore(), "a start failing after the probe left its key-policy store in the running service")
 }
 
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed

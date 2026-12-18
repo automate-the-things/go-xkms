@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -186,6 +187,91 @@ func TestDetachAEADNonceStore_LaterDetachLeavesActiveStore(t *testing.T) {
 	guard.Reset()
 	assert.ErrorIs(t, guard.UseContext(context.Background(), key, nonce), aead.ErrNonceReuse,
 		"the second server's store must stay attached")
+}
+
+
+// TestAEADNonceGuard_OverlapClaimsReachEveryAttachedStore proves a claim
+// made while two servers are attached is recorded in both datastores: once
+// the second server detaches, the first server's store alone still refuses
+// a pair claimed during the overlap.
+func TestAEADNonceGuard_OverlapClaimsReachEveryAttachedStore(t *testing.T) {
+	first := newAEADNonceTestServer(t)
+	require.NoError(t, first.initializeAEADNonceStore())
+	t.Cleanup(first.detachAEADNonceStore)
+	second := newAEADNonceTestServer(t)
+	require.NoError(t, second.initializeAEADNonceStore())
+	t.Cleanup(second.detachAEADNonceStore)
+
+	guard, err := aead.SharedAEADNonceGuard()
+	require.NoError(t, err)
+	key := []byte("aeadnonce-overlap-key")
+	nonce := []byte("aeadnonce-overlap-nonce")
+	require.NoError(t, guard.UseContext(context.Background(), key, nonce))
+
+	second.detachAEADNonceStore()
+	guard.Reset()
+	assert.ErrorIs(t, guard.UseContext(context.Background(), key, nonce), aead.ErrNonceReuse,
+		"the first server's store must hold the claim made while the second was attached")
+}
+
+// fakeNonceStore is a PersistentNonceStore answering a fixed claim result.
+type fakeNonceStore struct {
+	claimed bool
+	err     error
+	calls   int
+}
+
+func (f *fakeNonceStore) ClaimNonce(context.Context, []byte) (bool, error) {
+	f.calls++
+	return f.claimed, f.err
+}
+
+// TestAEADNonceStores_ClaimRefusesUnlessEveryStoreClaims proves the set of
+// attached stores claims a pair only when each store claims it: one store
+// holding the pair refuses it (and every store is still asked), and one
+// store failing fails the claim.
+func TestAEADNonceStores_ClaimRefusesUnlessEveryStoreClaims(t *testing.T) {
+	ctx := context.Background()
+	fresh, held, other := &fakeNonceStore{claimed: true}, &fakeNonceStore{}, &fakeNonceStore{claimed: true}
+	claimed, err := aeadNonceStores{fresh, held, other}.ClaimNonce(ctx, []byte("entry"))
+	require.NoError(t, err)
+	assert.False(t, claimed, "a pair one store already holds is refused")
+	assert.Equal(t, 1, other.calls, "every store records the attempt")
+
+	claimed, err = aeadNonceStores{&fakeNonceStore{claimed: true}, &fakeNonceStore{claimed: true}}.ClaimNonce(ctx, []byte("entry"))
+	require.NoError(t, err)
+	assert.True(t, claimed)
+
+	broken := errors.New("store unavailable")
+	claimed, err = aeadNonceStores{&fakeNonceStore{claimed: true}, &fakeNonceStore{err: broken}}.ClaimNonce(ctx, []byte("entry"))
+	require.ErrorIs(t, err, broken)
+	assert.False(t, claimed)
+}
+
+// TestDetachAEADNonceStore_ClearsTheVacatedSlot proves detaching the server
+// attached last leaves no reference to it in the attachment list's backing
+// array, so a long-lived process does not retain a shut-down server.
+func TestDetachAEADNonceStore_ClearsTheVacatedSlot(t *testing.T) {
+	first := newAEADNonceTestServer(t)
+	require.NoError(t, first.initializeAEADNonceStore())
+	t.Cleanup(first.detachAEADNonceStore)
+	second := newAEADNonceTestServer(t)
+	require.NoError(t, second.initializeAEADNonceStore())
+	t.Cleanup(second.detachAEADNonceStore)
+
+	aeadNonceAttachments.mu.Lock()
+	backing := aeadNonceAttachments.entries[:cap(aeadNonceAttachments.entries)]
+	aeadNonceAttachments.mu.Unlock()
+	last := slices.IndexFunc(backing, func(entry aeadNonceAttachment) bool { return entry.owner == second })
+	require.GreaterOrEqual(t, last, 0)
+
+	second.detachAEADNonceStore()
+
+	aeadNonceAttachments.mu.Lock()
+	defer aeadNonceAttachments.mu.Unlock()
+	assert.Nil(t, backing[last].owner, "the backing array still references a detached server")
+	assert.Nil(t, backing[last].store)
+	assert.False(t, slices.ContainsFunc(aeadNonceAttachments.entries, func(entry aeadNonceAttachment) bool { return entry.owner == second }))
 }
 
 // drainProbeBackend is a storage backend whose Close records whether the

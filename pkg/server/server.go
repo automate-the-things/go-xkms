@@ -29,6 +29,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -398,12 +399,6 @@ type Server struct {
 	// server may have already closed.
 	aeadNonceStoreAttached bool
 
-	// restoreResultKeyStores, when set, puts back the key-version and
-	// key-policy stores a process-wide service this server did not build
-	// held before buildAttestationAppraiser wired this server's into it.
-	// closeBackends runs it, so a construction that fails leaves that
-	// service as it found it; New clears it once it wires the service.
-	restoreResultKeyStores func()
 
 	// Platform store
 	platformStore seal.PlatformStore
@@ -1136,6 +1131,50 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
+		// Every step that can fail runs before svc is changed: svc may be a
+		// service another server built and is serving through, and a start
+		// that fails after publishing this server's stores into it would
+		// leave it on storage closeBackends closes.
+		var inviteCfg xkms.InviteConfig
+		if s.config.Invite != nil {
+			var inviteErr error
+			if inviteCfg, inviteErr = xkmsInviteConfigFromOperator(s.config.Invite); inviteErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, inviteErr
+			}
+		}
+		// The hardware-attestation trust anchors. Without them,
+		// attestation-gated CSR signing fails closed, so a broken anchor
+		// configuration is fatal at startup rather than silently permissive.
+		// SetAttestationVerifiers validates the whole set before it changes
+		// svc, so a refusal leaves svc as it was.
+		if s.config.Attestation != nil {
+			var roots truststore.PurposeLister
+			if s.trustRoots != nil {
+				roots = s.trustRoots
+			}
+			verifiers, attErr := s.config.Attestation.Verifiers(roots)
+			if attErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, attErr
+			}
+			if s.trustRoots != nil {
+				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
+				for format, verifier := range verifiers {
+					if verifier != nil && verifier.TrustAnchorCount() == 0 {
+						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
+					}
+				}
+			}
+			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
+				cancel()
+				s.closeBackends()
+				return nil, attErr
+			}
+		}
+
 		// Published under the lock: with the unified API server enabled the
 		// embedded node serves module RPCs concurrently with this
 		// composition, and the module resolver reads the reference through
@@ -1151,8 +1190,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
-		// The service now carries this server's stores for good.
-		s.restoreResultKeyStores = nil
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1200,45 +1237,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// host takes — see composedStores' doc comment. Only the operator
 		// TTL/link config, which is not a store, is wired here.
 		if s.config.Invite != nil {
-			inviteCfg, inviteErr := xkmsInviteConfigFromOperator(s.config.Invite)
-			if inviteErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, inviteErr
-			}
 			svc.SetInviteConfig(inviteCfg)
 		}
 		// The attestation Verifier (endorsements, reference values,
 		// appraise), built with the other record stores above, so a
 		// normally started xkmsd serves it.
 		svc.SetAttestationAppraiser(attestationAppraiser)
-		// Wire the hardware-attestation trust anchors. Without them,
-		// attestation-gated CSR signing fails closed, so a broken anchor
-		// configuration is fatal at startup rather than silently permissive.
+		// The hardware-attestation trust anchors were validated and set on
+		// svc before it was published to.
 		if s.config.Attestation != nil {
-			var roots truststore.PurposeLister
-			if s.trustRoots != nil {
-				roots = s.trustRoots
-			}
-			verifiers, attErr := s.config.Attestation.Verifiers(roots)
-			if attErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, attErr
-			}
-			if s.trustRoots != nil {
-				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
-				for format, verifier := range verifiers {
-					if verifier != nil && verifier.TrustAnchorCount() == 0 {
-						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
-					}
-				}
-			}
-			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
-				cancel()
-				s.closeBackends()
-				return nil, attErr
-			}
 			s.logger.Info("Hardware attestation trust anchors wired",
 				"formats", svc.AttestationFormats())
 		}
@@ -2219,11 +2226,13 @@ func (s *Server) detachAEADNonceStore() {
 }
 
 // aeadNonceAttachments lists, in attach order, the nonce store each server
-// in this process attached to the shared AEAD nonce guard. The guard
-// consults the last one. A server that detaches is removed from the list,
-// and the guard then consults the store attached before it, so a server
-// whose construction fails never leaves a server still running without its
-// durable claims.
+// in this process attached to the shared AEAD nonce guard. The guard claims
+// every pair in each listed store, so each server's datastore records every
+// claim made while it is attached, whichever server's encryption made it: a
+// peer sharing that datastore, or a later restart over it, refuses the pair
+// again. A server that detaches is removed from the list, and the guard
+// claims through the stores still listed, so a server whose construction
+// fails never leaves a server still running without its durable claims.
 var aeadNonceAttachments struct {
 	mu      sync.Mutex
 	entries []aeadNonceAttachment
@@ -2235,44 +2244,76 @@ type aeadNonceAttachment struct {
 	store aead.PersistentNonceStore
 }
 
-// attachAEADNonceStore makes store, owned by owner, the store guard claims
-// through, replacing any earlier store owner attached.
+// aeadNonceStores claims a pair in every store of a set, in order. The
+// pair is claimed only when every store claims it: a store that already
+// holds it refuses it, and a store error fails the claim. Each store is
+// asked even after one refuses, so every datastore records the attempt.
+type aeadNonceStores []aead.PersistentNonceStore
+
+// ClaimNonce implements aead.PersistentNonceStore.
+func (stores aeadNonceStores) ClaimNonce(ctx context.Context, entry []byte) (bool, error) {
+	claimed := true
+	for _, store := range stores {
+		ok, err := store.ClaimNonce(ctx, entry)
+		if err != nil {
+			return false, err
+		}
+		claimed = claimed && ok
+	}
+	return claimed, nil
+}
+
+// attachAEADNonceStore adds store, owned by owner, to the stores guard
+// claims through, replacing any earlier store owner attached.
 func attachAEADNonceStore(guard *aead.KeyNonceGuard, owner *Server, store aead.PersistentNonceStore) {
 	aeadNonceAttachments.mu.Lock()
 	defer aeadNonceAttachments.mu.Unlock()
 	removeAEADNonceAttachment(owner)
 	aeadNonceAttachments.entries = append(aeadNonceAttachments.entries, aeadNonceAttachment{owner: owner, store: store})
-	guard.SetPersistentStore(store)
+	guard.SetPersistentStore(attachedAEADNonceStore())
 }
 
 // detachAEADNonceStoreOf removes owner's store from guard. guard then
-// claims through the store attached most recently by a server still
-// attached, or through none when there is no such server.
+// claims through the stores of the servers still attached, or through none
+// when there is no such server.
 func detachAEADNonceStoreOf(guard *aead.KeyNonceGuard, owner *Server) {
 	aeadNonceAttachments.mu.Lock()
 	defer aeadNonceAttachments.mu.Unlock()
 	if !removeAEADNonceAttachment(owner) {
 		return
 	}
-	var active aead.PersistentNonceStore
-	if n := len(aeadNonceAttachments.entries); n > 0 {
-		active = aeadNonceAttachments.entries[n-1].store
+	guard.SetPersistentStore(attachedAEADNonceStore())
+}
+
+// attachedAEADNonceStore is the store the guard claims through for the
+// attachments listed: nil for none, the one store for one, and every store
+// for several. The caller holds aeadNonceAttachments.mu.
+func attachedAEADNonceStore() aead.PersistentNonceStore {
+	entries := aeadNonceAttachments.entries
+	switch len(entries) {
+	case 0:
+		return nil
+	case 1:
+		return entries[0].store
 	}
-	guard.SetPersistentStore(active)
+	stores := make(aeadNonceStores, len(entries))
+	for i, entry := range entries {
+		stores[i] = entry.store
+	}
+	return stores
 }
 
 // removeAEADNonceAttachment drops owner's entry and reports whether it had
-// one. The caller holds aeadNonceAttachments.mu.
+// one. slices.Delete clears the vacated slot, so the list's backing array
+// keeps no reference to a detached server. The caller holds
+// aeadNonceAttachments.mu.
 func removeAEADNonceAttachment(owner *Server) bool {
-	entries := aeadNonceAttachments.entries
-	for i := range entries {
-		if entries[i].owner == owner {
-			entries = append(entries[:i:i], entries[i+1:]...)
-			aeadNonceAttachments.entries = entries
-			return true
-		}
+	i := slices.IndexFunc(aeadNonceAttachments.entries, func(entry aeadNonceAttachment) bool { return entry.owner == owner })
+	if i < 0 {
+		return false
 	}
-	return false
+	aeadNonceAttachments.entries = slices.Delete(aeadNonceAttachments.entries, i, i+1)
+	return true
 }
 
 // nodeCredentialService returns the embedded go-qrdb node's credential
@@ -4242,10 +4283,6 @@ func (s *Server) shutdown() error {
 // Both are idempotent, so callers may invoke closeBackends on any error path
 // without double-close concerns.
 func (s *Server) closeBackends() {
-	if restore := s.restoreResultKeyStores; restore != nil {
-		s.restoreResultKeyStores = nil
-		restore()
-	}
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also
