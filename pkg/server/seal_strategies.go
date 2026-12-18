@@ -50,7 +50,17 @@ func (s *Server) ensureSealKey(
 	provider types.KeyProvider,
 	keyAttrs *types.KeyAttributes,
 ) error {
-	err := seal.EnsureSealKey(context.Background(), id, provider, keyAttrs)
+	ctx := context.Background()
+	err := seal.EnsureSealKey(ctx, id, provider, keyAttrs)
+	var notAdopted *seal.ErrSealKeyNotAdopted
+	if errors.As(err, &notAdopted) && isNodeSealKey(id, keyAttrs) {
+		// The platform credential store opens under the seal key this node's
+		// own configuration names. One made before cloud keys carried their
+		// owner is adopted at start-up for the system tenant, through the one
+		// path the node seal strategy uses (go-xkms#3292); any other key
+		// keeps ErrSealKeyNotAdopted.
+		_, err = seal.BuildCloudKMSStrategy(ctx, id, keyAttrs.StoreType, provider)
+	}
 	if err == nil {
 		return nil
 	}
@@ -59,4 +69,15 @@ func (s *Server) ensureSealKey(
 		return &ErrBackendNotAvailable{Backend: notAvail.Strategy, Purpose: notAvail.Purpose}
 	}
 	return err
+}
+
+// isNodeSealKey reports whether keyAttrs names the system seal key of a cloud
+// seal strategy, the only key ensureSealKey adopts at start-up.
+func isNodeSealKey(id seal.StrategyID, keyAttrs *types.KeyAttributes) bool {
+	if !seal.IsCloudSealStrategy(id) || keyAttrs == nil {
+		return false
+	}
+	want := seal.SealKeyAttributes(keyAttrs.StoreType)
+	return keyAttrs.TenantID == "" && keyAttrs.CN == want.CN &&
+		keyAttrs.KeyType == want.KeyType && keyAttrs.SymmetricAlgorithm == want.SymmetricAlgorithm
 }
