@@ -506,15 +506,15 @@ type Appraiser struct {
 	tenantEndorsementIntermediates TenantEndorsementIntermediates
 }
 
-// TenantEndorsementIntermediates returns the TPM endorsement intermediates
-// a tenant's own CA hierarchy issues EK certificates under (ACME endorse-01
-// through a tenant tpm-endorsement CA), whatever their status: an EK issued
-// under one was issued by the platform, not by a TPM manufacturer.
-type TenantEndorsementIntermediates func(ctx context.Context, tenant string) ([]*x509.Certificate, error)
+// TenantEndorsementIntermediates returns the active and the revoked TPM
+// endorsement intermediates a tenant's own CA hierarchy issues EK
+// certificates under (ACME endorse-01 through a tenant tpm-endorsement CA):
+// an EK under either is the platform's, never a TPM manufacturer's.
+type TenantEndorsementIntermediates func(ctx context.Context, tenant string) (active, revoked []*x509.Certificate, err error)
 
 // WithTenantEndorsementIntermediates sets the source of each tenant's own
 // TPM endorsement intermediates. A quote whose tied EK certificate chains to
-// one of them is platform-rooted, even when the tenant also endorses that
+// an active one is platform-rooted, and to a revoked one has no class, even when the tenant also endorses that
 // issuer, or a CA above it, as an ek-root: a platform-issued EK never
 // satisfies a hardware-only policy. A source error fails the appraisal.
 func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) Option {
@@ -1294,15 +1294,23 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		issuers = append(issuers, a.endorsementIntermediate)
 	}
 	if a.tenantEndorsementIntermediates != nil {
-		own, err := a.tenantEndorsementIntermediates(ctx, tenant)
+		own, revoked, err := a.tenantEndorsementIntermediates(ctx, tenant)
 		if err != nil {
 			return "", fmt.Errorf("resolve the tenant's endorsement intermediates: %w", err)
 		}
-		for _, issuer := range own {
-			if issuer != nil {
-				issuers = append(issuers, issuer)
+		// An EK a revoked tenant intermediate issued is the platform's,
+		// not a manufacturer's, and the revoked issuer grants it nothing:
+		// it has no class, whatever root the tenant endorses above it.
+		if revoked = withoutNil(revoked); len(revoked) > 0 {
+			pool := x509.NewCertPool()
+			for _, issuer := range revoked {
+				pool.AddCert(issuer)
+			}
+			if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+				return "", nil
 			}
 		}
+		issuers = append(issuers, withoutNil(own)...)
 	}
 	if issuers = withoutWithdrawn(issuers, withdrawn); len(issuers) > 0 {
 		pool := x509.NewCertPool()
@@ -1335,6 +1343,17 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		return claims.RootHardwareRooted, nil
 	}
 	return "", nil
+}
+
+// withoutNil returns the certificates of certs that are not nil.
+func withoutNil(certs []*x509.Certificate) []*x509.Certificate {
+	kept := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		if cert != nil {
+			kept = append(kept, cert)
+		}
+	}
+	return kept
 }
 
 // withoutWithdrawn returns the certificates of chain whose fingerprints
