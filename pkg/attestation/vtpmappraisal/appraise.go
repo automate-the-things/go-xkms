@@ -234,21 +234,21 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if err := checkHostEK(ev, ekRoots, withdrawn, now); err != nil {
 		return nil, err
 	}
-
-	// 2. The vTPM EK certificate.
-	vmID, hostEKDigest, err := a.checkVTPMEK(ev, ekRoots, withdrawn, now)
-	if err != nil {
-		return nil, err
-	}
-
 	// The host AK path, verified again now rather than taken from the
 	// stored host result: an AK authority withdrawn after the host's
-	// appraisal anchors no binding quote (SPEC trust-roots).
+	// appraisal anchors no binding quote (SPEC trust-roots). It completes
+	// step 1, before any certificate of the guest is read.
 	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkHostAK(ev, akRoots, withdrawn, now); err != nil {
+		return nil, err
+	}
+
+	// 2. The vTPM EK certificate.
+	vmID, hostEKDigest, err := a.checkVTPMEK(ev, ekRoots, withdrawn, now)
+	if err != nil {
 		return nil, err
 	}
 
