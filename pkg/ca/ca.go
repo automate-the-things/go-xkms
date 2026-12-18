@@ -1002,15 +1002,15 @@ func (ca *CA) loadCAKeyPublic(ctx context.Context, identity *Identity, missing, 
 	return signer.Public(), nil
 }
 
-// rootKeyStored reports whether the root identity's key is stored. A lookup
+// caKeyStored reports whether the key of a CA identity is stored. A lookup
 // the backend answers with anything but backend.ErrKeyNotFound is
 // ErrKeyRetrievalFailed wrapping the backend's error: a key that cannot be
 // read is never counted as absent. The locked password buffers of a
 // password-protected identity are cleared before it returns.
-func (ca *CA) rootKeyStored(ctx context.Context, rootIdentity *Identity) (bool, error) {
-	attrs, owned, err := ca.openCAKeyAttributes(ctx, rootIdentity)
+func (ca *CA) caKeyStored(ctx context.Context, identity *Identity, label string) (bool, error) {
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
 	if err != nil {
-		return false, &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
+		return false, &errs.Wrapped{Msg: fmt.Sprintf("failed to get %s attributes", label), Err: err}
 	}
 	defer owned.clear()
 	backend, err := ca.resolveCAKeyBackend(attrs)
@@ -1024,7 +1024,7 @@ func (ca *CA) rootKeyStored(ctx context.Context, rootIdentity *Identity) (bool, 
 	case errors.Is(err, backendpkg.ErrKeyNotFound):
 		return false, nil
 	default:
-		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("root key %q", attrs.CN), Cause: err}
+		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: label, Cause: err}
 	}
 }
 
@@ -1192,7 +1192,7 @@ func (ca *CA) Load(ctx context.Context) error {
 		// still reads as empty and the caller's Init checks it against
 		// the pin.
 		if ca.config.ExpectedRootSPKI == "" {
-			keyStored, keyErr := ca.rootKeyStored(ctx, rootIdentity)
+			keyStored, keyErr := ca.caKeyStored(ctx, rootIdentity, fmt.Sprintf("root key %q", rootCN))
 			if keyErr != nil {
 				return keyErr
 			}
@@ -2178,7 +2178,9 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 // during Load. A hierarchy that gained the intermediate after its root was
 // created has no certificate for it yet: it is provisioned under the
 // existing root, which keeps its certificate, serial and fingerprint, and no
-// other CA certificate is reissued.
+// other CA certificate is reissued. Such a hierarchy has no endorsement key
+// either: a certificate missing while its key is stored is an established
+// issuer's lost state, ErrCAIncomplete, and is never re-issued (go-xkms#3264).
 func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity) error {
 	identity := ca.config.EndorsementIdentity()
 	if identity == nil {
@@ -2189,6 +2191,17 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 	if err != nil {
 		if !qrdbsdk.IsDAONotFound(err) {
 			return wrapCertLookupError(fmt.Sprintf("tpm endorsement intermediate %q certificate", cn), err)
+		}
+		// Provisioning is for a hierarchy that never had this issuer: its
+		// key is not stored either. A stored key whose certificate is gone
+		// is an established issuer that lost part of its state, which Load
+		// reports as ErrCAIncomplete rather than re-issue it (go-xkms#3264).
+		keyStored, keyErr := ca.caKeyStored(ctx, identity, fmt.Sprintf("tpm endorsement intermediate %q key", cn))
+		if keyErr != nil {
+			return keyErr
+		}
+		if keyStored {
+			return incompleteCAError(fmt.Sprintf("tpm endorsement intermediate %q certificate is missing while its key is stored", cn), err)
 		}
 		rootSigner, err := ca.getSignerFor(ctx, rootIdentity)
 		if err != nil {
