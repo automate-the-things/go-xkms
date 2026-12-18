@@ -331,12 +331,17 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		}
 	}
 	// The version and scheme the caller checked are checked before the use
-	// is counted, and again after admitKey, which may resolve k to a newer
-	// version: the version that signs is the one checked last.
+	// is counted, again under the record's lock after admission resolves k
+	// to the version it charges (a rotation in between refuses the request
+	// before its use is counted), and once more after: the version that
+	// signs is the one checked last.
 	if err := checkSignPins(req, k); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpSign); err != nil {
+	if testHookSignBeforeAdmit != nil {
+		testHookSignBeforeAdmit()
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, func(k *versionedKey) error { return checkSignPins(req, k) }); err != nil {
 		return nil, err
 	}
 	if err := checkSignPins(req, k); err != nil {
@@ -354,6 +359,10 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	resp.KeyVersion = cur.number
 	return resp, nil
 }
+
+// testHookSignBeforeAdmit, when set by a test, runs in Sign between the
+// first check of the caller's pins and the use's admission.
+var testHookSignBeforeAdmit func()
 
 // ecdsaDigestHashes maps the length of a caller-supplied ECDSA digest to the
 // SHA-2 function that produced it. SHA-1 is deliberately absent.
