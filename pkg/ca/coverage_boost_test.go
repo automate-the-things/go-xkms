@@ -272,6 +272,7 @@ func TestCA_Load_RootCertNotFound(t *testing.T) {
 
 	ca := &CA{
 		keyStore:    backend,
+		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
 		certStore:   cs,
 		config:      config,
 		revocations: make(map[string]*RevocationInfo),
