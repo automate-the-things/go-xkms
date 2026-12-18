@@ -19,10 +19,12 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 )
@@ -62,6 +64,40 @@ func TestBuild_AppraiserResolvesTheReleaseKey(t *testing.T) {
 	for _, e := range off.Disabled {
 		if errors.As(e, &disabled) && disabled.Feature == FeatureAttestationAppraisal {
 			found = true
+		}
+	}
+	assert.True(t, found, "the appraiser's reason for being off is recorded")
+}
+
+// A trust-root store that does not open keeps the composed appraiser off,
+// though its own database opens: an appraiser without the platform store
+// would take every withdrawn root as trusted (SPEC trust-roots).
+func TestBuild_AppraiserOffWhenTrustRootStoreFails(t *testing.T) {
+	svc := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission).Service
+	svc.SetAttestationAppraiser(nil)
+	kv := qrdbsdk.NewMemoryKVStore()
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider: func(uint64) qrdbsdk.KVStore { return kv },
+		PartitionedProvider: func(database string, _ uint64) qrdbsdk.KVStore {
+			if database == truststore.DatabaseName {
+				return nil
+			}
+			return kv
+		},
+	})
+	_, err := BuildAttestationAppraiser(daos, svc, nil)
+	require.NoError(t, err, "the appraisal database itself opens")
+
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: daos})
+	require.NoError(t, err)
+	assert.Nil(t, st.TrustRoots)
+	assert.Nil(t, st.AttestationAppraiser, "no appraiser is composed without its trust-root store")
+	var disabled *FeatureDisabledError
+	found := false
+	for _, e := range st.Disabled {
+		if errors.As(e, &disabled) && disabled.Feature == FeatureAttestationAppraisal {
+			found = true
+			assert.Equal(t, "platform trust-root store", disabled.Missing)
 		}
 	}
 	assert.True(t, found, "the appraiser's reason for being off is recorded")
