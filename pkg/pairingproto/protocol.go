@@ -471,6 +471,12 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeSyncNotApproved:      ErrSyncNotApproved,
 	// Transport error codes.
 	ErrorCodeMessageTooLarge: ErrMessageTooLarge,
+	// local.verifyUser refusals, which the phone also answers any other
+	// method with (#2406): a biometric not enrolled or locked out, or a
+	// desktop it is not paired with.
+	ErrorCodeVerifyUserNotEnrolled: ErrUserVerificationNotEnrolled,
+	ErrorCodeVerifyUserLockout:     ErrUserVerificationLockout,
+	ErrorCodeNotPaired:             ErrNotPaired,
 	// Password-vault error codes.
 	ErrorCodeVaultNotInitialized:       ErrVaultNotInitialized,
 	ErrorCodeVaultCredentialRejected:   ErrVaultCredentialRejected,
