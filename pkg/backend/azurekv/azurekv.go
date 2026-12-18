@@ -366,6 +366,9 @@ func (b *Backend) Capabilities() types.Capabilities {
 	caps.SymmetricEncryption = true // Supported via Secrets API
 	caps.Import = true              // Supported via ImportKey API
 	caps.Export = false             // Azure KV does not allow key extraction for security
+	// RotateKey makes a new key version, or a new secret version for a
+	// symmetric key, and never deletes the key it rotates.
+	caps.KeyRotation = true
 	caps.SecurityLevel = types.SecurityLevelMedium
 	// getKeyParameters creates the RSA sizes in rsaKeySizes and the curves
 	// in eccCurves; symmetric keys are AES secrets of any GCM size.

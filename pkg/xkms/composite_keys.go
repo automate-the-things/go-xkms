@@ -242,37 +242,57 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 	return keys, nil
 }
 
-// RotateKey replaces an existing key with a newly generated key.
-// This operation atomically deletes the old key and generates a new one
-// with the same attributes.
+// RotateKey replaces an existing key with a new one of the same attributes.
 //
-// Returns the newly generated key wrapped in an OpaqueKey.
+// A key provider whose capabilities report key rotation rotates the key
+// itself (a new key version, or a new secret value), and the active key is
+// never deleted first: on a cloud vault with soft delete a deleted name
+// stays reserved, so deleting then re-creating loses the key
+// (go-xkms#3292). A provider without key rotation keeps the
+// delete-then-generate path. A symmetric key is rotated only on a provider
+// that holds symmetric keys; any other is refused before anything changes.
+//
+// Returns the key after rotation: the symmetric key, or the asymmetric key
+// wrapped in an OpaqueKey.
 func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
 
-	// Handle symmetric keys first
+	var symBackend types.SymmetricKeyProvider
 	if attrs.IsSymmetric() {
-		// Delete the old key
-		if err := c.DeleteKey(ctx, attrs); err != nil {
-			return nil, &ErrKeyOperation{Operation: "delete old key during rotation", Err: err}
-		}
-		// Generate a new symmetric key
-		symBackend, ok := c.backend.(types.SymmetricKeyProvider)
+		sym, ok := c.backend.(types.SymmetricKeyProvider)
 		if !ok {
 			return nil, ErrSymmetricNotSupported
 		}
-		key, err := symBackend.GenerateSymmetricKey(ctx, attrs)
-		if err != nil {
-			return nil, err
+		symBackend = sym
+	}
+
+	if c.backend.Capabilities().SupportsKeyRotation() {
+		if err := c.backend.RotateKey(ctx, attrs); err != nil {
+			return nil, &ErrKeyOperation{Operation: "rotate key", Err: err}
 		}
-		return key, nil
+		if symBackend != nil {
+			key, err := symBackend.GetSymmetricKey(ctx, attrs)
+			if err != nil {
+				return nil, &ErrKeyOperation{Operation: "get rotated key", Err: err}
+			}
+			return key, nil
+		}
+		return c.GetKey(ctx, attrs)
 	}
 
 	// Delete the old key
 	if err := c.DeleteKey(ctx, attrs); err != nil {
 		return nil, &ErrKeyOperation{Operation: "delete old key during rotation", Err: err}
+	}
+
+	if symBackend != nil {
+		key, err := symBackend.GenerateSymmetricKey(ctx, attrs)
+		if err != nil {
+			return nil, err
+		}
+		return key, nil
 	}
 
 	// Generate a new key based on the algorithm

@@ -600,6 +600,10 @@ func TestCompositeKeyStore_RotateKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ks, mockBackend, _ := setupKeyStore()
 			defer func() { _ = ks.Close() }()
+			// A backend without key rotation: the composite deletes and
+			// generates (a rotating one is asked to rotate, see
+			// composite_rotate_delegate_test.go).
+			mockBackend.CapabilitiesFunc = nonRotatingCaps
 
 			// Generate initial key first
 			if tt.attrs != nil {
@@ -986,6 +990,7 @@ func TestCompositeKeyStore_ListKeys_EdgeCases(t *testing.T) {
 func TestCompositeKeyStore_RotateKey_EdgeCases(t *testing.T) {
 	t.Run("unsupported algorithm", func(t *testing.T) {
 		mockBackend := backmocks.NewMockBackend()
+		mockBackend.CapabilitiesFunc = nonRotatingCaps
 		ks, _ := xkms.New(&xkms.BackendConfig{
 			Backend:     mockBackend,
 			CertStorage: storagemocks.NewMockCertStorage(),
@@ -1020,6 +1025,7 @@ func TestCompositeKeyStore_RotateKey_EdgeCases(t *testing.T) {
 
 	t.Run("delete error during rotation", func(t *testing.T) {
 		mockBackend := backmocks.NewMockBackend()
+		mockBackend.CapabilitiesFunc = nonRotatingCaps
 		deleteAttempted := false
 
 		mockBackend.DeleteKeyFunc = func(attrs *types.KeyAttributes) error {
@@ -1281,7 +1287,8 @@ func TestCompositeKeyStore_RotateKey_Symmetric(t *testing.T) {
 	})
 
 	t.Run("delete error propagates before symmetric generation", func(t *testing.T) {
-		mockBackend := backmocks.NewMockBackend()
+		mockBackend := backmocks.NewExtendedMockBackend()
+		mockBackend.CapabilitiesFunc = nonRotatingCaps
 		mockBackend.DeleteKeyFunc = func(attrs *types.KeyAttributes) error {
 			return &errs.Message{Msg: "key is locked"}
 		}
@@ -1311,6 +1318,7 @@ func TestCompositeKeyStore_RotateKey_Symmetric(t *testing.T) {
 	t.Run("successful symmetric rotation", func(t *testing.T) {
 		extBackend := backmocks.NewExtendedMockBackend()
 		extBackend.DeleteKeyFunc = func(attrs *types.KeyAttributes) error { return nil }
+		extBackend.CapabilitiesFunc = nonRotatingCaps
 
 		ks, err := xkms.New(&xkms.BackendConfig{
 			Backend:     extBackend,
