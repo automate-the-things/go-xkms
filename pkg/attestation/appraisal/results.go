@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -353,6 +354,13 @@ func LayerResultID(appraisalID, layer string) string {
 // appraisalID, such as the signed vm layer of a vTPM appraisal: a key
 // release or an audit record names the appraisal identifier, and reads back
 // each layer it signed from it. found is false when no such layer is kept.
+//
+// A layer is read from the record kept under its own identifier
+// (LayerResultID), as a vTPM appraisal keeps its vm layer, or else from the
+// record of the whole appraisal, kept under appraisalID, as the Appraiser
+// keeps a quote appraisal with its hardware and boot layers: the result is
+// that record with Results narrowed to the one layer's signed result, the
+// one whose jti is the layer's identifier.
 func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer string) (*AttestationResult, bool, error) {
 	if err := ValidateName(appraisalID); err != nil {
 		return nil, false, err
@@ -360,7 +368,45 @@ func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer strin
 	if err := ValidateName(layer); err != nil {
 		return nil, false, err
 	}
-	return r.Get(ctx, tenant, LayerResultID(appraisalID, layer))
+	id := LayerResultID(appraisalID, layer)
+	kept, found, err := r.Get(ctx, tenant, id)
+	if err != nil || found {
+		return kept, found, err
+	}
+	whole, found, err := r.Get(ctx, tenant, appraisalID)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	for _, token := range whole.Results {
+		if signedResultID(token) == id {
+			out := *whole
+			out.Results = []string{token}
+			return &out, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// signedResultID is the jti of a signed layer result (a compact JWS), read
+// without verifying the signature: it only picks a layer out of a record
+// this store kept, and the reader verifies the token it is handed. A token
+// that does not decode has none.
+func signedResultID(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		ID string `json:"jti"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.ID
 }
 
 // resultEntity is the DAO entity of one stored result record.
