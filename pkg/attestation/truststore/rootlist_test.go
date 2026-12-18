@@ -148,7 +148,7 @@ func TestApplyRootList_NewerListReplacesRootsInOneStep(t *testing.T) {
 	assert.NotContains(t, removed, Fingerprint(rootC))
 	assert.NotContains(t, removed, Fingerprint(other))
 
-	held, ok, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
+	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, pos, held)
@@ -238,7 +238,7 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	require.NoError(t, store.Add(ctx, other, purposeOpts(PurposeUserCA)))
 	pos, err := store.ApplyRootList(ctx, a, auth.signedList(t, PurposeTPMManufacturer, 1, listed, both))
 	require.NoError(t, err)
-	held, ok, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
+	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, pos, held)
@@ -306,7 +306,7 @@ func TestApplyRootList_OlderOrSameListRefused(t *testing.T) {
 	got, err := store.CertificatesByPurpose(PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(held)}, fingerprints(got))
-	pos, _, err := store.rootListPosition(ctx, PurposeTPMManufacturer)
+	pos, _, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(5), pos.Sequence)
 }
@@ -417,7 +417,7 @@ func TestApplyRootList_ClosedStore(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreClosed)
 	_, err = store.RootListPositions()
 	require.ErrorIs(t, err, ErrStoreClosed)
-	_, _, err = store.rootListPosition(context.Background(), PurposeTPMManufacturer)
+	_, _, err = store.RootListPosition(context.Background(), PurposeTPMManufacturer)
 	require.ErrorIs(t, err, ErrStoreClosed)
 }
 
@@ -470,7 +470,7 @@ func TestApplyRootList_ConcurrentAppliesOneWins(t *testing.T) {
 
 func assertNoList(t *testing.T, store *DAOStore, purpose CertPurpose) {
 	t.Helper()
-	_, ok, err := store.rootListPosition(context.Background(), purpose)
+	_, ok, err := store.RootListPosition(context.Background(), purpose)
 	require.NoError(t, err)
 	assert.False(t, ok, "no list may be held for %s", purpose)
 }
