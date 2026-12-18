@@ -22,10 +22,6 @@
 // Usage:
 //
 //	xkms-kubernetes-kms -config /etc/xkms/kubernetes-kms.yaml
-//
-// With -check-stored it serves nothing: it reads an etcd listing of the
-// stored Secrets, checks that this configuration reads every record (and,
-// with -want-key-id, that each is sealed under that key_id), and exits.
 package main
 
 import (
@@ -108,9 +104,6 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	fs := flag.NewFlagSet("xkms-kubernetes-kms", flag.ContinueOnError)
 	fs.SetOutput(logOut)
 	path := fs.String("config", "", "path of the configuration file")
-	checkStored := fs.String("check-stored", "", "check the records of an `etcdctl get /registry/secrets/ --prefix -w json` listing against this configuration, print the result and exit")
-	provider := fs.String("provider", "xkms", "with -check-stored: the name of the plugin's kms provider in the API server's configuration")
-	wantKeyID := fs.String("want-key-id", "", "with -check-stored: every record must be sealed under this key_id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -158,9 +151,6 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *checkStored != "" {
-		return checkStoredRecords(ctx, svc, *checkStored, *provider, *wantKeyID, logOut)
-	}
 
 	l, err := socket.Listen(cfg.Socket)
 	if err != nil {
@@ -190,24 +180,6 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	<-served
 	_ = l.Close()
 	logger.Info("stopped")
-	return nil
-}
-
-// checkStoredRecords checks every record of an etcd listing of Secrets
-// against the service's configuration and prints the result to out. It
-// prints "check complete" only when every record reads.
-func checkStoredRecords(ctx context.Context, svc *kmsplugin.Service, path, provider, wantKeyID string, out io.Writer) error {
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return fmt.Errorf("check-stored: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	res, err := svc.CheckStored(ctx, f, provider, wantKeyID)
-	_, _ = io.WriteString(out, res.Summary())
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "check complete: %d records, every one readable by this configuration\n", res.Records)
 	return nil
 }
 
