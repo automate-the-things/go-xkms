@@ -969,6 +969,9 @@ func readOfflineRootCertificate(root *Identity, depth int) (*x509.Certificate, e
 	if detail := checkPathLength(cert, depth, limit, bounded); detail != "" {
 		return nil, fail(detail, nil)
 	}
+	if detail := checkRootTLSUsage(cert); detail != "" {
+		return nil, fail(detail, nil)
+	}
 	if err := cert.CheckSignatureFrom(cert); err != nil {
 		return nil, fail("is not self-signed", err)
 	}
@@ -976,6 +979,24 @@ func readOfflineRootCertificate(root *Identity, depth int) (*x509.Certificate, e
 		return nil, fail("is not valid now", nil)
 	}
 	return cert, nil
+}
+
+// checkRootTLSUsage returns why the offline root's extended key usage would
+// make the TLS certificates of its hierarchy fail verification, "" when it
+// admits TLS server and client authentication (#3413). A root's extended
+// key usage constrains every chain through it, so a root restricted to, say,
+// code signing fails every TLS leaf below an otherwise valid issuer.
+func checkRootTLSUsage(cert *x509.Certificate) string {
+	if len(cert.ExtKeyUsage) == 0 && len(cert.UnknownExtKeyUsage) == 0 {
+		return ""
+	}
+	if slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		return ""
+	}
+	if !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		return "its extended key usage excludes TLS server or client authentication, so the TLS certificates of its hierarchy would not verify"
+	}
+	return ""
 }
 
 // checkStoredOfflineRoot binds the stored hierarchy to the configured
