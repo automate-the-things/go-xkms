@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -141,6 +142,44 @@ func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
 		})
 	}
 	assert.Equal(t, int32(len(logs)), server.calls.Load())
+}
+
+
+// rootClassServer answers every appraisal with the root class an EK
+// certificate gives it, as the Verifier does, and keeps the requests it
+// received, converted back as the server reads them.
+type rootClassServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	received chan *transport.AppraiseAttestationQuoteRequest
+}
+
+func (s *rootClassServer) AppraiseAttestationQuote(_ context.Context, r *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	received := AppraiseAttestationQuoteRequestFromProto(r)
+	s.received <- received
+	result := &transport.AttestationResult{Verified: true}
+	if len(received.EKCertificatePEM) > 0 {
+		result.RootClass = claims.RootPlatformRooted
+	}
+	return AttestationResultToProto(result), nil
+}
+
+// The appraisal request carries the EK certificate and the result carries
+// the root class, both as messages and across the wire the gRPC and Unix
+// transports share.
+func TestAttestationAppraisal_CarriesEKCertificateAndRootClass(t *testing.T) {
+	ekPEM := []byte("-----BEGIN CERTIFICATE-----\nek\n-----END CERTIFICATE-----\n")
+
+	req := &transport.AppraiseAttestationQuoteRequest{AKCertificatePEM: []byte("ak"), EKCertificatePEM: ekPEM, ReferenceValues: "golden"}
+	assert.Equal(t, req, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(req)))
+	result := &transport.AttestationResult{Verified: true, RootClass: claims.RootHardwareRooted}
+	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
+
+	server := &rootClassServer{received: make(chan *transport.AppraiseAttestationQuoteRequest, 1)}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
+	got, err := client.AppraiseAttestationQuote(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, ekPEM, (<-server.received).EKCertificatePEM)
+	assert.Equal(t, claims.RootPlatformRooted, got.RootClass)
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
