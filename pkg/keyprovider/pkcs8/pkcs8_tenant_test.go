@@ -611,7 +611,6 @@ func TestDeleteKey_ConcurrentCreateKeepsItsRecord(t *testing.T) {
 	}
 }
 
-
 // raceStorage stands in for a store shared with other backend instances. It
 // runs onMetaDelete once, just before the first removal of a metadata record,
 // and onMetaRestore once, just before the first PutIfAbsent of a metadata
