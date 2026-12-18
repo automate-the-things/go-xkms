@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 
@@ -311,7 +312,17 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
 		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "platform trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, appraisal.WithPlatformRoots(st.TrustRoots))
+			extra := []appraisal.Option{appraisal.WithPlatformRoots(st.TrustRoots)}
+			// The composed CA's TPM endorsement intermediate, as xkmsd
+			// gives its own: an EK issued under it is platform-rooted.
+			intermediate, err := CAEndorsementIntermediate(st.CA, d.CA)
+			if err != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			}
+			if intermediate != nil {
+				extra = append(extra, appraisal.WithEndorsementIntermediate(intermediate))
+			}
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, extra...)
 		})
 	}
 
@@ -448,6 +459,32 @@ func built[T any](b *builder, feature Feature, build func() (T, error)) T {
 	}
 	b.logger.Info("xkms feature on", "feature", feature)
 	return v
+}
+
+// endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// CAEndorsementIntermediate is the initialized CA trusted's TPM endorsement
+// intermediate, or nil when there is no CA, it is not yet initialized, or
+// cfg configures no endorsement identity. The attestation appraiser classes
+// an EK issued under it as platform-rooted; both compositions (Build and
+// xkmsd) give it the same way. A configured intermediate the CA did not
+// load is an error, rather than classing no EK as platform-rooted.
+func CAEndorsementIntermediate(trusted ca.TrustedCA, cfg *ca.MultiIdentityCAConfig) (*x509.Certificate, error) {
+	src, ok := trusted.(endorsementIssuerSource)
+	if !ok {
+		return nil, nil
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) && (cfg == nil || cfg.EndorsementIdentity() == nil) {
+		return nil, nil
+	}
+	return cert, err
 }
 
 // TPM2Backend returns svc's TPM2 key backend -- the key provider of the
