@@ -227,6 +227,9 @@ type world struct {
 	record       appraisal.AttestationResult
 	recordClock  appraisal.QuoteClock
 	recordTenant string
+	// quoteResults is the store the vTPM quote appraiser keeps its
+	// results in.
+	quoteResults *appraisal.Results
 	noRecord     bool
 
 	vmPCRs map[uint32][]byte
@@ -259,7 +262,10 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
+	if w.quoteResults, err = appraisal.NewResults(appraisaltest.NewMemoryStore()); err != nil {
+		t.Fatalf("quote results: %v", err)
+	}
+	if w.quotes, err = appraisal.NewAppraiser(store, appraisal.WithResults(w.quoteResults)); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
@@ -468,6 +474,26 @@ func TestAppraise_EmptyTenantSignedAsSystemTenant(t *testing.T) {
 	if signed.Tenant != scope.SystemTenant {
 		t.Fatalf("vm result tenant %q, want %q", signed.Tenant, scope.SystemTenant)
 	}
+}
+
+// The stored appraisal of the vTPM quote carries the signed vm result, so
+// Get under the appraisal identifier returns it beside the hardware layer.
+func TestAppraise_StoredAppraisalCarriesVMResult(t *testing.T) {
+	w := newWorld(t)
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	stored, found, err := w.quoteResults.Get(w.ctx, testTenant, strings.TrimSuffix(r.ID, ".vm"))
+	if err != nil || !found {
+		t.Fatalf("stored appraisal: found %v err %v", found, err)
+	}
+	for _, token := range stored.Results {
+		if token == r.Token {
+			return
+		}
+	}
+	t.Fatalf("stored appraisal %q has %d results, none the signed vm result", stored.ID, len(stored.Results))
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {
