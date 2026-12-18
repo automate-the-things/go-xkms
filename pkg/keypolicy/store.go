@@ -133,23 +133,39 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	// Only a new or changed condition is validated: a write that keeps the
-	// stored one, such as a revocation, is never refused for it.
-	if rec.Policy != nil && rec.Policy.Release != nil {
-		var prev *Record
-		if stored, err := s.records.GetByNaturalKey(ctx, name); err == nil {
-			prev = &stored.Record
-		} else if !qrdbsdk.IsDAONotFound(err) {
-			return &StoreError{Op: "get", Key: name, Err: err}
+	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.Validate() == nil {
+		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
+			return &StoreError{Op: "put", Key: name, Err: err}
 		}
-		if err := validRelease(prev, rec); err != nil {
+		return nil
+	}
+	// A condition that does not validate is kept only while it is the
+	// stored one, such as on a revocation: the write lands only over the
+	// record it was judged against, so it never restores the condition
+	// over one another writer stored after the read.
+	for {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		stored, err := s.records.GetByNaturalKey(ctx, name)
+		if qrdbsdk.IsDAONotFound(err) {
+			return validRelease(nil, rec)
+		}
+		if err != nil {
+			return &StoreError{Op: "get", Key: name, Err: err}
+		}
+		if err := validRelease(&stored.Record, rec); err != nil {
+			return err
+		}
+		swapped, err := s.records.CompareAndSwap(ctx, stored,
+			&Entity{ID: stored.ID, Name: name, Record: *rec})
+		if err != nil {
+			return &StoreError{Op: "put", Key: name, Err: err}
+		}
+		if swapped {
+			return nil
+		}
 	}
-	if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
-		return &StoreError{Op: "put", Key: name, Err: err}
-	}
-	return nil
 }
 
 // CompareAndPut stores next only while the stored record still equals
@@ -193,9 +209,6 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	return swapped, nil
 }
 
-// validRelease refuses a record whose release condition does not
-// validate, so every write path stores only a condition the releaser can
-// judge. A record without a release condition is not checked.
 // validRelease refuses next when its release condition does not validate
 // and differs from the condition of prev, the record it replaces (nil when
 // none is stored), so every write path stores only a condition the
