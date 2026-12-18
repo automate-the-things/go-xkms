@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,7 +42,8 @@ import (
 // the test. A token issued under GODEBUG=fips140=only for one of those
 // combinations (fipsRefused) fails the test: the refusal is enforced, not
 // assumed. An encrypt error fails the test unless GODEBUG=fips140=only
-// refuses the declared alg/enc combination, so a combination FIPS 140-only
+// refuses the declared alg/enc combination and the error is that refusal
+// (fipstest.IsRefusal), so an unrelated failure never passes for it, so a combination FIPS 140-only
 // allows (ECDH-ES with A*GCM) never passes by failing; an issued token must
 // carry the declared combination.
 func requireJWE(t *testing.T, alg, enc string, encrypt func() (string, error)) (string, bool) {
@@ -64,6 +66,8 @@ func checkJWE(t jweTB, enforced bool, alg, enc, jweString string, err error) (st
 	t.Helper()
 	if err != nil {
 		if enforced && fipsRefused(alg, enc) {
+			require.True(t, fipstest.IsRefusal(err, nil),
+				"%s/%s JWE encryption under GODEBUG=fips140=only failed with %v, not the FIPS 140-only refusal", alg, enc, err)
 			return "", false
 		}
 		require.NoError(t, err, "%s/%s JWE encryption (GODEBUG=fips140=only: %v)", alg, enc, enforced)
