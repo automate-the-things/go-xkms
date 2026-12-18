@@ -41,7 +41,7 @@ func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
 	for _, v := range []any{
 		xkms.DICEEvidence{}, xkms.DICEVerifyOptions{}, xkms.DICETcbInfo{}, xkms.DICEFWID{},
 		xkms.DICEOperationalFlags{}, xkms.DICEUeid{}, xkms.DICEClaimsSet{}, xkms.DICEClaimsSetV2{},
-		xkms.DICERootType(0), xkms.DICELayerReference{}, xkms.DICEOEMID{},
+		xkms.DICERootType(0),
 	} {
 		aliased[reflect.TypeOf(v)] = true
 	}
@@ -61,7 +61,6 @@ func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
 		}
 	}
 }
-
 
 // DICEVerifyOptions exports only the fields docs/SPEC.md lists: the
 // trusted-firmware model's layer references are no SDK field until a SPEC

@@ -361,9 +361,10 @@ the bound model's `LayerReference`s, each carrying the (`oemid`, `hwmodel`)
 it is authorized for: the caller selects them from the registered device, a
 set naming more than one model is refused (`ErrMalformedLayerReference`), and
 the evidence must name their model. `AppraiseLayers` is steps 2 to 4;
-`Verify` runs both when `VerifyOptions.LayerReferences` is set (the SDK's
-`DICELayerReference`), and otherwise returns the parsed layers in
-`Evidence.ClaimsTrustedFirmware` for the caller to run both on (`TestEATProfile_ReferenceScopedToModel`,
+a caller runs both on the parsed layers `Verify` returns in
+`Evidence.ClaimsTrustedFirmware`. `Verify` can run both itself only through
+an unexported option: no SPEC row lists a layer-reference option or type in
+the SDK, so none is exported (`TestEATProfile_ReferenceScopedToModel`,
 `TestEATProfile_DeviceDoesNotSelectItsModel`).
 
 **Choice: a CoSWID payload, not CoMID reference-triples.** The evidence is one
