@@ -387,6 +387,10 @@ var (
 	BuildVerifyUserTranscript              = pairingproto.BuildVerifyUserTranscript
 	ValidateVerifyUserRPName               = pairingproto.ValidateVerifyUserRPName
 	MapVerifyUserRPCError                  = pairingproto.MapVerifyUserRPCError
+
+	// VaultErrorCode encodes a refusal of the vault the phone embeds (its
+	// pkg/staticpw typed error, or a vault sentinel) to its vault error code.
+	VaultErrorCode = pairingproto.VaultErrorCode
 )
 
 // DecodeResult decodes the result of a successful response into a T. A
