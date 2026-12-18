@@ -116,6 +116,9 @@ func (s *Service) GetCACertificate(ctx context.Context, req *pb.GetCACertificate
 
 	resp, err := certGetter.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to get CA certificate: %v", err)
 	}
 
@@ -231,6 +234,9 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		Algorithm:    req.GetAlgorithm(),
 	})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(caCode(err, codes.Internal), "failed to issue certificate: %v", err)
 	}
 
@@ -271,6 +277,9 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 		Reason:       int(req.GetReason()),
 	})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(caCode(err, codes.Internal), "failed to revoke certificate: %v", err)
 	}
 
@@ -298,6 +307,9 @@ func (s *Service) GenerateCRL(ctx context.Context, req *pb.GenerateCRLRequest) (
 
 	resp, err := generator.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to generate CRL: %v", err)
 	}
 
@@ -334,6 +346,9 @@ func (s *Service) IsRevoked(ctx context.Context, req *pb.IsRevokedRequest) (*pb.
 		SerialNumber: req.GetSerialNumber(),
 	})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to check revocation status: %v", err)
 	}
 
