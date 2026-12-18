@@ -493,7 +493,7 @@ func TestRBACDisabled_AllowsEveryMethod(t *testing.T) {
 //   - QUIC: NewServer substitutes auth.NewAuthorizer(nil) when no Authorizer
 //     is configured, and that Authorizer allows every request
 //     (pkg/api/quic/server.go).
-//   - MCP: authorizeMethod is a no-op when rbacEnabled is false, and the
+//   - MCP: authorizeMethod only refuses a missing identity when rbacEnabled is false, and the
 //     server holds the same disabled Authorizer.
 func TestRBACDisabled_ParityWithRESTAndQUIC(t *testing.T) {
 	svc := setupTestXKMS(t)

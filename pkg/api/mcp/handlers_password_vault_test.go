@@ -246,41 +246,19 @@ func TestVaultMethods_UsersAreIsolated(t *testing.T) {
 	require.NoError(t, s.unlockWith(t, alice, pwPasskey(pwUserA)))
 }
 
-// A request without an identity has no personal vault: Method not found.
-func TestVaultMethods_NoIdentityIsMethodNotFound(t *testing.T) {
+// A request without an identity is refused as unauthenticated.
+func TestVaultMethods_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 	s := newPasswordServer(t)
-	ctx := context.Background()
 
-	for _, call := range []struct {
-		name string
-		fn   func() error
-	}{
-		{"status", func() error {
-			_, err := s.handlePasswordVaultStatus(ctx, pwRPC(t, "password.vault.status", nil))
-			return err
-		}},
-		{"enroll", func() error {
-			_, err := s.handlePasswordVaultEnroll(ctx, pwRPC(t, "password.vault.enroll", pwPasskey("x")))
-			return err
-		}},
-		{"rotate", func() error {
-			_, err := s.handlePasswordVaultRotate(ctx, pwRPC(t, "password.vault.rotate", transport.PasswordVaultRotateRequest{FactorID: "f"}))
-			return err
-		}},
-		{"removeFactor", func() error {
-			_, err := s.handlePasswordVaultRemoveFactor(ctx, pwRPC(t, "password.vault.removeFactor", transport.PasswordVaultRemoveFactorRequest{FactorID: "f"}))
-			return err
-		}},
-		{"recover", func() error {
-			_, err := s.handlePasswordVaultRecover(ctx, pwRPC(t, "password.vault.recover", transport.PasswordVaultRecoverRequest{RecoveryCode: "c"}))
-			return err
-		}},
+	for _, method := range []string{
+		"password.vault.status", "password.vault.enroll", "password.vault.rotate",
+		"password.vault.removeFactor", "password.vault.recover",
 	} {
-		t.Run(call.name, func(t *testing.T) {
-			err := call.fn()
-			requireCode(t, err, ErrCodeMethodNotFound)
-			assert.ErrorIs(t, err, xkms.ErrOperationNotSupported)
+		t.Run(method, func(t *testing.T) {
+			_, err := s.InvokeMethod(context.Background(), method, []byte(`{"factor_id":"f","recovery_code":"c"}`))
+			requireCode(t, err, ErrCodeUnauthorized)
+			assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 		})
 	}
 }

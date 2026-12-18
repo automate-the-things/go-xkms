@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,7 +31,7 @@ func TestHandleBootstrapShowKeys(t *testing.T) {
 		defer cleanupXKMS()
 
 		req := makeReq("bootstrap.showKeys", nil)
-		_, err := server.handleBootstrapShowKeys(context.Background(), req)
+		_, err := server.handleBootstrapShowKeys(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrBootstrapListenerNotEnabled)
 
@@ -54,7 +53,7 @@ func TestHandleBootstrapShowKeys(t *testing.T) {
 		})
 
 		req := makeReq("bootstrap.showKeys", nil)
-		result, err := server.handleBootstrapShowKeys(context.Background(), req)
+		result, err := server.handleBootstrapShowKeys(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.BootstrapListenerKeysResponse)
