@@ -105,7 +105,7 @@ func krRecord(keyID string) *keypolicy.Record {
 			PlatformClasses:       []string{krClass},
 			ReferenceValues:       []string{krRefValues},
 			LaunchMeasurements:    []keypolicy.LaunchMeasurement{{Name: "launch", Digest: []byte{0xaa}}},
-			MaxEvidenceAgeSeconds: 300,
+			MaxEvidenceAgeSeconds: keypolicy.EvidenceAgeSeconds(300),
 		},
 	}
 	return rec

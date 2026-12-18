@@ -33,7 +33,7 @@ func validCondition() *ReleaseCondition {
 		LaunchMeasurements: []LaunchMeasurement{
 			{Name: "launch", Digest: []byte{0x01, 0x02, 0x03}},
 		},
-		MaxEvidenceAgeSeconds: 300,
+		MaxEvidenceAgeSeconds: EvidenceAgeSeconds(300),
 	}
 }
 
@@ -97,7 +97,8 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			c.MinRootClass = claims.RootVirtual
 			c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
 		},
-		"negative max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = -1 },
+		"negative max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(-1) },
+		"explicit zero max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(0) },
 	}
 	for name, mutate := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -138,15 +139,15 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 
 // An omitted maximum evidence age is the server's configured maximum
 // (attested-key-release contract §5), so a policy that leaves it out is
-// written by both write paths and reads back without one. Validate still
-// refuses it: the release path resolves the configured maximum first.
+// written by both write paths and reads back without one. Validate accepts
+// it: the release path applies the configured maximum.
 func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTestStore(t)
 
 	cond := validCondition()
-	cond.MaxEvidenceAgeSeconds = 0
-	require.Error(t, cond.Validate(), "Validate needs the age the release path resolves")
+	cond.MaxEvidenceAgeSeconds = nil
+	require.NoError(t, cond.Validate())
 
 	put := Implicit("put", "software")
 	put.Policy = &Policy{Version: 1, Release: cond}
@@ -163,7 +164,7 @@ func TestReleaseCondition_OmittedMaxAgeWrites(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, found, keyID)
 		require.NotNil(t, got.Policy.Release, keyID)
-		assert.Zero(t, got.Policy.Release.MaxEvidenceAgeSeconds, keyID)
+		assert.Nil(t, got.Policy.Release.MaxEvidenceAgeSeconds, keyID)
 	}
 }
 
@@ -242,7 +243,15 @@ func requireInvalidWrite(t *testing.T, err error) {
 }
 
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
-	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
+	age, given := validCondition().MaxEvidenceAge()
+	assert.True(t, given)
+	assert.Equal(t, 5*time.Minute, age)
+
+	omitted := validCondition()
+	omitted.MaxEvidenceAgeSeconds = nil
+	age, given = omitted.MaxEvidenceAge()
+	assert.False(t, given)
+	assert.Zero(t, age)
 }
 
 func TestReleaseConditionValidate(t *testing.T) {
@@ -253,8 +262,8 @@ func TestReleaseConditionValidate(t *testing.T) {
 		"blank platform class":   func(c *ReleaseCondition) { c.PlatformClasses = []string{""} },
 		"no reference values":    func(c *ReleaseCondition) { c.ReferenceValues = nil },
 		"blank reference values": func(c *ReleaseCondition) { c.ReferenceValues = []string{" "} },
-		"zero max age":           func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
-		"negative max age":       func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = -1 },
+		"zero max age":           func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(0) },
+		"negative max age":       func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = EvidenceAgeSeconds(-1) },
 		"unnamed measurement":    func(c *ReleaseCondition) { c.LaunchMeasurements[0].Name = "" },
 		"empty digest":           func(c *ReleaseCondition) { c.LaunchMeasurements[0].Digest = nil },
 		"duplicate measurement": func(c *ReleaseCondition) {
@@ -378,4 +387,34 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	require.NoError(t, v.Validate())
 	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
+}
+
+
+// A stored record keeps whether its maximum evidence age was given: an
+// omitted age reads back as omitted and is written back without the field,
+// while an explicit zero, which a store could hold before the field became
+// optional, reads back as zero and is still invalid, so it releases nothing.
+func TestReleaseCondition_MaxAgePresenceKept(t *testing.T) {
+	omitted := []byte(`{"key_id":"k","policy":{"release":{"platform_classes":["tpm"],"reference_values":["golden"]}}}`)
+	var o Record
+	require.NoError(t, json.Unmarshal(omitted, &o))
+	require.Nil(t, o.Policy.Release.MaxEvidenceAgeSeconds)
+	_, given := o.Policy.Release.MaxEvidenceAge()
+	assert.False(t, given)
+	require.NoError(t, o.Policy.Release.Validate())
+	out, err := json.Marshal(o.Policy.Release)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "max_evidence_age_seconds")
+
+	zero := []byte(`{"key_id":"k","policy":{"release":{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":0}}}`)
+	var z Record
+	require.NoError(t, json.Unmarshal(zero, &z))
+	require.NotNil(t, z.Policy.Release.MaxEvidenceAgeSeconds)
+	age, given := z.Policy.Release.MaxEvidenceAge()
+	assert.True(t, given)
+	assert.Zero(t, age)
+	requireInvalidCondition(t, z.Policy.Release)
+	out, err = json.Marshal(z.Policy.Release)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"max_evidence_age_seconds":0`)
 }
