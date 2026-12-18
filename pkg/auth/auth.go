@@ -25,6 +25,7 @@ package auth
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -102,9 +103,10 @@ func GetIdentity(ctx context.Context) *Identity {
 // IsCrossTenant reports whether the identity has cross-tenant scope under
 // the system-tenant rule: an identity rooted in the reserved system tenant
 // is treated as platform-scoped, anything else is bound to its own tenant.
-// A nil identity is treated as system-scoped (no auth context => platform
-// boot / internal pipeline); a check that must not grant platform scope to a
-// request that reached it without an identity uses IsPlatformScoped instead.
+// A nil identity has no scope at all (#2664): it is never read as the
+// system tenant. Platform boot and internal pipelines bind an explicit
+// system-tenant identity. IsPlatformScoped is the same predicate, kept for
+// the call sites that name it.
 //
 // It grants administration of the tenant model only (tenants and their IAM,
 // pkg/acme/admin). It never lifts a caller over another tenant's objects:
@@ -117,7 +119,7 @@ func GetIdentity(ctx context.Context) *Identity {
 // hand-rolled `TenantID == ""` and silently rejected identities in the
 // reserved "system" tenant, which the rule says ARE platform-scoped.
 func IsCrossTenant(id *Identity) bool {
-	return qrdbsdk.IdentityIsSystemTenant(id)
+	return id != nil && qrdbsdk.IdentityIsSystemTenant(id)
 }
 
 // IsPlatformScoped is the strict form of IsCrossTenant: an identity rooted in
@@ -128,12 +130,12 @@ func IsCrossTenant(id *Identity) bool {
 // and platform boot that need system scope bind an explicit system-tenant
 // identity (WithIdentity) instead of relying on an empty context.
 func IsPlatformScoped(id *Identity) bool {
-	return id != nil && IsCrossTenant(id)
+	return IsCrossTenant(id)
 }
 
 // OwnTenant resolves the tenant op acts on for the caller on ctx through
-// qrdbsdk.OwnTenant: the tenant of the caller's identity -- the system tenant
-// for a context with no identity, an in-process caller -- which requested
+// qrdbsdk.OwnTenant: the tenant of the caller's identity ; a context with no
+// identity is refused with ErrUnauthenticated (#2664) -- which requested
 // may name or leave empty. Naming any other tenant is refused with
 // *qrdbsdk.CrossTenantDeniedError, to a system-tenant caller too.
 //
@@ -143,10 +145,11 @@ func IsPlatformScoped(id *Identity) bool {
 // the system tenant rather than "my own" passes
 // qrdbsdk.NormalizeTenantID(requested).
 func OwnTenant(ctx context.Context, op, requested string) (string, error) {
-	tenant := qrdbsdk.SystemTenantID
-	if id := GetIdentity(ctx); id != nil {
-		tenant = qrdbsdk.NormalizeTenantID(id.TenantID)
+	id := GetIdentity(ctx)
+	if id == nil {
+		return "", fmt.Errorf("%s: %w", op, ErrUnauthenticated)
 	}
+	tenant := qrdbsdk.NormalizeTenantID(id.TenantID)
 	return qrdbsdk.OwnTenant(qrdbsdk.ContextWithTenant(ctx, tenant), requested, op)
 }
 
@@ -155,7 +158,11 @@ func OwnTenant(ctx context.Context, op, requested string) (string, error) {
 // (IsCrossTenant) may address any tenant, any other caller only its own
 // (OwnTenant). The refusal is OwnTenant's *qrdbsdk.CrossTenantDeniedError.
 func AdmitTenant(ctx context.Context, op, target string) error {
-	if IsCrossTenant(GetIdentity(ctx)) {
+	id := GetIdentity(ctx)
+	if id == nil {
+		return fmt.Errorf("%s: %w", op, ErrUnauthenticated)
+	}
+	if IsCrossTenant(id) {
 		return nil
 	}
 	_, err := OwnTenant(ctx, op, qrdbsdk.NormalizeTenantID(target))
