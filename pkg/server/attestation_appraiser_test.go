@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -162,6 +163,47 @@ func TestServer_RemovedPlatformRootAnchorsNoAK(t *testing.T) {
 	require.NoError(t, srv.trustRoots.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeGeneral}))
 	require.NoError(t, srv.trustRoots.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
 	assert.NotEqual(t, appraisal.AppraisalPass, akOutcome(appraise()), "a removed platform root still anchored the AK")
+}
+
+// The served appraiser is given the CA's TPM endorsement intermediate, so
+// an EK the CA issued classes as platform-rooted; a CA without one gives
+// the appraiser none.
+func TestServer_AppraiserEndorsementIntermediateIsTheCAs(t *testing.T) {
+	t.Run("configured", func(t *testing.T) {
+		cfg := createMinimalConfig(t)
+		cfg.CA = testFirstBootCAConfig()
+		cfg.CA.Identity = append(cfg.CA.Identity, ca.Identity{
+			Valid:             1,
+			Subject:           ca.Subject{CommonName: "pkg/server test TPM endorsement CA", Organization: "go-xkms", Country: "US"},
+			Purpose:           ca.IdentityPurposeTPMEndorsement,
+			MaxPathLengthZero: true,
+			Keys: []*types.KeyConfig{{
+				KeyAlgorithm: types.AlgorithmECDSA,
+				ECCConfig:    &types.ECCConfig{Curve: types.CurveP256},
+			}},
+		})
+		srv, err := New(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+		want, err := srv.ca.(interface {
+			EndorsementIssuerCertificate() (*x509.Certificate, error)
+		}).EndorsementIssuerCertificate()
+		require.NoError(t, err)
+		got, err := srv.endorsementIntermediate()
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, want.Raw, got.Raw)
+	})
+	t.Run("none", func(t *testing.T) {
+		cfg := createMinimalConfig(t)
+		cfg.CA = testFirstBootCAConfig()
+		srv, err := New(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+		got, err := srv.endorsementIntermediate()
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
 }
 
 // attestation.results names its key by reference: xkmsd resolves it in the
