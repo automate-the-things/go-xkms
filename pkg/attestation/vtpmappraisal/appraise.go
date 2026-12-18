@@ -256,8 +256,10 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		return nil, err
 	}
 
-	// 3. The vTPM AK certificate.
-	vtpmAK, err := checkVTPMAK(ev, akRoots, withdrawn, now)
+	// 3. The vTPM AK certificate, over its delivered chain without nil or
+	// withdrawn entries; step 5 reads the same chain.
+	vtpmAKChain := withoutWithdrawn(ev.VTPMAKChain, withdrawn)
+	vtpmAK, err := checkVTPMAK(ev, vtpmAKChain, akRoots, now)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +271,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 5. The VM quote against the named reference values, then the
 	// generation.
-	appraisalID, err := a.appraiseVMQuote(ctx, ev)
+	appraisalID, err := a.appraiseVMQuote(ctx, ev, vtpmAKChain)
 	if err != nil {
 		return nil, err
 	}
@@ -380,6 +382,9 @@ func permanentIdentifier(cert *x509.Certificate) (string, error) {
 func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
 	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
 	for _, c := range chain {
+		if c == nil {
+			continue
+		}
 		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
 	return out
@@ -597,11 +602,11 @@ func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, withdrawn 
 }
 
 // checkVTPMAK is step 3; it returns the vTPM attestation key.
-func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) (crypto.PublicKey, error) {
+func checkVTPMAK(ev *Evidence, chain []*x509.Certificate, akRoots *x509.CertPool, now time.Time) (crypto.PublicKey, error) {
 	if ev.VTPMAKCertificate == nil {
 		return nil, ErrVTPMAKMissing
 	}
-	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, withoutWithdrawn(ev.VTPMAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now})
+	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, chain, evidence.AKCertificateOptions{Roots: akRoots, Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrVTPMAKRefused, err)
 	}
@@ -673,7 +678,7 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 
 // appraiseVMQuote is the VM quote part of step 5. It returns the VM
 // quote appraisal's identifier, the appraisal identifier of the vm result.
-func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) (string, error) {
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, error) {
 	if ev.ReferenceValues == "" {
 		return "", ErrReferenceValuesMissing
 	}
@@ -695,7 +700,7 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence) (string, 
 		pcrs[uint32(i)] = v
 	}
 	result, err := a.Quotes.AppraiseQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
-		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, ev.VTPMAKChain),
+		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, akChain),
 		Quote:            ev.Quote.Attest,
 		Signature:        ev.Quote.Signature,
 		Nonce:            ev.Nonce,

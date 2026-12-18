@@ -13,6 +13,7 @@
 package vtpmappraisal
 
 import (
+	"crypto/x509"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -48,5 +49,35 @@ func TestAppraise_HostAKChainNilEntrySkipped(t *testing.T) {
 				t.Fatalf("appraise with a nil chain entry: %v", err)
 			}
 		})
+	}
+}
+
+
+// A nil entry in a delivered guest AK chain is no certificate either: the
+// vTPM AK check and the VM quote appraisal read the same chain without
+// it, so the appraisal affirms instead of stopping on the entry (#3481).
+func TestAppraise_GuestAKChainNilEntrySkipped(t *testing.T) {
+	w := newWorld(t)
+	intermediate := newAuthority(t, "guest AK intermediate", w.akCA)
+	w.vtpmAK.Certificate = akCert(t, intermediate, &w.vtpmAK.Key.PublicKey, w.ev.VTPMEKCertificate, true)
+	w.ev.VTPMAKCertificate = w.vtpmAK.Certificate
+	w.ev.VTPMAKChain = []*x509.Certificate{nil, intermediate.Certificate}
+	var (
+		res *Result
+		err error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("appraise stopped on a nil guest chain entry: %v", r)
+			}
+		}()
+		res, err = w.appraise()
+	}()
+	if err != nil {
+		t.Fatalf("appraise with a nil guest chain entry: %v", err)
+	}
+	if res == nil || res.Token == "" {
+		t.Fatalf("appraise with a nil guest chain entry: no signed vm result")
 	}
 }
