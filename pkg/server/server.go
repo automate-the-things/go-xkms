@@ -2273,12 +2273,12 @@ func (s *Server) detachAEADNonceStore() {
 
 // aeadNonceAttachments lists, in attach order, the nonce store each server
 // in this process attached to the shared AEAD nonce guard. The guard claims
-// every pair in each listed store, so each server's datastore records every
-// claim made while it is attached, whichever server's encryption made it: a
-// peer sharing that datastore, or a later restart over it, refuses the pair
-// again. A server that detaches is removed from the list, and the guard
-// claims through the stores still listed, so a server whose construction
-// fails never leaves a server still running without its durable claims.
+// through the store attached last: one store per claim, so an encryption
+// depends on one datastore, and two servers over one nonce database never
+// claim a pair twice in it. A server that detaches is removed from the
+// list, and the guard returns to the store attached last of those still
+// listed, so a server whose construction fails never leaves a server still
+// running without its durable claims.
 var aeadNonceAttachments struct {
 	mu      sync.Mutex
 	entries []aeadNonceAttachment
@@ -2288,25 +2288,6 @@ var aeadNonceAttachments struct {
 type aeadNonceAttachment struct {
 	owner *Server
 	store aead.PersistentNonceStore
-}
-
-// aeadNonceStores claims a pair in every store of a set, in order. The
-// pair is claimed only when every store claims it: a store that already
-// holds it refuses it, and a store error fails the claim. Each store is
-// asked even after one refuses, so every datastore records the attempt.
-type aeadNonceStores []aead.PersistentNonceStore
-
-// ClaimNonce implements aead.PersistentNonceStore.
-func (stores aeadNonceStores) ClaimNonce(ctx context.Context, entry []byte) (bool, error) {
-	claimed := true
-	for _, store := range stores {
-		ok, err := store.ClaimNonce(ctx, entry)
-		if err != nil {
-			return false, err
-		}
-		claimed = claimed && ok
-	}
-	return claimed, nil
 }
 
 // attachAEADNonceStore adds store, owned by owner, to the stores guard
@@ -2331,22 +2312,15 @@ func detachAEADNonceStoreOf(guard *aead.KeyNonceGuard, owner *Server) {
 	guard.SetPersistentStore(attachedAEADNonceStore())
 }
 
-// attachedAEADNonceStore is the store the guard claims through for the
-// attachments listed: nil for none, the one store for one, and every store
-// for several. The caller holds aeadNonceAttachments.mu.
+// attachedAEADNonceStore is the store the guard claims through: the one
+// attached last, nil when none is attached. The caller holds
+// aeadNonceAttachments.mu.
 func attachedAEADNonceStore() aead.PersistentNonceStore {
 	entries := aeadNonceAttachments.entries
-	switch len(entries) {
-	case 0:
+	if len(entries) == 0 {
 		return nil
-	case 1:
-		return entries[0].store
 	}
-	stores := make(aeadNonceStores, len(entries))
-	for i, entry := range entries {
-		stores[i] = entry.store
-	}
-	return stores
+	return entries[len(entries)-1].store
 }
 
 // removeAEADNonceAttachment drops owner's entry and reports whether it had
