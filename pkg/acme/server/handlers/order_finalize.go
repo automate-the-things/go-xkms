@@ -301,21 +301,22 @@ func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error
 	if s.kmsBreaker == nil {
 		return fn()
 	}
-	// A key or certificate one tenant lacks is that tenant's state, not a
-	// KMS fault: it is returned to the caller but never counted by the
-	// breaker every tenant shares, so it cannot open it for the others.
-	var missing error
-	err := s.kmsBreaker.ExecuteContext(ctx, func() error {
-		err := fn()
-		if errors.Is(err, kms.ErrKeyNotFound) || errors.Is(err, kms.ErrNotFound) {
-			missing = err
-			return nil
-		}
+	// fn runs synchronously, under the caller's context: it writes the
+	// caller's signer or certificate, so it must have returned before this
+	// does. ExecuteContext would abandon it running on a breaker timeout.
+	adm, err := s.kmsBreaker.Allow()
+	if err != nil {
 		return err
-	})
-	if missing != nil {
-		return missing
 	}
+	err = fn()
+	// A key or certificate one tenant lacks is that tenant's state, not a
+	// KMS fault: the backend answered, so it settles as a success and is
+	// never counted as a failure by the breaker every tenant shares.
+	if errors.Is(err, kms.ErrKeyNotFound) || errors.Is(err, kms.ErrNotFound) {
+		s.kmsBreaker.Complete(adm, nil)
+		return err
+	}
+	s.kmsBreaker.Complete(adm, err)
 	return err
 }
 
