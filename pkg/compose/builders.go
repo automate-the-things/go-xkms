@@ -195,14 +195,23 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
-	if svc != nil || composed != nil {
-		opts = append(opts, appraisal.WithPlatformRoots(activeTrustRoots{svc: svc, composed: composed, served: served}))
+	if roots := appraiserPlatformRoots(svc, composed, served); roots != nil {
+		opts = append(opts, appraisal.WithPlatformRoots(roots))
 	}
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
+}
+
+// appraiserPlatformRoots returns the platform trust-root store an appraiser
+// built over svc, composed and served reads.
+func appraiserPlatformRoots(svc *xkms.XKMSService, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService]) truststore.PlatformRootLister {
+	if svc == nil && composed == nil {
+		return nil
+	}
+	return activeTrustRoots{svc: svc, composed: composed, served: served}
 }
 
 // activeTrustRoots is the platform trust-root store an appraisal judges by,
