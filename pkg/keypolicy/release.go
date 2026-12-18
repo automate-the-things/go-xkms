@@ -127,9 +127,32 @@ type releaseConditionJSON struct {
 // fields, with the age kept raw. The decoder matches the age's name as it
 // matches every field's, case-insensitively, so the age is present exactly
 // when the decoder read it, null included.
+//
+// The lists are kept raw too, so a given list is decoded into fresh storage:
+// decoding onto the receiver's list would reuse its elements, and the
+// decoder leaves an element unchanged when it reads null, so [null] would
+// keep the old entry. Only an omitted list keeps the receiver's.
 type releaseConditionDecode struct {
 	*releaseConditionFields
+	PlatformClasses       json.RawMessage `json:"platform_classes"`
+	ReferenceValues       json.RawMessage `json:"reference_values"`
+	LaunchMeasurements    json.RawMessage `json:"launch_measurements"`
+	VTPMBoundaries        json.RawMessage `json:"vtpm_boundaries"`
 	MaxEvidenceAgeSeconds json.RawMessage `json:"max_evidence_age_seconds"`
+}
+
+// decodeGivenList decodes raw into *dst through fresh storage when the
+// list was given; an omitted list (raw nil) leaves *dst as it is.
+func decodeGivenList[T any](raw json.RawMessage, dst *[]T) error {
+	if raw == nil {
+		return nil
+	}
+	var fresh []T
+	if err := decodeStrict(raw, &fresh); err != nil {
+		return err
+	}
+	*dst = fresh
+	return nil
 }
 
 type releaseConditionFields ReleaseCondition
@@ -149,9 +172,9 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 // rather than omitted.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	// Decode onto a copy of the receiver, as the decoder does for a struct
-	// without this method, so a field the input omits keeps its value. The
-	// slices are copied first, so decoding never writes into an array the
-	// receiver shares with another condition.
+	// without this method, so a field the input omits keeps its value. An
+	// omitted list keeps a copy of the receiver's, so the result never shares
+	// an array with another condition; a given list is decoded fresh.
 	fields := releaseConditionFields(*c)
 	fields.PlatformClasses = slices.Clone(c.PlatformClasses)
 	fields.ReferenceValues = slices.Clone(c.ReferenceValues)
@@ -160,6 +183,16 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	w := releaseConditionDecode{releaseConditionFields: &fields}
 	if err := decodeStrict(data, &w); err != nil {
 		return err
+	}
+	for _, err := range []error{
+		decodeGivenList(w.PlatformClasses, &fields.PlatformClasses),
+		decodeGivenList(w.ReferenceValues, &fields.ReferenceValues),
+		decodeGivenList(w.LaunchMeasurements, &fields.LaunchMeasurements),
+		decodeGivenList(w.VTPMBoundaries, &fields.VTPMBoundaries),
+	} {
+		if err != nil {
+			return err
+		}
 	}
 	if w.MaxEvidenceAgeSeconds != nil {
 		// The age is given: null and zero are given and empty.
