@@ -103,6 +103,42 @@ func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
 	assert.True(t, swapped)
 }
 
+// TestStoreCountsUsesUnderAStoredInvalidCondition: a record stored before
+// Put refused invalid release conditions still has its uses counted, so its
+// usage-count limit still refuses the use past it.
+func TestStoreCountsUsesUnderAStoredInvalidCondition(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // a virtual minimum with no boundary
+	require.Error(t, bad.Validate())
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 1, Release: bad}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, stored.Check("", OpSign, 0, now), "the first use is within the limit")
+	next := stored.Clone()
+	next.Use(OpSign, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, next)
+	require.NoError(t, err, "a usage count write is not judged on the stored condition")
+	require.True(t, swapped)
+
+	got, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), got.Usage.Uses, "the use is counted")
+	var denied *PolicyDeniedError
+	assert.True(t, errors.As(got.Check("", OpSign, 0, now), &denied), "the use past the limit is refused")
+	assert.Equal(t, bad, got.Policy.Release, "the stored condition is left as it was")
+}
+
 func TestReleaseConditionMaxEvidenceAge(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, validCondition().MaxEvidenceAge())
 }
