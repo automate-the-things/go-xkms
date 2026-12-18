@@ -1286,6 +1286,10 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
 			continue
 		}
+		// A manufacturer anchor may carry the critical directoryName-only
+		// subjectAltName TPM makers use: normalise it as the CA's EK root
+		// pool does, or the chain is refused at the anchor.
+		evidence.StripEKCertificateQuirks(cert)
 		pool.AddCert(cert)
 	}
 	if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {

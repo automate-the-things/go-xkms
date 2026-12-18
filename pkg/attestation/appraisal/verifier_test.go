@@ -1067,6 +1067,59 @@ func TestRootClass_FromCertificatesOnly(t *testing.T) {
 	}
 }
 
+// A manufacturer ek-root carrying the critical directoryName-only
+// subjectAltName TPM makers use is normalised before it anchors: the EK it
+// issued is hardware-rooted, as it is at enrollment.
+func TestRootClass_ManufacturerAnchorWithDirectoryNameSAN(t *testing.T) {
+	w := newRootClassWorld(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := asn1.Marshal(pkix.Name{CommonName: "tpm maker"}.ToRDNSequence())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directoryName, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	san, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: directoryName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "Quirky TPM Manufacturer EK CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		ExtraExtensions:       []pkix.Extension{{Id: oidSubjectAltName, Critical: true, Value: san}},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cert.UnhandledCriticalExtensions) == 0 {
+		t.Fatal("fixture: the anchor's directoryName-only SAN should be an unhandled critical extension")
+	}
+	quirky := &appraisaltest.Authority{Certificate: cert, Key: key}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "quirky-tpm-maker", Kind: EndorsementEKRoot, CertificatePEM: quirky.CertificatePEM()}); err != nil {
+		t.Fatalf("PutEndorsement quirky ek-root: %v", err)
+	}
+	ek := issueEK(t, quirky, false)
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootHardwareRooted {
+		t.Errorf("an EK under a directoryName-SAN anchor: root class = %q, want %q", got, claims.RootHardwareRooted)
+	}
+}
+
 // The virtual TPM policy is read first: on the AK or on the EK it makes the
 // class virtual even when the EK chains to a manufacturer's root.
 func TestRootClass_VirtualOIDWins(t *testing.T) {
