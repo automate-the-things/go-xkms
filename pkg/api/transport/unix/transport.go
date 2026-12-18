@@ -784,7 +784,9 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 
 	resp, err := t.client.Sign(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A version conflict keeps its sentinel across the wire: the
+		// caller retries a rotation and refuses anything else.
+		return nil, pbconv.VersionConflictFromStatus(err)
 	}
 
 	return &transport.SignResponse{
