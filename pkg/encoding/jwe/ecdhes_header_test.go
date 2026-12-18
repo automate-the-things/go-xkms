@@ -400,14 +400,14 @@ func TestECDHESRegisteredHeaderRefusedFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, registeredHeaderRefusal)
 }
 
-// TestEncryptWithHeaderRefusesZip: EncryptWithHeader does not compress, so
-// it issues no token whose header advertises a "zip" algorithm.
+// TestEncryptWithHeaderRefusesZip: on the ECDH-ES AES-GCM path
+// EncryptWithHeader does not compress, so it issues no token whose header
+// advertises a "zip" algorithm.
 func TestEncryptWithHeaderRefusesZip(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	encs := append(append([]string{}, gcmEncs...), "A256CBC-HS512")
 	for _, alg := range ecdhesAlgs {
-		for _, enc := range encs {
+		for _, enc := range gcmEncs {
 			e, err := NewEncrypter(alg, enc, &priv.PublicKey)
 			require.NoError(t, err)
 			for _, zip := range []interface{}{"DEF", "XYZ", 1} {
@@ -417,5 +417,36 @@ func TestEncryptWithHeaderRefusesZip(t *testing.T) {
 				require.Empty(t, compact, "%s/%s zip=%v", alg, enc, zip)
 			}
 		}
+	}
+}
+
+// TestEncryptWithHeaderZipOutsideECDHESGCM: the zip refusal is limited to
+// the ECDH-ES AES-GCM path; every other combination passes a zip member
+// to go-jose as before.
+func TestEncryptWithHeaderZipOutsideECDHESGCM(t *testing.T) {
+	if fips140.Enforced() {
+		t.Skip("go-jose key management is refused under GODEBUG=fips140=only for some of these combinations")
+	}
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		alg, enc string
+		key      interface{}
+	}{
+		{"ECDH-ES", "A256CBC-HS512", &ecPriv.PublicKey},
+		{"ECDH-ES+A128KW", "A128CBC-HS256", &ecPriv.PublicKey},
+		{"A256KW", "A256GCM", randomBytes(t, 32)},
+		{"dir", "A128GCM", randomBytes(t, 16)},
+	} {
+		name := tc.alg + "/" + tc.enc
+		e, err := NewEncrypter(tc.alg, tc.enc, tc.key)
+		require.NoError(t, err, name)
+		compact, err := e.EncryptWithHeader([]byte("payload"), map[string]interface{}{"zip": "DEF", "kid": "k-1"})
+		require.NoError(t, err, name)
+		_, members, ok := protectedMembers(compact)
+		require.True(t, ok, name)
+		zip, ok := stringMember(members, "zip")
+		require.True(t, ok, name)
+		require.Equal(t, "DEF", zip, name)
 	}
 }
