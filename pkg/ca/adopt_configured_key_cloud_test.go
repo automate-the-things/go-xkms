@@ -18,7 +18,10 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,8 +40,8 @@ type generateCountingBackend struct {
 	generates int
 }
 
-func (b *generateCountingBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
-	return b.adopter.AdoptKey(ctx, attrs)
+func (b *generateCountingBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
+	return b.adopter.AdoptKey(ctx, attrs, expected)
 }
 
 func (b *generateCountingBackend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
@@ -82,6 +85,27 @@ func assertCAAdoptsConfiguredKey(t *testing.T, raw types.KeyProvider, store type
 
 	_, err = cloud.GetKey(ctx, attrs(configuredCN))
 	require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted, "the key exists without our owner")
+
+	// A key that is not the pinned or certified one is refused before
+	// anything is written: it keeps no owner, so its rightful tenant can
+	// still adopt it (go-xkms#3292, #3409, #3411).
+	wrong, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	pin, err := RootSPKIPin(&wrong.PublicKey)
+	require.NoError(t, err)
+	ca.config.ExpectedRootSPKI = pin
+	_, err = ca.getPinnedCAKey(ctx, attrs(configuredCN))
+	var mismatch *RootMismatchError
+	require.ErrorAs(t, err, &mismatch, "a key that is not the pinned one is refused")
+	_, err = cloud.GetKey(ctx, attrs(configuredCN))
+	require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted, "a key refused by the pin keeps no owner")
+	ca.config.ExpectedRootSPKI = ""
+	otherCert := &x509.Certificate{PublicKey: &wrong.PublicKey, Subject: pkix.Name{CommonName: configuredCN}}
+	_, err = ca.adoptStoredCAKey(ctx, counting, attrs(configuredCN), backendpkg.ErrKeyNotAdopted,
+		expectKey(expectCert(attrs(configuredCN), otherCert)))
+	require.ErrorIs(t, err, ErrKeyCertMismatch, "a key that is not the certificate's is refused")
+	_, err = cloud.GetKey(ctx, attrs(configuredCN))
+	require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted, "a key refused by the certificate keeps no owner")
 
 	key, err := ca.getOrGenerateCAKey(ctx, attrs(configuredCN))
 	require.NoError(t, err, "the CA adopts the key its configuration names")

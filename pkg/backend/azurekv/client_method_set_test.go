@@ -66,7 +66,7 @@ func TestClientWithExportedMethodSetOnly(t *testing.T) {
 
 	external := adoptRSAAttrs("main-set-external")
 	plantKey(t, vault, external.CN, nil)
-	require.ErrorIs(t, b.AdoptKey(ctx, external), backend.ErrNotSupported)
+	require.ErrorIs(t, b.AdoptKey(ctx, external, nil), backend.ErrNotSupported)
 	require.Empty(t, vault.keys[external.CN].tags, "a refused adoption writes no tag")
 	_, err = storage.GetKey(ctx, keyStorage, external.CN)
 	require.Error(t, err, "a refused adoption writes no record")

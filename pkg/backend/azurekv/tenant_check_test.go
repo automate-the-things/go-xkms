@@ -372,7 +372,7 @@ func TestOwner_Adopt(t *testing.T) {
 	b, mock, _ := tenantCheckBackend(t)
 	plantKey(t, mock, "external", nil)
 	owner := tenantAttrs("external", "tenant-a")
-	if err := b.AdoptKey(ctx, owner); err != nil {
+	if err := b.AdoptKey(ctx, owner, nil); err != nil {
 		t.Fatalf("AdoptKey error = %v", err)
 	}
 	if path, err := useKey(b, owner); err != nil {
@@ -380,7 +380,7 @@ func TestOwner_Adopt(t *testing.T) {
 	}
 	refusedEverywhere(t, b, tenantAttrs("external", "tenant-b"))
 	for _, caller := range []string{"", "tenant-b"} {
-		if err := b.AdoptKey(ctx, tenantAttrs("external", caller)); !errors.Is(err, ErrKeyTenantMismatch) {
+		if err := b.AdoptKey(ctx, tenantAttrs("external", caller), nil); !errors.Is(err, ErrKeyTenantMismatch) {
 			t.Errorf("AdoptKey of a tagged key for %q error = %v, want ErrKeyTenantMismatch", caller, err)
 		}
 	}
@@ -388,7 +388,7 @@ func TestOwner_Adopt(t *testing.T) {
 		t.Fatalf("CreateKey error = %v", err)
 	}
 	plain := tenantAttrs(vaultName(tenantAttrs("made", "tenant-a")), "")
-	if err := b.AdoptKey(ctx, plain); !errors.Is(err, ErrKeyTenantMismatch) {
+	if err := b.AdoptKey(ctx, plain, nil); !errors.Is(err, ErrKeyTenantMismatch) {
 		t.Errorf("AdoptKey of a created key error = %v, want ErrKeyTenantMismatch", err)
 	}
 }

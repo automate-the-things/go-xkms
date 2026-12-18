@@ -1544,6 +1544,16 @@ func parseKeyVersion(kid azkeys.ID) (string, error) {
 	return s[idx+1:], nil
 }
 
+// publicKeyMatches reports whether got is the expected public key. A nil
+// expected matches: the caller holds no public key to compare (go-xkms#3292).
+func publicKeyMatches(got, expected crypto.PublicKey) bool {
+	if expected == nil {
+		return true
+	}
+	eq, ok := expected.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && eq.Equal(got)
+}
+
 // Signer returns a crypto.Signer for the key identified by attrs.
 func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if attrs == nil {
@@ -2024,8 +2034,10 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 // carries a tag of ours with ErrKeyTenantMismatch (go-xkms#3292).
 // Symmetric attributes adopt a secret, else an oct key, of the bare name
 // (adoptSymmetric). Every kind keeps its name and its material; the record
-// names the vault name it is under.
-func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+// names the vault name it is under. A non-nil expected public key is compared
+// with the public key of the version adopted before the tag write: a
+// mismatch is ErrAdoptedKeyMismatch and nothing is written.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
 	}
@@ -2086,13 +2098,23 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
 	}
 
-	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+	// The owner is written on the key itself, on its current version:
+	// every use reads it from there (go-xkms#3292). That version's public
+	// key is the one checked.
+	version, err := parseKeyVersion(*resp.Key.KID)
+	if err != nil {
+		return err
+	}
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get public key", Err: err}
 	}
 	publicKey, err := parsePublicKey(pubKeyBytes)
 	if err != nil {
 		return err
+	}
+	if !publicKeyMatches(publicKey, expected) {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s does not hold the expected public key", attrs.CN)}
 	}
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
@@ -2107,12 +2129,6 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s has public key type %T", attrs.CN, publicKey)}
 	}
 
-	// The owner is written on the key itself, on its current version:
-	// every use reads it from there (go-xkms#3292).
-	version, err := parseKeyVersion(*resp.Key.KID)
-	if err != nil {
-		return err
-	}
 	if !finish {
 		if _, err := updater.UpdateKey(ctx, attrs.CN, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 			return &errs.Wrapped{Msg: "failed to tag the adopted key", Err: err}

@@ -132,7 +132,7 @@ func TestBuildCA_PreUpgradeAzureRoot_InitPinMismatchRefused(t *testing.T) {
 	vault, _ := preUpgradeVault(t, preUpgradeRootCN)
 	_, otherPub := preUpgradeVault(t, "other.example")
 	state := newPreUpgradeState(t)
-	params, _ := preUpgradeCAParams(t, vault, state, storage.New())
+	params, cloud := preUpgradeCAParams(t, vault, state, storage.New())
 	pin, err := ca.RootSPKIPin(otherPub)
 	require.NoError(t, err)
 	params.Config.ExpectedRootSPKI = pin
@@ -140,6 +140,8 @@ func TestBuildCA_PreUpgradeAzureRoot_InitPinMismatchRefused(t *testing.T) {
 	_, err = BuildCA(context.Background(), params)
 	var mismatch *ca.RootMismatchError
 	require.ErrorAs(t, err, &mismatch)
+	_, err = cloud.GetKey(context.Background(), rootKeyAttrs())
+	require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted, "a key refused by the pin keeps no owner (#3409)")
 
 	certs, err := certstore.New(&certstore.Config{DAOs: state.DAOs})
 	require.NoError(t, err)
@@ -212,11 +214,12 @@ func TestBuildCA_PreUpgradeAzureRoot_LoadMismatchRefused(t *testing.T) {
 	assert.NotErrorIs(t, err, ca.ErrCertificateNotFound)
 	assert.Nil(t, built)
 
-	// The first start-up wrote our owner on the key before it compared it:
-	// the second start-up finds an owned key and still refuses it.
+	// The key was compared with the stored root before any owner write: it
+	// keeps no owner, so its rightful tenant can still adopt it (#3409,
+	// #3411), and the next start-up refuses it again.
 	params, cloud := preUpgradeCAParams(t, other, state, keyStorage)
 	_, err = cloud.GetKey(context.Background(), rootKeyAttrs())
-	require.NoError(t, err, "the key carries our owner after the first start-up")
+	require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted, "a refused key keeps no owner")
 	built, err = BuildCA(context.Background(), params)
 	require.ErrorIs(t, err, ca.ErrKeyCertMismatch, "every start-up compares the key with the stored root")
 	assert.Nil(t, built)

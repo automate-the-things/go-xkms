@@ -370,7 +370,7 @@ func TestOwner_Adopt(t *testing.T) {
 	}
 
 	owner := tenantAttrs("external", "tenant-a")
-	if err := b.AdoptKey(ctx, owner); err != nil {
+	if err := b.AdoptKey(ctx, owner, nil); err != nil {
 		t.Fatalf("AdoptKey error = %v", err)
 	}
 	if len(masks) != 1 || len(masks[0]) != 1 || masks[0][0] != "labels" {
@@ -392,12 +392,12 @@ func TestOwner_Adopt(t *testing.T) {
 	refusedEverywhere(t, b, tenantAttrs("external", ""))
 
 	for _, caller := range []string{"", "tenant-a", "tenant-b"} {
-		if err := b.AdoptKey(ctx, tenantAttrs("external", caller)); !errors.Is(err, ErrKeyTenantMismatch) {
+		if err := b.AdoptKey(ctx, tenantAttrs("external", caller), nil); !errors.Is(err, ErrKeyTenantMismatch) {
 			t.Errorf("AdoptKey of a labelled key for %q error = %v, want ErrKeyTenantMismatch", caller, err)
 		}
 	}
 	createTenantKey(t, b, "made", "tenant-a")
-	if err := b.AdoptKey(ctx, tenantAttrs("made", "tenant-b")); !errors.Is(err, ErrKeyTenantMismatch) {
+	if err := b.AdoptKey(ctx, tenantAttrs("made", "tenant-b"), nil); !errors.Is(err, ErrKeyTenantMismatch) {
 		t.Errorf("AdoptKey of a created key error = %v, want ErrKeyTenantMismatch", err)
 	}
 	if err := checkOwnerLabels("made", labelsOf(t, b, client, "made"), "tenant-a"); err != nil {

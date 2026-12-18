@@ -66,12 +66,12 @@ func TestAdoptKey_ChecksTheSelectedVersion(t *testing.T) {
 	}
 	seal := &types.KeyAttributes{CN: "seal-disabled", KeyType: backend.KEY_TYPE_ENCRYPTION, StoreType: backend.STORE_GCPKMS, SymmetricAlgorithm: types.SymmetricAES256GCM}
 
-	require.ErrorIs(t, b.AdoptKey(ctx, wrap("wrap-wrong-size")), ErrAdoptedKeyMismatch, "a 4096-bit version is not a 2048-bit key")
-	require.ErrorIs(t, b.AdoptKey(ctx, seal), ErrAdoptedKeyMismatch, "a disabled primary cannot seal")
+	require.ErrorIs(t, b.AdoptKey(ctx, wrap("wrap-wrong-size"), nil), ErrAdoptedKeyMismatch, "a 4096-bit version is not a 2048-bit key")
+	require.ErrorIs(t, b.AdoptKey(ctx, seal, nil), ErrAdoptedKeyMismatch, "a disabled primary cannot seal")
 	for _, cn := range []string{"wrap-wrong-size", "seal-disabled"} {
 		require.False(t, hasOurLabel(client.keys[reviewKeyRing+cn].Labels), "a refused key %s gets no owner label", cn)
 	}
-	require.NoError(t, b.AdoptKey(ctx, wrap("wrap-new-template")), "the version in use is a 2048-bit decryption version")
+	require.NoError(t, b.AdoptKey(ctx, wrap("wrap-new-template"), nil), "the version in use is a 2048-bit decryption version")
 }
 
 // TestGenerateSymmetricKey_LabelsAreValid: a symmetric key is created with
@@ -115,11 +115,11 @@ func TestAdoptKey_FinishesAnInterruptedAdoption(t *testing.T) {
 	seal := func(tenant string) *types.KeyAttributes {
 		return &types.KeyAttributes{CN: "half-adopted", TenantID: tenant, KeyType: backend.KEY_TYPE_ENCRYPTION, StoreType: backend.STORE_GCPKMS, SymmetricAlgorithm: types.SymmetricAES256GCM}
 	}
-	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-b")), ErrKeyTenantMismatch, "another tenant cannot finish the adoption")
-	require.NoError(t, b.AdoptKey(ctx, seal("tenant-a")), "the owner finishes the adoption")
+	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-b"), nil), ErrKeyTenantMismatch, "another tenant cannot finish the adoption")
+	require.NoError(t, b.AdoptKey(ctx, seal("tenant-a"), nil), "the owner finishes the adoption")
 	record, found, err := b.readKeyRecord(ctx, "half-adopted")
 	require.NoError(t, err)
 	require.True(t, found, "the finished adoption writes the record")
 	require.Equal(t, "tenant-a", record[tenantIDField])
-	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-a")), ErrKeyTenantMismatch, "a finished adoption is already owned")
+	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-a"), nil), ErrKeyTenantMismatch, "a finished adoption is already owned")
 }

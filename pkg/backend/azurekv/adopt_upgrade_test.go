@@ -52,7 +52,7 @@ func TestUpgrade_BareSecretNotAdopted(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyNotAdopted)
 	require.Zero(t, secrets.SetSecretCallCount(), "no new secret is written over the name")
 
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	key, err := b.GetSymmetricKey(ctx, attrs)
 	require.NoError(t, err)
 	raw, err := key.Raw()
@@ -68,7 +68,7 @@ func TestUpgrade_BareSecretNotAdopted(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &record))
 	require.Equal(t, attrs.CN, record[cloudNameField], "the record names the vault name")
 
-	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch, "a secret that carries our owner is never adopted again")
+	require.ErrorIs(t, b.AdoptKey(ctx, attrs, nil), ErrKeyTenantMismatch, "a secret that carries our owner is never adopted again")
 }
 
 // An adopted secret keeps its bare name, and Delete removes it under that
@@ -79,7 +79,7 @@ func TestUpgrade_AdoptedSecretDeletedByItsName(t *testing.T) {
 	attrs := symmetricTenantAttrs("legacy-delete", "")
 	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 	secrets.SetSecretValue(attrs.CN, &value)
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 
 	require.NoError(t, b.Delete(attrs))
 	_, err := secrets.GetSecret(ctx, attrs.CN, "", nil)
@@ -102,14 +102,14 @@ func TestUpgrade_LongLegacyName(t *testing.T) {
 	require.LessOrEqual(t, len(vaultName(attrs)), maxVaultObjectName)
 	_, err := b.GetKey(ctx, attrs)
 	require.ErrorIs(t, err, ErrKeyNotAdopted, "the legacy key is found, not refused for its suffixed name")
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	path, err := useKey(b, attrs)
 	require.NoError(t, err, path)
 
 	symmetric := symmetricTenantAttrs(strings.Repeat("s", 100), "")
 	value := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 	secrets.SetSecretValue(symmetric.CN, &value)
-	require.NoError(t, b.AdoptKey(ctx, symmetric))
+	require.NoError(t, b.AdoptKey(ctx, symmetric, nil))
 	_, err = b.GetSymmetricKey(ctx, symmetric)
 	require.NoError(t, err)
 
@@ -133,7 +133,7 @@ func TestUpgrade_BareSecretWrongSize(t *testing.T) {
 	attrs := symmetricTenantAttrs("legacy-short", "")
 	value := base64.StdEncoding.EncodeToString(make([]byte, 16))
 	secrets.SetSecretValue(attrs.CN, &value)
-	require.ErrorIs(t, b.AdoptKey(context.Background(), attrs), ErrAdoptedKeyMismatch)
+	require.ErrorIs(t, b.AdoptKey(context.Background(), attrs, nil), ErrAdoptedKeyMismatch)
 }
 
 // TestUpgrade_BareKeyNotAdopted: a pre-upgrade key under its bare CN is
@@ -153,7 +153,7 @@ func TestUpgrade_BareKeyNotAdopted(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyNotAdopted)
 	require.Zero(t, mock.CreateKeyCallCount(vaultName(attrs)))
 
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	_, err = b.GetKey(ctx, attrs)
 	require.NoError(t, err)
 	require.Equal(t, 1, mock.CreateKeyCallCount(attrs.CN), "adoption creates no key")

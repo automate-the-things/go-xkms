@@ -74,7 +74,7 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	_, err := wiped.GetKey(ctx, attrs)
 	require.True(t, errors.Is(err, ErrKeyTenantMismatch), "got %v", err)
 
-	require.NoError(t, wiped.AdoptKey(ctx, attrs))
+	require.NoError(t, wiped.AdoptKey(ctx, attrs, nil))
 	_, err = wiped.GetKey(ctx, attrs)
 	require.NoError(t, err)
 
@@ -105,7 +105,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 	for name, want := range map[string]*types.KeyAttributes{"ecdsa": ecdsaAttrs, "rsa-3072": bigger} {
 		t.Run(name, func(t *testing.T) {
 			b := newAdoptBackend(t, client)
-			err := b.AdoptKey(ctx, want)
+			err := b.AdoptKey(ctx, want, nil)
 			require.True(t, errors.Is(err, ErrAdoptedKeyMismatch), "got %v", err)
 			_, err = b.GetKey(ctx, want)
 			require.True(t, errors.Is(err, ErrKeyTenantMismatch), "a refused key must stay untagged, got %v", err)
@@ -124,14 +124,14 @@ func TestAdoptKey_DisabledKeyRefused(t *testing.T) {
 	require.True(t, client.SetKeyEnabled(attrs.CN, false))
 
 	b := newAdoptBackend(t, client)
-	err := b.AdoptKey(ctx, attrs)
+	err := b.AdoptKey(ctx, attrs, nil)
 	require.True(t, errors.Is(err, ErrAdoptedKeyMismatch), "got %v", err)
 	_, err = b.GetKey(ctx, attrs)
 	require.True(t, errors.Is(err, ErrKeyTenantMismatch), "a refused key must stay untagged, got %v", err)
 	require.Equal(t, 1, client.CreateKeyCallCount(attrs.CN), "AdoptKey must not create a key")
 
 	require.True(t, client.SetKeyEnabled(attrs.CN, true))
-	require.NoError(t, b.AdoptKey(ctx, attrs), "the key is adopted once it is enabled again")
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil), "the key is adopted once it is enabled again")
 }
 
 // TestAdoptKey_NoRemoteKey checks that AdoptKey reports ErrKeyNotFound when
@@ -139,6 +139,6 @@ func TestAdoptKey_DisabledKeyRefused(t *testing.T) {
 func TestAdoptKey_NoRemoteKey(t *testing.T) {
 	client := NewMockKeyVaultClient()
 	client.SetGetError(&azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"})
-	err := newAdoptBackend(t, client).AdoptKey(context.Background(), adoptRSAAttrs("adopt-none"))
+	err := newAdoptBackend(t, client).AdoptKey(context.Background(), adoptRSAAttrs("adopt-none"), nil)
 	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "got %v", err)
 }

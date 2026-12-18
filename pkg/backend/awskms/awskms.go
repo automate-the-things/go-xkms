@@ -706,8 +706,10 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // name CreateKey gave it; it must be enabled and have the spec and usage
 // attrs ask for, else ErrAdoptedKeyMismatch and no record is written. With
 // no key under the alias it returns ErrKeyNotFound. A key whose record is
-// still present needs no adoption. AdoptKey never creates a KMS key.
-func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+// still present needs no adoption. AdoptKey never creates a KMS key. A
+// non-nil expected public key is compared with the key's public key before
+// the record is written: a mismatch is ErrAdoptedKeyMismatch.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
 	}
@@ -756,6 +758,20 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has spec %s, want %s", aliasName, md.KeySpec, wantSpec)}
 	case md.KeyUsage != wantUsage:
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has usage %s, want %s", aliasName, md.KeyUsage, wantUsage)}
+	}
+	if expected != nil {
+		out, err := b.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: md.KeyId})
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to get the public key of " + aliasName, Err: err}
+		}
+		got, err := x509.ParsePKIXPublicKey(out.PublicKey)
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to parse the public key of " + aliasName, Err: err}
+		}
+		eq, ok := expected.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !eq.Equal(got) {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: aliasName + " does not hold the expected public key"}
+		}
 	}
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }

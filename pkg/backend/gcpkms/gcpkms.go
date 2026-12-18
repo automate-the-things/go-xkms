@@ -1142,8 +1142,10 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // so it is refused with ErrKeyTenantMismatch (go-xkms#3292). AdoptKey writes
 // the owner labels on the CryptoKey (UpdateCryptoKey with an update mask on
 // labels) and the record GenerateRSA or GenerateECDSA would have written. It
-// never creates a key.
-func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+// never creates a key. A non-nil expected public key is compared with the
+// public key of the version every use selects before the label write: a
+// mismatch is ErrAdoptedKeyMismatch and nothing is written.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
 	}
@@ -1255,6 +1257,11 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		want = version.Algorithm
 	case version.Algorithm != want:
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("version %s has algorithm %s, want %s", versionName, version.Algorithm, want)}
+	}
+	if expected != nil && !attrs.IsSymmetric() {
+		if err := b.checkVersionPublicKey(ctx, versionName, expected); err != nil {
+			return err
+		}
 	}
 
 	// The owner is written on the CryptoKey itself: every use reads it from
@@ -1872,6 +1879,32 @@ func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x5
 		return x509.UnknownSignatureAlgorithm
 	}
 	return signatureAlgorithm(pub.Algorithm)
+}
+
+// checkVersionPublicKey fails with ErrAdoptedKeyMismatch unless the public
+// key of the CryptoKeyVersion versionName is expected. AdoptKey calls it
+// before the label write, so a wrong key is never claimed (go-xkms#3292).
+func (b *Backend) checkVersionPublicKey(ctx context.Context, versionName string, expected crypto.PublicKey) error {
+	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
+	if err != nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get the public key of %s: %v", versionName, err)}
+	}
+	if pub == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetPublicKey returned no key for %s", versionName)}
+	}
+	block, _ := pem.Decode([]byte(pub.Pem))
+	if block == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("the public key of %s is not PEM", versionName)}
+	}
+	got, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("the public key of %s: %v", versionName, err)}
+	}
+	eq, ok := expected.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !eq.Equal(got) {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("version %s does not hold the expected public key", versionName)}
+	}
+	return nil
 }
 
 // initialVersionStates are the states a newly created key's first version

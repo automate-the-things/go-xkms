@@ -77,7 +77,7 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	if _, err := after.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("GetKey() on the wiped store error = %v, want ErrKeyNotFound", err)
 	}
-	if err := after.AdoptKey(ctx, attrs); err != nil {
+	if err := after.AdoptKey(ctx, attrs, nil); err != nil {
 		t.Fatalf("AdoptKey: %v", err)
 	}
 	if _, err := after.GetKey(ctx, attrs); err != nil {
@@ -100,7 +100,7 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	if created != 1 {
 		t.Fatalf("KMS keys created = %d, want 1: adoption must not create a key", created)
 	}
-	if err := after.AdoptKey(ctx, attrs); err != nil {
+	if err := after.AdoptKey(ctx, attrs, nil); err != nil {
 		t.Fatalf("second AdoptKey on a key with a record: %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 			}
 
 			after := newAliasReleaseBackend(t, fake)
-			if err := after.AdoptKey(ctx, attrs); !errors.Is(err, ErrAdoptedKeyMismatch) {
+			if err := after.AdoptKey(ctx, attrs, nil); !errors.Is(err, ErrAdoptedKeyMismatch) {
 				t.Fatalf("AdoptKey error = %v, want ErrAdoptedKeyMismatch", err)
 			}
 			if _, err := after.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
@@ -139,7 +139,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 func TestAdoptKey_NoRemoteKey(t *testing.T) {
 	fake := newAliasKMS(t)
 	b := newAliasReleaseBackend(t, fake)
-	if err := b.AdoptKey(context.Background(), adoptAttrs("never-created")); !errors.Is(err, backend.ErrKeyNotFound) {
+	if err := b.AdoptKey(context.Background(), adoptAttrs("never-created"), nil); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("AdoptKey error = %v, want ErrKeyNotFound", err)
 	}
 }

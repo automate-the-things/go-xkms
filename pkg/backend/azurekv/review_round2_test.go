@@ -136,7 +136,7 @@ func TestAdopt_MigratesThePreUpgradeRecord(t *testing.T) {
 		t.Fatalf("before adoption ListKeys = %v, want the pre-upgrade key once under the system tenant", seen)
 	}
 
-	if err := b.AdoptKey(ctx, attrs); err != nil {
+	if err := b.AdoptKey(ctx, attrs, nil); err != nil {
 		t.Fatalf("AdoptKey() error = %v", err)
 	}
 	if seen := listedUnder(); seen["tenant-a"] != 1 || len(seen) != 1 {

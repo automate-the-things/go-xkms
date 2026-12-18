@@ -110,11 +110,11 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	// exists the key is not adopted again (go-xkms#3292).
 	other := *attrs
 	other.TenantID = "another-tenant"
-	require.ErrorIs(t, after.AdoptKey(ctx, &other), ErrKeyTenantMismatch)
+	require.ErrorIs(t, after.AdoptKey(ctx, &other, nil), ErrKeyTenantMismatch)
 	labels := client.keys[after.cryptoKeyName(attrs.CN)].Labels
-	require.NoError(t, after.AdoptKey(ctx, attrs), "the owner rewrites the lost record")
+	require.NoError(t, after.AdoptKey(ctx, attrs, nil), "the owner rewrites the lost record")
 	require.Equal(t, labels, client.keys[after.cryptoKeyName(attrs.CN)].Labels, "the owner labels are unchanged")
-	require.ErrorIs(t, after.AdoptKey(ctx, attrs), ErrKeyTenantMismatch)
+	require.ErrorIs(t, after.AdoptKey(ctx, attrs, nil), ErrKeyTenantMismatch)
 	require.Len(t, client.keys, 1, "adoption creates no KMS key")
 }
 
@@ -130,7 +130,7 @@ func TestAdoptKey_ExternalKey(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyNotAdopted, "a key without our labels is reported as not adopted")
 	require.False(t, errors.Is(err, backend.ErrKeyNotFound), "an existing key is never reported absent")
 
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	_, err = b.GetKey(ctx, attrs)
 	require.NoError(t, err, "AdoptKey writes the owner labels")
 	_, err = b.Signer(ctx, attrs)
@@ -169,11 +169,11 @@ func TestAdoptKey_SymmetricKey(t *testing.T) {
 	require.Error(t, err, "an existing key of the name is never replaced")
 	require.Len(t, client.keys, 1)
 
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	_, err = b.GetSymmetricKey(ctx, attrs)
 	require.NoError(t, err)
 	require.Len(t, client.keys, 1, "adoption creates no KMS key")
-	require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrKeyTenantMismatch, "an adopted key is never adopted again")
+	require.ErrorIs(t, b.AdoptKey(ctx, attrs, nil), ErrKeyTenantMismatch, "an adopted key is never adopted again")
 
 	// A symmetric key is not adopted as a signing key.
 	signing := adoptRSAAttrs("seal-key")
@@ -183,7 +183,7 @@ func TestAdoptKey_SymmetricKey(t *testing.T) {
 		Purpose:         kmspb.CryptoKey_ENCRYPT_DECRYPT,
 		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION},
 	})
-	require.ErrorIs(t, newAdoptBackend(t, other).AdoptKey(ctx, signing), ErrAdoptedKeyMismatch)
+	require.ErrorIs(t, newAdoptBackend(t, other).AdoptKey(ctx, signing, nil), ErrAdoptedKeyMismatch)
 }
 
 func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
@@ -208,7 +208,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 			}
 
 			after := newAdoptBackend(t, client)
-			err := after.AdoptKey(ctx, tc.attrs)
+			err := after.AdoptKey(ctx, tc.attrs, nil)
 			require.ErrorIs(t, err, ErrAdoptedKeyMismatch)
 			_, err = after.GetKey(ctx, tc.attrs)
 			require.ErrorIs(t, err, ErrKeyTenantMismatch, "a refused adoption writes no label")
@@ -219,7 +219,7 @@ func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
 
 func TestAdoptKey_NoRemoteKey(t *testing.T) {
 	b := newAdoptBackend(t, newAdoptKMS())
-	err := b.AdoptKey(context.Background(), adoptRSAAttrs("never-created"))
+	err := b.AdoptKey(context.Background(), adoptRSAAttrs("never-created"), nil)
 	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "AdoptKey error = %v, want ErrKeyNotFound", err)
 }
 
@@ -258,11 +258,11 @@ func TestAdoptKey_RSADecryptKey(t *testing.T) {
 	require.NoError(t, err)
 
 	signing := adoptRSAAttrs("wrap-key")
-	require.ErrorIs(t, b.AdoptKey(ctx, signing), ErrAdoptedKeyMismatch,
+	require.ErrorIs(t, b.AdoptKey(ctx, signing, nil), ErrAdoptedKeyMismatch,
 		"a request for a signing key must not adopt a decryption key")
 
 	attrs := &types.KeyAttributes{CN: "wrap-key", KeyType: types.KeyTypeEncryption, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.RSA}
-	require.NoError(t, b.AdoptKey(ctx, attrs))
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 
 	dec, err := b.Decrypter(ctx, attrs)
 	require.NoError(t, err)
@@ -308,7 +308,7 @@ func TestClientWithExportedMethodSetOnly(t *testing.T) {
 			}
 		}
 	}
-	require.ErrorIs(t, b.AdoptKey(ctx, adoptRSAAttrs("main-set-external")), backend.ErrNotSupported)
+	require.ErrorIs(t, b.AdoptKey(ctx, adoptRSAAttrs("main-set-external"), nil), backend.ErrNotSupported)
 	for name, key := range client.keys {
 		if strings.HasSuffix(name, "/main-set-external") {
 			require.Equal(t, before, key.Labels, "a refused adoption leaves the labels as they were")

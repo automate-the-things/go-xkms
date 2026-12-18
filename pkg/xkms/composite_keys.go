@@ -201,7 +201,7 @@ var _ types.KeyAdopter = (*compositeBackend)(nil)
 // provider when it is a types.KeyAdopter. A key provider that cannot adopt
 // keys returns an error matching backend.ErrNotSupported; one with no such
 // remote key returns an error matching backend.ErrKeyNotFound.
-func (c *compositeBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+func (c *compositeBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
@@ -209,7 +209,7 @@ func (c *compositeBackend) AdoptKey(ctx context.Context, attrs *types.KeyAttribu
 	if !ok {
 		return &ErrKeyOperation{Operation: "adopt key", Err: backend.ErrNotSupported}
 	}
-	if err := adopter.AdoptKey(ctx, attrs); err != nil {
+	if err := adopter.AdoptKey(ctx, attrs, expected); err != nil {
 		return &ErrKeyOperation{Operation: "adopt key", Err: err}
 	}
 	return nil
