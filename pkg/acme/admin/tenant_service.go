@@ -1112,10 +1112,12 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	var parentSigner crypto.Signer
 	var parentCert *x509.Certificate
 
+	// The tenant's CAs are loaded whatever the parent: the new CA joins
+	// them, and an entry made without them would hide them.
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	if req.ParentType == "tenant" {
-		if err := s.loadTenantCAs(ctx, tenantID); err != nil {
-			return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
-		}
 		// Use tenant's root CA as parent
 		s.mu.RLock()
 		entry, exists := s.tenantCAs[tenantID]
