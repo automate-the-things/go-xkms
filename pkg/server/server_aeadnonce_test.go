@@ -189,7 +189,6 @@ func TestDetachAEADNonceStore_LaterDetachLeavesActiveStore(t *testing.T) {
 		"the second server's store must stay attached")
 }
 
-
 // TestAEADNonceGuard_OverlapClaimsReachEveryAttachedStore proves a claim
 // made while two servers are attached is recorded in both datastores: once
 // the second server detaches, the first server's store alone still refuses

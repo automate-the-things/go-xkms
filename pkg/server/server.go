@@ -399,7 +399,6 @@ type Server struct {
 	// server may have already closed.
 	aeadNonceStoreAttached bool
 
-
 	// Platform store
 	platformStore seal.PlatformStore
 
