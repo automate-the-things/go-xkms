@@ -117,3 +117,16 @@ func TestBuild_AppraiserNeedsTheTrustRootStore(t *testing.T) {
 	}
 	require.True(t, off, "the appraiser's reason is recorded: %v", st.Disabled)
 }
+
+// An appraiser built with no service and no composed store has no store to
+// read the platform withdrawals from: its reads fail with
+// appraisal.ErrStoreUnavailable rather than the appraiser judging as though
+// no root were withdrawn.
+func TestBuildAttestationAppraiser_NoServiceStillReadsWithdrawals(t *testing.T) {
+	roots := appraiserPlatformRoots(nil, nil, nil)
+	require.NotNil(t, roots, "the appraiser consults no withdrawals")
+	_, err := roots.RemovedFingerprints()
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
+	_, err = roots.CertificatesByPurpose(truststore.PurposeSynced)
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
+}
