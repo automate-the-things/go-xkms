@@ -285,11 +285,22 @@ const SourceRootList = "root-list"
 
 // listedRoots returns the purposes a held list replaced the roots of and
 // the roots those lists carry, each as a record of its list's purpose
-// added when the list was applied.
+// added when the list was applied, for a write to be judged by. A held
+// list an entry of which no longer parses fails the read (ErrStorageRead).
 func (s *DAOStore) listedRoots(ctx context.Context) (map[CertPurpose]*TrustRootListEntity, []*TrustCertEntity, error) {
 	lists, err := s.allRootLists(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The writes judge a root by the roots the lists carry: an entry that
+	// no longer parses cannot be told apart from the root written, so the
+	// write is refused rather than the entry treated as absent.
+	for _, list := range lists {
+		for i, root := range list.Roots {
+			if _, parseErr := parsePEMBytes([]byte(root)); parseErr != nil {
+				return nil, nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", list.Purpose, list.Sequence, i, parseErr)}
+			}
+		}
 	}
 	managed, roots := s.rootsOfLists(lists)
 	return managed, roots, nil

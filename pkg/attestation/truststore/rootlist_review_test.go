@@ -158,7 +158,6 @@ func TestApplyRootList_LostCompareAndSwapIsJudgedAgainstTheWinner(t *testing.T) 
 	assert.Equal(t, []string{Fingerprint(first)}, snap.Removed)
 }
 
-
 // damageListRoot overwrites the held list of purpose so its only entry is
 // root's certificate cut short: an entry that no longer parses.
 func damageListRoot(t *testing.T, store *DAOStore, purpose CertPurpose, root *x509.Certificate) {
