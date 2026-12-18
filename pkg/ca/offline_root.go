@@ -397,15 +397,25 @@ func permanentStoreRefusal(err error) bool {
 // always the claim's certificate and the claim and the served certificate
 // agree.
 func (ca *CA) publishOfflineClaim(ctx context.Context, cn string, cert *x509.Certificate) error {
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
-		return &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
-	}
+	// Publication is conditional on the claim (#3413): a certificate whose
+	// claim another replica holds is never written, so only an owner's
+	// write can race a replacement of its claim. That window (a crash or a
+	// failed read after the write below) is closed by
+	// reconcileOfflineClaim on every activation walk.
 	held, err := ca.revocationStore.Get(ctx, offlineImportKey(cn))
 	if err != nil {
 		return &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
 	}
 	if bytes.Equal(held, cert.Raw) {
-		return nil
+		if err := ca.certStore.StoreCertificate(cert); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
+		}
+		if held, err = ca.revocationStore.Get(ctx, offlineImportKey(cn)); err != nil {
+			return &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
+		}
+		if bytes.Equal(held, cert.Raw) {
+			return nil
+		}
 	}
 	winner, err := x509.ParseCertificate(held)
 	if err != nil {
@@ -415,6 +425,40 @@ func (ca *CA) publishOfflineClaim(ctx context.Context, cn string, cert *x509.Cer
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
 	}
 	return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: another certificate replaced this import's claim", cn)}
+}
+
+// reconcileOfflineClaim returns the certificate of a child of the offline
+// root that activation uses: the stored one when it is what the import
+// claim names, else the claim's certificate (#3413), stored over the other
+// one on a provisioning walk after the mandatory audit record. A claim that
+// cannot be stored (unparsable or refused by the import checks) never
+// displaces a valid stored certificate: the next import replaces it
+// (recoverOfflineClaim).
+func (ca *CA) reconcileOfflineClaim(ctx context.Context, identity *Identity, depth int, pub crypto.PublicKey, stored *x509.Certificate, provision bool) (*x509.Certificate, error) {
+	cn := identity.Subject.CommonName
+	held, err := ca.revocationStore.Get(ctx, offlineImportKey(cn))
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return stored, nil
+		}
+		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "read the import claim of " + cn, Cause: err}
+	}
+	if bytes.Equal(held, stored.Raw) {
+		return stored, nil
+	}
+	winner, err := x509.ParseCertificate(held)
+	if err != nil || checkIssuedCA(identity, depth, ca.rootCert, winner, pub) != nil {
+		return stored, nil
+	}
+	if provision {
+		if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
+			return nil, err
+		}
+		if err := ca.certStore.StoreCertificate(winner); err != nil {
+			return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to store the certificate of %q", cn), Err: err}
+		}
+	}
+	return winner, nil
 }
 
 // initOfflineRoot is Init under an offline root: it stores the root
@@ -511,6 +555,9 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 				}
 				if err := checkIssuedCA(identity, depths[cn], ca.rootCert, cert, signer.Public()); err != nil {
+					return nil, err
+				}
+				if cert, err = ca.reconcileOfflineClaim(ctx, identity, depths[cn], signer.Public(), cert, provision); err != nil {
 					return nil, err
 				}
 			case qrdbsdk.IsDAONotFound(err):
