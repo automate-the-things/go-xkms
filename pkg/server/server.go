@@ -2267,7 +2267,8 @@ func removeAEADNonceAttachment(owner *Server) bool {
 	entries := aeadNonceAttachments.entries
 	for i := range entries {
 		if entries[i].owner == owner {
-			aeadNonceAttachments.entries = append(entries[:i:i], entries[i+1:]...)
+			entries = append(entries[:i:i], entries[i+1:]...)
+			aeadNonceAttachments.entries = entries
 			return true
 		}
 	}
