@@ -740,7 +740,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 			},
 			Labels: ownerLabels(map[string]string{
 				"created-by":    "go-xkms",
-				"key-type":      string(attrs.KeyType),
+				"key-type":      strings.ToLower(attrs.KeyType.String()),
 				"key-algorithm": string(attrs.SymmetricAlgorithm),
 			}, attrs.TenantID),
 		},

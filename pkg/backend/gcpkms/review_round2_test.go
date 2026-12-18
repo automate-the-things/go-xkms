@@ -73,3 +73,22 @@ func TestAdoptKey_ChecksTheSelectedVersion(t *testing.T) {
 	}
 	require.NoError(t, b.AdoptKey(ctx, wrap("wrap-new-template")), "the version in use is a 2048-bit decryption version")
 }
+
+// TestGenerateSymmetricKey_LabelsAreValid: a symmetric key is created with
+// label values Cloud KMS accepts, the owner's among them, so a first seal
+// key is created at all (go-xkms#3292).
+func TestGenerateSymmetricKey_LabelsAreValid(t *testing.T) {
+	client := newAdoptKMS()
+	b := newAdoptBackend(t, client)
+	attrs := &types.KeyAttributes{CN: "seal-new", TenantID: "tenant-a", KeyType: backend.KEY_TYPE_ENCRYPTION, StoreType: backend.STORE_GCPKMS, SymmetricAlgorithm: types.SymmetricAES256GCM}
+
+	_, err := b.GenerateSymmetricKey(context.Background(), attrs)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"created-by":    "go-xkms",
+		"key-type":      "encryption",
+		"key-algorithm": "aes256-gcm",
+		ownerLabel:      ownerHash("tenant-a"),
+		managedLabel:    managedLabelValue,
+	}, client.keys[reviewKeyRing+attrs.CN].Labels)
+}
