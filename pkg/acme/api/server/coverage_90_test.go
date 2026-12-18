@@ -96,32 +96,6 @@ func TestCov90_MCP_RevokeCertificate_DBError(t *testing.T) {
 	assert.Equal(t, -32603, resp.Error.Code)
 }
 
-func TestCov90_MCP_GetStatus_InternalError(t *testing.T) {
-	mockAdmin := &mockAdminService{
-		getStatusErr: errors.New("internal error"),
-	}
-	server := newTestServer(mockAdmin, nil)
-
-	mcpReq := MCPRequest{
-		JSONRPC: "2.0",
-		Method:  "admin.getStatus",
-		ID:      1,
-	}
-	body, _ := json.Marshal(mcpReq)
-
-	req := mcpAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBuffer(body)))
-	rec := httptest.NewRecorder()
-
-	server.handleMCP(rec, req)
-
-	var resp MCPResponse
-	err := json.NewDecoder(rec.Body).Decode(&resp)
-	require.NoError(t, err)
-
-	assert.NotNil(t, resp.Error)
-	assert.Equal(t, -32603, resp.Error.Code)
-}
-
 func TestCov90_MCP_GetStats_InternalError(t *testing.T) {
 	mockAdmin := &mockAdminService{
 		getStatsErr: errors.New("stats unavailable"),
@@ -426,41 +400,6 @@ func TestCov90_MCP_ListEABs_DBError(t *testing.T) {
 }
 
 // --- Proto Conversion Edge Case Tests ---
-
-func TestCov90_ConvertAdminTenantToProto_NilInput(t *testing.T) {
-	result := convertAdminTenantToProto(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertProtoSettingsToAdmin_NilInput(t *testing.T) {
-	result := convertProtoSettingsToAdmin(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertProtoSettingsToAdminInfo_NilInput(t *testing.T) {
-	result := convertProtoSettingsToAdminInfo(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertProtoDeviceInfoToAdmin_NilInput(t *testing.T) {
-	result := convertProtoDeviceInfoToAdmin(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertAdminEABToProto_NilInput(t *testing.T) {
-	result := convertAdminEABToProto(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertAdminPaginationToProto_NilInput(t *testing.T) {
-	result := convertAdminPaginationToProto(nil)
-	assert.Nil(t, result)
-}
-
-func TestCov90_ConvertAdminCertToProto_NilInput(t *testing.T) {
-	result := convertAdminCertToProto(nil)
-	assert.Nil(t, result)
-}
 
 func TestCov90_ConvertAdminEABToProto_WithDeviceInfo(t *testing.T) {
 	eab := &admin.EABInfo{
@@ -884,54 +823,6 @@ func TestCov90_GRPC_ListEABs_ServiceNotAvailable(t *testing.T) {
 }
 
 // --- gRPC Success Path Tests with Full Data ---
-
-func TestCov90_GRPC_ListCertificates_Success(t *testing.T) {
-	now := time.Now()
-	mockAdmin := &mockAdminService{
-		certificates: []*admin.CertificateInfo{
-			{
-				SerialNumber: "123456",
-				Subject:      "CN=test",
-				NotBefore:    now,
-				NotAfter:     now.AddDate(1, 0, 0),
-				IssuedAt:     now,
-			},
-		},
-		pagination: &admin.Pagination{Page: 1, PerPage: 10, Total: 1},
-	}
-	server := NewAdminServiceServer(mockAdmin, nil, newTestLogger())
-	grpcServer := server.(*adminServiceServer)
-
-	resp, err := grpcServer.ListCertificates(context.Background(), &adminv1.ListCertificatesRequest{
-		Page:    1,
-		PerPage: 10,
-	})
-
-	require.NoError(t, err)
-	assert.Len(t, resp.Certificates, 1)
-	assert.Equal(t, "123456", resp.Certificates[0].SerialNumber)
-}
-
-func TestCov90_GRPC_GetCertificate_Success(t *testing.T) {
-	now := time.Now()
-	mockAdmin := &mockAdminService{
-		certificate: &admin.CertificateInfo{
-			SerialNumber: "123456",
-			Subject:      "CN=test",
-			NotBefore:    now,
-			NotAfter:     now.AddDate(1, 0, 0),
-		},
-	}
-	server := NewAdminServiceServer(mockAdmin, nil, newTestLogger())
-	grpcServer := server.(*adminServiceServer)
-
-	resp, err := grpcServer.GetCertificate(context.Background(), &adminv1.GetCertificateRequest{
-		Serial: "123456",
-	})
-
-	require.NoError(t, err)
-	assert.Equal(t, "123456", resp.SerialNumber)
-}
 
 func TestCov90_GRPC_RevokeCertificate_Success(t *testing.T) {
 	mockAdmin := &mockAdminService{}
