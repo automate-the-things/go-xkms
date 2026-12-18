@@ -1856,12 +1856,18 @@ func (j judgedRegisters) any() bool {
 // whether or not the list is judged (the firmware log
 // does not record the register's runtime extensions, so its replay of an
 // extended register 10 would differ from the quote even for a genuine
-// log).
+// log). A register 10 the quote shows at its reset value is never left
+// out, a launch register included: nothing extended it, so a firmware log
+// that records an extension of it is a contradiction the replay finds.
 func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
-	if !j.ima && (!j.imaList || j.imaAtReset) {
-		return launchPCRs
+	out := slices.Clone(launchPCRs)
+	if j.imaAtReset {
+		return slices.DeleteFunc(out, func(idx uint32) bool { return idx == evidence.IMAPCR })
 	}
-	return append(slices.Clone(launchPCRs), evidence.IMAPCR)
+	if j.ima || j.imaList {
+		out = append(out, evidence.IMAPCR)
+	}
+	return out
 }
 
 // pcrDivergence is one PCR whose proven value the reference values do not
