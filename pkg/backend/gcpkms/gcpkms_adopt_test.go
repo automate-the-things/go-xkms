@@ -105,7 +105,15 @@ func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, signer.Public().(interface{ Equal(x crypto.PublicKey) bool }).Equal(kept.Public()), "the key is the original key")
 
-	// A key that carries our labels is never adopted again.
+	// A key that carries our labels is never adopted by another tenant. Its
+	// owner rewrites the lost record, the labels unchanged; once the record
+	// exists the key is not adopted again (go-xkms#3292).
+	other := *attrs
+	other.TenantID = "another-tenant"
+	require.ErrorIs(t, after.AdoptKey(ctx, &other), ErrKeyTenantMismatch)
+	labels := client.keys[after.cryptoKeyName(attrs.CN)].Labels
+	require.NoError(t, after.AdoptKey(ctx, attrs), "the owner rewrites the lost record")
+	require.Equal(t, labels, client.keys[after.cryptoKeyName(attrs.CN)].Labels, "the owner labels are unchanged")
 	require.ErrorIs(t, after.AdoptKey(ctx, attrs), ErrKeyTenantMismatch)
 	require.Len(t, client.keys, 1, "adoption creates no KMS key")
 }
