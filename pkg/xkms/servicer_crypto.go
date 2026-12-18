@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -475,10 +476,41 @@ func selectedSignScheme(req *transport.SignRequest, attrs *types.KeyAttributes) 
 	return signatureSchemeName(alg), nil
 }
 
+// pinnedECDSACurves is the curve each ECDSA scheme a caller may pin signs
+// with (the JWS pairing, RFC 7518 section 3.4): the scheme names the hash,
+// and the curve completes the algorithm the caller checked.
+var pinnedECDSACurves = map[string]string{
+	signatureSchemeName(x509.ECDSAWithSHA256): elliptic.P256().Params().Name,
+	signatureSchemeName(x509.ECDSAWithSHA384): elliptic.P384().Params().Name,
+	signatureSchemeName(x509.ECDSAWithSHA512): elliptic.P521().Params().Name,
+}
+
+// checkPinnedCurve refuses req, with keyversion.ErrVersionConflict, when it
+// pins an ECDSA scheme and the signer that would sign holds a key on another
+// curve: a key recreated on another curve under the same name and version
+// signs nothing for a caller that checked the old one.
+func checkPinnedCurve(req *transport.SignRequest, signer crypto.Signer) error {
+	want, ok := pinnedECDSACurves[req.SignatureAlgorithm]
+	if !ok {
+		return nil
+	}
+	got := "a non-ECDSA key"
+	if pub, isECDSA := signer.Public().(*ecdsa.PublicKey); isECDSA && pub != nil && pub.Curve != nil {
+		got = pub.Curve.Params().Name
+		if got == want {
+			return nil
+		}
+	}
+	return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q on %s, the signer holds %s", req.SignatureAlgorithm, want, got)}
+}
+
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
+	}
+	if err := checkPinnedCurve(req, signer); err != nil {
+		return nil, err
 	}
 
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)

@@ -13,8 +13,15 @@
 package xkms
 
 import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"io"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // A rotation between the caller's check of its pins and the use's admission
@@ -94,4 +102,66 @@ func TestSign_PureEd25519PinRefusesTheVariants(t *testing.T) {
 		require.NoError(t, err, "%s signs when the caller pinned no scheme", name)
 		assert.NotEmpty(t, resp.Signature, name)
 	}
+}
+
+// recreatedCurveBackend wraps a real backend and, once swapped is set, signs
+// every key with key instead, as a backend whose key was recreated on
+// another curve under the same name and version does. Every signature it
+// makes is counted.
+type recreatedCurveBackend struct {
+	Backend
+	key     *ecdsa.PrivateKey
+	swapped bool
+	signs   atomic.Int32
+}
+
+func (b *recreatedCurveBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if !b.swapped {
+		return b.Backend.Signer(ctx, attrs)
+	}
+	return &countingCurveSigner{Signer: b.key, signs: &b.signs}, nil
+}
+
+type countingCurveSigner struct {
+	crypto.Signer
+	signs *atomic.Int32
+}
+
+func (s *countingCurveSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.signs.Add(1)
+	return s.Signer.Sign(r, digest, opts)
+}
+
+// A request pinned to ECDSA-SHA256 signs only with a P-256 key: a key
+// recreated as P-384 under the same name and version signs nothing for it,
+// though the digest it sends is a SHA-256 one.
+func TestSign_ECDSAPinRefusesAnotherCurve(t *testing.T) {
+	svc := setupDeriveService(t)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	wrapped := &recreatedCurveBackend{Backend: svc.backends["software"], key: p384}
+	svc.backends["software"] = wrapped
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+
+	digest := sha256.Sum256([]byte("payload"))
+	sign := func(scheme string) (*transport.SignResponse, error) {
+		return svc.Sign(ctxFor(""), &transport.SignRequest{
+			Backend: "software", KeyID: "signer", Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
+			KeyVersion: 1, SignatureAlgorithm: scheme,
+		})
+	}
+	resp, err := sign("ECDSA-SHA256")
+	require.NoError(t, err, "the P-256 key the caller checked signs")
+	assert.NotEmpty(t, resp.Signature)
+
+	wrapped.swapped = true
+	resp, err = sign("ECDSA-SHA256")
+	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
+	assert.Nil(t, resp)
+	assert.Zero(t, wrapped.signs.Load(), "the P-384 key signed for an ECDSA-SHA256 pin")
+
+	resp, err = sign("")
+	require.NoError(t, err, "a request that pins no scheme is not checked")
+	assert.NotEmpty(t, resp.Signature)
+	assert.Equal(t, int32(1), wrapped.signs.Load())
 }
