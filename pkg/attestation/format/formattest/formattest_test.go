@@ -33,6 +33,7 @@ type toy struct {
 	ignoreNonce   bool
 	ignoreAnchors bool
 	sameDevice    bool
+	swapDevices   bool
 	// emptyOther accepts another device's evidence with no result.
 	emptyOther bool
 	// nonceDevice names the device by the nonce, a new name per challenge.
@@ -89,6 +90,9 @@ func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, erro
 	if v.sameDevice {
 		name = "device"
 	}
+	if v.swapDevices {
+		name = map[string]string{"A": "B", "B": "A"}[name]
+	}
 	return &format.Result{Format: "toy", Device: name}, nil
 }
 
@@ -107,9 +111,11 @@ func toyFixture() Fixture {
 	}
 	return Fixture{
 		Evidence:    mint('A'),
-		OtherDevice: mint('B'),
-		Anchors:     []byte("root-a"),
-		Untrusted:   []byte("root-b"),
+		OtherDevice:     mint('B'),
+		Device:          "A",
+		OtherDeviceName: "B",
+		Anchors:         []byte("root-a"),
+		Untrusted:       []byte("root-b"),
 	}
 }
 
@@ -137,6 +143,9 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 		"untrusted root behind a replay cache": {toy{ignoreAnchors: true, seen: map[string]bool{}}, "untrusted root"},
 		"another device behind a used nonce":   {toy{sameDevice: true, used: map[string]bool{}}, "another device"},
 		"another device refused":               {toy{refuseOther: true}, "another device"},
+		// Each device's identity comes from the fixture, so a verifier that
+		// consistently names A's evidence B and B's A is caught (#3425).
+		"swapped devices": {toy{swapDevices: true}, "wrong device"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -161,6 +170,9 @@ func TestCheck_RefusesAnIncompleteEntryOrFixture(t *testing.T) {
 	assert.NotEmpty(t, Check(format.Entry{Name: "toy", Class: "test"}, toyFixture()), "no verifier")
 	assert.NotEmpty(t, Check(format.Entry{Name: "toy", Verifier: toy{}}, toyFixture()), "no class")
 	assert.NotEmpty(t, Check(toyEntry(toy{}), Fixture{}), "no fixture")
+	unnamed := toyFixture()
+	unnamed.OtherDeviceName = ""
+	assert.NotEmpty(t, Check(toyEntry(toy{}), unnamed), "no independent identity for the other device")
 }
 
 // A registry whose format never ran the conformance test is reported by the

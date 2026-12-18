@@ -72,10 +72,12 @@ func tpmConformanceFixture(t *testing.T) formattest.Fixture {
 		}
 	}
 	return formattest.Fixture{
-		Evidence:    identity("aik", "device"),
-		OtherDevice: identity("aik-other", "device-other"),
-		Anchors:     anchoredTo(issuer),
-		Untrusted:   anchoredTo(newAIKIssuer(t, "another AIK CA")),
+		Evidence:        identity("aik", "device"),
+		OtherDevice:     identity("aik-other", "device-other"),
+		Device:          "urn:conformance:aik",
+		OtherDeviceName: "urn:conformance:aik-other",
+		Anchors:         anchoredTo(issuer),
+		Untrusted:       anchoredTo(newAIKIssuer(t, "another AIK CA")),
 	}
 }
 
@@ -204,9 +206,11 @@ func diceConformanceFixture(t *testing.T) formattest.Fixture {
 		return registryVerifier(t, TrustAnchors{Devices: devices})
 	}
 	return formattest.Fixture{
-		Evidence:    evidence(device, diceUeid),
-		OtherDevice: evidence(other, otherUeid),
-		Anchors:     provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): device, string(otherUeid): other}),
+		Evidence:        evidence(device, diceUeid),
+		OtherDevice:     evidence(other, otherUeid),
+		Device:          hex.EncodeToString(diceUeid),
+		OtherDeviceName: hex.EncodeToString(otherUeid),
+		Anchors:         provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): device, string(otherUeid): other}),
 		Untrusted:   provisioned(map[string]*ecdsa.PrivateKey{string(diceUeid): stranger, string(otherUeid): stranger}),
 	}
 }

@@ -43,6 +43,13 @@ type Fixture struct {
 	// Anchors, made for nonce.
 	OtherDevice func(nonce []byte) ([]byte, error)
 
+	// Device and OtherDeviceName are the identities Evidence's and
+	// OtherDevice's devices have, as the fixture provisioned them and not as
+	// the verifier reports them: each accepted result must name its own
+	// device, so a verifier that swaps the two fails.
+	Device          string
+	OtherDeviceName string
+
 	// Anchors are the trust inputs that anchor the fixture's devices.
 	Anchors any
 
@@ -103,6 +110,9 @@ func Check(entry format.Entry, fixture Fixture) []error {
 	}
 	if fixture.Evidence == nil || fixture.OtherDevice == nil || fixture.Anchors == nil || fixture.Untrusted == nil {
 		return []error{errors.New("the fixture must make evidence for two devices and carry trusted and untrusted anchors")}
+	}
+	if fixture.Device == "" || fixture.OtherDeviceName == "" || fixture.Device == fixture.OtherDeviceName {
+		return []error{errors.New("the fixture must name its two devices' identities, and they must differ")}
 	}
 	c := &checker{entry: entry, fixture: fixture}
 	c.run()
@@ -177,6 +187,9 @@ func (c *checker) run() {
 		c.failf("accepted evidence names no device")
 		return
 	}
+	if accepted.Device != c.fixture.Device {
+		c.failf("wrong device: the device's evidence names device %q, not its own %q", accepted.Device, c.fixture.Device)
+	}
 
 	// Wrong nonce: evidence made for a nonce the server never issued.
 	challenge, ok := c.freshNonce()
@@ -236,6 +249,8 @@ func (c *checker) run() {
 		c.failf("another device: its evidence is accepted and names no device")
 	case other.Device == accepted.Device:
 		c.failf("another device: its evidence passes as device %q", accepted.Device)
+	case other.Device != c.fixture.OtherDeviceName:
+		c.failf("another device: its evidence names device %q, not its own %q", other.Device, c.fixture.OtherDeviceName)
 	}
 
 	// Same device: its evidence for a new challenge names the device it
