@@ -109,6 +109,9 @@ type TenantAwareAdminService struct {
 	logger      *slog.Logger
 	tenantCAs   map[string]*tenantCAEntry
 	mu          sync.RWMutex
+	// caCreateMu serializes tenant CA creation, so that no creation
+	// removes what another one has just made.
+	caCreateMu sync.Mutex
 
 	// tenantSvc is go-qrdb's canonical TenantServicer (qrdbsdk.ServiceTenantServicer),
 	// wired via SetTenantService by the composing binary (cmd/xkmsd, through
@@ -902,6 +905,9 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		req.ValidityYears = 10 // Default 10 years for root CA
 	}
 
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
 	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
 		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
 	}
@@ -920,6 +926,22 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		// is left of it there (a key without its certificate, or the
 		// reverse) is removed so the root is created again in its place.
 		if keys := s.tenantCAKeys(); keys != nil {
+			// The missing mark may be stale: another service can have
+			// made the root since. A root whose key and certificate are
+			// both there now is kept.
+			cert, signer, err := loadCA(ctx, keys, tenantID, kms.TenantRootCAID, true)
+			switch {
+			case err == nil:
+				s.mu.Lock()
+				if e, ok := s.tenantCAs[tenantID]; ok && e.rootCA == nil {
+					e.rootCA, e.rootSigner = cert, signer
+					delete(e.missingCAs, kms.TenantRootCAID)
+				}
+				s.mu.Unlock()
+				return nil, ErrTenantRootCAExists
+			case !isMissingCAKey(err):
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+			}
 			if err := keys.DeleteCA(ctx, tenantID, kms.TenantRootCAID); err != nil {
 				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to remove the remains of the missing root CA: %s", err)
 			}
@@ -1070,6 +1092,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	if req.ValidityYears < 1 {
 		req.ValidityYears = 5 // Default 5 years for intermediate CA
 	}
+
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
 
 	// The purpose becomes part of the CA ID, and so of the backend key name:
 	// it admits no separator a key reference splits on.
