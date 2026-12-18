@@ -36,7 +36,21 @@ These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 | gRPC services, package `xkms.v1` (`KeystoreService` and the other services in the file) | `v1` | `pkg/api/grpc/proto/xkmsv1/xkms.proto` | protobuf breaking-change check `internal/publicsurface/proto_surface_test.go` against `internal/publicsurface/testdata/proto-xkms.v1.golden` |
 | gRPC service `trustedca.admin.v1.AdminService` | `v1` | `api/proto/admin.proto` | same check, `internal/publicsurface/testdata/proto-trustedca.admin.v1.golden` |
 | REST routes | unversioned paths, platform version | `pkg/api/rest/` (route registration) | REST route golden `pkg/api/rest/route_surface_golden_test.go`, `pkg/api/rest/testdata/rest-routes.golden`, beside the authorization goldens `pkg/api/rest/authz_golden_test.go` |
+| ACME admin routes on the xkmsd unified listener | unversioned paths, platform version | `pkg/acme/admin/routes.go` (`Routes`), mounted by `cmd/xkmsd/admin.go` (`adminRoutes`, `adminUIPrefix`); prefixes below | prefix check `cmd/xkmsd/admin_route_inventory_test.go` against `admin.Routes()` and `adminUIPrefix`, beside `cmd/xkmsd/admin_authz_test.go` |
 | ACME admin OpenAPI document | platform version | `pkg/acme/api/swagger/openapi` | `pkg/acme/api/server/openapi_admin_spec_test.go` |
+
+#### Admin route prefixes on the unified listener
+
+xkmsd mounts the ACME admin route table and the admin SPA on its unified
+listener beside the REST routes above. The standalone REST golden does not
+cover them. Every route of `admin.Routes()` lies under one of these
+prefixes, and each prefix carries at least one route or the SPA:
+
+| Prefix | What is mounted |
+|---|---|
+| `/admin` | ACME admin API: certificates, accounts, orders, audit, status, stats, algorithms |
+| `/api/v1/tenants` | ACME admin tenant API: tenant record updates, tenant CA hierarchy, external account bindings, endorsement approvals |
+| `/admin-ui` | admin SPA (static assets) |
 
 ### Stored formats
 
