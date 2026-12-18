@@ -77,12 +77,30 @@ func unitTestExclude(t *testing.T) *regexp.Regexp {
 	return nil
 }
 
+// batchRaceTags returns the build tags batch.yml's race-full job tests
+// make unit-test-pkgs' packages with (its RACE_TAGS env line).
+func batchRaceTags(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "batch.yml"))
+	if err != nil {
+		t.Fatalf("read batch.yml: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "RACE_TAGS:"); ok {
+			return strings.Fields(strings.Trim(strings.TrimSpace(v), `'"`))
+		}
+	}
+	t.Fatal("batch.yml has no RACE_TAGS: line")
+	return nil
+}
+
 // goListPkgs runs go list -e on the patterns in the repository root.
 func goListPkgs(t *testing.T, patterns ...string) []string {
 	t.Helper()
-	// The Makefile lists the unit packages with TEST_TAGS (unit_test_list),
-	// so a package only those tags build is in scope; list with them too.
-	args := append([]string{"list", "-e", "-tags=" + strings.Join(strings.Fields(makefileAssignment(t, "TEST_TAGS")), ",")}, patterns...)
+	// batch.yml's race-full tests make unit-test-pkgs' list with its own
+	// RACE_TAGS, so a package those tags do not build must not be listed:
+	// list with them too.
+	args := append([]string{"list", "-e", "-tags=" + strings.Join(batchRaceTags(t), ",")}, patterns...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = repoRoot
 	cmd.Env = envWithoutGoTestPkgs()
@@ -110,21 +128,44 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	}
 }
 
+// kubernetesOnlyPkgs are the KMS v2 plugin's packages, whose files all carry
+// the kubernetes build tag.
+var kubernetesOnlyPkgs = []string{
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+}
 
-// TestGoTestPkgsKubernetesUnitTestsRun asserts the Kubernetes KMS v2 plugin's
-// unit tests, whose files all carry the kubernetes build tag, are in the unit
-// package list and built with that tag, so the race lanes run them (#3452).
+// TestGoTestPkgsKubernetesUnitTestsRun asserts test-go, and through it the
+// coverage lanes, lists and tests the unit packages with TEST_TAGS, which
+// carries the kubernetes tag the KMS v2 plugin's packages need (#3452).
 func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
 	if !containsField(strings.Fields(makefileAssignment(t, "TEST_TAGS")), "kubernetes") {
-		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the race lanes skip the KMS v2 plugin's unit tests")
+		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the unit lanes skip the KMS v2 plugin's unit tests")
 	}
+	// make -n test-go would run the suite (its recipe names $(MAKE)): print
+	// the list command test-go runs instead.
+	const target = "print-unit-test-pkg-list"
+	line := runGoTestPkgsMake(t, "--eval", target+": ; @echo '$(unit_test_pkg_list)'", target)
+	if !strings.Contains(line, "go list -e") {
+		t.Fatalf("test-go's list command is no go list -e: %s", line)
+	}
+	if !strings.Contains(line, "kubernetes") {
+		t.Errorf("test-go lists its packages without the kubernetes tag: %s", line)
+	}
+}
+
+// TestUnitTestPkgsBuildWithBatchRaceTags asserts make unit-test-pkgs lists no
+// package batch.yml's race-full cannot build with its RACE_TAGS: that job
+// passes the list to go test -tags="$RACE_TAGS", and a package whose files
+// all need a tag RACE_TAGS lacks fails the whole job.
+func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
+	tags := batchRaceTags(t)
 	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
-	for _, want := range []string{
-		"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
-		"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
-	} {
-		if !slices.Contains(got, want) {
-			t.Errorf("make unit-test-pkgs does not list %s", want)
+	if !containsField(tags, "kubernetes") {
+		for _, pkg := range kubernetesOnlyPkgs {
+			if slices.Contains(got, pkg) {
+				t.Errorf("make unit-test-pkgs lists %s, which batch.yml's RACE_TAGS %v cannot build", pkg, tags)
+			}
 		}
 	}
 }
