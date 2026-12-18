@@ -110,7 +110,7 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 		return nil, &ErrAnchorMismatch{Reason: "cached certificate public key does not match the backend-held node key"}
 	}
 
-	tlsCert, err := signerCertificate(certsToPEM(leaf), intermediates, signer)
+	tlsCert, err := signerCertificate(certsToPEM(leaf), completeIssuerChain(intermediates, anchorIntermediates(anchorPEM)), signer)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +181,12 @@ func (p *Provisioner) firstNodeMode() string {
 // cluster, starts the anchor-only Noise advertiser, on first issuance and on a
 // cached restart alike.
 func (p *Provisioner) finishACME(tlsCert *tls.Certificate, anchorPEM []byte, nodeKey *NodeKey) (*Result, error) {
+	// Raft trusts only the bundle's self-signed roots; intermediates travel
+	// in each node's presented chain (#3426). The advertiser still serves the
+	// whole bundle: joiners build their presented chain from it.
 	res := &Result{
 		MTLS: &qrdbnode.RaftMTLSConfig{
-			CACert:      anchorPEM,
+			CACert:      anchorRootsPEM(anchorPEM),
 			Certificate: tlsCert,
 		},
 		NodeKey: nodeKey,
@@ -248,11 +251,13 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 
+	// The presented chain carries the issuer and every ancestor below the
+	// root, so peers that trust only the root verify it (#3426).
 	var chain []*x509.Certificate
 	if issuerCert != nil && issuerCert.CheckSignatureFrom(issuerCert) != nil {
-		chain = append(chain, issuerCert)
+		chain = completeIssuerChain([]*x509.Certificate{issuerCert}, anchorIntermediates(anchorPEM))
 	}
-	if err := p.verifyLeafAgainstAnchor(leaf, append(chain, anchorIntermediates(anchorPEM)...), anchorPEM); err != nil {
+	if err := p.verifyLeafAgainstAnchor(leaf, chain, anchorPEM); err != nil {
 		return nil, err
 	}
 
