@@ -359,6 +359,9 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	if decoder.NumBytesRead() != len(uccs) {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after the claims set map"}
 	}
+	if err := checkClaimKeys(uccs); err != nil {
+		return nil, err
+	}
 	for key, value := range raw {
 		if err := checkClaimTags(key, value); err != nil {
 			return nil, err
@@ -394,6 +397,25 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 // tag 111 at the head of eat_profile (265), whose content then carries no tag
 // (§1). The map is read with tags allowed only so that one tag reaches
 // ClaimsSetProfile.
+// checkClaimKeys refuses a claim key that is not a bare CBOR integer on the
+// wire. The map ParseClaimsSet reads is keyed by int64, and a decoder that
+// reads tags passes a tagged key through as the integer inside, so the keys
+// are read again as any: a tagged key reads as a tag, never as an integer.
+func checkClaimKeys(uccs []byte) error {
+	var keys map[any]cbor.RawMessage
+	if err := profileDecMode.Unmarshal(uccs, &keys); err != nil {
+		return claimsSetDecodeError(err)
+	}
+	for key := range keys {
+		switch key.(type) {
+		case int64, uint64:
+		default:
+			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim key is not a bare CBOR integer"}
+		}
+	}
+	return nil
+}
+
 func checkClaimTags(key int64, value cbor.RawMessage) error {
 	content := value
 	if key == ClaimEatProfile && len(value) > 0 && value[0]>>cborMajorTypeShift == cborMajorTypeTag {
@@ -442,7 +464,7 @@ func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 				Detail: "claim " + strconv.FormatInt(ClaimEatNonce, 10) + " is the nonce and cannot also be supplied verbatim",
 			}
 		}
-		if err := checkClaimValue(value); err != nil {
+		if err := checkClaimValue(key, value); err != nil {
 			return nil, err
 		}
 		raw[key] = value
@@ -558,18 +580,20 @@ func checkNonceLength(length int) error {
 // A claims set assembled from raw items is only as sound as the items, and an
 // encoder that emitted something this package's own parser refuses would
 // produce evidence no verifier could read.
-func checkClaimValue(value []byte) error {
+func checkClaimValue(key int64, value []byte) error {
 	if len(value) == 0 {
 		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim value is zero bytes long"}
 	}
 
 	var item cbor.RawMessage
-	decoder := uccsDecMode.NewDecoder(bytes.NewReader(value))
+	decoder := profileDecMode.NewDecoder(bytes.NewReader(value))
 	if err := decoder.Decode(&item); err != nil {
 		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "a claim value is not a well-formed CBOR item", Cause: err}
 	}
 	if decoder.NumBytesRead() != len(value) {
 		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after a claim value"}
 	}
-	return nil
+	// The tags ParseClaimsSet reads, and no other: a set it accepts encodes
+	// again, and a set it refuses is never encoded.
+	return checkClaimTags(key, item)
 }
