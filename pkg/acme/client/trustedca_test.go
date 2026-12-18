@@ -1925,14 +1925,11 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	}()
 	waitForListener(t, cfg.Admin.HTTPSAddr)
 
-	// tca.auditQuerier is set by Serve's own goroutine and has no exported
-	// getter; asserting on it directly from this goroutine would race that
-	// write (it is published only via the admin-server goroutine's own
-	// happens-before edge with Serve, not via tca.mu). The construction path
-	// itself -- Audit and Admin both enabled -- is what line 356 of
-	// trustedca.go exists to cover; reaching Serve's steady state (a
-	// listening admin port, then a clean Shutdown) without error is this
-	// test's observable proof that it ran.
+	// The querier is local to the Serve run and handed only to its admin
+	// goroutine (#3118); it has no exported getter. Reaching Serve's steady
+	// state with Audit and Admin both enabled (a listening admin port, then a
+	// clean Shutdown) without error is this test's observable proof that the
+	// construction path ran.
 	cancel()
 	select {
 	case err := <-done:
@@ -1990,6 +1987,61 @@ func TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten(t *testing.T) {
 	assert.Empty(t, tca.config.Audit.Format, "Serve wrote Format into the shared audit config")
 	assert.Zero(t, tca.config.Audit.MaxSizeMB, "Serve wrote MaxSizeMB into the shared audit config")
 	assert.Zero(t, tca.config.Audit.BufferSize, "Serve wrote BufferSize into the shared audit config")
+}
+
+
+// TestTrustedCA_Serve_RestartWithAdminAndAudit restarts Serve back to back,
+// each run shut down before its admin goroutine has necessarily started, so
+// an admin goroutine of one run can still be setting up while the next run
+// builds its own audit trail (#3118). The admin goroutine reads only its own
+// run's querier, never a TrustedCA field the next run rewrites: under -race
+// this storm reports any shared read, and every run must still return
+// cleanly.
+func TestTrustedCA_Serve_RestartWithAdminAndAudit(t *testing.T) {
+	acmePort, adminPort := getTwoDifferentPorts(t)
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Admin.Enabled = true
+	cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
+	cfg.Audit.Enabled = true
+	cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+
+	tca, err := New(
+		WithCA(newMockCA()),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	const runs = 10
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dones := make([]chan error, 0, runs)
+	for i := 0; i < runs; i++ {
+		done := make(chan error, 1)
+		dones = append(dones, done)
+		go func() {
+			done <- tca.Serve(ctx)
+		}()
+		// Let this run reach Serve's setup, then shut it down without
+		// waiting for its listeners or admin goroutine.
+		waitFor(t, "Serve to start run", func() bool {
+			tca.mu.RLock()
+			defer tca.mu.RUnlock()
+			return tca.started
+		})
+		require.NoError(t, tca.Shutdown(context.Background()))
+	}
+
+	for i, done := range dones {
+		select {
+		case err := <-done:
+			assert.NoError(t, err, "run %d", i)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("run %d: Serve did not return after Shutdown", i)
+		}
+	}
 }
 
 // TestTrustedCA_Serve_MultiTenantRateLimiterMiddlewareInvoked proves that a

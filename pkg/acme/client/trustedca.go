@@ -117,11 +117,11 @@ type TrustedCA struct {
 	// ACME service
 	restService handlers.RestServicer
 
-	// Audit trail. auditLog records the CA's decisions and auditQuerier serves
-	// them back through the admin API's GET /admin/audit. Both are built from
-	// config.Audit, so the endpoint always reads the trail the CA writes.
-	auditLog     audit.AuditLogger
-	auditQuerier audit.Querier
+	// Audit trail. auditLog records the CA's decisions; Shutdown closes it.
+	// The querier serving it back through GET /admin/audit is local to each
+	// Serve run and handed to that run's admin goroutine, so a goroutine left
+	// over from an earlier run never reads state a later run writes.
+	auditLog audit.AuditLogger
 
 	// State
 	mu          sync.RWMutex
@@ -336,7 +336,10 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.TLSErrorCreate("failed to get TLS config from CA: %v", err)
 	}
-	// Enforce TLS 1.3
+	// Enforce TLS 1.3 on this run's own copy: a CA may hand every caller the
+	// same config, and a replacement Serve starting while this one is still
+	// in setup must not write the struct this run (or the CA) holds.
+	tlsConfig = tlsConfig.Clone()
 	tlsConfig.MinVersion = tls.VersionTLS13
 	tlsConfig.MaxVersion = tls.VersionTLS13
 
@@ -373,13 +376,12 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		querier = fileQuerier
 	}
 
-	// Publish both under tca.mu: Shutdown reads and clears auditLog under the
+	// Publish auditLog under tca.mu: Shutdown reads and clears auditLog under the
 	// same lock. If Shutdown already ran, it will never see this logger, so
 	// close it here and stop: from then on Shutdown owns every field Serve
 	// published, and Serve closes only what it did not publish.
 	if !tca.publish(gen, func() {
 		tca.auditLog = auditLog
-		tca.auditQuerier = querier
 	}) {
 		_ = auditLog.Close()
 		return nil
@@ -610,8 +612,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 			// Set up admin router
 			adminRouter := mux.NewRouter()
 			var adminOpts []admin.HandlerOption
-			if tca.auditQuerier != nil {
-				adminOpts = append(adminOpts, admin.WithAuditQuerier(tca.auditQuerier))
+			// querier is this run's own: never a field a later Serve rewrites.
+			if querier != nil {
+				adminOpts = append(adminOpts, admin.WithAuditQuerier(querier))
 			}
 			adminHandlers := admin.NewHandlers(tca.adminService, tca.logger, adminOpts...)
 
