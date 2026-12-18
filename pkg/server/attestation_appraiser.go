@@ -16,10 +16,12 @@ package server
 import (
 	"context"
 	"crypto"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -52,6 +54,46 @@ func resultKeyResolver(ctx context.Context, svc *xkms.XKMSService) config.Result
 		}
 		return signer, err
 	}
+}
+
+// endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// endorsementIntermediate is the initialized CA's TPM endorsement
+// intermediate, or nil when the server has no initialized CA or its
+// hierarchy has none.
+// The attestation appraiser classes an EK issued under it as
+// platform-rooted.
+func (s *Server) endorsementIntermediate() (*x509.Certificate, error) {
+	src, ok := s.ca.(endorsementIssuerSource)
+	if !ok {
+		return nil, nil
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	// A CA not yet initialized holds no intermediate to give.
+	if errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) && (s.config.CA == nil || s.config.CA.EndorsementIdentity() == nil) {
+		return nil, nil
+	}
+	return cert, err
+}
+
+// setEndorsementIntermediate gives appraiser the CA's TPM endorsement
+// intermediate, when it has one. A configured intermediate the CA did not
+// load stops startup rather than classing no EK as platform-rooted.
+func (s *Server) setEndorsementIntermediate(appraiser *appraisal.Appraiser) error {
+	cert, err := s.endorsementIntermediate()
+	if err != nil {
+		return err
+	}
+	if cert != nil && appraiser != nil {
+		appraisal.WithEndorsementIntermediate(cert)(appraiser)
+	}
+	return nil
 }
 
 // buildAttestationAppraiser composes the attestation Verifier xkmsd serves:
