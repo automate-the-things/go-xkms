@@ -255,10 +255,31 @@ func (s *Server) unifiedClientCAPool(bundle caBundleSource) (*x509.CertPool, err
 	if err != nil {
 		return nil, &ErrTLSCertOp{Operation: "load CA bundle for the unified client-CA pool", Err: err}
 	}
+	// Only an offline hierarchy narrows the pool to the bundle's roots
+	// (#3413), as CA.buildCAPool does: an online-root deployment keeps its
+	// intermediates as anchors, so a client already deployed that sends only
+	// its leaf (the first-boot admin credential among them) still verifies
+	// after an upgrade.
+	if !s.offlineRootCA() {
+		if len(bytes.TrimSpace(bundlePEM)) > 0 && !pool.AppendCertsFromPEM(bundlePEM) {
+			return nil, &ErrCertParse{}
+		}
+		return pool, nil
+	}
 	if err := addBundleRoots(pool, bundlePEM); err != nil {
 		return nil, err
 	}
 	return pool, nil
+}
+
+// offlineRootCA reports whether the configured CA hierarchy has an offline
+// root.
+func (s *Server) offlineRootCA() bool {
+	if s.config == nil || s.config.CA == nil {
+		return false
+	}
+	root := s.config.CA.RootIdentity()
+	return root != nil && root.IsOfflineRoot()
 }
 
 // addBundleRoots adds the self-signed roots of the CA bundle to pool. The

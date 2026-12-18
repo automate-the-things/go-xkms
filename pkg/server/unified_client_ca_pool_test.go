@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
@@ -175,7 +176,10 @@ func TestUnifiedClientCAPool_BundleIntermediateIsNotAnAnchor(t *testing.T) {
 	bundlePEM := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), rootPEM...)
 	leaf := issueLeafCertSignedBy(t, interCert, interKey, "client")
 
-	s := newTLSTestServer(t, &config.Config{})
+	// Only an offline hierarchy narrows the pool to roots (#3413).
+	s := newTLSTestServer(t, &config.Config{CA: &ca.MultiIdentityCAConfig{
+		Identity: []ca.Identity{{IsRoot: true, CertificateFile: "root.pem"}},
+	}})
 	pool, err := s.unifiedClientCAPool(fakeBundleSource{pem: bundlePEM})
 	require.NoError(t, err)
 
