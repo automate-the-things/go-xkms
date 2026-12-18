@@ -105,7 +105,7 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			c.MinRootClass = claims.RootVirtual
 			c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
 		},
-		"negative max age": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = -1 },
+		"max age overflows a duration": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = maxEvidenceAgeSeconds + 1 },
 	}
 	for name, mutate := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -144,10 +144,34 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 	}
 }
 
-// An omitted maximum evidence age is the server's configured maximum
-// (attested-key-release contract §5), so a policy that leaves it out is
-// written by both write paths and reads back without one. Validate accepts
-// it: the release path applies the configured maximum.
+// A policy write refuses only the root class and vTPM boundary rules and an
+// age that overflows a duration: a condition that omits the maximum evidence
+// age is written by both write paths and reads back without one, and the
+// release, not the write, judges it (#3447 applies the server's configured
+// maximum there).
+func TestReleaseCondition_OmittedAgeWrites(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &c))
+	require.Zero(t, c.MaxEvidenceAgeSeconds)
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: &c}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+	rec2 := Implicit("k2", "software")
+	rec2.Policy = &Policy{Version: 1, Release: &c}
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec2)
+	require.NoError(t, err)
+	assert.True(t, swapped)
+
+	got, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Zero(t, got.Policy.Release.MaxEvidenceAgeSeconds)
+	requireInvalidCondition(t, got.Policy.Release)
+}
+
 // A paravisor boundary must name its provider: a virtual condition whose
 // only boundary is the prefix with a blank or whitespace provider is refused
 // by both write paths and by Validate, and stores nothing.

@@ -108,14 +108,16 @@ func validSegment(s string) bool {
 }
 
 // validRelease refuses a record whose policy carries a release condition
-// that could never release the key (ReleaseCondition.Validate), so a
-// rejected write leaves the stored record as it was. A nil condition is
-// valid: it releases nothing.
+// that breaks the root class and vTPM boundary rules or whose maximum
+// evidence age overflows a duration (ReleaseCondition.validAtWrite), so a
+// rejected write leaves the stored record as it was. The rest of Validate,
+// an omitted evidence age among it, is judged at release. A nil condition
+// is valid: it releases nothing.
 func validRelease(rec *Record) error {
 	if rec.Policy == nil || rec.Policy.Release == nil {
 		return nil
 	}
-	return rec.Policy.Release.Validate()
+	return rec.Policy.Release.validAtWrite()
 }
 
 // validReleaseChange is validRelease for a swap: a next record that carries

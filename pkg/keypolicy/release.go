@@ -202,6 +202,20 @@ func (c *ReleaseCondition) validAge() string {
 	return ""
 }
 
+// validAtWrite is the check a policy write applies (Store.Put and
+// Store.CompareAndPut): the root class and vTPM boundary rules, and a
+// maximum age that fits a time.Duration. It does not refuse an omitted
+// (zero) age: Validate judges the rest when the key is released.
+func (c *ReleaseCondition) validAtWrite() error {
+	if reason := c.validRootClass(); reason != "" {
+		return &InvalidReleaseConditionError{Reason: reason}
+	}
+	if reason := c.validAge(); reason != "" {
+		return &InvalidReleaseConditionError{Reason: reason}
+	}
+	return nil
+}
+
 // validRootClass checks MinRootClass and VTPMBoundaries: a known class, and
 // boundaries named exactly when a virtual result is accepted, each of them
 // known.
