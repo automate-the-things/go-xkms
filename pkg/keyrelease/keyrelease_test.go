@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -50,6 +52,9 @@ const (
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
+// testHostResultID identifies the host appraisal a hypervisor vTPM relies on.
+const testHostResultID = "ar-host-0001"
+
 type fakeAppraisal struct {
 	resultID   string
 	format     EvidenceFormat
@@ -60,6 +65,10 @@ type fakeAppraisal struct {
 	replayed   bool
 	entries    [][]byte
 	exceptions []string
+	rootClass  string
+	boundary   string
+	hostID     string
+	hostAffirm bool
 }
 
 func (a *fakeAppraisal) ResultID() string           { return a.resultID }
@@ -71,6 +80,9 @@ func (a *fakeAppraisal) KeyBinding() []byte         { return a.binding }
 func (a *fakeAppraisal) LogReplayed() bool          { return a.replayed }
 func (a *fakeAppraisal) LaunchEntries() [][]byte    { return a.entries }
 func (a *fakeAppraisal) PolicyExceptions() []string { return a.exceptions }
+func (a *fakeAppraisal) RootClass() string          { return a.rootClass }
+func (a *fakeAppraisal) VTPMBoundary() string       { return a.boundary }
+func (a *fakeAppraisal) HostResult() (string, bool) { return a.hostID, a.hostAffirm }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -164,6 +176,7 @@ func (f *fixture) request(t *testing.T) (Request, *fakeAppraisal) {
 		tcb:       keypolicy.TCB{"snp": 22, "microcode": 213},
 		replayed:  true,
 		entries:   [][]byte{{0x01}, launchDigest()},
+		rootClass: string(claims.RootPlatformRooted),
 	}
 	req := Request{
 		Record:             testRecord(),
@@ -604,6 +617,9 @@ func TestReleaseKey_ErrReleaseClassRefused(t *testing.T) {
 	assertRefused(t, ErrReleaseClassRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.tcb = nil
 	})
+	assertRefused(t, ErrReleaseClassRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
+		a.rootClass = string(claims.RootVirtual)
+	})
 }
 
 func TestReleaseKey_ErrLaunchMeasurementAbsent(t *testing.T) {
@@ -619,6 +635,260 @@ func TestReleaseKey_ErrPolicyExceptionPresent(t *testing.T) {
 	assertRefused(t, ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.exceptions = []string{"secure-boot-disabled"}
 	})
+}
+
+// requireDecision runs a passing request, with change applied to its
+// record and appraisal, through ReleaseKey and checks what it returns and
+// what it audits: a release when want is nil, otherwise a refusal that
+// unwraps to want and carries no key material; either way one audit event
+// with the verdict and the attestation result's ID.
+func requireDecision(t *testing.T, change func(rec *keypolicy.Record, a *fakeAppraisal), want error) {
+	t.Helper()
+	f := newFixture(t)
+	req, a := f.request(t)
+	change(req.Record, a)
+
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	if want == nil {
+		require.NoError(t, err)
+		require.NotNil(t, rel)
+		assert.Equal(t, req.Record.KeyID, rel.KeyID)
+		assert.Equal(t, a.resultID, rel.ResultID)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		assert.NotEmpty(t, rel.Ciphertext)
+	} else {
+		assert.Nil(t, rel, "a refusal returns no key material")
+		var refusal *RefusalError
+		require.True(t, errors.As(err, &refusal), "got %v", err)
+		require.ErrorIs(t, err, want)
+		assert.Equal(t, req.Record.KeyID, refusal.KeyID)
+		assert.Equal(t, a.resultID, refusal.ResultID)
+	}
+
+	require.Len(t, f.sink.events, 1, "every release decision is audited once")
+	ev := f.sink.events[0]
+	verdict := VerdictReleased
+	if want != nil {
+		verdict = ErrorName(want)
+	}
+	assert.Equal(t, verdict, ev.Verdict, "audit verdict")
+	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
+	assert.Equal(t, req.Record.KeyID, ev.KeyID)
+	assert.Equal(t, a.format, ev.Format)
+	assert.Equal(t, testNow, ev.At)
+}
+
+// virtual makes a a verified virtual TPM result behind boundary.
+func virtual(a *fakeAppraisal, boundary string) {
+	a.rootClass = string(claims.RootVirtual)
+	a.boundary = boundary
+}
+
+// acceptVirtual makes rec accept a virtual result behind any of
+// boundaries.
+func acceptVirtual(rec *keypolicy.Record, boundaries ...string) {
+	rec.Policy.Release.MinRootClass = claims.RootVirtual
+	rec.Policy.Release.VTPMBoundaries = boundaries
+}
+
+// A release refused for the result's root class below the condition's
+// minimum, including the empty minimum that means platform-rooted, or for
+// its platform class, unwraps to ErrReleaseClassRefused; a refusal for any
+// other reason does not.
+func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
+	cases := []struct {
+		name    string
+		minimum claims.RootClass
+		apprl   func(*fakeAppraisal)
+	}{
+		{name: "virtual below the empty minimum", apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "virtual below platform-rooted", minimum: claims.RootPlatformRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
+		{name: "platform-rooted below hardware-rooted", minimum: claims.RootHardwareRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootPlatformRooted) }},
+		{name: "platform class not allowed", apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+				rec.Policy.Release.MinRootClass = tc.minimum
+				tc.apprl(a)
+			}, ErrReleaseClassRefused)
+		})
+	}
+
+	t.Run("other refusals are not class refusals", func(t *testing.T) {
+		f := newFixture(t)
+		req, a := f.request(t)
+		a.failure = errors.New("signature")
+		_, err := f.r.ReleaseKey(context.Background(), req)
+		require.ErrorIs(t, err, ErrEvidenceRefused)
+		assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+	})
+}
+
+// A condition stored before root classes existed, for TPM evidence, does
+// not release to a virtual TPM: its empty minimum is platform-rooted.
+func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
+	digest, err := json.Marshal(launchDigest())
+	require.NoError(t, err)
+	var cond keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
+		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300}`), &cond))
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &cond
+		a.format = formatTPM
+		virtual(a, claims.BoundaryHypervisor)
+		a.hostID, a.hostAffirm = testHostResultID, true
+	}, ErrReleaseClassRefused)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &cond
+		a.format = formatTPM
+	}, nil)
+}
+
+// Every root class against every minimum: a result releases only at or
+// above the minimum, and an empty minimum is platform-rooted.
+func TestJudge_RootClassTable(t *testing.T) {
+	classes := []claims.RootClass{claims.RootHardwareRooted, claims.RootPlatformRooted, claims.RootVirtual}
+	want := map[claims.RootClass]map[claims.RootClass]bool{
+		"":                        {claims.RootHardwareRooted: true, claims.RootPlatformRooted: true, claims.RootVirtual: false},
+		claims.RootHardwareRooted: {claims.RootHardwareRooted: true, claims.RootPlatformRooted: false, claims.RootVirtual: false},
+		claims.RootPlatformRooted: {claims.RootHardwareRooted: true, claims.RootPlatformRooted: true, claims.RootVirtual: false},
+		claims.RootVirtual:        {claims.RootHardwareRooted: true, claims.RootPlatformRooted: true, claims.RootVirtual: true},
+	}
+	for minimum, row := range want {
+		for _, class := range classes {
+			t.Run(fmt.Sprintf("%s/min=%s", class, minimum), func(t *testing.T) {
+				var expect error = ErrReleaseClassRefused
+				if row[class] {
+					expect = nil
+				}
+				requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+					rec.Policy.Release.MinRootClass = minimum
+					if minimum == claims.RootVirtual {
+						rec.Policy.Release.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM}
+					}
+					a.rootClass = string(class)
+					if class == claims.RootVirtual {
+						a.boundary = claims.BoundaryInGuestSVSM
+					}
+				}, expect)
+			})
+		}
+	}
+}
+
+// A result that names no root class, or one that is not approved, releases
+// nothing, whatever the minimum.
+func TestJudge_MissingClassRefused(t *testing.T) {
+	for name, accept := range map[string]func(*keypolicy.Record){
+		"platform-rooted minimum": func(*keypolicy.Record) {},
+		"virtual minimum":         func(rec *keypolicy.Record) { acceptVirtual(rec, claims.BoundaryInGuestSVSM) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, root := range []string{"", "firmware-rooted"} {
+				requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+					accept(rec)
+					a.rootClass = root
+				}, ErrReleaseClassRefused)
+			}
+		})
+	}
+}
+
+// A virtual result releases only behind a boundary the condition lists.
+func TestJudge_BoundaryNotListed(t *testing.T) {
+	accept := func(rec *keypolicy.Record) { acceptVirtual(rec, claims.BoundaryInGuestSVSM, "paravisor:openhcl") }
+	for _, b := range []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"} {
+		requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) { accept(rec); virtual(a, b) }, nil)
+	}
+	for _, b := range []string{claims.BoundaryInGuestSoftware, claims.BoundaryHypervisor, "paravisor:other", ""} {
+		t.Run(b, func(t *testing.T) {
+			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+				accept(rec)
+				virtual(a, b)
+				a.hostID, a.hostAffirm = testHostResultID, true
+			}, ErrReleaseClassRefused)
+		})
+	}
+}
+
+// A virtual TPM behind the hypervisor is judged with its host: without an
+// identified, affirming host result its evidence is refused (step 5), and
+// that is not a class refusal.
+func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
+	cases := map[string]struct {
+		id     string
+		affirm bool
+	}{
+		"no host result":            {"", false},
+		"affirming without an id":   {"", true},
+		"identified, not affirming": {testHostResultID, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			change := func(rec *keypolicy.Record, a *fakeAppraisal) {
+				acceptVirtual(rec, claims.BoundaryHypervisor)
+				virtual(a, claims.BoundaryHypervisor)
+				a.hostID, a.hostAffirm = tc.id, tc.affirm
+			}
+			requireDecision(t, change, ErrEvidenceRefused)
+
+			f := newFixture(t)
+			req, a := f.request(t)
+			change(req.Record, a)
+			_, err := f.r.ReleaseKey(context.Background(), req)
+			assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+		})
+	}
+}
+
+// A virtual TPM behind the hypervisor whose host result is identified and
+// affirming releases.
+func TestJudge_HypervisorIdentifiedAffirmingHostReleases(t *testing.T) {
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		acceptVirtual(rec, claims.BoundaryHypervisor)
+		virtual(a, claims.BoundaryHypervisor)
+		a.hostID, a.hostAffirm = testHostResultID, true
+	}, nil)
+}
+
+// The root class and boundary are judged at step 7 with the platform
+// class: after the reference values (step 5) and the binding (step 6),
+// before the launch measurements (step 8) and policy exceptions (step 9).
+func TestJudge_RootClassAtStep7(t *testing.T) {
+	spoilLater := func(a *fakeAppraisal) {
+		a.entries = nil
+		a.exceptions = []string{"secure-boot-disabled"}
+	}
+
+	requireDecision(t, func(_ *keypolicy.Record, a *fakeAppraisal) {
+		spoilLater(a)
+		a.rootClass = string(claims.RootVirtual)
+	}, ErrReleaseClassRefused)
+	requireDecision(t, func(_ *keypolicy.Record, a *fakeAppraisal) {
+		spoilLater(a)
+		a.rootClass = ""
+	}, ErrReleaseClassRefused)
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		spoilLater(a)
+		acceptVirtual(rec, claims.BoundaryInGuestSVSM)
+		virtual(a, claims.BoundaryInGuestSoftware)
+	}, ErrReleaseClassRefused)
+
+	requireDecision(t, func(_ *keypolicy.Record, a *fakeAppraisal) {
+		a.rootClass = string(claims.RootVirtual)
+		a.refValues = "other-values"
+	}, ErrEvidenceRefused)
+	requireDecision(t, func(_ *keypolicy.Record, a *fakeAppraisal) {
+		a.rootClass = ""
+		a.binding = make([]byte, ReportDataSize)
+	}, ErrEvidenceNotBound)
+
+	requireDecision(t, func(_ *keypolicy.Record, a *fakeAppraisal) {
+		spoilLater(a)
+	}, ErrLaunchMeasurementAbsent)
 }
 
 // Every section 10 error has its name; an error outside the set has none.

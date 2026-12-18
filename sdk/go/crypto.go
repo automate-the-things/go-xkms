@@ -92,14 +92,12 @@ var (
 	// a typed error. The check runs through types.SimpleVerifier.
 	VerifySignature = signing.Verify
 
-	// KeySet returns the public-key set of a named key: every enabled
-	// version with its identifier, public key and JOSE algorithm. A disabled
-	// version leaves the set; an enabled version without a readable public
-	// key is an error.
+	// KeySet returns the public-key set of a named key in a named backend:
+	// every enabled version with its identifier ("<key>/<version>"), public
+	// key and JOSE algorithm. A disabled version leaves the set, and a key
+	// that is not enabled (revoked, for one) publishes none; an enabled
+	// version without a readable public key is an error.
 	KeySet = signing.KeySet
-
-	// VersionKeyID is the key identifier of one version: "<key>/<version>".
-	VersionKeyID = signing.VersionKeyID
 )
 
 // Key set errors re-exported from pkg/signing.
@@ -109,6 +107,13 @@ var (
 
 	// ErrKeySetKeyIDRequired is returned when KeySet is given no key name.
 	ErrKeySetKeyIDRequired = signing.ErrKeyIDRequired
+
+	// ErrKeySetBackendRequired is returned when KeySet is given no backend.
+	ErrKeySetBackendRequired = signing.ErrBackendRequired
+
+	// ErrKeySetKeyStatusMissing is returned for a version listing that does
+	// not report the key's own status.
+	ErrKeySetKeyStatusMissing = signing.ErrKeyStatusMissing
 
 	// ErrKeySetPublicKeyMissing is returned for an enabled version that has
 	// no public key.

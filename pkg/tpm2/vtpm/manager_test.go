@@ -45,8 +45,8 @@ type fixedKeys struct {
 	issued [][]byte // every slice StateKey returned
 }
 
-// StateKey returns a copy of tenant's key, as a provider that keeps its keys
-// must: the Manager clears the slice it is given.
+// StateKey returns a fresh copy of tenant's key and keeps it in issued, so a
+// test can check what the Manager was handed.
 func (f *fixedKeys) StateKey(tenant string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

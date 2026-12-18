@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
@@ -76,6 +77,9 @@ func (a appraisal) TCB() keypolicy.TCB         { return nil }
 func (a appraisal) LogReplayed() bool          { return true }
 func (a appraisal) LaunchEntries() [][]byte    { return [][]byte{pcr7} }
 func (a appraisal) PolicyExceptions() []string { return nil }
+func (a appraisal) RootClass() string          { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string       { return "" }
+func (a appraisal) HostResult() (string, bool) { return "", false }
 func (a appraisal) KeyBinding() []byte {
 	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
 	if err != nil {

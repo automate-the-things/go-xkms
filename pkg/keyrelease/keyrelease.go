@@ -39,6 +39,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -83,6 +84,18 @@ type Appraisal interface {
 	// the report data, which must equal BindingDigest of the request's
 	// algorithm parameters, nonce and recipient key (section 3).
 	KeyBinding() []byte
+	// RootClass is the root class the appraisal established for the
+	// attesting TPM (a claims.RootClass name), or "" when it cannot tell;
+	// a result without a root class releases nothing.
+	RootClass() string
+	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
+	// name), or "" for a TPM that is not virtual.
+	VTPMBoundary() string
+	// HostResult names the signed host appraisal a virtual TPM runs on
+	// (the vm layer's host.result claim) by its identifier, "" when there
+	// is none, and reports whether that result is affirming. A hypervisor
+	// vTPM releases only on an identified, affirming host result.
+	HostResult() (id string, affirming bool)
 	// LogReplayed is true only when the measurement log replays to the
 	// register values in the evidence.
 	LogReplayed() bool
@@ -342,6 +355,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	if a.ResultID() == "" {
 		return decision{}, refuse(ErrEvidenceRefused, "result identifier")
 	}
+	if !hostAffirms(a) {
+		return decision{}, refuse(ErrEvidenceRefused, "hypervisor vTPM without an identified, affirming host result")
+	}
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
 		return decision{}, refuse(ErrEvidenceRefused, "reference values")
 	}
@@ -365,9 +381,13 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrEvidenceNotBound, "")
 	}
 
-	// 7. The platform class is allowed and its TCB meets the floor.
+	// 7. The platform class is allowed, its root class and vTPM boundary
+	// meet the condition, then its TCB meets the floor.
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return decision{}, refuse(ErrReleaseClassRefused, "platform class")
+	}
+	if err := judgeRootClass(cond, a); err != nil {
+		return decision{}, err
 	}
 	if floor, ok := cond.MinTCB[class]; ok && !a.TCB().Meets(floor) {
 		return decision{}, refuse(ErrReleaseClassRefused, "TCB")
@@ -392,6 +412,38 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
 	return d, nil
+}
+
+// judgeRootClass checks the result's root class against the condition's
+// minimum and, for a virtual TPM, its boundary against the accepted ones.
+// An empty minimum is platform-rooted, never virtual.
+func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) error {
+	root := claims.RootClass(a.RootClass())
+	if root == "" {
+		return refuse(ErrReleaseClassRefused, "root-class-missing")
+	}
+	minimum := cond.MinRootClass
+	if minimum == "" {
+		minimum = claims.RootPlatformRooted
+	}
+	if !root.AtLeast(minimum) {
+		return refuse(ErrReleaseClassRefused, fmt.Sprintf("root-class-below-minimum: %s below %s", root, minimum))
+	}
+	if root == claims.RootVirtual && !slices.Contains(cond.VTPMBoundaries, a.VTPMBoundary()) {
+		return refuse(ErrReleaseClassRefused, "vtpm-boundary-not-allowed: "+a.VTPMBoundary())
+	}
+	return nil
+}
+
+// hostAffirms reports whether a virtual TPM behind the hypervisor runs on
+// an identified, affirming host result: such a vTPM is only as good as its
+// host. A result that is not a hypervisor vTPM needs none.
+func hostAffirms(a Appraisal) bool {
+	if claims.RootClass(a.RootClass()) != claims.RootVirtual || a.VTPMBoundary() != claims.BoundaryHypervisor {
+		return true
+	}
+	id, affirming := a.HostResult()
+	return id != "" && affirming
 }
 
 // negotiate checks the binding hash, chooses the first offered suite in

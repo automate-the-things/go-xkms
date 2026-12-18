@@ -1852,6 +1852,20 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 	return rest.CallContextFunc(s.systemServiceContext())
 }
 
+// refreshUserCallContext binds a refresh's user re-check to the refresh
+// token's tenant, never the request's, on the embedded node's service
+// context. Without an embedded node there is no binder and nil is returned:
+// on a remote go-qrdb refresh is refused (initializeTokenIssuer).
+func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	bind := s.qrdbNode.ServiceContext
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
+	}
+}
+
 // tenantCredentialFactory returns the DAO factory over a tenant's own store
 // behind its tenant barrier, which the tenant's relying party stores its
 // credentials in (go-xkms#2319). Without a tenant store resolver no tenant
