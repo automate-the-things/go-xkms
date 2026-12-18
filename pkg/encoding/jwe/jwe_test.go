@@ -352,9 +352,11 @@ func TestDecryptionErrors(t *testing.T) {
 	})
 
 	t.Run("JSONSerializationRefused", func(t *testing.T) {
-		// Decrypt takes only the compact serialization it documents.
-		encrypter, err := jose.NewEncrypter(jose.A256GCM,
-			jose.Recipient{Algorithm: jose.RSA_OAEP, Key: &privateKey.PublicKey}, nil)
+		// Decrypt takes only the compact serialization it documents. The
+		// token uses a combination GODEBUG=fips140=only allows, so the
+		// refusal is tested in both modes.
+		encrypter, err := jose.NewEncrypter(jose.A256CBC_HS512,
+			jose.Recipient{Algorithm: jose.RSA_OAEP_256, Key: &privateKey.PublicKey}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
