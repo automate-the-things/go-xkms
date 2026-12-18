@@ -456,7 +456,6 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
 }
 
-
 // TestServer_AppraiserWithoutTrustRootStoreFailsClosed: xkmsd builds no
 // attestation appraiser without the platform trust-root store, whose
 // withdrawals it applies, as compose.Build refuses to; a withdrawn root is
