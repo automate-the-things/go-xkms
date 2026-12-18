@@ -369,9 +369,13 @@ func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer strin
 		return nil, false, err
 	}
 	id := LayerResultID(appraisalID, layer)
-	kept, found, err := r.Get(ctx, tenant, id)
-	if err != nil || found {
-		return kept, found, err
+	// A layer key longer than a stored name was never kept on its own:
+	// the layer, if signed, is inside the whole-appraisal record.
+	if ValidateName(id) == nil {
+		kept, found, err := r.Get(ctx, tenant, id)
+		if err != nil || found {
+			return kept, found, err
+		}
 	}
 	whole, found, err := r.Get(ctx, tenant, appraisalID)
 	if err != nil || !found {
