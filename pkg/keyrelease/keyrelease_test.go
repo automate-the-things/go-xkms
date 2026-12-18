@@ -20,6 +20,7 @@ import (
 	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -826,6 +827,73 @@ func TestReleaseKey_BindingBeforeClass(t *testing.T) {
 			assert.False(t, ev.Released)
 			assert.Equal(t, ReasonKeyBinding, ev.Reason)
 			assert.Equal(t, resultName, ev.ResultID)
+		})
+	}
+}
+
+
+// protocolAppraisal is a confidential-VM appraisal whose report data is the
+// protocol's binding (contract §3), not the SHA-512 digest of the raw key.
+type protocolAppraisal struct {
+	*fakeAppraisal
+	params Params
+}
+
+func (a *protocolAppraisal) BindingParams() Params { return a.params }
+
+// protocolBound returns an appraisal binding pub by BindingDigest over the
+// challenge parameters, the test nonce and pub's DER encoding.
+func protocolBound(t *testing.T, pub *ecdh.PublicKey) *protocolAppraisal {
+	t.Helper()
+	a := boundAppraisal(t, pub)
+	params := Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	a.binding, err = BindingDigest(params, testNonce, spki)
+	require.NoError(t, err)
+	return &protocolAppraisal{fakeAppraisal: a, params: params}
+}
+
+// Confidential-VM evidence that binds the recipient key by the protocol's
+// BindingDigest releases to that key, and a class it may not release under
+// is refused for its class, never as a key-binding mismatch. The same
+// evidence naming another key is still a key-binding refusal.
+func TestReleaseKey_ProtocolBindingJudged(t *testing.T) {
+	ctx := context.Background()
+	priv := workloadKey(t)
+	material := keyMaterial(t)
+
+	r := newTestReleaser(t, &recordingSink{})
+	rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: protocolBound(t, priv.PublicKey())})
+	require.NoError(t, err)
+	got, err := openRelease(t, priv, rel)
+	require.NoError(t, err)
+	assert.Equal(t, material, got)
+
+	cases := []struct {
+		name   string
+		mutate func(*protocolAppraisal)
+		want   Reason
+	}{
+		{"platform class not allowed", func(a *protocolAppraisal) { a.format = formatTPM }, ReasonPlatformClass},
+		{"root class below minimum", func(a *protocolAppraisal) { a.rootClass = string(claims.RootVirtual) }, ReasonRootClassBelowMinimum},
+		{"root class missing", func(a *protocolAppraisal) { a.rootClass = "" }, ReasonRootClassMissing},
+		{"other key", func(a *protocolAppraisal) { a.boundKey = workloadKey(t).PublicKey().Bytes() }, ReasonKeyBinding},
+		{"other parameters", func(a *protocolAppraisal) { a.params.BindingHash = "SHA-384" }, ReasonKeyBinding},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := protocolBound(t, priv.PublicKey())
+			tc.mutate(a)
+			rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.want, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, tc.want, sink.events[0].Reason)
 		})
 	}
 }

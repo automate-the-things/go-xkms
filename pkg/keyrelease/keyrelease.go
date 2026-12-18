@@ -29,6 +29,7 @@ import (
 	"crypto/hpke"
 	"crypto/sha512"
 	"crypto/subtle"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
@@ -79,7 +80,8 @@ type Appraisal interface {
 	// binds; a release is wrapped to it.
 	BoundKey() []byte
 	// KeyBinding is the value the evidence carries for BoundKey: its
-	// SHA-512 digest.
+	// SHA-512 digest, or, when the appraisal is a ProtocolBinding, the
+	// BindingDigest of the protocol's report data.
 	KeyBinding() []byte
 	// Nonce is the release nonce the appraisal found the evidence binds
 	// (contract §3). A release is refused unless it is the nonce the
@@ -101,6 +103,18 @@ type Appraisal interface {
 // HostAppraisal is the host's appraisal result that a virtual TPM's signed
 // result carries. A hypervisor vTPM releases only when it is verified, names
 // an approved host class and is rooted no lower than the host minimum.
+// ProtocolBinding is implemented by an appraisal whose evidence binds the
+// recipient key as the protocol's report data does (contract §3): a
+// confidential VM's report data is BindingDigest over the challenge's
+// algorithm parameters, the nonce the evidence binds and the recipient key
+// as DER SubjectPublicKeyInfo. KeyBinding is then judged against that
+// digest, not against the SHA-512 digest of the raw key.
+type ProtocolBinding interface {
+	// BindingParams are the algorithm parameters of the challenge the
+	// evidence answers.
+	BindingParams() Params
+}
+
 type HostAppraisal struct {
 	// ResultID names the host's appraisal result.
 	ResultID string
@@ -371,17 +385,34 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 	return "", ""
 }
 
-// boundKey checks that the evidence's binding is the SHA-512 digest of
-// its bound key and parses that key as P-256.
+// boundKey parses the evidence's bound key as P-256 and checks that the
+// evidence's binding is its digest: BindingDigest over the parameters, the
+// bound nonce and the DER key for a ProtocolBinding, otherwise the SHA-512
+// digest of the raw key.
 func boundKey(a Appraisal) (*ecdh.PublicKey, error) {
 	raw := a.BoundKey()
-	sum := sha512.Sum512(raw)
-	if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
-		return nil, errors.New("binding is not the SHA-512 digest of the bound key")
-	}
 	pub, err := ecdh.P256().NewPublicKey(raw)
 	if err != nil {
 		return nil, errors.New("bound key is not a P-256 public key")
+	}
+	pb, ok := a.(ProtocolBinding)
+	if !ok {
+		sum := sha512.Sum512(raw)
+		if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
+			return nil, errors.New("binding is not the SHA-512 digest of the bound key")
+		}
+		return pub, nil
+	}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("bound key has no DER encoding: %w", err)
+	}
+	want, err := BindingDigest(pb.BindingParams(), a.Nonce(), spki)
+	if err != nil {
+		return nil, fmt.Errorf("binding digest: %w", err)
+	}
+	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
+		return nil, errors.New("binding is not the protocol binding digest of the bound key")
 	}
 	return pub, nil
 }
