@@ -81,7 +81,6 @@ func TestModuleRESTServer_LazilyBuildsAndCaches(t *testing.T) {
 	assert.Same(t, first, second)
 }
 
-
 // TestModuleRESTServer_FailedBuildIsRetried (#3426): a failed build of the
 // module REST binding is not spent once: the next request builds it again,
 // so a transient failure does not leave the module surface answering 503 for
