@@ -1635,6 +1635,12 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 		return nil, err
 	}
 	privateKey, err := backend.GetKey(ctx, attrs)
+	if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+		privateKey, err = ca.adoptConfiguredCAKey(ctx, backend, attrs, err)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err != nil {
 		if !errors.Is(err, backendpkg.ErrKeyNotFound) {
 			return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
@@ -1656,6 +1662,50 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 		return nil, err
 	}
 	return privateKey, nil
+}
+
+// adoptConfiguredCAKey answers a backend's ErrKeyNotAdopted (notAdopted)
+// for attrs. A cloud key made before keys carried their owner on the cloud
+// object exists without it. When attrs names a key of the system tenant
+// that this CA's configuration names, the CA adopts it, keeping its name
+// and material, and returns it. Any other key fails with notAdopted, and
+// nothing is generated in either case.
+func (ca *CA) adoptConfiguredCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, notAdopted error) (crypto.PrivateKey, error) {
+	if attrs.TenantID != "" || !ca.configuresKey(attrs.CN) {
+		return nil, &errs.Detail{Err: notAdopted, Detail: fmt.Sprintf("CA identity %q is not a key this CA's configuration names", attrs.CN)}
+	}
+	adopter, ok := backend.(types.KeyAdopter)
+	if !ok {
+		return nil, notAdopted
+	}
+	if err := adopter.AdoptKey(ctx, attrs); err != nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopt configured key: %v", attrs.CN, err)}
+	}
+	key, err := backend.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key: %v", attrs.CN, err)}
+	}
+	return key, nil
+}
+
+// configuresKey reports whether cn is the common name of an identity in
+// this CA's configuration, the only keys the CA adopts on its own.
+func (ca *CA) configuresKey(cn string) bool {
+	if cn == "" {
+		return false
+	}
+	if ca.inputIdentity != nil && ca.inputIdentity.Subject.CommonName == cn {
+		return true
+	}
+	if ca.config == nil {
+		return false
+	}
+	for i := range ca.config.Identity {
+		if ca.config.Identity[i].Subject.CommonName == cn {
+			return true
+		}
+	}
+	return false
 }
 
 // adoptExternalCAKey takes back a CA key held by a remote service (custody:
@@ -1703,6 +1753,13 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 	if err == nil {
 		// Key exists, return it
 		return privateKey, nil
+	}
+
+	// A cloud key made before owner tags and labels exists without our
+	// owner. It is never replaced: the key this CA's configuration names is
+	// adopted; any other name fails.
+	if errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+		return ca.adoptConfiguredCAKey(ctx, backend, attrs, err)
 	}
 
 	// Only a genuine "key does not exist" result may fall through to
