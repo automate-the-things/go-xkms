@@ -512,6 +512,19 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		if err := refuseSuperseded(managed, entity); err != nil {
 			return nil, err
 		}
+		if into == "" && entity.Purpose == string(PurposeSynced) {
+			// A removal leaves a tombstone, and a tombstone does not
+			// withdraw a root a tpm-manufacturer list carries: removing a
+			// quarantined root that list carries would lift its
+			// quarantine and put it back in use for the attestation-key
+			// judgement, so the removal is refused.
+			for _, root := range listed {
+				if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
+					list := managed[CertPurpose(root.Purpose)]
+					return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
+				}
+			}
+		}
 		replacement := next(entity)
 		swapped, err := s.dao.CompareAndSwap(ctx, entity, replacement)
 		if err != nil {
