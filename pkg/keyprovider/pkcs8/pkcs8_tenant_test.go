@@ -878,6 +878,265 @@ func (s *metaDeleteFailStorage) Delete(ctx context.Context, key string) error {
 
 // TestParseStorageKeyID covers every segment count the stored identifier
 // format produces, including the shapes that are not valid identifiers.
+// requireKeyPurgeable checks what a tenant purge relies on. A key blob that
+// is still there must be listed under its tenant, or the purge, which
+// enumerates the listing, passes over it. A key blob that is gone must leave
+// nothing under its identifier behind.
+func requireKeyPurgeable(t *testing.T, keyStorage storage.Backend, attrs *types.KeyAttributes) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := storage.GetKey(ctx, keyStorage, attrs.ID()); err == nil {
+		listed, err := sharedBackends(t, keyStorage, 1)[0].ListKeys(ctx)
+		if err != nil {
+			t.Fatalf("ListKeys failed: %v", err)
+		}
+		if got := findByCN(t, listed, attrs.CN).TenantID; got != attrs.TenantID {
+			t.Fatalf("the key blob is listed under tenant %q, want %q: a purge of the tenant passes over it", got, attrs.TenantID)
+		}
+		return
+	}
+	left, err := keyStorage.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	for _, k := range left {
+		if strings.Contains(k, attrs.ID()) {
+			t.Fatalf("%q is left behind after its key blob is gone", k)
+		}
+	}
+}
+
+// purgeTenant deletes every key the listing attributes to tenantID, the way a
+// tenant purge does.
+func purgeTenant(t *testing.T, be *PKCS8Backend, tenantID string) {
+	t.Helper()
+	ctx := context.Background()
+	listed, err := be.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys failed: %v", err)
+	}
+	for _, k := range listed {
+		if k.TenantID != tenantID {
+			continue
+		}
+		if err := be.DeleteKey(ctx, tenantRSAAttrs(k.TenantID, k.CN)); err != nil {
+			t.Fatalf("purge DeleteKey(%s) failed: %v", k.CN, err)
+		}
+	}
+}
+
+// TestDeleteKey_InterruptedDeleteLeavesKeyPurgeable: a DeleteKey that stops
+// for good right after it removes the metadata record -- the process dies, or
+// the store becomes unreachable -- must leave the key blob where a purge of
+// its tenant finds and removes it.
+func TestDeleteKey_InterruptedDeleteLeavesKeyPurgeable(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		name := "unguarded store"
+		if guarded {
+			name = "guarded store"
+		}
+		t.Run(name, func(t *testing.T) {
+			keyStorage := storage.New()
+			be := sharedBackends(t, keyStorage, 1)[0]
+			ctx := context.Background()
+			attrs := tenantRSAAttrs("tenant-a", "stops-after-record.com")
+			if _, err := be.GenerateKey(ctx, attrs); err != nil {
+				t.Fatalf("GenerateKey failed: %v", err)
+			}
+
+			be.storage = &stopAfterRecordStorage{Backend: keyStorage, guarded: guarded}
+			if err := be.DeleteKey(ctx, attrs); err == nil {
+				t.Fatal("DeleteKey must report the store failure")
+			}
+			be.storage = keyStorage
+
+			purgeTenant(t, be, "tenant-a")
+			if _, err := storage.GetKey(ctx, keyStorage, attrs.ID()); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("key blob after a purge of its tenant: err = %v, want ErrNotFound", err)
+			}
+			requireKeyPurgeable(t, keyStorage, attrs)
+		})
+	}
+}
+
+// TestGenerateKey_DeleteBetweenBlobAndRecordLeavesNoRecord: another instance
+// that deletes the key after GenerateKey stored the key blob and before it
+// stored the metadata record must not end up with a record and no key.
+func TestGenerateKey_DeleteBetweenBlobAndRecordLeavesNoRecord(t *testing.T) {
+	keyStorage := storage.New()
+	bes := sharedBackends(t, keyStorage, 2)
+	creator, deleter := bes[0], bes[1]
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "deleted-mid-create.com")
+
+	deleted := false
+	creator.storage = &beforeRecordPutStorage{Backend: keyStorage, hook: func() {
+		deleted = deleter.DeleteKey(ctx, attrs) == nil
+	}}
+	_, _ = creator.GenerateKey(ctx, attrs)
+	if !deleted {
+		t.Fatal("the other instance's DeleteKey must find and remove the key blob")
+	}
+
+	requireKeyPurgeable(t, keyStorage, attrs)
+}
+
+// TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord: after a failed
+// key blob removal, nothing the deleter does may remove the record of a key
+// another instance creates under the same identifier meanwhile, even when that
+// record has the same contents as the one the deleter read.
+func TestDeleteKey_FailedBlobRemovalKeepsReplacementsRecord(t *testing.T) {
+	keyStorage := storage.New()
+	bes := sharedBackends(t, keyStorage, 2)
+	deleter, creator := bes[0], bes[1]
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "replaced-after-failure.com")
+	if _, err := deleter.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+
+	deleter.storage = &restoreRaceStorage{
+		Backend: keyStorage,
+		// Another instance removes the key while the record is put back...
+		onRestore: func() {
+			if err := storage.DeleteKey(ctx, keyStorage, attrs.ID()); err != nil {
+				t.Errorf("removing the key blob: %v", err)
+			}
+		},
+		// ...and a third creates a replacement before the deleter tidies up.
+		onCleanup: func() {
+			if _, err := creator.GenerateKey(ctx, attrs); err != nil {
+				t.Errorf("GenerateKey (replacement) failed: %v", err)
+			}
+		},
+	}
+	if err := deleter.DeleteKey(ctx, attrs); err == nil {
+		t.Fatal("DeleteKey must report a failure to remove the key blob")
+	}
+
+	requireKeyPurgeable(t, keyStorage, attrs)
+}
+
+// stopAfterRecordStorage fails every operation once a metadata record has been
+// removed, as a store does when the process removing it dies right after.
+type stopAfterRecordStorage struct {
+	storage.Backend
+	guarded bool
+	stopped bool
+}
+
+var errStoreStopped = errors.New("injected: store unreachable")
+
+// Get fails once stopped.
+func (s *stopAfterRecordStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.stopped {
+		return nil, errStoreStopped
+	}
+	return s.Backend.Get(ctx, key)
+}
+
+// Put fails once stopped.
+func (s *stopAfterRecordStorage) Put(ctx context.Context, key string, value []byte) error {
+	if s.stopped {
+		return errStoreStopped
+	}
+	return s.Backend.Put(ctx, key, value)
+}
+
+// PutIfAbsent fails once stopped.
+func (s *stopAfterRecordStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.stopped {
+		return false, errStoreStopped
+	}
+	return s.Backend.PutIfAbsent(ctx, key, value)
+}
+
+// Delete fails once stopped, and stops after removing a record.
+func (s *stopAfterRecordStorage) Delete(ctx context.Context, key string) error {
+	if s.stopped {
+		return errStoreStopped
+	}
+	err := s.Backend.Delete(ctx, key)
+	s.stopped = err == nil && strings.HasPrefix(key, "meta/")
+	return err
+}
+
+// CompareAndDelete fails once stopped, and stops after removing a record.
+func (s *stopAfterRecordStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if !s.guarded {
+		return false, storage.ErrCompareAndDeleteUnsupported
+	}
+	if s.stopped {
+		return false, errStoreStopped
+	}
+	deleted, err := s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+	s.stopped = deleted && strings.HasPrefix(key, "meta/")
+	return deleted, err
+}
+
+// beforeRecordPutStorage runs hook once, just before the first metadata record
+// is written, and forwards guarded deletes.
+type beforeRecordPutStorage struct {
+	storage.Backend
+	hook func()
+}
+
+// Put runs the hook before the first record write, then delegates.
+func (s *beforeRecordPutStorage) Put(ctx context.Context, key string, value []byte) error {
+	if strings.HasPrefix(key, "meta/") && s.hook != nil {
+		hook := s.hook
+		s.hook = nil
+		hook()
+	}
+	return s.Backend.Put(ctx, key, value)
+}
+
+// CompareAndDelete forwards to the wrapped store's guarded delete.
+func (s *beforeRecordPutStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+}
+
+// restoreRaceStorage fails every key blob delete. It runs onRestore once, just
+// after a metadata record is written back with PutIfAbsent, and onCleanup
+// once, just before the next guarded removal of a metadata record.
+type restoreRaceStorage struct {
+	storage.Backend
+	onRestore func()
+	onCleanup func()
+	restored  bool
+}
+
+// Delete fails key blob deletes and delegates the rest.
+func (s *restoreRaceStorage) Delete(ctx context.Context, key string) error {
+	if strings.HasPrefix(key, "keys/") {
+		return errors.New("injected key blob delete failure")
+	}
+	return s.Backend.Delete(ctx, key)
+}
+
+// PutIfAbsent delegates, then runs onRestore after the first record write.
+func (s *restoreRaceStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	stored, err := s.Backend.PutIfAbsent(ctx, key, value)
+	if stored && strings.HasPrefix(key, "meta/") && s.onRestore != nil {
+		hook := s.onRestore
+		s.onRestore = nil
+		s.restored = true
+		hook()
+	}
+	return stored, err
+}
+
+// CompareAndDelete runs onCleanup before the first record removal that
+// follows a restore, then delegates.
+func (s *restoreRaceStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if s.restored && strings.HasPrefix(key, "meta/") && s.onCleanup != nil {
+		hook := s.onCleanup
+		s.onCleanup = nil
+		hook()
+	}
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+}
+
 func TestParseStorageKeyID(t *testing.T) {
 	tests := []struct {
 		name string
