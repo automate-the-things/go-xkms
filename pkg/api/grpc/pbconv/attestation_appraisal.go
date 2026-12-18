@@ -216,10 +216,16 @@ func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationRef
 	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
-func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request. The
+// gRPC request has no field for an IMA measurement list, so a request that
+// carries one, empty or not, is refused (errors.ErrUnsupported) rather than
+// converted without it.
+func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) (*pb.AppraiseAttestationQuoteRequest, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	if r.IMALog != nil {
+		return nil, errIMALogNotCarried
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
@@ -231,7 +237,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		ReferenceValues:  r.ReferenceValues,
 		PcrBank:          r.PCRBank,
 		LaunchLog:        launchLogToProto(r.LaunchLog),
-	}
+	}, nil
 }
 
 // launchLogToProto converts a node measurement log. A nil log is unset on
@@ -479,10 +485,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if req.IMALog != nil {
-		return nil, errIMALogNotCarried
+	in, err := AppraiseAttestationQuoteRequestToProto(req)
+	if err != nil {
+		return nil, err
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, in)
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
