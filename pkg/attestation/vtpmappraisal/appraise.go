@@ -194,26 +194,34 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if hostTier != results.TierAffirming {
 		return nil, fmt.Errorf("%w: the stored host result is %s", ErrHostNotAffirming, hostTier)
 	}
-	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot)
+	// The platform trust-root store's withdrawals, read afresh for this
+	// appraisal, apply to every certificate the steps below trust: an
+	// anchor, the endorsement intermediate or a delivered intermediate it
+	// holds in quarantine or has removed establishes nothing.
+	withdrawn, err := a.Quotes.WithdrawnPlatformRoots()
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
+	}
+	ekRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementEKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkHostEK(ev, ekRoots, now); err != nil {
+	if err := checkHostEK(ev, ekRoots, withdrawn, now); err != nil {
 		return nil, err
 	}
 
 	// 2. The vTPM EK certificate.
-	vmID, err := a.checkVTPMEK(ev, ekRoots, now)
+	vmID, err := a.checkVTPMEK(ev, ekRoots, withdrawn, now)
 	if err != nil {
 		return nil, err
 	}
 
 	// 3. The vTPM AK certificate.
-	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot)
+	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}
-	vtpmAK, err := checkVTPMAK(ev, akRoots, now)
+	vtpmAK, err := checkVTPMAK(ev, akRoots, withdrawn, now)
 	if err != nil {
 		return nil, err
 	}
@@ -411,8 +419,9 @@ func passed(checks []appraisal.AppraisalCheck, name string) bool {
 	return false
 }
 
-// anchors is a pool of the tenant's endorsements of kind.
-func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.EndorsementKind) (*x509.CertPool, error) {
+// anchors is a pool of the tenant's endorsements of kind, less the
+// certificates withdrawn holds.
+func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.EndorsementKind, withdrawn map[string]struct{}) (*x509.CertPool, error) {
 	list, err := a.Quotes.ListEndorsements(ctx, tenant, &appraisal.ListEndorsementsRequest{Kind: kind})
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the %s endorsements: %v", ErrAppraiserConfig, kind, err)
@@ -423,8 +432,7 @@ func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.E
 		if err != nil {
 			return nil, fmt.Errorf("%w: parse a %s endorsement: %v", ErrAppraiserConfig, kind, err)
 		}
-		pool.AddCert(leaf)
-		for _, c := range rest {
+		for _, c := range appraisal.WithoutWithdrawn(append([]*x509.Certificate{leaf}, rest...), withdrawn) {
 			pool.AddCert(c)
 		}
 	}
@@ -432,11 +440,11 @@ func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.E
 }
 
 // checkHostEK is the host EK part of step 1.
-func checkHostEK(ev *Evidence, roots *x509.CertPool, now time.Time) error {
+func checkHostEK(ev *Evidence, roots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) error {
 	if ev.HostEKCertificate == nil {
 		return ErrHostEKMissing
 	}
-	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, ev.HostEKChain, evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
+	if err := evidence.VerifyEKCertificate(ev.HostEKCertificate, appraisal.WithoutWithdrawn(ev.HostEKChain, withdrawn), evidence.EKCertificateOptions{Roots: roots, Now: now}); err != nil {
 		return fmt.Errorf("%w: %v", ErrHostEKRefused, err)
 	}
 	if evidence.HasVirtualTPMPolicy(ev.HostEKCertificate) || evidence.HasVirtualTPMPolicy(ev.HostAKCertificate) {
@@ -463,15 +471,19 @@ func ofEK(ak, ek *x509.Certificate, mismatch error) error {
 }
 
 // checkVTPMEK is step 2; it returns the VM ID the subject names.
-func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, now time.Time) (string, error) {
+func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) (string, error) {
 	ek := ev.VTPMEKCertificate
 	if ek == nil {
 		return "", ErrVTPMEKMissing
 	}
+	if len(appraisal.WithoutWithdrawn([]*x509.Certificate{a.EndorsementIntermediate}, withdrawn)) == 0 {
+		return "", fmt.Errorf("%w: the endorsement intermediate is withdrawn from the platform trust roots", ErrVTPMEKIssuer)
+	}
+	chain := appraisal.WithoutWithdrawn(ev.VTPMEKChain, withdrawn)
 	intermediate := x509.NewCertPool()
 	intermediate.AddCert(a.EndorsementIntermediate)
-	if err := evidence.VerifyEKCertificate(ek, ev.VTPMEKChain, evidence.EKCertificateOptions{Roots: intermediate, Now: now}); err != nil {
-		if evidence.VerifyEKCertificate(ek, ev.VTPMEKChain, evidence.EKCertificateOptions{Roots: ekRoots, Now: now}) == nil {
+	if err := evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: intermediate, Now: now}); err != nil {
+		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: ekRoots, Now: now}) == nil {
 			return "", ErrVTPMEKManufacturerRooted
 		}
 		return "", fmt.Errorf("%w: %v", ErrVTPMEKIssuer, err)
@@ -494,11 +506,11 @@ func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, now time.T
 }
 
 // checkVTPMAK is step 3; it returns the vTPM attestation key.
-func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, now time.Time) (crypto.PublicKey, error) {
+func checkVTPMAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) (crypto.PublicKey, error) {
 	if ev.VTPMAKCertificate == nil {
 		return nil, ErrVTPMAKMissing
 	}
-	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, ev.VTPMAKChain, evidence.AKCertificateOptions{Roots: akRoots, Now: now})
+	key, err := evidence.VerifyAKCertificate(ev.VTPMAKCertificate, appraisal.WithoutWithdrawn(ev.VTPMAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrVTPMAKRefused, err)
 	}
