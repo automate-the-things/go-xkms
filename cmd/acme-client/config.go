@@ -226,10 +226,40 @@ func storageCredentialFiles() (service.StorageCredentialFiles, error) {
 	if err := checkCredentialFilesEnvironment(); err != nil {
 		return files, err
 	}
+	// The configuration file is checked on its own first: once defaults are
+	// merged, an explicit null path reads as the empty default and would
+	// select the provider's default credentials.
+	if err := checkConfigFileCredentialFiles(); err != nil {
+		return files, err
+	}
 	var raw interface{}
 	if storage, ok := viper.AllSettings()["storage"].(map[string]interface{}); ok {
 		raw = storage["credential_files"]
 	}
+	return decodeCredentialFiles(raw)
+}
+
+// checkConfigFileCredentialFiles decodes storage.credential_files as the
+// configuration file alone sets it, without defaults or the environment.
+func checkConfigFileCredentialFiles() error {
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		return nil
+	}
+	fileOnly := viper.New()
+	fileOnly.SetConfigFile(path)
+	if err := fileOnly.ReadInConfig(); err != nil {
+		return ErrConfigRead{Path: path, Err: err}
+	}
+	_, err := decodeCredentialFiles(fileOnly.Get("storage.credential_files"))
+	return err
+}
+
+// decodeCredentialFiles decodes a storage.credential_files value: absent or
+// a mapping of key_file and secret_file string paths. An explicit null path,
+// an unknown key or any other type is refused.
+func decodeCredentialFiles(raw interface{}) (service.StorageCredentialFiles, error) {
+	var files service.StorageCredentialFiles
 	if raw == nil {
 		return files, nil
 	}
