@@ -1486,9 +1486,12 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 		return failure
 	}
 	// The replay reads only the quoted bank, so a launch register extended
-	// in another bank would pass unseen.
+	// in another bank would pass unseen. Only a launch register the
+	// verified quote selects can be contradicted: one it does not cover is
+	// judged absent below, never forged.
 	for _, entry := range ev.LaunchLog {
-		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+		if entry.Bank == ev.PCRBank || !slices.Contains(selected, entry.PCR) ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
 			continue
 		}
 		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
