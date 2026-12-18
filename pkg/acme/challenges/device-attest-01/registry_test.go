@@ -334,6 +334,54 @@ func TestVerifyRegisteredDeviceEndorsedAliasIssuedByTheDeviceID(t *testing.T) {
 	})
 }
 
+// Every path that anchors the alias runs through the registered DeviceID
+// certificate: a configured root with that certificate's subject and key
+// anchors the alias on its own, and would leave the registered
+// certificate, the one naming the device's UEID, unanchored.
+func TestVerifyRegisteredDeviceEndorsedPathCarriesTheDeviceID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
+	leaf, err := x509.ParseCertificate(fixture.leafDER)
+	require.NoError(t, err)
+
+	selfSigned := func(subject pkix.Name, key *ecdsa.PrivateKey, ueid []byte) *x509.Certificate {
+		template := &x509.Certificate{
+			SerialNumber:          big.NewInt(5),
+			Subject:               subject,
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		if ueid != nil {
+			extension, err := dice.CreateUeidExtension(ueid)
+			require.NoError(t, err)
+			template.ExtraExtensions = []pkix.Extension{extension}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert
+	}
+	// The registered DeviceID certificate: the device's subject, key and
+	// UEID, issued by nothing configured.
+	registered := selfSigned(fixture.deviceID.Subject, fixture.key, diceUeid)
+	// A configured root with the same subject and key, naming no UEID.
+	root := selfSigned(fixture.deviceID.Subject, fixture.key, nil)
+	require.False(t, registered.Equal(root))
+
+	v := registryVerifier(t, TrustAnchors{
+		DICERoots: []*x509.Certificate{root},
+		Devices:   testRegistry{hex.EncodeToString(diceUeid): {DeviceIDCertificate: registered.Raw}},
+	})
+	attested, err := v.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+	assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+	assert.Nil(t, attested)
+}
+
 func TestVerifyRegisteredDeviceRegistryFailures(t *testing.T) {
 	ctx := context.Background()
 	deviceKey := newP256Key(t)
