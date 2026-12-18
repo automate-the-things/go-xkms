@@ -118,7 +118,9 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 		if errors.Is(err, ErrUnsupportedAlgorithm) {
 			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
 		}
-		return nil, ErrSigningFailed
+		// Keep the phone's refusal (a PIN, session or rate-limit answer)
+		// beside ErrSigningFailed, so the caller can act on it.
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
 	}
 
 	result, err := pairingproto.DecodeResult[pairingproto.LocalSignResult](resp)
