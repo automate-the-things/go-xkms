@@ -82,3 +82,105 @@ func TestBuildServiceConfig_DecodesEachCredentialFile(t *testing.T) {
 		t.Errorf("SecretFile = %q", got)
 	}
 }
+
+// loadConfigWithEnv resets viper, wires the ACME_CLIENT environment the way
+// initConfig does, and reads body as the configuration file when non-empty.
+func loadConfigWithEnv(t *testing.T, body string) {
+	t.Helper()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	setDefaults()
+	viper.SetEnvPrefix("ACME_CLIENT")
+	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_", ".", "_"))
+	viper.AutomaticEnv()
+	if body == "" {
+		return
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.SetConfigFile(cfgPath)
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+}
+
+// TestBuildServiceConfig_CredentialFilesFromEnvironment verifies credential
+// file paths set only through the environment reach the storage settings.
+func TestBuildServiceConfig_CredentialFilesFromEnvironment(t *testing.T) {
+	t.Setenv("ACME_CLIENT_STORAGE_CREDENTIAL_FILES_KEY_FILE", "/run/secrets/env-access-key")
+	t.Setenv("ACME_CLIENT_STORAGE_CREDENTIAL_FILES_SECRET_FILE", "/run/secrets/env-secret-key")
+	loadConfigWithEnv(t, "")
+
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
+	if got := cfg.Storage.CredentialFiles.KeyFile; got != "/run/secrets/env-access-key" {
+		t.Errorf("KeyFile = %q", got)
+	}
+	if got := cfg.Storage.CredentialFiles.SecretFile; got != "/run/secrets/env-secret-key" {
+		t.Errorf("SecretFile = %q", got)
+	}
+}
+
+// TestBuildServiceConfig_CredentialFilesFileAndEnvironment verifies a path
+// from the environment and a path from the configuration file both apply.
+func TestBuildServiceConfig_CredentialFilesFileAndEnvironment(t *testing.T) {
+	t.Setenv("ACME_CLIENT_STORAGE_CREDENTIAL_FILES_SECRET_FILE", "/run/secrets/env-secret-key")
+	loadConfigWithEnv(t, "storage:\n"+
+		"  backend: local\n"+
+		"  credential_files:\n"+
+		"    key_file: /run/secrets/file-access-key\n")
+
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
+	if got := cfg.Storage.CredentialFiles.KeyFile; got != "/run/secrets/file-access-key" {
+		t.Errorf("KeyFile = %q", got)
+	}
+	if got := cfg.Storage.CredentialFiles.SecretFile; got != "/run/secrets/env-secret-key" {
+		t.Errorf("SecretFile = %q", got)
+	}
+}
+
+// TestBuildServiceConfig_UnknownCredentialFilesKeyRefused verifies a key
+// inside credential_files that names no credential file stops the
+// configuration, rather than leaving the provider's default credentials in
+// effect.
+func TestBuildServiceConfig_UnknownCredentialFilesKeyRefused(t *testing.T) {
+	loadConfigWithEnv(t, "storage:\n"+
+		"  backend: local\n"+
+		"  credential_files:\n"+
+		"    keyfile: /run/secrets/access-key\n"+
+		"    secret_file: /run/secrets/secret-key\n")
+
+	_, err := buildServiceConfig()
+	if err == nil {
+		t.Fatal("expected an unknown credential_files key to be refused")
+	}
+	if !strings.Contains(err.Error(), "keyfile") {
+		t.Fatalf("expected the error to name the unknown key, got: %v", err)
+	}
+}
+
+// TestBuildServiceConfig_UnrelatedDecodeErrorKeepsStartup verifies a setting
+// outside storage.credential_files that cannot be decoded keeps the earlier
+// behaviour: the configuration is still built, credential files included.
+func TestBuildServiceConfig_UnrelatedDecodeErrorKeepsStartup(t *testing.T) {
+	loadConfigWithEnv(t, "accounts: 42\n"+
+		"storage:\n"+
+		"  backend: local\n"+
+		"  credential_files:\n"+
+		"    key_file: /run/secrets/access-key\n")
+
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
+	if got := cfg.Storage.CredentialFiles.KeyFile; got != "/run/secrets/access-key" {
+		t.Errorf("KeyFile = %q", got)
+	}
+}
