@@ -15,8 +15,7 @@ package deviceattest01
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -139,22 +138,16 @@ func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifi
 	})
 }
 
-// deviceIdentity names the hardware identity of verified evidence: for dice
-// the UEID its leaf states, which is the same for every challenge; else the
-// SHA-256 of its leaf certificate (for tpm the AIK certificate), else of the
-// attested key's public area.
+// deviceIdentity names the hardware identity of verified evidence the way
+// ACME does (VerifiedAttestation.DeviceIdentity): for tpm the RFC 4043
+// permanentIdentifier of the AIK certificate, for dice the UEID its leaf
+// states. TPM evidence whose AIK certificate carries no permanentIdentifier
+// names no device, as ACME then has none to read; DICE evidence without a
+// UEID is refused.
 func deviceIdentity(name AttestationFormat, verified *VerifiedAttestation) (string, error) {
-	if name == FormatDICE {
-		return DeviceIdentityFromCertificate(FormatDICE, verified.Leaf)
-	}
-	switch {
-	case verified.Leaf != nil:
-		sum := sha256.Sum256(verified.Leaf.Raw)
-		return hex.EncodeToString(sum[:]), nil
-	case len(verified.PubArea) > 0:
-		sum := sha256.Sum256(verified.PubArea)
-		return hex.EncodeToString(sum[:]), nil
-	default:
+	device, err := DeviceIdentityFromCertificate(name, verified.Leaf)
+	if err != nil && name == FormatTPM && errors.Is(err, ErrDeviceIdentityUnavailable) {
 		return "", nil
 	}
+	return device, err
 }
