@@ -2568,7 +2568,16 @@ func (s *Server) initializeCA() error {
 	if len(s.config.CA.Identity) == 0 {
 		return ErrCANoIdentities
 	}
+	// The TLS server certificate lives in the issuing identity's backend
+	// under an offline root, which has no key here (#3403, #3405):
+	// buildTLSConfig reads it from the selected issuing identity, so the
+	// bootstrap writes it there too.
 	keystoreType := s.config.CA.Identity[0].GetStoreType()
+	if s.config.CA.Identity[0].IsOfflineRoot() {
+		if issuing := s.config.CA.IssuingIdentity(); issuing != nil {
+			keystoreType = issuing.GetStoreType()
+		}
+	}
 	var clusterBackend xkms.Backend
 	if s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: the cluster CA key custody strategy resolves this
