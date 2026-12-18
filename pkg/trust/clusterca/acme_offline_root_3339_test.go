@@ -95,6 +95,50 @@ func (r *clusterOfflineRoot) sign(t *testing.T, csrPEM []byte, endorsementCN str
 // their keystores, their signing requests in the data directory) and stops
 // awaiting the signed certificates; the start after the offline signing
 // imports them and issues the node certificate under the offline root.
+// TestProvisionACME_OfflineRequestFilesDistinctPerIdentity (#3426): two
+// children of the offline root whose common names sanitise to the same
+// string ("... Platform CA" and "... Platform_CA") each keep their own
+// signing request, so the number of request files equals the number of
+// children waiting.
+func TestProvisionACME_OfflineRequestFilesDistinctPerIdentity(t *testing.T) {
+	dataDir := t.TempDir()
+	backends := softwareBackends(t)
+	root := newClusterOfflineRoot(t, "Cluster Test Root CA")
+
+	opts := firstNodeOptions(t, dataDir, backends)
+	opts.CAConfig.Identity[0].Keys = nil
+	opts.CAConfig.Identity[0].CertificateFile = root.file
+	twinKeys := ca.DefaultKeyConfig()
+	twinKeys[0].KeyType = "CA"
+	twin := opts.CAConfig.Identity[1]
+	twin.Subject.CommonName = "Cluster Test Platform_CA"
+	twin.Keys = twinKeys
+	opts.CAConfig.Identity = append(opts.CAConfig.Identity, twin)
+	require.Equal(t, offlineRequestFileName("Cluster Test Platform CA")[:len("Cluster_Test_Platform_CA")],
+		offlineRequestFileName("Cluster Test Platform_CA")[:len("Cluster_Test_Platform_CA")])
+
+	p, err := New(opts, testLogger())
+	require.NoError(t, err)
+	_, err = p.Provision(context.Background())
+	require.ErrorIs(t, err, ca.ErrAwaitingIssuedCA)
+
+	requests, err := filepath.Glob(filepath.Join(dataDir, offlineRequestsDir, "*.pem"))
+	require.NoError(t, err)
+	assert.Len(t, requests, 4, "one request file per waiting child, twins included")
+	subjects := map[string]bool{}
+	for _, path := range requests {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		block, _ := pem.Decode(data)
+		require.NotNil(t, block)
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		require.NoError(t, err)
+		subjects[csr.Subject.CommonName] = true
+	}
+	assert.True(t, subjects["Cluster Test Platform CA"])
+	assert.True(t, subjects["Cluster Test Platform_CA"])
+}
+
 func TestProvisionACME_FirstNode_OfflineRootWaitsThenResumes(t *testing.T) {
 	dataDir := t.TempDir()
 	backends := softwareBackends(t)

@@ -19,9 +19,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -470,7 +472,9 @@ func (p *Provisioner) resumeOfflineImport(ctx context.Context, issuer CAIssuer) 
 
 // offlineRequestFileName names the request file of an identity: its common
 // name with every character other than a letter, a digit, '-' or '.'
-// replaced by '_'.
+// replaced by '_', followed by the first 16 hex digits of the SHA-256 of the
+// full common name, so two distinct names that sanitise alike ("Policy CA"
+// and "Policy_CA") never share a file.
 func offlineRequestFileName(cn string) string {
 	name := []rune(cn)
 	for i, r := range name {
@@ -480,7 +484,8 @@ func offlineRequestFileName(cn string) string {
 			name[i] = '_'
 		}
 	}
-	return string(name) + ".csr.pem"
+	sum := sha256.Sum256([]byte(cn))
+	return string(name) + "-" + hex.EncodeToString(sum[:8]) + ".csr.pem"
 }
 
 // persistStagedCACerts writes the full CA certificate set (root + every
