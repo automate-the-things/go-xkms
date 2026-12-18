@@ -702,7 +702,6 @@ func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	return tca.shutdownLocked(ctx)
 }
 
-
 // shutdownGeneration shuts the TrustedCA down only while gen, the
 // generation a Serve run recorded when it started, is still current. A run
 // whose context is cancelled after an external Shutdown already ended it

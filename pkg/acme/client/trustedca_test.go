@@ -1674,6 +1674,82 @@ func TestTrustedCA_Shutdown_ACMEOnlyError(t *testing.T) {
 	<-done
 }
 
+// TestTrustedCA_Serve_ShutdownDuringStartupPublishesNothing proves a Serve
+// whose start-up is overtaken by a Shutdown publishes nothing (#3118).
+// The CA's TLSConfig call -- the first start-up step after Serve records its
+// generation -- is held until Shutdown has returned. Released, Serve must
+// return on its own (its context still live), and must have published
+// neither the audit trail it opened nor an ACME server or listener: with the
+// generation check removed, it would store a logger nobody closes and start
+// a listener nobody stops.
+func TestTrustedCA_Serve_ShutdownDuringStartupPublishesNothing(t *testing.T) {
+	acmePort := getAvailablePort(t)
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Audit.Enabled = true
+	cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+
+	cert, err := generateSelfSignedCert()
+	require.NoError(t, err)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	blockingCA := &mocks.MockCertificateAuthority{}
+	blockingCA.On("Identity").Return("test-ca").Maybe()
+	blockingCA.On("IsInitialized").Return(true).Maybe()
+	blockingCA.On("TLSConfig", mock.Anything).Run(func(mock.Arguments) {
+		close(entered)
+		<-release
+	}).Return(&tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	}, nil).Once()
+
+	tca, err := New(
+		WithCA(blockingCA),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tca.Serve(ctx)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve never asked the CA for its TLS config")
+	}
+	require.NoError(t, tca.Shutdown(context.Background()))
+	close(release)
+
+	// Serve must return before its context is cancelled.
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve kept running after a Shutdown overtook its start-up")
+	}
+
+	tca.mu.RLock()
+	auditLog, acmeServer, restService := tca.auditLog, tca.acmeServer, tca.restService
+	tca.mu.RUnlock()
+	assert.Nil(t, auditLog, "Serve published an audit logger after Shutdown")
+	assert.Nil(t, acmeServer, "Serve published an ACME server after Shutdown")
+	assert.Nil(t, restService, "Serve published a REST service after Shutdown")
+	conn, dialErr := net.DialTimeout("tcp", cfg.ACME.HTTPSAddr, 200*time.Millisecond)
+	if dialErr == nil {
+		_ = conn.Close()
+	}
+	assert.Error(t, dialErr, "Serve started a listener after Shutdown")
+	blockingCA.AssertExpectations(t)
+}
+
 // TestTrustedCA_Shutdown_ErrorJoin tests that multiple shutdown errors are joined.
 // This covers line 485-487 of trustedca.go (errors.Join path).
 func TestTrustedCA_Shutdown_ErrorJoin(t *testing.T) {
@@ -1939,7 +2015,6 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	}
 }
 
-
 // TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten proves each Serve run
 // builds its audit trail from its own copy of config.Audit (#3118): audit
 // validation fills in Format and the size defaults, and the logger rewrites
@@ -1988,7 +2063,6 @@ func TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten(t *testing.T) {
 	assert.Zero(t, tca.config.Audit.MaxSizeMB, "Serve wrote MaxSizeMB into the shared audit config")
 	assert.Zero(t, tca.config.Audit.BufferSize, "Serve wrote BufferSize into the shared audit config")
 }
-
 
 // TestTrustedCA_Serve_RestartWithAdminAndAudit restarts Serve back to back,
 // each run shut down before its admin goroutine has necessarily started, so
@@ -2043,7 +2117,6 @@ func TestTrustedCA_Serve_RestartWithAdminAndAudit(t *testing.T) {
 		}
 	}
 }
-
 
 // TestTrustedCA_ShutdownGeneration_SparesReplacementRun proves the
 // context-triggered shutdown of a Serve run checks, under tca.mu, the
