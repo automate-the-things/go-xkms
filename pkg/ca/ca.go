@@ -863,6 +863,20 @@ func (ca *CA) SecondaryKeyInitError() error {
 	return ca.secondaryKeyErr
 }
 
+// caInitLocks holds one *sync.Mutex per root common name. Init takes it so
+// that two CA instances of one hierarchy in this process, each with its own
+// mu, cannot both pass the empty-store preflight and then both create a
+// root (go-xkms#3264).
+var caInitLocks sync.Map
+
+// lockCAInit locks the Init lock of rootCN and returns its unlock.
+func lockCAInit(rootCN string) func() {
+	v, _ := caInitLocks.LoadOrStore(rootCN, &sync.Mutex{})
+	mu, _ := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // Init initializes a new Certificate Authority by generating the root
 // and/or intermediate certificates based on the CA configuration.
 //
@@ -892,6 +906,14 @@ func (ca *CA) SecondaryKeyInitError() error {
 //
 // Thread-safe: Yes, but should typically be called once during startup.
 func (ca *CA) Init(ctx context.Context) error {
+	// ca.mu guards this instance only: instances sharing the stores take the
+	// process-wide lock of their root CN as well, so their preflights and
+	// writes never interleave (go-xkms#3264). Across processes,
+	// createRootCertificate refuses a root key or certificate stored since
+	// the preflight.
+	if root := ca.config.RootIdentity(); root != nil {
+		defer lockCAInit(root.Subject.CommonName)()
+	}
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 
@@ -1756,6 +1778,23 @@ func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.
 // errors. A key held externally whose record was lost is adopted, not
 // generated again.
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return ca.resolveOrGenerateCAKey(ctx, attrs, true)
+}
+
+// createCAKey is getOrGenerateCAKey for a key Init must create itself: the
+// unpinned root. A key the backend already holds, found before generation
+// or reported by the backend's create as ErrKeyAlreadyExists, was written
+// by another instance sharing the store since Init's preflight, and is
+// refused with ErrCAStateExists instead of being reused to sign a second
+// root certificate (go-xkms#3264). A key held externally whose record was
+// lost is still adopted.
+func (ca *CA) createCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return ca.resolveOrGenerateCAKey(ctx, attrs, false)
+}
+
+// resolveOrGenerateCAKey implements getOrGenerateCAKey (reuse true) and
+// createCAKey (reuse false).
+func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes, reuse bool) (crypto.PrivateKey, error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
 	backend, err := ca.resolveCAKeyBackend(attrs)
@@ -1766,6 +1805,9 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 	// First, try to get the existing key
 	privateKey, err := backend.GetKey(ctx, attrs)
 	if err == nil {
+		if !reuse {
+			return nil, &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN)}
+		}
 		// Key exists, return it
 		return privateKey, nil
 	}
@@ -1817,6 +1859,9 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 		// preceded the replicated write's visibility). The winner's key is
 		// the key — fetch it.
 		if errors.Is(err, backendpkg.ErrKeyAlreadyExists) {
+			if !reuse {
+				return nil, &errs.Joined{Lead: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN), Cause: err}
+			}
 			if existing, getErr := backend.GetKey(ctx, attrs); getErr == nil {
 				return existing, nil
 			}
@@ -1950,7 +1995,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	if ca.config.ExpectedRootSPKI != "" {
 		privateKey, err = ca.getPinnedCAKey(ctx, attrs)
 	} else {
-		privateKey, err = ca.getOrGenerateCAKey(ctx, attrs)
+		privateKey, err = ca.createCAKey(ctx, attrs)
 	}
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get or generate root CA key", Err: err}
@@ -2005,6 +2050,17 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	})
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to create root certificate", Err: err}
+	}
+
+	// The certificate store replaces what is stored under a CN, so the root
+	// certificate is looked up again right before it is written: one stored
+	// since Init's preflight, by another instance sharing the store, is
+	// refused rather than overwritten (go-xkms#3264).
+	rootCN := rootIdentity.Subject.CommonName
+	if _, err := ca.certStore.GetCertificate(rootCN); err == nil {
+		return &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: certificate %q", rootCN)}
+	} else if !qrdbsdk.IsDAONotFound(err) {
+		return wrapCertLookupError(fmt.Sprintf("certificate %q", rootCN), err)
 	}
 
 	// CA_INITIALIZED is SeveritySecurity (docs/audit-log/engineering.md): the

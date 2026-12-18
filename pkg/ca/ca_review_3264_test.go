@@ -16,6 +16,8 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/x509"
+	"sync"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -212,4 +214,114 @@ func TestCA_Load_LostEndorsementCertificateIsIncomplete(t *testing.T) {
 	assert.Contains(t, err.Error(), partialEndorseCN)
 	assert.False(t, loaded.IsInitialized())
 	assert.Equal(t, before, f.state(t), "Load must not re-issue the endorsement certificate")
+}
+
+// TestCA_ConcurrentInitCreatesOneRoot: CA instances sharing the stores, each
+// with its own mutex, call Init at once. Exactly one creates the CA, every
+// other refuses with ErrCAStateExists, and the stored root certificate is
+// the winner's.
+func TestCA_ConcurrentInitCreatesOneRoot(t *testing.T) {
+	f := newPartialFixture(t, false)
+	const n = 8
+	instances := make([]*CA, n)
+	for i := range instances {
+		instances[i] = f.instance()
+	}
+
+	results := make([]error, n)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i := range instances {
+		done.Add(1)
+		go func(i int) {
+			defer done.Done()
+			start.Wait()
+			results[i] = instances[i].Init(context.Background())
+		}(i)
+	}
+	start.Done()
+	done.Wait()
+
+	var winner *CA
+	for i, err := range results {
+		if err == nil {
+			require.Nil(t, winner, "only one Init may create the CA")
+			winner = instances[i]
+			continue
+		}
+		assert.ErrorIs(t, err, ErrCAStateExists)
+		assert.False(t, instances[i].IsInitialized())
+	}
+	require.NotNil(t, winner, "one Init must create the CA")
+	stored, err := f.cs.GetCertificate(partialRootCN)
+	require.NoError(t, err)
+	assert.Equal(t, winner.rootCert.Raw, stored.Raw, "the stored root must be the one Init returned")
+	require.NoError(t, f.instance().Load(context.Background()))
+}
+
+// TestCA_CreateRootRefusesStateStoredAfterPreflight: root creation refuses
+// at the write boundary what another instance (in another process, past the
+// Init lock) stored after this Init's preflight passed: a root key it would
+// otherwise reuse, and a root certificate it would otherwise overwrite.
+func TestCA_CreateRootRefusesStateStoredAfterPreflight(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("root key", func(t *testing.T) {
+		f := newPartialFixture(t, true)
+		for _, identity := range f.cfg.Identity {
+			f.deleteCert(t, identity.Subject.CommonName)
+		}
+		before := f.state(t)
+
+		err := f.instance().createRootCertificate(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrCAStateExists)
+		assert.Equal(t, before, f.state(t), "no root certificate may be signed with another instance's key")
+	})
+
+	t.Run("root certificate under a pin", func(t *testing.T) {
+		f := newPartialFixture(t, true)
+		before := f.state(t)
+		pub, err := x509.ParsePKIXPublicKey(before.rootPub)
+		require.NoError(t, err)
+		f.cfg.ExpectedRootSPKI, err = RootSPKIPin(pub)
+		require.NoError(t, err)
+
+		err = f.instance().createRootCertificate(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrCAStateExists)
+		assert.Equal(t, before, f.state(t), "the stored root certificate must not be overwritten")
+	})
+
+	t.Run("key created by the backend's racing writer", func(t *testing.T) {
+		f := newPartialFixture(t, false)
+		c := f.instance()
+		racing := &alreadyExistsBackend{Backend: f.backend}
+		c.keyStore = racing
+		c.keystoreMap = map[types.StoreType]xkms.Backend{types.StoreSoftware: racing}
+
+		err := c.createRootCertificate(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrCAStateExists)
+		assert.ErrorIs(t, err, backendpkg.ErrKeyAlreadyExists)
+		assert.Empty(t, f.state(t).serials[partialRootCN])
+	})
+}
+
+// alreadyExistsBackend reports every key generation as lost to a writer
+// that created the key first.
+type alreadyExistsBackend struct {
+	xkms.Backend
+}
+
+func (b *alreadyExistsBackend) GenerateRSA(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, backendpkg.ErrKeyAlreadyExists
+}
+
+func (b *alreadyExistsBackend) GenerateECDSA(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, backendpkg.ErrKeyAlreadyExists
+}
+
+func (b *alreadyExistsBackend) GenerateEd25519(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, backendpkg.ErrKeyAlreadyExists
 }
