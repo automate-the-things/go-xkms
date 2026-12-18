@@ -135,9 +135,9 @@ permit. Certificates off the verified path are never read.
 same `*VerifiedAttestation`, so an injected verifier reports the root type the
 same way.
 
-`ValidateAttestationFormat` and the verification dispatch table are the same
-map, so a format the server reports as supported is always one it can actually
-dispatch.
+`ValidateAttestationFormat` takes the verifier and reads the same format
+registry verification dispatches through, so a format the server reports as
+supported is always one it can actually dispatch.
 
 `Setup` still supports `tpm` alone. It builds evidence with a local TPM, and a
 DICE device mints its own alias certificate — there is nothing for the host to

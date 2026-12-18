@@ -57,8 +57,8 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"ak-root", "ek-root"}, tpm.RootPurposes)
 
-	for format := range evidenceVerifiers {
-		assert.True(t, ValidateAttestationFormat(format), format)
+	for _, e := range entries {
+		assert.True(t, ValidateAttestationFormat(AttestationFormat(e.Name), nil), e.Name)
 	}
 
 	// A registry without dice: the dice evidence is refused, and the refusal

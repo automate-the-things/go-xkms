@@ -335,11 +335,6 @@ func EncodeAttestationRequest(obj *AttestationObject) ([]byte, error) {
 // re-fetched later from a device that has moved on.
 type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error)
 
-// evidenceVerifiers is this package's formats by name, read from their
-// registry entries (Formats). ValidateAttestationFormat reports from it, so it
-// cannot drift away from what Verify is able to dispatch.
-var evidenceVerifiers = entriesByFormat(Formats())
-
 // verifyTPMAttestation applies the server's policy to a "tpm" attestation
 // object, anchors its AIK chain, and verifies the certification
 // (verifyTPMEvidence).
@@ -444,21 +439,22 @@ func ParseAttestationObject(data []byte) (*AttestationObject, error) {
 	return &obj, nil
 }
 
-// ValidateAttestationFormat reports whether the server can verify the given
-// attestation format.
+// ValidateAttestationFormat reports whether verifier can verify the given
+// attestation format: whether the format registry it carries (FormatSource),
+// else this package's Formats, has an entry with a verifier for it.
 //
 // It answers for the verification path only. Setup builds FormatTPM evidence
 // with a local TPM: DICE evidence is minted by the device itself, so there is
 // nothing for this host to construct.
 //
 // Parameters:
-//   - format: Attestation format to validate
+//   - name: Attestation format to validate
+//   - verifier: The verifier whose format registry answers
 //
 // Returns:
 //   - true if format is supported, false otherwise
-func ValidateAttestationFormat(format AttestationFormat) bool {
-	_, supported := evidenceVerifiers[format]
-	return supported
+func ValidateAttestationFormat(name AttestationFormat, verifier AttestationVerifier) bool {
+	return verifiesFormat(formatsOf(verifier), name)
 }
 
 // EncodeAttestationForSubmission encodes an attestation object for ACME submission
