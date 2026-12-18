@@ -336,7 +336,6 @@ func TestPhoneSigner_Sign_NoReplyStaysSigningFailed(t *testing.T) {
 	})
 }
 
-
 // TestPhoneSigner_Sign_SenderUnsupportedAlgorithm proves an
 // unsupported-algorithm error a Sender returns reaches the caller as that
 // error, beside the shared backend.ErrInvalidAlgorithm, and not as a bare

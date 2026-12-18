@@ -156,7 +156,6 @@ func TestErrorCodeScan_SeesEveryBuild(t *testing.T) {
 	}, errorCodeConstantsByBuild(t))
 }
 
-
 // TestErrorCodeScan_SeesFileNameConstraints proves the duplicate scan
 // reads a file whose build constraint is its name (_linux.go, _darwin.go,
 // _windows_amd64.go) only in the builds that name enables: a code such
@@ -277,8 +276,8 @@ const (
 
 // errorCodeConstantsByBuild returns the ErrorCode constants declared in the
 // package's non-test Go files for each build configuration (every
-// combination of the tags their build constraints name), keyed by the
-// enabled tags joined with commas.
+// combination of the tags their build constraints and their file names
+// name), keyed by the enabled tags joined with commas.
 func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 	t.Helper()
 	paths, err := filepath.Glob("*.go")
@@ -299,7 +298,10 @@ func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 		}
 		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		require.NoError(t, err)
-		src := source{file: constDeclsOnly(file)}
+		src := source{file: constDeclsOnly(file), constraint: fileNameConstraint(path)}
+		if src.constraint != nil {
+			src.constraint.Eval(func(tag string) bool { tagSet[tag] = true; return false })
+		}
 		for _, group := range file.Comments {
 			if group.Pos() > file.Package {
 				break
@@ -310,6 +312,9 @@ func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 				}
 				expr, err := constraint.Parse(c.Text)
 				require.NoError(t, err, "%s: build constraint", path)
+				if src.constraint != nil {
+					expr = &constraint.AndExpr{X: src.constraint, Y: expr}
+				}
 				src.constraint = expr
 				// Eval visits every tag of the expression.
 				expr.Eval(func(tag string) bool { tagSet[tag] = true; return false })
@@ -343,6 +348,41 @@ func errorCodeConstantsByBuild(t *testing.T) map[string]map[string]int64 {
 		builds[strings.Join(names, ",")] = errorCodeConstants(t, fset, files)
 	}
 	return builds
+}
+
+// knownOS and knownArch list the GOOS and GOARCH values a file name suffix
+// can name, as go/build's syslist does.
+var (
+	knownOS = map[string]bool{
+		"aix": true, "android": true, "darwin": true, "dragonfly": true,
+		"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+		"js": true, "linux": true, "nacl": true, "netbsd": true,
+		"openbsd": true, "plan9": true, "solaris": true, "wasip1": true,
+		"windows": true, "zos": true,
+	}
+	knownArch = map[string]bool{
+		"386": true, "amd64": true, "amd64p32": true, "arm": true,
+		"armbe": true, "arm64": true, "arm64be": true, "loong64": true,
+		"mips": true, "mipsle": true, "mips64": true, "mips64le": true,
+		"mips64p32": true, "mips64p32le": true, "ppc": true, "ppc64": true,
+		"ppc64le": true, "riscv": true, "riscv64": true, "s390": true,
+		"s390x": true, "sparc": true, "sparc64": true, "wasm": true,
+	}
+)
+
+// fileNameConstraint returns the build constraint a Go file's name implies
+// (name_GOOS.go, name_GOARCH.go, name_GOOS_GOARCH.go), or nil when its
+// name implies none.
+func fileNameConstraint(path string) constraint.Expr {
+	parts := strings.Split(strings.TrimSuffix(filepath.Base(path), ".go"), "_")
+	n := len(parts)
+	if n >= 3 && knownOS[parts[n-2]] && knownArch[parts[n-1]] {
+		return &constraint.AndExpr{X: &constraint.TagExpr{Tag: parts[n-2]}, Y: &constraint.TagExpr{Tag: parts[n-1]}}
+	}
+	if n >= 2 && (knownOS[parts[n-1]] || knownArch[parts[n-1]]) {
+		return &constraint.TagExpr{Tag: parts[n-1]}
+	}
+	return nil
 }
 
 // errorCodeConflicts returns, sorted, every way the ErrorCode constants of
