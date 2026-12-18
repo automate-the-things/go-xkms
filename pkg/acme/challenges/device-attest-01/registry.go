@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -318,6 +319,9 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 	if err := leaf.CheckSignatureFrom(deviceID); err != nil {
 		return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Detail: "the registered DeviceID certificate did not issue the alias certificate", Cause: err})
 	}
+	if err := pathsCarryDeviceID(leaf, deviceID, v.dicePool); err != nil {
+		return nil, notAuthorized(err)
+	}
 	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		if errors.Is(err, dice.ErrChainVerificationFailed) {
@@ -340,6 +344,24 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 // base64url characters -- so the raw form cannot be carried by a conforming
 // UCCS claims set at all. Hashing is what Apple's device-attest-01 profile
 // does, for the same reason.
+// pathsCarryDeviceID anchors [leaf, deviceID] in roots and refuses, under
+// ErrDeviceEndorsementInvalid, a verified path on which deviceID is not the
+// alias's issuer. A configured certificate with the DeviceID certificate's
+// subject and key anchors the alias on its own; the registered certificate,
+// which names the device's UEID, would then be read without being anchored.
+func pathsCarryDeviceID(leaf, deviceID *x509.Certificate, roots *x509.CertPool) error {
+	paths, err := dice.VerifyChain([]*x509.Certificate{leaf, deviceID}, roots, time.Time{})
+	if err != nil {
+		return &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err}
+	}
+	for _, path := range paths {
+		if len(path) < 2 || !bytes.Equal(path[1].Raw, deviceID.Raw) {
+			return &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "a path from the alias certificate to a configured DICE root leaves out the registered DeviceID certificate"}
+		}
+	}
+	return nil
+}
+
 func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, signer *ecdsa.PublicKey, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
