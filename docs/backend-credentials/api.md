@@ -43,28 +43,33 @@ request itself (`cmd/xkmsctl/credential.go:239`).
 
 | Operation | REST | MCP | Scope |
 |---|---|---|---|
-| Submit | `credentials:submit` (`routes.go:415`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
-| Strategy | `credentials:strategy` (`routes.go:416`) | `credentials:strategy` (`authz.go:264`) | any |
-| List | `credentials:strategy` (`routes.go:574`, #2451; reuses the pair, no new one) | — | platform only |
+| Submit | `credentials:submit` (`routes.go:573`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
+| Strategy | `credentials:strategy` (`routes.go:574`) | `credentials:strategy` (`authz.go:264`) | any tenant: no scope check |
+| List | `credentials:strategy` (`routes.go:575`, #2451; reuses the pair, no new one) | — | platform only |
 
 The constants are `auth.ResourceCredentials`, `auth.ActionSubmit` and
 `auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). The
 platform-only check is `qrdbsdk.IdentityIsSystemTenant`
-(`pkg/xkms/servicer_credentials.go:35`, `:78`). A tenant-scoped caller is
-refused with an answer that reads as not-found. For which roles hold these
+(`pkg/xkms/servicer_credentials.go:35`, `:90`), and only Submit and List
+run it: there a tenant-scoped caller is refused with an answer that reads as
+not-found. Strategy has no such check (`servicer_credentials.go:61-77`): any
+caller that holds `credentials:strategy`, in any tenant, gets the strategy. For which roles hold these
 pairs, see [`../rbac/`](../rbac/).
 
 `credentials:strategy` grants two reads. On `GET /api/v1/credentials/strategy`
-it returns the configured seal strategy, whether auto-unseal is available and,
-when set, the backend PIN strategy; it never names a stored credential. On
+it returns, to a caller in any tenant, the configured seal strategy, whether
+auto-unseal is available and, when set, the backend PIN strategy; it never
+names a stored credential. On
 `GET /api/v1/credentials` it lets a platform (system-tenant) caller list the
 names of the stored credentials, never their values. Grant it knowing it
 permits both.
 
 The gate runs before the scope check. A caller without the route's pair gets
-`403` (REST) or a permission error (MCP), whatever its tenant. A tenant-scoped
-caller that holds the pair reaches the platform-only check and gets the
-not-found answer in the table under Errors.
+`403` (REST) or a permission error (MCP), whatever its tenant. On Submit and
+List, a tenant-scoped caller that holds the pair reaches the platform-only
+check and gets the not-found answer in the table under Errors. On Strategy it
+gets the strategy: that route has no platform-only check and never answers
+not-found for a tenant.
 
 ## Bodies
 
@@ -92,8 +97,8 @@ the service decodes it (`pkg/xkms/servicer_credentials.go:43-46`).
 | Body not JSON, or `name`/`value` empty | 400 | invalid params | `handlers_credentials.go:115-127`; MCP `pkg/api/mcp/handlers_credentials.go:40-41` |
 | `value` not base64 | 400 | invalid params | `xkms.ErrInvalidEncoding`: `handlers_credentials.go:86`, MCP `:55` |
 | `manual` name already submitted | 409 | duplicate | `ErrCredentialAlreadySubmitted`: `handlers_credentials.go:84`, MCP `:42` |
-| Caller lacks the route's permission pair (checked first) | 403 | permission denied | the route gate (`routes.go:572-574`); MCP `pkg/api/mcp/server.go:380`, `authz.go:264` |
-| Not found, or tenant-scoped caller that holds the pair | 404 | not found | `handlers_credentials.go:83`, `:90`; MCP `:43`, `:48` |
+| Caller lacks the route's permission pair (checked first) | 403 | permission denied | the route gate (`routes.go:573-575`); MCP `pkg/api/mcp/server.go:380`, `authz.go:264` |
+| Not found, or a tenant-scoped caller that holds the pair on Submit or List (never Strategy) | 404 | not found | `handlers_credentials.go:86`, `:94`; MCP `:43`, `:48` |
 | No credential service wired | 503 | service unavailable | `xkms.ErrNotConfigured`: `handlers_credentials.go:87`, MCP `:56` |
 | Anything else | 500 | internal error | `handlers_credentials.go:188-195`; MCP `:63-73` |
 
