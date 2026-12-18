@@ -92,3 +92,34 @@ func TestGenerateSymmetricKey_LabelsAreValid(t *testing.T) {
 		managedLabel:    managedLabelValue,
 	}, client.keys[reviewKeyRing+attrs.CN].Labels)
 }
+
+// TestAdoptKey_FinishesAnInterruptedAdoption: a key whose labels already
+// name the caller as owner but which has no record is an adoption that
+// stopped before its record was written. The owner finishes it; another
+// tenant is refused, and a finished adoption is not repeated (go-xkms#3292).
+func TestAdoptKey_FinishesAnInterruptedAdoption(t *testing.T) {
+	ctx := context.Background()
+	client := newAdoptKMS()
+	key := &kmspb.CryptoKey{
+		Name:            reviewKeyRing + "half-adopted",
+		Purpose:         kmspb.CryptoKey_ENCRYPT_DECRYPT,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION},
+		Labels:          ownerLabels(nil, "tenant-a"),
+	}
+	v := &kmspb.CryptoKeyVersion{Name: key.Name + "/cryptoKeyVersions/1", State: kmspb.CryptoKeyVersion_ENABLED, Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION}
+	key.Primary = v
+	client.PutCryptoKey(key)
+	client.versions[key.Name] = []*kmspb.CryptoKeyVersion{v}
+	b := newAdoptBackend(t, client)
+
+	seal := func(tenant string) *types.KeyAttributes {
+		return &types.KeyAttributes{CN: "half-adopted", TenantID: tenant, KeyType: backend.KEY_TYPE_ENCRYPTION, StoreType: backend.STORE_GCPKMS, SymmetricAlgorithm: types.SymmetricAES256GCM}
+	}
+	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-b")), ErrKeyTenantMismatch, "another tenant cannot finish the adoption")
+	require.NoError(t, b.AdoptKey(ctx, seal("tenant-a")), "the owner finishes the adoption")
+	record, found, err := b.readKeyRecord(ctx, "half-adopted")
+	require.NoError(t, err)
+	require.True(t, found, "the finished adoption writes the record")
+	require.Equal(t, "tenant-a", record[tenantIDField])
+	require.ErrorIs(t, b.AdoptKey(ctx, seal("tenant-a")), ErrKeyTenantMismatch, "a finished adoption is already owned")
+}
