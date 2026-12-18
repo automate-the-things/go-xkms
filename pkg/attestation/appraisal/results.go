@@ -377,36 +377,55 @@ func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer strin
 	if err != nil || !found {
 		return nil, false, err
 	}
+	// A record kept before the layer results carried the appraisal
+	// identifier in their jti names each layer only by its layer claim:
+	// the one token of that layer is the layer, when no token of the
+	// record carries the appraisal identifier.
+	var byLayer []string
+	current := false
 	for _, token := range whole.Results {
-		if signedResultID(token) == id {
+		jti, tokenLayer := signedResultClaims(token)
+		if jti == id {
 			out := *whole
 			out.Results = []string{token}
 			return &out, true, nil
 		}
+		if strings.HasPrefix(jti, appraisalID+".") {
+			current = true
+		}
+		if tokenLayer == layer {
+			byLayer = append(byLayer, token)
+		}
 	}
-	return nil, false, nil
+	if current || len(byLayer) != 1 {
+		return nil, false, nil
+	}
+	out := *whole
+	out.Results = byLayer
+	return &out, true, nil
 }
 
-// signedResultID is the jti of a signed layer result (a compact JWS), read
-// without verifying the signature: it only picks a layer out of a record
-// this store kept, and the reader verifies the token it is handed. A token
-// that does not decode has none.
-func signedResultID(token string) string {
+// signedResultClaims are the jti and the layer of a signed layer result (a
+// compact JWS), read without verifying the signature: they only pick a
+// layer out of a record this store kept, and the reader verifies the token
+// it is handed. A token that does not decode has neither.
+func signedResultClaims(token string) (id, layer string) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return ""
+		return "", ""
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var claims struct {
-		ID string `json:"jti"`
+		ID    string `json:"jti"`
+		Layer string `json:"layer"`
 	}
 	if json.Unmarshal(payload, &claims) != nil {
-		return ""
+		return "", ""
 	}
-	return claims.ID
+	return claims.ID, claims.Layer
 }
 
 // resultEntity is the DAO entity of one stored result record.
