@@ -23,6 +23,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -160,10 +163,38 @@ func TestBuild_TrustRootFailureKeepsAttestationAdministration(t *testing.T) {
 // appraisal.ErrStoreUnavailable rather than the appraiser judging as though
 // no root were withdrawn.
 func TestBuildAttestationAppraiser_NoServiceStillReadsWithdrawals(t *testing.T) {
-	roots := appraiserPlatformRoots(nil, nil, nil)
-	require.NotNil(t, roots, "the appraiser consults no withdrawals")
-	_, err := roots.RemovedFingerprints()
-	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
-	_, err = roots.CertificatesByPurpose(truststore.PurposeSynced)
-	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
+	backend := storage.NewMemory()
+	t.Cleanup(func() { _ = backend.Close() })
+	kv, err := kvadapter.New(backend)
+	require.NoError(t, err)
+	appraiser, err := BuildAttestationAppraiser(dao.NewStoreFactory(kv), nil, nil)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	const tenant = "acme"
+	akCA, err := appraisaltest.NewAuthority("AK CA")
+	require.NoError(t, err)
+	rvCA, err := appraisaltest.NewAuthority("Reference Value CA")
+	require.NoError(t, err)
+	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
+	require.NoError(t, err)
+	ak, err := appraisaltest.IssueAttestationKey(akCA, true)
+	require.NoError(t, err)
+	pcrs := appraisaltest.PCRValues(0, 4, 7)
+	corim, err := appraisaltest.SignCoRIM(pcrs, signerKey, []*x509.Certificate{signerCert})
+	require.NoError(t, err)
+	_, err = appraiser.PutEndorsement(ctx, tenant, &appraisal.PutEndorsementRequest{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM()})
+	require.NoError(t, err)
+	_, err = appraiser.PutEndorsement(ctx, tenant, &appraisal.PutEndorsementRequest{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()})
+	require.NoError(t, err)
+	_, err = appraiser.PutReferenceValues(ctx, tenant, &appraisal.PutReferenceValuesRequest{Name: "golden", SignedCoRIM: corim})
+	require.NoError(t, err)
+
+	quote, err := appraisaltest.SignQuote(ak, pcrs, []byte("n"))
+	require.NoError(t, err)
+	_, err = appraiser.AppraiseQuote(ctx, tenant, &appraisal.AppraiseQuoteRequest{
+		AKCertificatePEM: ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+		Nonce: []byte("n"), PCRs: pcrs, ReferenceValues: "golden",
+	})
+	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable, "the built appraiser judged as though no root were withdrawn")
 }
