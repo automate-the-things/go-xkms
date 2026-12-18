@@ -30,12 +30,15 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	acmecommon "github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -193,6 +196,32 @@ func generateSelfSignedCert() (tls.Certificate, error) {
 		Certificate: [][]byte{certDER},
 		PrivateKey:  priv,
 	}, nil
+}
+
+// generateSystemTenantClientCert creates a self-signed client certificate
+// naming the go-qrdb system tenant the way qrdbsdk.TenantFromClientCert
+// reads one: its first Subject OU and its SPIFFE ID's trust domain agree.
+func generateSystemTenantClientCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	spiffeID, err := url.Parse("spiffe://" + qrdbsdk.SystemTenantID + "/user/audit-reader")
+	require.NoError(t, err)
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName:         "audit-reader",
+			OrganizationalUnit: []string{qrdbsdk.SystemTenantID},
+		},
+		NotBefore:   time.Now(),
+		NotAfter:    time.Now().Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:        []*url.URL{spiffeID},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: priv}
 }
 
 // newMockCA creates a mock CA for testing with sensible defaults
@@ -1972,8 +2001,8 @@ func TestTrustedCA_AdminAuthMiddleware_SelectsBackendByAuthClient(t *testing.T) 
 
 // TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption proves that when
 // both the audit trail and the admin server are enabled, Serve wires the
-// admin handlers with admin.WithAuditQuerier so GET /admin/audit can read
-// back what the trail records -- as opposed to silently leaving the admin
+// admin handlers with admin.WithAuditQuerier so an authorized GET
+// /admin/audit reads back what the configured trail records -- as opposed to silently leaving the admin
 // API's audit query surface unconfigured whenever both features happen to
 // be enabled together.
 func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
@@ -1985,9 +2014,12 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
 	cfg.Audit.Enabled = true
 	cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+	seeded := seedAuditTrail(t, cfg.Audit.LogPath)
 
+	serverCert, err := generateSelfSignedCert()
+	require.NoError(t, err)
 	tca, err := New(
-		WithCA(newMockCA()),
+		WithCA(newMockCAWithTLSConfig(clientCertTLSConfig(serverCert))),
 		WithStorageFactory(newMockStorageFactory()),
 		WithConfig(cfg),
 	)
@@ -2002,10 +2034,14 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	waitForListener(t, cfg.Admin.HTTPSAddr)
 
 	// The querier is local to the Serve run and handed only to its admin
-	// goroutine (#3118); it has no exported getter. Reaching Serve's steady
-	// state with Audit and Admin both enabled (a listening admin port, then a
-	// clean Shutdown) without error is this test's observable proof that the
-	// construction path ran.
+	// goroutine (#3118); it has no exported getter. An authenticated GET
+	// /admin/audit is the observable proof: without WithAuditQuerier the
+	// handler answers 501, and with it the event already in the trail is
+	// listed.
+	status, actors := getAdminAudit(t, cfg.Admin.HTTPSAddr, serverCert)
+	require.Equal(t, http.StatusOK, status, "GET /admin/audit (501 = Serve did not wire WithAuditQuerier)")
+	assert.Contains(t, actors, seeded.Actor, "GET /admin/audit did not list the event in the configured trail")
+
 	cancel()
 	select {
 	case err := <-done:
@@ -2013,6 +2049,93 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve did not return after context cancellation")
 	}
+}
+
+// newMockCAWithTLSConfig returns a mock CA whose TLSConfig hands every caller
+// cfg itself, as a CA sharing one configuration does.
+func newMockCAWithTLSConfig(cfg *tls.Config) *mocks.MockCertificateAuthority {
+	mockCA := &mocks.MockCertificateAuthority{}
+	mockCA.On("Identity").Return("test-ca").Maybe()
+	mockCA.On("IsInitialized").Return(true).Maybe()
+	mockCA.On("TLSConfig", mock.Anything).Return(cfg, nil).Maybe()
+	return mockCA
+}
+
+// clientCertTLSConfig is a TLS 1.3 server configuration presenting
+// serverCert that asks every client for a certificate, so the admin API's
+// mTLS authentication sees one. With no go-qrdb client there is no user
+// store, so a certificate naming the system tenant is a system-tenant caller;
+// with no authorizer RBAC is disabled, so that caller may read the audit trail.
+func clientCertTLSConfig(serverCert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAnyClientCert,
+	}
+}
+
+// seedAuditTrail records one event, with an actor unique to the test, in the
+// audit trail at logPath and returns it.
+func seedAuditTrail(t *testing.T, logPath string) *audit.AuditEvent {
+	t.Helper()
+	auditCfg := validConfig().Audit
+	auditCfg.Enabled = true
+	auditCfg.LogPath = logPath
+	logger, err := audit.NewFileAuditLogger(&auditCfg)
+	require.NoError(t, err)
+	event := &audit.AuditEvent{
+		Timestamp: time.Now().UTC(),
+		EventType: audit.EventAccountCreated,
+		Actor:     "seed:" + t.Name(),
+		Resource:  "account:seed",
+		Action:    "create",
+		Result:    audit.ResultSuccess,
+	}
+	require.NoError(t, logger.Log(context.Background(), event))
+	require.NoError(t, logger.Close())
+	return event
+}
+
+// getAdminAudit issues GET /admin/audit against the admin listener at addr,
+// trusting serverCert and presenting a client certificate, and returns the
+// status and, for a 200, the actor of every event listed.
+func getAdminAudit(t *testing.T, addr string, serverCert tls.Certificate) (int, []string) {
+	t.Helper()
+	clientCert := generateSystemTenantClientCert(t)
+	leaf, err := x509.ParseCertificate(serverCert.Certificate[0])
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	httpClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				RootCAs:      roots,
+				ServerName:   "localhost",
+				Certificates: []tls.Certificate{clientCert},
+				MinVersion:   tls.VersionTLS13,
+			},
+		},
+	}
+	defer httpClient.CloseIdleConnections()
+	resp, err := httpClient.Get("https://" + addr + "/admin/audit")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, nil
+	}
+	var body struct {
+		Items []struct {
+			Actor string `json:"actor"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	actors := make([]string, 0, len(body.Items))
+	for _, item := range body.Items {
+		actors = append(actors, item.Actor)
+	}
+	return resp.StatusCode, actors
 }
 
 // TestTrustedCA_Serve_LeavesSharedAuditConfigUnwritten proves each Serve run
