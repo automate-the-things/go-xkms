@@ -120,6 +120,36 @@ func TestAKCertificateUnderProducerName(t *testing.T) {
 	}
 }
 
+// TestEKCertificateUnderProducerName: quote evidence carries the EK
+// certificate chain as ek_certificate_pem. The registry must know the
+// claim under that name, with a type that holds the serialized chain.
+func TestEKCertificateUnderProducerName(t *testing.T) {
+	chain := []byte("-----BEGIN CERTIFICATE-----\nEK\n-----END CERTIFICATE-----\n")
+	raw, ok := producerFields(t, appraisal.AppraiseQuoteRequest{EKCertificatePEM: chain})["ek_certificate_pem"]
+	if !ok {
+		t.Fatal("the appraisal request carries no ek_certificate_pem")
+	}
+	c, ok := claims.Lookup("ek_certificate_pem")
+	if !ok {
+		t.Fatal("ek_certificate_pem is not registered")
+	}
+	got, err := decodeAs(c.Type, raw)
+	if err != nil {
+		t.Fatalf("ek_certificate_pem as registered type %q: %v", c.Type, err)
+	}
+	if b, ok := got.(*[]byte); !ok || !bytes.Equal(*b, chain) {
+		t.Fatalf("ek_certificate_pem = %v, want the chain", got)
+	}
+	for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified} {
+		if err := claims.Check("ek_certificate_pem", class); err != nil {
+			t.Fatalf("Check(ek_certificate_pem, %s) = %v, want nil", class, err)
+		}
+	}
+	if _, ok := claims.Lookup("ek_certificate"); ok {
+		t.Fatal("ek_certificate is registered under a name no producer carries")
+	}
+}
+
 // TestAttestationResultClaimsRegistered: every claim the appraiser emits in
 // an attestation result is registered as appraiser-verified with a type that
 // holds the emitted value. The per-check detail list is not a claim.
