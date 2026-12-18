@@ -19,10 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
-	"runtime"
 	"strconv"
-	"sync"
-	"weak"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -235,6 +232,13 @@ type ClaimsSet struct {
 	// the value as the raw CBOR item it was encoded as. Nil when the claims
 	// set carried nothing else.
 	Other map[int64][]byte
+
+	// nonDeterministic is set by ParseClaimsSet when the set was read from
+	// an encoding that is not core deterministic, so that a profile that
+	// requires that encoding refuses the set and every copy of it. A set
+	// built in memory is encoded deterministically by MarshalClaimsSet and
+	// leaves it false, so it equals a set read from that encoding.
+	nonDeterministic bool
 }
 
 // Ueid returns the device identifier the claims set carries at ClaimUeid, type
@@ -391,8 +395,7 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		return nil, err
 	}
 
-	claims := &ClaimsSet{Nonce: nonce}
-	rememberEncoding(claims, uccs)
+	claims := &ClaimsSet{Nonce: nonce, nonDeterministic: deterministicClaim(uccs, "the claims set") != nil}
 	for key, value := range raw {
 		if key == ClaimEatNonce {
 			continue
@@ -403,30 +406,6 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		claims.Other[key] = bytes.Clone(value)
 	}
 	return claims, nil
-}
-
-// parsedEncodings holds, for each claims set ParseClaimsSet returned, the
-// CBOR it was read from, so that a profile that requires core deterministic
-// encoding can hold a parsed set to it. It is keyed weakly, so an entry goes
-// with its set, and it is not a ClaimsSet field, so two sets holding the same
-// claims stay equal whatever order they arrived in.
-var parsedEncodings sync.Map // weak.Pointer[ClaimsSet] -> []byte
-
-// rememberEncoding records encoding as the CBOR claims was read from.
-func rememberEncoding(claims *ClaimsSet, encoding []byte) {
-	key := weak.Make(claims)
-	parsedEncodings.Store(key, bytes.Clone(encoding))
-	runtime.AddCleanup(claims, func(key weak.Pointer[ClaimsSet]) { parsedEncodings.Delete(key) }, key)
-}
-
-// parsedEncoding is the CBOR ParseClaimsSet read claims from, or nil for a
-// set built in memory, which MarshalClaimsSet encodes deterministically.
-func parsedEncoding(claims *ClaimsSet) []byte {
-	encoding, ok := parsedEncodings.Load(weak.Make(claims))
-	if !ok {
-		return nil
-	}
-	return encoding.([]byte)
 }
 
 // checkClaimKeys refuses a claim key that is not a bare CBOR integer on the
@@ -746,7 +725,13 @@ func checkClaimValue(key int64, value []byte) error {
 	if decoder.NumBytesRead() != len(value) {
 		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after a claim value"}
 	}
+	// The decoder drops a self-described tag at the head of an item before
+	// it keeps the item's bytes, so the bytes checked are the bytes emitted:
+	// an item the decoder kept otherwise than given is refused.
+	if !bytes.Equal(item, value) {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries the self-described CBOR tag"}
+	}
 	// The tags ParseClaimsSet reads, and no other: a set it accepts encodes
 	// again, and a set it refuses is never encoded.
-	return checkClaimTags(key, item)
+	return checkClaimTags(key, value)
 }

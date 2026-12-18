@@ -317,10 +317,8 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 			return nil, err
 		}
 	}
-	if encoding := parsedEncoding(claims); encoding != nil {
-		if err := deterministicClaim(encoding, "the claims set"); err != nil {
-			return nil, err
-		}
+	if claims.nonDeterministic {
+		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set was read from an encoding that is not core deterministic"}
 	}
 
 	ueid, err := claims.Ueid()

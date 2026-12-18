@@ -71,7 +71,6 @@ func TestMarshalClaimsSetKeepsATag111Profile(t *testing.T) {
 	})
 }
 
-
 // A claim value is checked as it is emitted: the self-described tag the
 // decoder drops before it keeps a value's bytes is refused, not encoded.
 func TestMarshalClaimsSetRefusesASelfDescribedClaimValue(t *testing.T) {
