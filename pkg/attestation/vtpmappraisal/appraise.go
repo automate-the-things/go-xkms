@@ -22,7 +22,8 @@
 //
 //  1. the stored result of exactly the host AK certificate: verified, its
 //     AK, quote and boot checks passed, affirming, not older than the
-//     limit; the host EK certificate chains to the tenant's EK anchors, is
+//     limit; the host AK certificate chains now to the tenant's AK
+//     anchors; the host EK certificate chains to the tenant's EK anchors, is
 //     not a virtual TPM's, and is the host AK's;
 //  2. the vTPM EK certificate: issued under the endorsement intermediate,
 //     with the virtual TPM policy, its subject naming the host EK;
@@ -88,6 +89,10 @@ type Evidence struct {
 	// HostAKCertificate is the host's attestation key certificate; the
 	// stored result of exactly this certificate is the host's.
 	HostAKCertificate *x509.Certificate
+	// HostAKChain is the intermediates delivered with it: the host AK path
+	// is verified again on every appraisal, so a withdrawal after the
+	// host's appraisal takes effect at once.
+	HostAKChain []*x509.Certificate
 	// HostEKCertificate is the host's EK certificate and HostEKChain the
 	// intermediates delivered with it.
 	HostEKCertificate *x509.Certificate
@@ -219,11 +224,18 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		return nil, err
 	}
 
-	// 3. The vTPM AK certificate.
+	// The host AK path, verified again now rather than taken from the
+	// stored host result: an AK authority withdrawn after the host's
+	// appraisal anchors no binding quote (SPEC trust-roots).
 	akRoots, err := a.anchors(ctx, ev.Tenant, appraisal.EndorsementAKRoot, withdrawn)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkHostAK(ev, akRoots, withdrawn, now); err != nil {
+		return nil, err
+	}
+
+	// 3. The vTPM AK certificate.
 	vtpmAK, err := checkVTPMAK(ev, akRoots, withdrawn, now)
 	if err != nil {
 		return nil, err
@@ -441,6 +453,16 @@ func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.E
 		}
 	}
 	return pool, nil
+}
+
+// checkHostAK is the host AK part of step 1: the host AK certificate
+// chains, through the delivered intermediates the platform trust-root store
+// has not withdrawn, to the tenant's AK anchors it has not withdrawn.
+func checkHostAK(ev *Evidence, akRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) error {
+	if _, err := evidence.VerifyAKCertificate(ev.HostAKCertificate, appraisal.WithoutWithdrawn(ev.HostAKChain, withdrawn), evidence.AKCertificateOptions{Roots: akRoots, Now: now}); err != nil {
+		return fmt.Errorf("%w: %v", ErrHostAKRefused, err)
+	}
+	return nil
 }
 
 // checkHostEK is the host EK part of step 1.

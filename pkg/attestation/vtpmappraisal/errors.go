@@ -30,6 +30,10 @@ var (
 	// ErrHostAKCheckMissing: the stored host result has no passing
 	// attestation key certificate check.
 	ErrHostAKCheckMissing = errors.New("vtpm appraisal: stored host result has no passing attestation key check")
+	// ErrHostAKRefused: the host AK certificate, with the intermediates
+	// delivered with it, does not chain now to the tenant's AK anchors
+	// the platform trust-root store has not withdrawn.
+	ErrHostAKRefused = errors.New("vtpm appraisal: host attestation key certificate refused")
 	// ErrHostQuoteCheckMissing: the stored host result has no passing
 	// quote check.
 	ErrHostQuoteCheckMissing = errors.New("vtpm appraisal: stored host result has no passing quote check")
