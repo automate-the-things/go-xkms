@@ -19,6 +19,7 @@ package xkms
 
 import (
 	xkmspb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	sdkpb "github.com/jeremyhahn/go-xkms/sdk/go/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
 )
 
@@ -29,46 +30,10 @@ import (
 // ProtoRegisterKeystoreServiceServer registers a KeystoreServiceServer with a
 // gRPC server under the KeystoreService descriptor every xkmsd listener
 // registers: the disabled IssueAKCertificate RPC is left out, so it is
-// answered Unimplemented as an unknown RPC is.
-var ProtoRegisterKeystoreServiceServer = registerKeystoreService
-
-// disabledKeystoreMethods names the KeystoreService RPCs the xkms.v1 contract
-// still declares but no server registers (#3140).
-var disabledKeystoreMethods = map[string]struct{}{
-	"IssueAKCertificate": {},
-}
-
-// keystoreServiceDesc returns a copy of src without the disabled methods.
-func keystoreServiceDesc(src *grpc.ServiceDesc) *grpc.ServiceDesc {
-	desc := *src
-	desc.Methods = make([]grpc.MethodDesc, 0, len(src.Methods))
-	for _, md := range src.Methods {
-		if _, off := disabledKeystoreMethods[md.MethodName]; off {
-			continue
-		}
-		desc.Methods = append(desc.Methods, md)
-	}
-	desc.Streams = append([]grpc.StreamDesc(nil), src.Streams...)
-	return &desc
-}
-
-// disabledMethodsRegistrar registers every service it is given on the wrapped
-// registrar without the disabled KeystoreService methods.
-type disabledMethodsRegistrar struct {
-	grpc.ServiceRegistrar
-}
-
-func (r disabledMethodsRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
-	r.ServiceRegistrar.RegisterService(keystoreServiceDesc(desc), impl)
-}
-
-// registerKeystoreService goes through the generated
-// RegisterKeystoreServiceServer, so srv meets the generated registration
-// checks (a nil-embedded Unimplemented type is refused), and registers the
-// descriptor without the disabled methods.
-func registerKeystoreService(s grpc.ServiceRegistrar, srv ProtoKeystoreServiceServer) {
-	xkmspb.RegisterKeystoreServiceServer(disabledMethodsRegistrar{s}, srv)
-}
+// answered Unimplemented as an unknown RPC is. It is the lightweight
+// sdk/go/api/grpc/proto/xkmsv1 helper, which keeps the generated
+// registration checks.
+var ProtoRegisterKeystoreServiceServer = sdkpb.RegisterKeystoreServiceServer
 
 // ProtoUnimplementedKeystoreServiceServer is the embedded type for
 // forward-compatible gRPC server implementations.
@@ -299,5 +264,5 @@ type ProtoPIVSlotStatus = xkmspb.PIVSlotStatus
 // ProtoRegister registers a KeystoreServiceServer with the given gRPC server,
 // leaving out the disabled IssueAKCertificate RPC.
 func ProtoRegister(server *grpc.Server, impl ProtoKeystoreServiceServer) {
-	registerKeystoreService(server, impl)
+	sdkpb.RegisterKeystoreServiceServer(server, impl)
 }

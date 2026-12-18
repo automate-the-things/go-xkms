@@ -14,11 +14,51 @@
 package xkmsv1
 
 import (
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmspb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"google.golang.org/grpc"
 )
+
+// This package imports only gRPC and the generated protobuf package, so a
+// program that registers the KeystoreService through it, directly or through
+// the sdk/go helpers, pulls in nothing else: no metrics collectors are
+// registered in the host's default Prometheus registry (#3453).
+
+// disabledKeystoreMethods names the KeystoreService RPCs the xkms.v1 contract
+// still declares but no server registers (#3140).
+var disabledKeystoreMethods = map[string]struct{}{
+	"IssueAKCertificate": {},
+}
+
+// keystoreServiceDesc returns a copy of src without the disabled methods.
+func keystoreServiceDesc(src *grpc.ServiceDesc) *grpc.ServiceDesc {
+	desc := *src
+	desc.Methods = make([]grpc.MethodDesc, 0, len(src.Methods))
+	for _, md := range src.Methods {
+		if _, off := disabledKeystoreMethods[md.MethodName]; off {
+			continue
+		}
+		desc.Methods = append(desc.Methods, md)
+	}
+	desc.Streams = append([]grpc.StreamDesc(nil), src.Streams...)
+	return &desc
+}
+
+// disabledMethodsRegistrar registers every service it is given on the wrapped
+// registrar without the disabled KeystoreService methods.
+type disabledMethodsRegistrar struct {
+	grpc.ServiceRegistrar
+}
+
+func (r disabledMethodsRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	r.ServiceRegistrar.RegisterService(keystoreServiceDesc(desc), impl)
+}
 
 // RegisterKeystoreServiceServer registers a KeystoreServiceServer under the
 // KeystoreService descriptor every xkmsd listener registers: the disabled
 // IssueAKCertificate RPC is left out, so it is answered Unimplemented as an
-// unknown RPC is. It keeps the generated registration checks.
-var RegisterKeystoreServiceServer = xkms.ProtoRegisterKeystoreServiceServer
+// unknown RPC is. It goes through the generated
+// RegisterKeystoreServiceServer, so srv meets the generated registration
+// checks (a nil-embedded Unimplemented type is refused).
+func RegisterKeystoreServiceServer(s grpc.ServiceRegistrar, srv xkmspb.KeystoreServiceServer) {
+	xkmspb.RegisterKeystoreServiceServer(disabledMethodsRegistrar{s}, srv)
+}

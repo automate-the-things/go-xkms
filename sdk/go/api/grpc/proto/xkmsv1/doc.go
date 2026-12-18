@@ -15,5 +15,6 @@
 // source names of pkg/api/grpc/proto/xkmsv1. Its RegisterKeystoreServiceServer
 // registers the same KeystoreService descriptor every xkmsd listener does.
 // xkey imports this package instead of go-xkms internals so it depends only
-// on the SDK.
+// on the SDK. The package depends only on gRPC and the generated protobuf
+// package; the sdk/go registration helpers call it.
 package xkmsv1
