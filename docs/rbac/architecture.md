@@ -195,9 +195,10 @@ not decide which objects in that tenant it reaches. Object reach is the
 ownership scope (`pkg/scope`): `passwords:read` reaches the tenant's shared
 entries and the caller's own personal ones, never another user's; `ssh:read`
 likewise. Platform-global state (the sealed platform store, the system
-barrier, the backend credential strategy) is additionally refused to
+barrier, the stored backend credentials) is additionally refused to
 tenant-scoped callers by `qrdbsdk.IdentityIsSystemTenant`, whatever permission they
-hold.
+hold. The backend credential strategy is not: `GET /api/v1/credentials/strategy`
+answers any caller holding `credentials:strategy`.
 
 The `ScopeSelf` lift is go-qrdb's permission rule and stops at the
 permission gate. It lets a system-tenant identity pass the gate for a request

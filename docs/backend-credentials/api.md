@@ -44,23 +44,24 @@ request itself (`cmd/xkmsctl/credential.go:239`).
 | Operation | REST | MCP | Scope |
 |---|---|---|---|
 | Submit | `credentials:submit` (`routes.go:573`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
-| Strategy | `credentials:strategy` (`routes.go:574`) | `credentials:strategy` (`authz.go:264`) | platform only |
+| Strategy | `credentials:strategy` (`routes.go:574`) | `credentials:strategy` (`authz.go:264`) | any caller holding the pair, a tenant's included |
 | List | `credentials:strategy` (`routes.go:575`, #2451; reuses the pair, no new one) | — | platform only |
 
 The constants are `auth.ResourceCredentials`, `auth.ActionSubmit` and
-`auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). The
-platform-only check is `qrdbsdk.IdentityIsSystemTenant`
-(`pkg/xkms/servicer_credentials.go:35`, `:90`). `credentials:strategy` is a
-platform permission: only platform (system-tenant) callers hold it, and a
-tenant has no access to Strategy or List. For which roles hold these
-pairs, see [`../rbac/`](../rbac/).
+`auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). Both pairs
+are self-scoped in go-qrdb, so a tenant's Admin holds them and passes the
+gate. The platform-only check is `qrdbsdk.IdentityIsSystemTenant`, in Submit
+and List only (`pkg/xkms/servicer_credentials.go:35`, `:90`); Strategy has
+none. For which roles hold these pairs, see [`../rbac/`](../rbac/).
 
-`credentials:strategy` grants a platform caller two reads. On
+`credentials:strategy` grants two reads. On
 `GET /api/v1/credentials/strategy` it returns the configured seal strategy,
 whether auto-unseal is available and, when set, the backend PIN strategy; it
-never names a stored credential. On `GET /api/v1/credentials` it lists the
-names of the stored credentials, never their values. Grant it knowing it
-permits both.
+never names a stored credential. Any caller that holds the pair gets this
+answer (`200`), a tenant-scoped one included. On `GET /api/v1/credentials` it
+lists the names of the stored credentials, never their values, to a platform
+(system-tenant) caller only; a tenant-scoped caller that passes the gate gets
+`404`. Grant it knowing it permits both.
 
 The gate runs first. A caller without the route's pair gets `403` (REST) or a
 permission error (MCP), whatever its tenant. Both pairs are self-scoped in

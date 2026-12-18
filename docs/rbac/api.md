@@ -172,7 +172,7 @@ no identity, reaches the operation:
 | Capability | REST | gRPC / Unix | MCP |
 |---|---|---|---|
 | sealed platform store | `/api/v1/platform/secrets[/{name}[/reseal]]`, `/api/v1/platform/status` | `SealStore*` | `sealStore.*` |
-| credentials | `POST /api/v1/credentials/submit` | no RPC | `credentials.submit` |
+| credentials | `POST /api/v1/credentials/submit`, `GET /api/v1/credentials` | no RPC | `credentials.submit` |
 | system barrier | `/api/v1/barrier/*` except `enable-encryption` | `Barrier*` except `BarrierEnableEncryption` | `barrier.*` except `barrier.enableEncryption` |
 | token PINs | `/api/v1/pin/*` | `SetSOPIN` … `ResetLockout` | `xkms.setSOPIN` … `xkms.resetLockout` |
 | server PIV card | `/api/v1/piv/slots*` | `*PIV*` | `xkms.*PIV*` |
@@ -189,8 +189,11 @@ mapped by: REST `pkg/api/rest/seal_store_handlers.go:268`,
 keeps its tenant binding: a tenant may still migrate its own barrier.
 
 `credentials:strategy` (`GET /api/v1/credentials/strategy` and
-`GET /api/v1/credentials`, #2451) is a platform permission: only platform
-callers hold it, and a tenant has no access to either read (see
+`GET /api/v1/credentials`, #2451) and `credentials:submit` are self-scoped in
+go-qrdb, not cross: a tenant's Admin holds them and passes the gate. Past it,
+List (like Submit) answers a tenant-scoped caller `404`, and only a platform
+caller gets the names; Strategy has no platform check and answers any caller
+that holds the pair, a tenant's included, with `200` (see
 [`../backend-credentials/api.md`](../backend-credentials/api.md#authorization)).
 
 ## Internal error responses
