@@ -14,6 +14,7 @@
 package jwt
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -267,6 +268,12 @@ func ecdsaDERToP1363(sig []byte, pub *ecdsa.PublicKey) ([]byte, error) {
 	}
 	if len(rest) != 0 {
 		return nil, fmt.Errorf("%w: %d bytes after the DER sequence", ErrMalformedECDSASignature, len(rest))
+	}
+	// encoding/asn1 skips fields after the last one of the struct; the
+	// sequence must hold r and s alone, encoded as DER re-encodes them.
+	canonical, err := asn1.Marshal(parsed)
+	if err != nil || !bytes.Equal(canonical, sig) {
+		return nil, fmt.Errorf("%w: the DER sequence holds more than r and s", ErrMalformedECDSASignature)
 	}
 	return ecdsaScalarsToP1363(parsed.R, parsed.S, pub)
 }

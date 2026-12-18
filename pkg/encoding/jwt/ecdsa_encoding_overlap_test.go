@@ -189,7 +189,6 @@ func TestECDSASignatureToP1363_AmbiguousRefused(t *testing.T) {
 	}
 }
 
-
 // A DER ECDSA-Sig-Value carrying a field after s is not the encoding RFC
 // 3279 defines: it is refused, though r and s verify.
 func TestECDSASignature_DERWithExtraFieldRefused(t *testing.T) {
