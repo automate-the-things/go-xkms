@@ -361,3 +361,62 @@ func TestECDHESTamperedProtectedHeader(t *testing.T) {
 func TestECDHESTamperedProtectedHeaderFIPS140Only(t *testing.T) {
 	runFIPS140Only(t, tamperedProtectedHeader)
 }
+
+
+// registeredHeaderRefusal checks that an ECDH-ES AES-GCM token whose
+// protected header carries a malformed registered member (kid, nonce,
+// jwk, x5c) is refused as go-jose refuses it on every other path, even
+// though the header authenticates.
+func registeredHeaderRefusal(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	privateJWK, err := json.Marshal(jose.JSONWebKey{Key: other})
+	require.NoError(t, err)
+	plaintext := []byte("registered header payload")
+	for _, header := range []map[string]interface{}{
+		{"kid": 42},
+		{"nonce": 7},
+		{"jwk": json.RawMessage(privateJWK)},
+		{"jwk": "not a key"},
+		{"x5c": []string{"bm90IGEgY2VydGlmaWNhdGU"}},
+		{"x5c": "not a list"},
+	} {
+		for _, alg := range []jose.KeyAlgorithm{jose.ECDH_ES, jose.ECDH_ES_A256KW} {
+			compact, err := encryptECDHES(&priv.PublicKey, alg, jose.A256GCM, header, plaintext)
+			require.NoError(t, err)
+			got, err := NewDecrypter().Decrypt(compact, priv)
+			require.Error(t, err, "%s %v", alg, header)
+			require.Nil(t, got, "%s %v", alg, header)
+		}
+	}
+}
+
+func TestECDHESRegisteredHeaderRefused(t *testing.T) {
+	registeredHeaderRefusal(t)
+}
+
+func TestECDHESRegisteredHeaderRefusedFIPS140Only(t *testing.T) {
+	runFIPS140Only(t, registeredHeaderRefusal)
+}
+
+// TestEncryptWithHeaderRefusesZip: EncryptWithHeader does not compress, so
+// it issues no token whose header advertises a "zip" algorithm.
+func TestEncryptWithHeaderRefusesZip(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	encs := append(append([]string{}, gcmEncs...), "A256CBC-HS512")
+	for _, alg := range ecdhesAlgs {
+		for _, enc := range encs {
+			e, err := NewEncrypter(alg, enc, &priv.PublicKey)
+			require.NoError(t, err)
+			for _, zip := range []interface{}{"DEF", "XYZ", 1} {
+				compact, err := e.EncryptWithHeader([]byte("not compressed"),
+					map[string]interface{}{"zip": zip, "kid": "k-1"})
+				require.Error(t, err, "%s/%s zip=%v", alg, enc, zip)
+				require.Empty(t, compact, "%s/%s zip=%v", alg, enc, zip)
+			}
+		}
+	}
+}
