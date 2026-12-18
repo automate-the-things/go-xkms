@@ -123,7 +123,7 @@ An API server reads a stored Secret only through a provider in its list, and it 
    trap 'rm -rf "$scan"' EXIT
    fail() { echo "scan failed: $1: keep the old providers"; exit 1; }
    prefix='k8s:enc:kms:v2:xkms:'
-   kubectl get secrets --all-namespaces --no-headers \\
+   kubectl get secrets --all-namespaces --no-headers \
      -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name > "$scan/api" || fail "cannot list Secrets"
    while read -r ns name; do echo "/registry/secrets/$ns/$name"; done < "$scan/api" | sort > "$scan/want"
    etcdctl get /registry/secrets/ --prefix --keys-only > "$scan/keys" || fail "cannot list etcd"
