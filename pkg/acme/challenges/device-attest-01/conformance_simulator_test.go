@@ -16,6 +16,7 @@
 package deviceattest01
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -30,6 +31,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format/formattest"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,7 +56,9 @@ func tpmConformanceFixture(t *testing.T) formattest.Fixture {
 	identity := func(akLabel, deviceLabel string) func([]byte) ([]byte, error) {
 		ak := sim.createKey(t, true, akLabel)
 		flush(ak)
-		aikDER := issuer.issue(t, ak.public, nil)
+		aikDER := issuer.issue(t, ak.public, func(cert *x509.Certificate) {
+			cert.ExtraExtensions = []pkix.Extension{aikSubjectAltName(t, "urn:conformance:"+akLabel)}
+		})
 		return func(nonce []byte) ([]byte, error) {
 			extraData, err := TPMExtraData(coseES256, string(nonce))
 			if err != nil {
@@ -71,6 +76,47 @@ func tpmConformanceFixture(t *testing.T) formattest.Fixture {
 		Anchors:     anchoredTo(issuer),
 		Untrusted:   anchoredTo(newAIKIssuer(t, "another AIK CA")),
 	}
+}
+
+// aikSubjectAltName is the TCG directoryName of the simulator's TPM with an
+// RFC 4043 permanentIdentifier otherName naming the device, the identity
+// ACME reads from the AIK certificate.
+func aikSubjectAltName(t *testing.T, permanentID string) pkix.Extension {
+	t.Helper()
+	encoded, err := ca.MarshalPermanentIdentifier(permanentID, nil)
+	require.NoError(t, err)
+	tpmName := pkix.Name{ExtraNames: []pkix.AttributeTypeAndValue{
+		{Type: certstore.OIDTCGAttributeTPMManufacturer, Value: "id:53494D00"},
+		{Type: certstore.OIDTCGAttributeTPMModel, Value: "SIM"},
+		{Type: certstore.OIDTCGAttributeTPMVersion, Value: "id:00020000"},
+	}}
+	ext, err := ca.BuildSubjectAltName(pkix.Name{}, nil, nil, nil, nil,
+		[]ca.OtherName{{TypeID: ca.OIDPermanentIdentifier, Value: encoded}},
+		[]pkix.Name{tpmName})
+	require.NoError(t, err)
+	ext.Critical = true
+	return ext
+}
+
+// TestTPMEntry_DeviceIsTheACMEDeviceIdentity: the tpm registry entry names
+// the device by the identity ACME reads from the same evidence.
+func TestTPMEntry_DeviceIsTheACMEDeviceIdentity(t *testing.T) {
+	fixture := tpmConformanceFixture(t)
+	formats, err := format.NewRegistry(Formats()...)
+	require.NoError(t, err)
+	entry, err := formats.Lookup(format.Name(FormatTPM))
+	require.NoError(t, err)
+	nonce := []byte("conformance-key-authorization")
+	payload, err := fixture.Evidence(nonce)
+	require.NoError(t, err)
+	result, err := entry.Verifier.Verify(context.Background(), format.Evidence{Payload: payload, Nonce: nonce, Anchors: fixture.Anchors})
+	require.NoError(t, err)
+	verified, ok := result.Detail.(*VerifiedAttestation)
+	require.True(t, ok)
+	want, err := DeviceIdentityFromCertificate(FormatTPM, verified.Leaf)
+	require.NoError(t, err)
+	require.Equal(t, "urn:conformance:aik", want)
+	require.Equal(t, want, result.Device, "the tpm entry and ACME name the device differently")
 }
 
 // diceAlias is an alias certificate signed by key, echoing DICENonce(nonce).
