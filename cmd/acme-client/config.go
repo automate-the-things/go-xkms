@@ -14,18 +14,31 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/service"
 )
 
 // Configuration file search paths in priority order.
+// envPrefix is the prefix of every environment variable the client reads its
+// configuration from.
+const envPrefix = "ACME_CLIENT"
+
+var (
+	// errCredentialFilesType reports a storage.credential_files value that is
+	// not a mapping of string paths.
+	errCredentialFilesType = errors.New("storage credential files: unsupported value type")
+	// errCredentialFilesUnknownKey reports a storage.credential_files key, or
+	// environment variable, that names no credential file.
+	errCredentialFilesUnknownKey = errors.New("storage credential files: unknown key")
+)
+
 var configSearchPaths = []string{
 	"~/.trusted-acme-client.yaml",
 	"~/.config/trusted-acme-client/config.yaml",
@@ -152,7 +165,7 @@ func validateConfiguration() error {
 func initConfig() error {
 	setDefaults()
 
-	viper.SetEnvPrefix("ACME_CLIENT")
+	viper.SetEnvPrefix(envPrefix)
 	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_", ".", "_"))
 	viper.AutomaticEnv()
 
@@ -200,8 +213,19 @@ func buildServiceConfig() (*service.Config, error) {
 // mapping, or a key that names no credential file, is an error: the storage
 // engine would otherwise open under the provider's default credential chain
 // in place of the files the operator meant to name.
+// storageCredentialFiles decodes storage.credential_files strictly, from the
+// configuration file and the environment together. The setting is a mapping
+// whose values are string paths; the environment supplies each path as a
+// string under its own name. Any other type, any key that names no credential
+// file, and any environment name under the setting's prefix other than the
+// ones for key_file and secret_file is an error: the storage engine would
+// otherwise open under the provider's default credential chain in place of
+// the files the operator meant to name.
 func storageCredentialFiles() (service.StorageCredentialFiles, error) {
 	var files service.StorageCredentialFiles
+	if err := checkCredentialFilesEnvironment(); err != nil {
+		return files, err
+	}
 	var raw interface{}
 	if storage, ok := viper.AllSettings()["storage"].(map[string]interface{}); ok {
 		raw = storage["credential_files"]
@@ -209,19 +233,69 @@ func storageCredentialFiles() (service.StorageCredentialFiles, error) {
 	if raw == nil {
 		return files, nil
 	}
-	dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		Result:           &files,
-		TagName:          "mapstructure",
-		WeaklyTypedInput: true,
-		ErrorUnused:      true,
-	})
-	if err != nil {
-		return files, fmt.Errorf("decode storage.credential_files: %w", err)
+	entries, ok := raw.(map[string]interface{})
+	if !ok {
+		return files, fmt.Errorf("%w: storage.credential_files is %s, want a mapping of key_file and secret_file paths",
+			errCredentialFilesType, credentialValueKind(raw))
 	}
-	if err := dec.Decode(raw); err != nil {
-		return files, fmt.Errorf("decode storage.credential_files: %w", err)
+	for key, value := range entries {
+		var field *string
+		switch key {
+		case "key_file":
+			field = &files.KeyFile
+		case "secret_file":
+			field = &files.SecretFile
+		default:
+			return files, fmt.Errorf("%w: storage.credential_files.%s", errCredentialFilesUnknownKey, key)
+		}
+		path, ok := value.(string)
+		if !ok {
+			return files, fmt.Errorf("%w: storage.credential_files.%s is %s, want a string path",
+				errCredentialFilesType, key, credentialValueKind(value))
+		}
+		*field = path
 	}
 	return files, nil
+}
+
+// checkCredentialFilesEnvironment refuses an environment variable under the
+// storage.credential_files prefix that names no credential file. Viper reads
+// only the key_file and secret_file names, so any other one would be ignored.
+func checkCredentialFilesEnvironment() error {
+	prefix := envPrefix + "_STORAGE_CREDENTIAL_FILES"
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		switch strings.TrimPrefix(name, prefix) {
+		case "_KEY_FILE", "_SECRET_FILE":
+		default:
+			return fmt.Errorf("%w: environment variable %s", errCredentialFilesUnknownKey, name)
+		}
+	}
+	return nil
+}
+
+// credentialValueKind names the type of a decoded configuration value for an
+// error message.
+func credentialValueKind(v interface{}) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "a string"
+	case bool:
+		return "a boolean"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return "a number"
+	case []interface{}:
+		return "a list"
+	case map[string]interface{}:
+		return "a mapping"
+	default:
+		return fmt.Sprintf("%T", v)
+	}
 }
 
 // createService constructs a new Service from the current configuration.

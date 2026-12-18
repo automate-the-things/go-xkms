@@ -164,11 +164,13 @@ func TestBuildServiceConfig_UnknownCredentialFilesKeyRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an unknown credential_files key to be refused")
 	}
+	if !errors.Is(err, errCredentialFilesUnknownKey) {
+		t.Fatalf("expected errCredentialFilesUnknownKey, got: %v", err)
+	}
 	if !strings.Contains(err.Error(), "keyfile") {
 		t.Fatalf("expected the error to name the unknown key, got: %v", err)
 	}
 }
-
 
 // loadConfigFileWithEnv is loadConfigWithEnv for a configuration file of the
 // given extension, so JSON documents are read as JSON.
@@ -216,6 +218,9 @@ func TestBuildServiceConfig_CredentialFilesTypeRefused(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected the credential_files value to be refused")
 			}
+			if !errors.Is(err, errCredentialFilesType) {
+				t.Fatalf("expected errCredentialFilesType, got: %v", err)
+			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected the error to name %s, got: %v", tc.want, err)
 			}
@@ -238,6 +243,9 @@ func TestBuildServiceConfig_UnknownCredentialFilesEnvironmentRefused(t *testing.
 			_, err := buildServiceConfig()
 			if err == nil {
 				t.Fatalf("expected %s to be refused", name)
+			}
+			if !errors.Is(err, errCredentialFilesUnknownKey) {
+				t.Fatalf("expected errCredentialFilesUnknownKey, got: %v", err)
 			}
 			if !strings.Contains(err.Error(), name) {
 				t.Fatalf("expected the error to name %s, got: %v", name, err)
