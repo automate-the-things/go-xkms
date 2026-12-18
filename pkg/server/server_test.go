@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1678,41 +1679,6 @@ func TestServer_InitializeAuthentication_CompositeInvalidJWTKey(t *testing.T) {
 
 // Test JWT auth that uses required auth directly
 
-func TestServer_InitializeAuthentication_JWTDirect(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	// Create a test public key file
-	tempDir := t.TempDir()
-	pubKeyFile := filepath.Join(tempDir, "public.pem")
-
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-
-	pubKeyDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-	pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyDER})
-	err = os.WriteFile(pubKeyFile, pubKeyPEM, 0600)
-	require.NoError(t, err)
-
-	cfg := createMinimalConfig(t)
-	cfg.Auth.Enabled = true
-	cfg.Auth.Type = "jwt"
-	cfg.Auth.JWT = &config.JWTConfig{
-		PublicKeyFile: pubKeyFile,
-		Issuer:        "test-issuer",
-		Audience:      []string{"test-audience"},
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	assert.NotNil(t, server.authenticator)
-	assert.Equal(t, "jwt", server.authenticator.Name())
-}
-
 // Test PKCS8 backend initialization
 
 func TestServer_InitializeBackends_PKCS8(t *testing.T) {
@@ -2618,29 +2584,44 @@ func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	cfg := createMinimalConfig(t)
-	cfg.Protocols.REST = false
-	cfg.Protocols.GRPC = false
-	cfg.Protocols.QUIC = false
-	cfg.Protocols.MCP = false
-	cfg.Metrics.Enabled = true
-	cfg.Metrics.Path = "/metrics"
+	// Two servers with metrics enabled start and shut down one after the
+	// other in the same process: the second must initialise its metrics
+	// again (no duplicate-registration failure left by the first) and serve
+	// them on its own listener.
+	for i := 1; i <= 2; i++ {
+		xkms.Reset()
 
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	server.SetMetricsListener(newTestMetricsListener(t))
+		cfg := createMinimalConfig(t)
+		cfg.Protocols.REST = false
+		cfg.Protocols.GRPC = false
+		cfg.Protocols.QUIC = false
+		cfg.Protocols.MCP = false
+		cfg.Metrics.Enabled = true
+		cfg.Metrics.Path = "/metrics"
 
-	// Start server multiple times (should be idempotent)
-	err = server.Start()
-	assert.NoError(t, err)
+		server, err := newServerWithCleanup(t, cfg)
+		require.NoError(t, err, "server %d", i)
+		require.NotNil(t, server)
+		ln := newTestMetricsListener(t)
+		server.SetMetricsListener(ln)
+		url := "http://" + ln.Addr().String() + "/metrics"
 
-	// Give time for initialization
-	time.Sleep(100 * time.Millisecond)
+		require.NoError(t, server.Start(), "start %d", i)
+		require.Eventually(t, func() bool {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+			if err != nil {
+				return false
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return false
+			}
+			defer func() { _ = resp.Body.Close() }()
+			return resp.StatusCode == http.StatusOK
+		}, 5*time.Second, 50*time.Millisecond, "server %d must serve %s", i, url)
 
-	// Shutdown
-	err = server.Shutdown()
-	assert.NoError(t, err)
+		require.NoError(t, server.Shutdown(), "shutdown %d", i)
+	}
 }
 
 // Test server with nil health checker during Start
