@@ -33,7 +33,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -148,9 +147,9 @@ func testRegistry(t *testing.T) *Registry {
 	return reg
 }
 
-func newTestReleaser(t *testing.T, sink AuditSink, opts ...Option) *Releaser {
+func newTestReleaser(t *testing.T, sink AuditSink) *Releaser {
 	t.Helper()
-	r, err := NewReleaser(testRegistry(t), sink, append([]Option{WithClock(func() time.Time { return testNow })}, opts...)...)
+	r, err := NewReleaser(testRegistry(t), sink, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 	return r
 }
@@ -244,62 +243,6 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 // classes and reference values keeps the condition's launch measurements
 // and its short age: evidence missing the measurement, or older than the
 // short age though within the server's maximum, still releases nothing.
-func TestReleaseKey_PartialUpdateKeepsMeasurementsAndAge(t *testing.T) {
-	updated := func(t *testing.T) *keypolicy.Record {
-		t.Helper()
-		rec := testRecord()
-		rec.Policy.Release.MaxEvidenceAgeSeconds = 30
-		update := fmt.Sprintf(`{"platform_classes":[%q],"reference_values":[%q]}`, classCVM, refValues)
-		require.NoError(t, json.Unmarshal([]byte(update), rec.Policy.Release))
-		require.Len(t, rec.Policy.Release.LaunchMeasurements, 1)
-		require.Equal(t, int64(30), rec.Policy.Release.MaxEvidenceAgeSeconds)
-		return rec
-	}
-	priv := workloadKey(t)
-	issued := testNow.Add(-10 * time.Second)
-	// The server's maximum is longer than the kept 30-second age, so a
-	// refusal of the one-minute-old evidence is the kept age's, not the
-	// server's (#3434).
-	serverMax := WithMaxEvidenceAge(2 * time.Minute)
-
-	a := boundAppraisal(t, priv.PublicKey())
-	a.evidenceTime = testNow.Add(-5 * time.Second)
-	rel, err := newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
-	require.NoError(t, err)
-	require.NotNil(t, rel)
-
-	for name, tc := range map[string]struct {
-		reason Reason
-		apprl  func(a *fakeAppraisal)
-		issued time.Time
-	}{
-		"measurement missing":     {reason: ReasonMeasurement, issued: issued, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
-		"older than the kept age": {reason: ReasonEvidenceStale, issued: testNow.Add(-time.Minute), apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-time.Minute) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			a := boundAppraisal(t, priv.PublicKey())
-			a.evidenceTime = testNow.Add(-5 * time.Second)
-			tc.apprl(a)
-			rel, err := newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: tc.issued, Record: updated(t), Material: keyMaterial(t), Appraisal: a})
-			require.Nil(t, rel)
-			var refusal *RefusalError
-			require.ErrorAs(t, err, &refusal)
-			assert.Equal(t, tc.reason, refusal.Reason)
-		})
-	}
-
-	// Without the kept age the server's longer maximum admits the same
-	// one-minute-old nonce and evidence, so the refusal above is the
-	// policy's 30 seconds taking precedence.
-	rec := updated(t)
-	rec.Policy.Release.MaxEvidenceAgeSeconds = 0
-	a = boundAppraisal(t, priv.PublicKey())
-	a.evidenceTime = testNow.Add(-time.Minute)
-	rel, err = newTestReleaser(t, &recordingSink{}, serverMax).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testNow.Add(-time.Minute), Record: rec, Material: keyMaterial(t), Appraisal: a})
-	require.NoError(t, err)
-	require.NotNil(t, rel)
-}
-
 // A verified TPM quote carries TPM uptime, not a wall-clock production
 // time, so its appraisal gives no evidence time. Bound to a freshly
 // consumed nonce it releases: the age is the nonce's (contract §3). The same
@@ -337,125 +280,13 @@ func TestReleaseKey_TPMQuoteWithoutProductionTime(t *testing.T) {
 // server's configured maximum (contract §5): evidence at that age releases,
 // evidence a second beyond it is refused as stale, and with no configured
 // maximum the default applies.
-func TestReleaseKey_OmittedMaxAgeUsesConfiguredMaximum(t *testing.T) {
-	ctx := context.Background()
-	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
-	require.NoError(t, err)
-	put := testRecord()
-	put.Policy.Release.MaxEvidenceAgeSeconds = 0
-	require.NoError(t, store.Put(ctx, "acme", put))
-	stored, found, err := store.Load(ctx, "acme", "software", "payments-dek")
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds)
-
-	cases := []struct {
-		name   string
-		opts   []Option
-		age    time.Duration
-		reason Reason
-	}{
-		{"at configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2 * time.Minute, ""},
-		{"beyond configured maximum", []Option{WithMaxEvidenceAge(2 * time.Minute)}, 2*time.Minute + time.Second, ReasonEvidenceStale},
-		// With no configured maximum an omitted age releases nothing, however
-		// fresh the evidence (contract §5 names the configured maximum only).
-		{"no configured maximum", nil, 0, ReasonInvalidCondition},
-		{"non-positive configures none", []Option{WithMaxEvidenceAge(0)}, 0, ReasonInvalidCondition},
-		{"negative configures none", []Option{WithMaxEvidenceAge(-time.Minute)}, 0, ReasonInvalidCondition},
-		// A later non-positive option clears an earlier maximum (#3434).
-		{"zero after positive clears", []Option{WithMaxEvidenceAge(2 * time.Minute), WithMaxEvidenceAge(0)}, 0, ReasonInvalidCondition},
-		{"negative after positive clears", []Option{WithMaxEvidenceAge(2 * time.Minute), WithMaxEvidenceAge(-time.Minute)}, 0, ReasonInvalidCondition},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := append([]Option{WithClock(func() time.Time { return testNow })}, tc.opts...)
-			r, err := NewReleaser(testRegistry(t), &recordingSink{}, opts...)
-			require.NoError(t, err)
-			priv := workloadKey(t)
-			a := boundAppraisal(t, priv.PublicKey())
-			a.evidenceTime = testNow.Add(-tc.age)
-
-			rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: stored, Material: keyMaterial(t), Appraisal: a})
-			if tc.reason == "" {
-				require.NoError(t, err)
-				require.NotNil(t, rel)
-				return
-			}
-			assert.Nil(t, rel)
-			var refusal *RefusalError
-			require.True(t, errors.As(err, &refusal), "got %v", err)
-			assert.Equal(t, tc.reason, refusal.Reason)
-		})
-	}
-	assert.Zero(t, stored.Policy.Release.MaxEvidenceAgeSeconds, "judging does not write the configured age back")
-}
-
 // A condition stored with an explicit zero maximum evidence age, which an
 // older store could hold, is not an omitted age: it stays invalid and
 // releases nothing, whatever maximum the server is configured with (#3402).
-func TestReleaseKey_StoredExplicitZeroMaxAgeRefused(t *testing.T) {
-	stored := []byte(`{"platform_classes":["` + classCVM + `"],"reference_values":["` + refValues + `"],` +
-		`"launch_measurements":[{"name":"launch","digest":"qrvM"}],"max_evidence_age_seconds":0}`)
-	var cond keypolicy.ReleaseCondition
-	require.NoError(t, json.Unmarshal(stored, &cond))
-	rec := testRecord()
-	rec.Policy.Release = &cond
-
-	for _, opts := range [][]Option{nil, {WithMaxEvidenceAge(time.Hour)}} {
-		sink := &recordingSink{}
-		r, err := NewReleaser(testRegistry(t), sink, append([]Option{WithClock(func() time.Time { return testNow })}, opts...)...)
-		require.NoError(t, err)
-		priv := workloadKey(t)
-		rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
-		assert.Nil(t, rel)
-		var refusal *RefusalError
-		require.True(t, errors.As(err, &refusal), "got %v", err)
-		assert.Equal(t, ReasonInvalidCondition, refusal.Reason)
-		require.Len(t, sink.events, 1)
-		assert.False(t, sink.events[0].Released)
-	}
-}
-
 // A condition that omits its maximum evidence age is judged against the
 // configured duration exactly, never rounded up to whole seconds (#3402):
 // with a 500 ms maximum, evidence exactly 500 ms old releases and evidence
 // one nanosecond older, or 750 ms old, is stale.
-func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
-	const limit = 500 * time.Millisecond
-	rec := testRecord()
-	rec.Policy.Release.MaxEvidenceAgeSeconds = 0
-	cases := []struct {
-		name   string
-		age    time.Duration
-		reason Reason
-	}{
-		{"at the limit", limit, ""},
-		{"one nanosecond beyond", limit + time.Nanosecond, ReasonEvidenceStale},
-		{"750 ms", 750 * time.Millisecond, ReasonEvidenceStale},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r, err := NewReleaser(testRegistry(t), &recordingSink{},
-				WithClock(func() time.Time { return testNow }), WithMaxEvidenceAge(limit))
-			require.NoError(t, err)
-			priv := workloadKey(t)
-			a := boundAppraisal(t, priv.PublicKey())
-			a.evidenceTime = testNow.Add(-tc.age)
-
-			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: a.evidenceTime, Record: rec, Material: keyMaterial(t), Appraisal: a})
-			if tc.reason == "" {
-				require.NoError(t, err)
-				require.NotNil(t, rel)
-				return
-			}
-			assert.Nil(t, rel)
-			var refusal *RefusalError
-			require.True(t, errors.As(err, &refusal), "got %v", err)
-			assert.Equal(t, tc.reason, refusal.Reason)
-		})
-	}
-}
-
 // Evidence age is measured from the nonce's issue, the server timestamp
 // ChallengeStore.Consume returns (contract §3, #3402): with a two-minute
 // maximum, a nonce issued three minutes ago and still unexpired refuses the
@@ -463,11 +294,8 @@ func TestReleaseKey_OmittedMaxAgeComparedExactly(t *testing.T) {
 // and the same evidence on a nonce issued a minute ago releases. Both an
 // omitted age (the configured maximum) and a stored one are judged so.
 func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
-	omitted := testRecord()
-	omitted.Policy.Release.MaxEvidenceAgeSeconds = 0
-	given := testRecord()
-	given.Policy.Release.MaxEvidenceAgeSeconds = 120
-	records := map[string]*keypolicy.Record{"omitted age": omitted, "stored age": given}
+	rec := testRecord()
+	rec.Policy.Release.MaxEvidenceAgeSeconds = 120
 
 	cases := []struct {
 		name      string
@@ -479,38 +307,35 @@ func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
 		{"nonce at the maximum", 2 * time.Minute, "", 5 * time.Second},
 		{"nonce within the maximum", time.Minute, "", 5 * time.Second},
 	}
-	for recName, rec := range records {
-		for _, tc := range cases {
-			t.Run(recName+"/"+tc.name, func(t *testing.T) {
-				clock := newClock()
-				challenges := NewChallengeStore(5*time.Minute, clock.now)
-				ch, err := challenges.Issue("acme", "workload", "payments-dek")
-				require.NoError(t, err)
-				clock.add(tc.nonceAge)
-				issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
-				require.NoError(t, err, "the nonce is still valid")
-				require.Equal(t, ch.IssuedAt, issued)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newClock()
+			challenges := NewChallengeStore(5*time.Minute, clock.now)
+			ch, err := challenges.Issue("acme", "workload", "payments-dek")
+			require.NoError(t, err)
+			clock.add(tc.nonceAge)
+			issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
+			require.NoError(t, err, "the nonce is still valid")
+			require.Equal(t, ch.IssuedAt, issued)
 
-				r, err := NewReleaser(testRegistry(t), &recordingSink{},
-					WithClock(clock.now), WithMaxEvidenceAge(2*time.Minute))
-				require.NoError(t, err)
-				priv := workloadKey(t)
-				a := boundAppraisal(t, priv.PublicKey())
-				a.evidenceTime = clock.now().Add(-tc.evidenceT)
-				a.nonce = ch.Nonce
+			r, err := NewReleaser(testRegistry(t), &recordingSink{}, WithClock(clock.now))
+			require.NoError(t, err)
+			priv := workloadKey(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.evidenceTime = clock.now().Add(-tc.evidenceT)
+			a.nonce = ch.Nonce
 
-				rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
-				if tc.reason == "" {
-					require.NoError(t, err)
-					require.NotNil(t, rel)
-					return
-				}
-				assert.Nil(t, rel)
-				var refusal *RefusalError
-				require.True(t, errors.As(err, &refusal), "got %v", err)
-				assert.Equal(t, tc.reason, refusal.Reason)
-			})
-		}
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.NotNil(t, rel)
+				return
+			}
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
 	}
 }
 

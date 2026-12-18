@@ -164,10 +164,9 @@ type Release struct {
 
 // Releaser decides releases.
 type Releaser struct {
-	registry       *Registry
-	audit          AuditSink
-	now            func() time.Time
-	maxEvidenceAge time.Duration
+	registry *Registry
+	audit    AuditSink
+	now      func() time.Time
 }
 
 // Option configures a Releaser.
@@ -179,16 +178,6 @@ func WithClock(now func() time.Time) Option {
 		if now != nil {
 			r.now = now
 		}
-	}
-}
-
-// WithMaxEvidenceAge sets the server's configured maximum evidence age: the
-// age a release condition that omits its own is judged against. A
-// non-positive value configures none, clearing a maximum an earlier option
-// set: a condition that omits its age then releases nothing.
-func WithMaxEvidenceAge(d time.Duration) Option {
-	return func(r *Releaser) {
-		r.maxEvidenceAge = max(d, 0)
 	}
 }
 
@@ -268,11 +257,6 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	if err := cond.Validate(); err != nil {
 		return nil, ReasonInvalidCondition, err.Error()
 	}
-	if r.maxAge(cond) <= 0 {
-		// The condition omits its age and the server configures no maximum:
-		// no age is allowed, so nothing is released.
-		return nil, ReasonInvalidCondition, "no maximum evidence age: the condition gives none and the server configures none"
-	}
 	if !a.Verified() {
 		return nil, ReasonNotVerified, ""
 	}
@@ -318,7 +302,7 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	if at.After(now) {
 		return nil, ReasonEvidenceFuture, ""
 	}
-	maxAge := r.maxAge(cond)
+	maxAge := cond.MaxEvidenceAge()
 	if !at.IsZero() && now.Sub(at) > maxAge {
 		return nil, ReasonEvidenceStale, ""
 	}
@@ -332,19 +316,6 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 		return nil, ReasonEvidenceStale, fmt.Sprintf("nonce issued %s ago, maximum %s", age, maxAge)
 	}
 	return pub, "", ""
-}
-
-// maxAge returns the oldest evidence cond admits: its own maximum when it
-// gives one, else the server's configured maximum, as the contract (§5)
-// defines an omitted age. The configured maximum is compared as the duration
-// it was configured with, never rounded to whole seconds.
-func (r *Releaser) maxAge(cond *keypolicy.ReleaseCondition) time.Duration {
-	// Validate has refused a given age that is not positive, so a zero age
-	// here is one the condition does not give.
-	if d := cond.MaxEvidenceAge(); d > 0 {
-		return d
-	}
-	return r.maxEvidenceAge
 }
 
 // judgeRootClass checks the result's root class against the condition's
