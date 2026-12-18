@@ -2182,7 +2182,7 @@ func (s *Server) initializeAEADNonceStore() error {
 	if err != nil {
 		return &ErrStorageCreate{Resource: "AEAD nonce guard storage", Err: err}
 	}
-	guard.SetPersistentStore(store)
+	attachAEADNonceStore(guard, s, store)
 	s.aeadNonceStoreAttached = true
 	s.logger.Info("AEAD nonce guard persistence initialized")
 	return nil
@@ -2204,9 +2204,65 @@ func (s *Server) detachAEADNonceStore() {
 		return
 	}
 	if guard, err := aead.SharedAEADNonceGuard(); err == nil {
-		guard.SetPersistentStore(nil)
+		detachAEADNonceStoreOf(guard, s)
 	}
 	s.aeadNonceStoreAttached = false
+}
+
+// aeadNonceAttachments lists, in attach order, the nonce store each server
+// in this process attached to the shared AEAD nonce guard. The guard
+// consults the last one. A server that detaches is removed from the list,
+// and the guard then consults the store attached before it, so a server
+// whose construction fails never leaves a server still running without its
+// durable claims.
+var aeadNonceAttachments struct {
+	mu      sync.Mutex
+	entries []aeadNonceAttachment
+}
+
+// aeadNonceAttachment is one server's store on the shared nonce guard.
+type aeadNonceAttachment struct {
+	owner *Server
+	store aead.PersistentNonceStore
+}
+
+// attachAEADNonceStore makes store, owned by owner, the store guard claims
+// through, replacing any earlier store owner attached.
+func attachAEADNonceStore(guard *aead.KeyNonceGuard, owner *Server, store aead.PersistentNonceStore) {
+	aeadNonceAttachments.mu.Lock()
+	defer aeadNonceAttachments.mu.Unlock()
+	removeAEADNonceAttachment(owner)
+	aeadNonceAttachments.entries = append(aeadNonceAttachments.entries, aeadNonceAttachment{owner: owner, store: store})
+	guard.SetPersistentStore(store)
+}
+
+// detachAEADNonceStoreOf removes owner's store from guard. guard then
+// claims through the store attached most recently by a server still
+// attached, or through none when there is no such server.
+func detachAEADNonceStoreOf(guard *aead.KeyNonceGuard, owner *Server) {
+	aeadNonceAttachments.mu.Lock()
+	defer aeadNonceAttachments.mu.Unlock()
+	if !removeAEADNonceAttachment(owner) {
+		return
+	}
+	var active aead.PersistentNonceStore
+	if n := len(aeadNonceAttachments.entries); n > 0 {
+		active = aeadNonceAttachments.entries[n-1].store
+	}
+	guard.SetPersistentStore(active)
+}
+
+// removeAEADNonceAttachment drops owner's entry and reports whether it had
+// one. The caller holds aeadNonceAttachments.mu.
+func removeAEADNonceAttachment(owner *Server) bool {
+	entries := aeadNonceAttachments.entries
+	for i := range entries {
+		if entries[i].owner == owner {
+			aeadNonceAttachments.entries = append(entries[:i:i], entries[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // nodeCredentialService returns the embedded go-qrdb node's credential
@@ -4141,11 +4197,8 @@ func (s *Server) shutdown() error {
 		}
 	}
 
-	// Detach this server's store from the process-wide AEAD nonce guard
-	// before closing the storage it is built over.
-	s.detachAEADNonceStore()
-
-	// Close all key providers
+	// Close all key providers; closeBackends detaches this server's store
+	// from the process-wide AEAD nonce guard once its storage has drained.
 	s.closeBackends()
 
 	// A key retained by startNoiseBootstrap's own teardown happens in a
@@ -4174,16 +4227,11 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends detaches the AEAD nonce guard's store and closes all key
-// provider connections and, when in use, the shared qrdb storage backend.
+// closeBackends closes all key provider connections and, when in use, the
+// shared qrdb storage backend, then detaches the AEAD nonce guard's store.
 // Both are idempotent, so callers may invoke closeBackends on any error path
 // without double-close concerns.
 func (s *Server) closeBackends() {
-	// Detach this server's store from the process-wide AEAD nonce guard
-	// before the storage it is built over closes: a construction that fails
-	// after initializeAEADNonceStore would otherwise leave every later claim
-	// in this process on closed storage.
-	s.detachAEADNonceStore()
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also
@@ -4202,6 +4250,12 @@ func (s *Server) closeBackends() {
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
+	// Detach this server's store from the process-wide AEAD nonce guard only
+	// now: closeQRDBStorage stopped the node and drained its requests in
+	// flight, which claimed through the store until the end. Until here a
+	// claim on the closed storage fails rather than skipping the durable
+	// check. The guard returns to the store of a server still attached.
+	s.detachAEADNonceStore()
 	// The singleton this server initialized serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
 	// pointing at closed backends.
