@@ -153,6 +153,67 @@ func TestRootClass_WithdrawnIntermediateUnderEndorsedParentNoClass(t *testing.T)
 	}
 }
 
+// AppraiseHost carries the host's EK certificate and its intermediates:
+// a physical host with a manufacturer-issued EK tied to its AK stores a
+// hardware-rooted result, and one under the endorsement intermediate,
+// delivered with it, a platform-rooted one.
+func TestAppraiseHost_EKCertificateClassesStoredResult(t *testing.T) {
+	for name, tc := range map[string]struct {
+		issuer        func(w *rootClassWorld) *appraisaltest.Authority
+		intermediates func(w *rootClassWorld) []*x509.Certificate
+		want          claims.RootClass
+	}{
+		"manufacturer": {
+			issuer: func(w *rootClassWorld) *appraisaltest.Authority { return w.manufacturer },
+			want:   claims.RootHardwareRooted,
+		},
+		"endorsement intermediate": {
+			issuer:        func(w *rootClassWorld) *appraisaltest.Authority { return w.intermediate },
+			intermediates: func(w *rootClassWorld) []*x509.Certificate { return []*x509.Certificate{w.intermediate.Certificate} },
+			want:          claims.RootPlatformRooted,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRootClassWorld(t)
+			results, err := NewResults(appraisaltest.NewMemoryStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			WithResults(results)(w.app)
+			ek := issueEK(t, tc.issuer(w), false)
+			w.akNamingEK(t, ek, false)
+			nonce := []byte("host-ek-nonce")
+			quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := &HostEvidence{
+				ReferenceValues: "golden",
+				AKCertificate:   w.ak.Certificate,
+				EKCertificate:   ek,
+				Nonce:           nonce,
+				Quoted:          quote.Attest,
+				Signature:       quote.Signature,
+				PCRs:            w.pcrs,
+			}
+			if tc.intermediates != nil {
+				ev.EKIntermediates = tc.intermediates(w)
+			}
+			host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			if err != nil || !host.Verified {
+				t.Fatalf("AppraiseHost = %+v, %v: want verified", host, err)
+			}
+			rec, found, err := results.Latest(w.ctx, w.tenant, w.ak.CertificatePEM())
+			if err != nil || !found {
+				t.Fatalf("Latest = %+v, found %v, err %v", rec, found, err)
+			}
+			if rec.Result.RootClass != tc.want {
+				t.Fatalf("stored host result root class = %q, want %q", rec.Result.RootClass, tc.want)
+			}
+		})
+	}
+}
+
 func TestVerifier_PlatformRemovedAKRootRefused(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
