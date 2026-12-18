@@ -41,7 +41,7 @@ func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
 	for _, v := range []any{
 		xkms.DICEEvidence{}, xkms.DICEVerifyOptions{}, xkms.DICETcbInfo{}, xkms.DICEFWID{},
 		xkms.DICEOperationalFlags{}, xkms.DICEUeid{}, xkms.DICEClaimsSet{}, xkms.DICEClaimsSetV2{},
-		xkms.DICERootType(0),
+		xkms.DICERootType(0), xkms.DICELayerReference{}, xkms.DICEOEMID{},
 	} {
 		aliased[reflect.TypeOf(v)] = true
 	}

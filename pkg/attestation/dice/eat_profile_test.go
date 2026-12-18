@@ -335,6 +335,28 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 		require.NoError(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{tfwModelReference(reference)}))
 		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{tfwModelReference(other)}), ErrLayerReferenceNotFound)
 	})
+
+	t.Run("Verify appraises the layers when the caller gives the model's references", func(t *testing.T) {
+		chain := v2Chain(t, tfwProfileOther(t))
+		opts := v2Options(chain)
+		opts.LayerReferences = []LayerReference{tfwModelReference(reference)}
+		got, err := Verify(chain.certs(), opts)
+		require.NoError(t, err)
+		require.NotNil(t, got.ClaimsTrustedFirmware)
+
+		opts = v2Options(chain)
+		opts.LayerReferences = []LayerReference{tfwModelReference(other)}
+		_, err = Verify(chain.certs(), opts)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+	})
+
+	t.Run("Verify refuses a set without layers when the caller requires their appraisal", func(t *testing.T) {
+		chain := v2Chain(t, nil)
+		opts := v2Options(chain)
+		opts.LayerReferences = []LayerReference{tfwModelReference(reference)}
+		_, err := Verify(chain.certs(), opts)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+	})
 }
 
 // TestEATProfile_ReferenceScopedToModel pins §7 step 1: only the references
