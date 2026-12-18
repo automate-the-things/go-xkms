@@ -98,7 +98,6 @@ func TestStoreRefusesInvalidReleaseCondition(t *testing.T) {
 	assert.Equal(t, validCondition(), after.Policy.Release, "the refused update leaves the stored condition")
 }
 
-
 // A record stored with a release condition that no longer validates can
 // still be revoked or disabled: a write that keeps the stored condition
 // unchanged is not refused for it, while a write that changes it still is.
