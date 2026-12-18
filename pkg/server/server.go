@@ -137,11 +137,13 @@ func noiseStopDrained(stopErr error) bool {
 type Server struct {
 	config *config.Config
 	mu     sync.RWMutex
-	// started records, under mu, that Start has run: a repeated Start
-	// returns without initialising metrics or starting goroutines again.
+	// startOnce runs Start's setup once and startErr holds its result: a
+	// repeated or concurrent Start waits for that setup and returns the same
+	// result, without initialising metrics or starting goroutines again.
 	// Running them twice replaced the metrics resource collector and put a
 	// second metrics server on the listener that Shutdown never stopped.
-	started      bool
+	startOnce    sync.Once
+	startErr     error
 	backends     map[string]xkms.Backend
 	keyProviders map[string]types.KeyProvider
 
@@ -2925,17 +2927,16 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
-// Start starts all enabled protocol servers
+// Start starts all enabled protocol servers. The setup runs once: a repeated
+// or concurrent call waits until the first call's setup has finished and
+// returns that call's result.
 func (s *Server) Start() error {
-	s.mu.Lock()
-	if s.started {
-		s.mu.Unlock()
-		s.logger.Info("xkms server already started; repeated Start ignored")
-		return nil
-	}
-	s.started = true
-	s.mu.Unlock()
+	s.startOnce.Do(func() { s.startErr = s.start() })
+	return s.startErr
+}
 
+// start is Start's setup, run once per server by Start.
+func (s *Server) start() error {
 	s.logger.Info("Starting xkms server...")
 
 	// Initialize CA bundler from TLS configuration so REST, gRPC, and Noise
@@ -2967,10 +2968,6 @@ func (s *Server) Start() error {
 	if s.config.Metrics.Enabled {
 		if err := s.initializeMetrics(); err != nil {
 			s.logger.Error("Failed to initialize metrics", slog.Any("error", err))
-			// Nothing has been started yet, so a later Start may try again.
-			s.mu.Lock()
-			s.started = false
-			s.mu.Unlock()
 			return &ErrServiceInit{Service: "metrics", Err: err}
 		}
 	}
