@@ -677,19 +677,6 @@ func sharedBackends(t *testing.T, keyStorage storage.Backend, n int) []*PKCS8Bac
 	return out
 }
 
-// requireBlobHasRecord fails when exactly one of the key blob and its
-// metadata record is present: a blob without its record loses its tenant, and
-// a record without its blob is left over for the next key of the identifier.
-func requireBlobHasRecord(t *testing.T, keyStorage storage.Backend, attrs *types.KeyAttributes) {
-	t.Helper()
-	ctx := context.Background()
-	_, blobErr := storage.GetKey(ctx, keyStorage, attrs.ID())
-	_, recErr := keyStorage.Get(ctx, metadataPath(attrs.ID()))
-	if blob, rec := blobErr == nil, recErr == nil; blob != rec {
-		t.Fatalf("key blob present = %v but metadata record present = %v", blob, rec)
-	}
-}
-
 // TestDeleteKey_UnguardedStoreKeepsRacingKeysRecord: on a store without the
 // guarded removal, a DeleteKey that overlaps another instance creating a key
 // under the same identifier never leaves that key's blob without its record.
@@ -721,7 +708,7 @@ func TestDeleteKey_UnguardedStoreKeepsRacingKeysRecord(t *testing.T) {
 			}}
 			_ = deleter.DeleteKey(ctx, attrs)
 
-			requireBlobHasRecord(t, keyStorage, attrs)
+			requireKeyPurgeable(t, keyStorage, attrs)
 		})
 	}
 }
@@ -746,36 +733,35 @@ func TestDeleteKey_RestoreNeverRecreatesRemovedRecord(t *testing.T) {
 	}
 	_ = deleter.DeleteKey(ctx, attrs)
 
-	requireBlobHasRecord(t, keyStorage, attrs)
+	requireKeyPurgeable(t, keyStorage, attrs)
 }
 
 // TestDeleteKey_RestoreAfterBlobFailureYieldsToRacingDelete: when the blob
-// removal fails, the record put back is removed again if another instance
-// deleted the key while it was being put back.
+// removal fails, the key stays listed under its tenant, and once another
+// instance removes the blob nothing of the key is left behind.
 func TestDeleteKey_RestoreAfterBlobFailureYieldsToRacingDelete(t *testing.T) {
 	keyStorage := storage.New()
-	be := sharedBackends(t, keyStorage, 1)[0]
+	bes := sharedBackends(t, keyStorage, 2)
+	be, other := bes[0], bes[1]
 	ctx := context.Background()
 	attrs := tenantRSAAttrs("tenant-a", "restore-yields.com")
 	if _, err := be.GenerateKey(ctx, attrs); err != nil {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
 
-	be.storage = &raceStorage{
-		Backend:        keyStorage,
-		guarded:        true,
-		failBlobDelete: true,
-		onMetaRestore: func() {
-			if err := storage.DeleteKey(ctx, keyStorage, attrs.ID()); err != nil {
-				t.Errorf("removing the key blob: %v", err)
-			}
-		},
-	}
+	be.storage = &raceStorage{Backend: keyStorage, guarded: true, failBlobDelete: true}
 	if err := be.DeleteKey(ctx, attrs); err == nil {
 		t.Fatal("DeleteKey must report a failure to remove the key blob")
 	}
+	requireKeyPurgeable(t, keyStorage, attrs)
 
-	requireBlobHasRecord(t, keyStorage, attrs)
+	if err := other.DeleteKey(ctx, attrs); err != nil {
+		t.Fatalf("DeleteKey on the other instance failed: %v", err)
+	}
+	if _, err := storage.GetKey(ctx, keyStorage, attrs.ID()); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("key blob after the other instance's delete: err = %v, want ErrNotFound", err)
+	}
+	requireKeyPurgeable(t, keyStorage, attrs)
 }
 
 // TestDeleteKey_InterruptedDeleteStaysReachableForRetry: a DeleteKey that
