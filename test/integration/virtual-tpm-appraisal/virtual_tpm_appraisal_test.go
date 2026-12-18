@@ -37,6 +37,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,7 +131,13 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now))
+	// The quote appraiser keeps its results: the completed VM appraisal is
+	// stored under the identifier the signed vm result names.
+	quoteResults, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		t.Fatalf("quote results: %v", err)
+	}
+	quotes, err := appraisal.NewAppraiser(store, appraisal.WithClock(now), appraisal.WithResults(quoteResults))
 	if err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
@@ -199,6 +207,13 @@ func TestVirtualTPMAppraisal_RecordedEvidenceAffirms(t *testing.T) {
 	if r.RootClass != claims.RootVirtual || r.Boundary != claims.BoundaryHypervisor ||
 		r.HostClass != claims.HostClassNone || r.VMID != rec.VMID || r.Generation != rec.Generation {
 		t.Fatalf("result fields = %+v", r)
+	}
+	stored, found, err := app.Quotes.Results().Get(context.Background(), rec.Tenant, strings.TrimSuffix(r.ID, ".vm"))
+	if err != nil || !found {
+		t.Fatalf("stored appraisal of result %q: found %v err %v", r.ID, found, err)
+	}
+	if !slices.Contains(stored.Results, r.Token) {
+		t.Fatalf("stored appraisal %q does not carry the signed vm result", stored.ID)
 	}
 	raw, err := json.Marshal(r)
 	if err != nil {

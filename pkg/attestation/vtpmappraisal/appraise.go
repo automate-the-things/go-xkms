@@ -141,7 +141,10 @@ type Appraiser struct {
 	// from.
 	Results *appraisal.Results
 	// Quotes appraises the VM quote; the tenant's ek-root and ak-root
-	// endorsements it keeps are the EK and AK anchors.
+	// endorsements it keeps are the EK and AK anchors. It must keep its
+	// results (appraisal.WithResults): the completed appraisal, with the
+	// signed vm result, is stored under the identifier the result names,
+	// so an audit lookup of a returned result always finds it.
 	Quotes *appraisal.Appraiser
 	// EndorsementIntermediate is the only issuer of a vTPM EK certificate.
 	EndorsementIntermediate *x509.Certificate
@@ -168,7 +171,7 @@ func (a *Appraiser) now() time.Time {
 // Appraise runs the appraisal order on ev and returns the vTPM result, or
 // the typed error of the first step that fails.
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
-	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
+	if a == nil || a.Results == nil || a.Quotes == nil || a.Quotes.Results() == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
 		return nil, ErrAppraiserConfig
 	}
 	if ev == nil || ev.HostAKCertificate == nil {

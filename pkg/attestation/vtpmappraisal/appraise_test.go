@@ -791,6 +791,21 @@ func TestAppraise_UnconfiguredRefused(t *testing.T) {
 	w.refused(ErrAppraiserConfig)
 }
 
+// A quote appraiser that keeps no results is refused before any step: a
+// signed vm result is never returned under an identifier with no stored
+// appraisal behind it.
+func TestAppraise_QuotesWithoutResultStoreRefused(t *testing.T) {
+	w := newWorld(t)
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	if w.app.Quotes, err = appraisal.NewAppraiser(store); err != nil {
+		t.Fatalf("appraiser: %v", err)
+	}
+	w.refused(ErrAppraiserConfig)
+}
+
 // pemChain is used by the appraiser to hand the vTPM AK to the quote
 // appraisal; it encodes the leaf first.
 func TestPEMChainLeafFirst(t *testing.T) {
