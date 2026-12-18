@@ -60,8 +60,11 @@ func encodeIMA(entries ...imaTestEntry) []byte {
 		if e.violation {
 			out = append(out, make([]byte, 20)...)
 		} else {
-			// The SHA-1 template digest is never used: any non-zero value.
-			out = append(out, bytes.Repeat([]byte{0x11}, 20)...)
+			// The SHA-1 template digest of the template data, as the
+			// kernel writes it.
+			h := crypto.SHA1.New()
+			h.Write(data)
+			out = append(out, h.Sum(nil)...)
 		}
 		out = binary.LittleEndian.AppendUint32(out, uint32(len(e.template)))
 		out = append(out, e.template...)
@@ -145,6 +148,27 @@ func TestIMA_AlteredRemovedOrMovedEntryIsRefused(t *testing.T) {
 	if got := log.Entries[2]; got.Template != "ima-sig" || got.Path != "/usr/bin/signed tool" || !bytes.Equal(got.Signature, list[2].sig) ||
 		got.FileHash != crypto.SHA256 || !bytes.Equal(got.FileDigest, list[2].digest) {
 		t.Fatalf("entry 2 = %+v", got)
+	}
+}
+
+// TestIMA_AlteredTemplateDigestIsRefused: the replay never reads the
+// recorded SHA-1 template digest, so a change confined to it is caught by
+// comparing it with the template data's SHA-1 (#3471).
+func TestIMA_AlteredTemplateDigestIsRefused(t *testing.T) {
+	list := imaTestList()
+	data := encodeIMA(list...)
+	if _, err := ParseIMA(data); err != nil {
+		t.Fatalf("ParseIMA of the genuine list: %v", err)
+	}
+	// The second entry's template digest starts after the first entry
+	// and the second entry's register.
+	second := len(encodeIMA(list[0])) + 4
+	for _, offset := range []int{4, second, second + 19} {
+		altered := bytes.Clone(data)
+		altered[offset] ^= 0x01
+		if _, err := ParseIMA(altered); !errors.Is(err, ErrIMAMalformed) {
+			t.Fatalf("ParseIMA with byte %d of a template digest altered: err = %v, want ErrIMAMalformed", offset, err)
+		}
 	}
 }
 
