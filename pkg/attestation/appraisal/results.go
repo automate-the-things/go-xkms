@@ -343,6 +343,26 @@ func (r *Results) Get(ctx context.Context, tenant, id string) (*AttestationResul
 	return &result, true, nil
 }
 
+// LayerResultID is the identifier a layer result of an appraisal is kept
+// under: <appraisal identifier>.<layer>, the signed result's jti.
+func LayerResultID(appraisalID, layer string) string {
+	return appraisalID + "." + layer
+}
+
+// GetLayer returns the tenant's result kept for one layer of the appraisal
+// appraisalID, such as the signed vm layer of a vTPM appraisal: a key
+// release or an audit record names the appraisal identifier, and reads back
+// each layer it signed from it. found is false when no such layer is kept.
+func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer string) (*AttestationResult, bool, error) {
+	if err := ValidateName(appraisalID); err != nil {
+		return nil, false, err
+	}
+	if err := ValidateName(layer); err != nil {
+		return nil, false, err
+	}
+	return r.Get(ctx, tenant, LayerResultID(appraisalID, layer))
+}
+
 // resultEntity is the DAO entity of one stored result record.
 type resultEntity struct {
 	ID    uint64 `json:"id"`

@@ -117,6 +117,7 @@ var aliasFuncs = []struct {
 }{
 	{"AttestationSubject", AttestationSubject, xkmsappraisal.AttestationSubject},
 	{"LaunchMeasurementRecord", LaunchMeasurementRecord, xkmsappraisal.LaunchMeasurementRecord},
+	{"LayerResultID", LayerResultID, xkmsappraisal.LayerResultID},
 	{"NewAppraiser", NewAppraiser, xkmsappraisal.NewAppraiser},
 	{"NewDAOResultStore", NewDAOResultStore, xkmsappraisal.NewDAOResultStore},
 	{"NewMeasurementLog", NewMeasurementLog, xkmsappraisal.NewMeasurementLog},
@@ -129,6 +130,7 @@ var aliasFuncs = []struct {
 	{"WithClock", WithClock, xkmsappraisal.WithClock},
 	{"WithEndorsementIntermediate", WithEndorsementIntermediate, xkmsappraisal.WithEndorsementIntermediate},
 	{"WithLaunchRegisters", WithLaunchRegisters, xkmsappraisal.WithLaunchRegisters},
+	{"WithoutWithdrawn", WithoutWithdrawn, xkmsappraisal.WithoutWithdrawn},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
 	{"WithResults", WithResults, xkmsappraisal.WithResults},

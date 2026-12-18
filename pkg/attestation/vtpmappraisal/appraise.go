@@ -128,9 +128,12 @@ type Result struct {
 	HostSubject     string       `json:"host.subject"`
 	HostAppraisedAt time.Time    `json:"host.appraised-at"`
 	Generation      uint64       `json:"vtpm.generation"`
-	// ID is the signed vm layer result's jti, <appraisal identifier>.vm,
-	// the appraisal identifier being the VM quote's; Token is that result
-	// as a compact JWS.
+	// AppraisalID is the appraisal identifier, the VM quote's: the
+	// identifier a key release and its audit record name, from which
+	// Results.GetLayer reads back the signed vm layer.
+	AppraisalID string `json:"appraisal-id"`
+	// ID is the signed vm layer result's jti, <appraisal identifier>.vm;
+	// Token is that result as a compact JWS.
 	ID    string `json:"jti"`
 	Token string `json:"token"`
 }
@@ -298,6 +301,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		HostSubject:     record.Subject,
 		HostAppraisedAt: record.Result.AppraisedAt,
 		Generation:      signed.VTPMGeneration,
+		AppraisalID:     appraisalID,
 		ID:              signed.ID,
 		Token:           token,
 	}, nil
