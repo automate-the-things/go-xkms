@@ -165,3 +165,37 @@ func TestGetSymmetricKey_SecretWithNoValue(t *testing.T) {
 		t.Errorf("GetSymmetricKey of a secret with no value error = %v, want ErrKeyRetrievalFailed and not ErrKeyNotFound", err)
 	}
 }
+
+// A rotation whose owner tags fail to be written leaves a new version with no
+// owner. The owner's retry tags that exact version, so the key is usable
+// again, and no other tenant may finish it.
+func TestRotateKey_RetryTagsTheUntaggedVersion(t *testing.T) {
+	ctx := context.Background()
+	b, mock, _ := tenantCheckBackend(t)
+	owner := tenantAttrs("half-rotated", "tenant-a")
+	if _, err := b.CreateKey(owner); err != nil {
+		t.Fatalf("CreateKey error = %v", err)
+	}
+	mock.SetUpdateError(errors.New("vault unavailable"))
+	if err := b.RotateKey(ctx, owner); err == nil {
+		t.Fatal("RotateKey with a failing tag write: want an error")
+	}
+	mock.SetUpdateError(nil)
+
+	if err := b.RotateKey(ctx, tenantAttrs("half-rotated", "tenant-b")); err == nil {
+		t.Error("RotateKey by another tenant: want an error")
+	}
+	if err := b.RotateKey(ctx, owner); err != nil {
+		t.Fatalf("RotateKey retry by the owner error = %v", err)
+	}
+	resp, err := mock.GetKey(ctx, vaultName(owner), "", nil)
+	if err != nil {
+		t.Fatalf("GetKey error = %v", err)
+	}
+	if err := checkOwnerTags("key", vaultName(owner), resp.Tags, owner); err != nil {
+		t.Errorf("rotated key tags after retry: %v", err)
+	}
+	if _, err := b.Signer(ctx, owner); err != nil {
+		t.Errorf("Signer after the retried rotation error = %v", err)
+	}
+}
