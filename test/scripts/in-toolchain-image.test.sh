@@ -266,6 +266,27 @@ eq "nothing was chowned" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
 claim=$(sed -n "/^CLAIM_SH='/,/^done'/p" "$SCRIPT")
 eq "the claim helper removes, copies and moves nothing" "no" "$(grep -v '^ *echo ' <<<"$claim" | grep -qwE 'rm|cp|mv|find|tar|rsync' && echo yes || echo no)"
 
+# --- #3356 (2): main's live cache cannot fail a pr or mq job ----------------
+# v8 mounted main's volumes read-only and copied (and du-scanned) them while
+# main jobs changed them, so Go's eviction of an entry mid-copy failed the
+# stage. v9 never mounts main's volumes for pr or mq: churn there, even the
+# volume vanishing, cannot reach the job.
+section "main's churn never reaches pr or mq (#3356)"
+for cls in pr mq; do
+	rm -rf "$kv/src-ci-cache-main-gobuild"
+	rm -rf "$FAKE_STATE"
+	mkdir -p "$FAKE_STATE"
+	# shellcheck disable=SC2016 # expands in the job, not here
+	OUT=$(cd "$WORK/src" && env -u GOCACHE -u GOLANGCI_LINT_CACHE PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=bridge \
+		IN_IMAGE_SCRATCH="$WORK/scratch" IN_IMAGE_UID="$juid" FAKE_VOLS="$kv" CI_CACHE_CLASS=$cls \
+		"$SCRIPT" toolchain:test 'touch "$GOCACHE/job-wrote"' 2>&1)
+	eq "$cls: a job with main's volume gone mid-life exits 0" "0" "$?"
+	eq "$cls: no helper mounts main's volumes" "no" "$(grep -qF cache-main "$FAKE_STATE/run.args" && echo yes || echo no)"
+	eq "$cls: the stage mounts no main volume" "no" "$(grep -qF cache-main "$FAKE_STATE/create.args" && echo yes || echo no)"
+	eq "$cls: no helper scans or copies a cache" "no" "$(grep -qwE 'du|cp' "$FAKE_STATE/run.args" && echo yes || echo no)"
+	eq "$cls: main's volume was not recreated" "no" "$([ -e "$kv/src-ci-cache-main-gobuild" ] && echo yes || echo no)"
+done
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
 exit $?
