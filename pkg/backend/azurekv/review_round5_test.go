@@ -46,3 +46,32 @@ func TestGenerateSymmetricKey_KeysOnlyRefusesTheSecretWrite(t *testing.T) {
 		t.Fatal("a refused create left a metadata record")
 	}
 }
+
+// TestRotateKey_OctKeyRotatesThroughTheKeysAPI: a symmetric key held by an
+// oct key in the Keys API (CreateSecretKey, or adopted) rotates through the
+// Keys API with the owner tags, not through a secret lookup that finds
+// nothing (go-xkms#3292).
+func TestRotateKey_OctKeyRotatesThroughTheKeysAPI(t *testing.T) {
+	ctx := context.Background()
+	b, mock, secrets := tenantCheckBackend(t)
+	attrs := symmetricTenantAttrs("oct-rotate", "tenant-a")
+	if _, err := b.CreateSecretKey(attrs, 32); err != nil {
+		t.Fatalf("CreateSecretKey() error = %v", err)
+	}
+	if err := b.RotateKey(ctx, attrs); err != nil {
+		t.Fatalf("RotateKey() of an oct key error = %v", err)
+	}
+	if got := secrets.SetSecretCallCount(); got != 0 {
+		t.Fatalf("SetSecret calls = %d, want 0", got)
+	}
+	resp, err := mock.GetKey(ctx, vaultName(attrs), "", nil)
+	if err != nil {
+		t.Fatalf("GetKey(rotated) error = %v", err)
+	}
+	if err := checkOwnerTags("key", vaultName(attrs), resp.Tags, attrs); err != nil {
+		t.Fatalf("rotated oct key owner: %v", err)
+	}
+	if err := b.RotateKey(ctx, symmetricTenantAttrs("oct-rotate", "tenant-b")); err == nil {
+		t.Fatal("RotateKey() of the oct key by another tenant succeeded")
+	}
+}
