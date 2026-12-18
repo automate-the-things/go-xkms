@@ -374,10 +374,6 @@ var (
 	// AttestationLayerResultID is the result identifier of one layer's
 	// stored result under an appraisal identifier.
 	AttestationLayerResultID = appraisal.LayerResultID
-
-	// AttestationWithoutWithdrawn drops the certificates of a chain whose
-	// platform trust roots are withdrawn.
-	AttestationWithoutWithdrawn = appraisal.WithoutWithdrawn
 )
 
 // Measurement log and results sentinel errors.

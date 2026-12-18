@@ -79,7 +79,6 @@ var (
 	NewStore           = xkmsappraisal.NewStore
 	ValidateName       = xkmsappraisal.ValidateName
 	ValidateRepository = xkmsappraisal.ValidateRepository
-	WithoutWithdrawn   = xkmsappraisal.WithoutWithdrawn
 )
 
 const (

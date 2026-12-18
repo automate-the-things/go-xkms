@@ -131,7 +131,6 @@ var aliasFuncs = []struct {
 	{"WithClock", WithClock, xkmsappraisal.WithClock},
 	{"WithEndorsementIntermediate", WithEndorsementIntermediate, xkmsappraisal.WithEndorsementIntermediate},
 	{"WithLaunchRegisters", WithLaunchRegisters, xkmsappraisal.WithLaunchRegisters},
-	{"WithoutWithdrawn", WithoutWithdrawn, xkmsappraisal.WithoutWithdrawn},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
 	{"WithResults", WithResults, xkmsappraisal.WithResults},
@@ -201,6 +200,71 @@ var aliasValues = []struct {
 	{"TrustLevelPinned", TrustLevelPinned, xkmsappraisal.TrustLevelPinned},
 }
 
+// serverOnly names the exports of pkg/attestation/appraisal that stay
+// inside the server: helpers its own appraisers (vtpmappraisal) share, not
+// part of the surface a host builds on.
+var serverOnly = map[string]bool{
+	"WithoutWithdrawn": true,
+}
+
+// sdkDeclared returns the top-level names declared in the non-test files of
+// the given directory.
+func sdkDeclared(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					declared[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						declared[s.Name.Name] = true
+					case *ast.ValueSpec:
+						for _, ident := range s.Names {
+							declared[ident.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return declared
+}
+
+// The server-only helpers have no SDK name: neither this package nor the
+// sdk/go root (whose appraisal names carry an Attestation prefix) declares
+// one.
+func TestAppraisalServerOnlyNotReExported(t *testing.T) {
+	here := sdkDeclared(t, ".")
+	root := sdkDeclared(t, filepath.Join("..", ".."))
+	for source := range serverOnly {
+		if here[source] {
+			t.Errorf("sdk/go/attestation/appraisal declares server-only %s", source)
+		}
+		if root["Attestation"+source] {
+			t.Errorf("sdk/go declares server-only Attestation%s", source)
+		}
+	}
+}
+
 // sourceExports returns the exported top-level types, and the other exported
 // top-level names (functions, constants, variables), declared in the
 // non-test files of pkg/attestation/appraisal.
@@ -257,7 +321,8 @@ func sourceExports(t *testing.T) (types, others map[string]bool) {
 // A downstream host (go-quicbaas, go-trusted-platform) builds the appraisal
 // from this package alone: every exported appraisal symbol has an alias here
 // that is the very same type, function or value, and the tables name every
-// exported symbol of pkg/attestation/appraisal and no other.
+// exported symbol of pkg/attestation/appraisal but the server-only ones, and
+// no other.
 func TestAppraisalAliasSurface(t *testing.T) {
 	named := map[string]string{}
 	name := func(source, table string) {
@@ -302,6 +367,12 @@ func TestAppraisalAliasSurface(t *testing.T) {
 		}
 	}
 	for source := range others {
+		if serverOnly[source] {
+			if _, ok := named[source]; ok {
+				t.Errorf("server-only appraisal.%s is named in the alias tables", source)
+			}
+			continue
+		}
 		if table := named[source]; table != "funcs" && table != "values" {
 			missing = append(missing, source)
 		}
