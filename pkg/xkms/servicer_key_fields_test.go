@@ -143,7 +143,7 @@ func TestBuildKeyAttributesRecordsTheRequestedHash(t *testing.T) {
 func TestGenerateKeyRefusesAnUnresolvableHash(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "bad-hash",
 		Backend:   "software",
 		Algorithm: "ecdsa",
@@ -443,7 +443,7 @@ func TestWrapKeyThreadsTheCeremonyFields(t *testing.T) {
 	pubDER, err := x509.MarshalPKIXPublicKey(&provider.wrappingKey.PublicKey)
 	require.NoError(t, err)
 
-	resp, err := svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:           "recording",
 		KeyMaterial:       []byte("material"),
 		Algorithm:         string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -488,7 +488,7 @@ func TestUnwrapKeyThreadsTheCeremonyFields(t *testing.T) {
 
 	metadata := map[string]string{"origin": "external"}
 
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -513,7 +513,7 @@ func TestUnwrapKeyThreadsTheCeremonyFields(t *testing.T) {
 func TestUnwrapKeyRejectsAnUnparseableWrappingKey(t *testing.T) {
 	svc, provider := setupRecordingIEService(t)
 
-	_, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -523,7 +523,7 @@ func TestUnwrapKeyRejectsAnUnparseableWrappingKey(t *testing.T) {
 	assert.Nil(t, provider.unwrapParams, "nothing may be unwrapped once the request is known to be unusable")
 
 	svc, provider = setupRecordingIEService(t)
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),

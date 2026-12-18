@@ -29,7 +29,7 @@ import (
 // on every node is idempotent.
 func TestPurgeAllDueKeysCoversEveryTenant(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
@@ -62,7 +62,7 @@ func TestPurgeAllDueKeysCoversEveryTenant(t *testing.T) {
 
 func TestPurgeDueKeys_CancelAfterListKeepsTheKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 	cancelled := false
@@ -87,7 +87,7 @@ func TestPurgeDueKeys_CancelAfterListKeepsTheKey(t *testing.T) {
 // each tick carries and returns when its context ends.
 func TestRunKeyPurgePurgesOnEachTick(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(systemCtx())
 	defer cancel()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)

@@ -86,7 +86,7 @@ func storeSymmetricKey(t *testing.T, svc *XKMSService, cn string) string {
 func hkdfOracle(t *testing.T, svc *XKMSService, keyID string, salt, info []byte, length int) []byte {
 	t.Helper()
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		Backend: "software",
 		KeyID:   keyID,
 	})
@@ -102,7 +102,7 @@ func hkdfOracle(t *testing.T, svc *XKMSService, keyID string, salt, info []byte,
 func deriveFromStored(t *testing.T, svc *XKMSService, keyID string, salt, info []byte) []byte {
 	t.Helper()
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     keyID,
 		Algorithm: "HKDF",
@@ -189,7 +189,7 @@ func TestDeriveKeyFromStoredKeySP800108(t *testing.T) {
 
 	derive := func(t *testing.T, algorithm string, label, kdfContext []byte) []byte {
 		t.Helper()
-		resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+		resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 			Backend:   "software",
 			KeyID:     keyID,
 			Algorithm: algorithm,
@@ -286,7 +286,7 @@ func TestDeriveKeyFromABackendWithoutTheCapability(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     "any-key",
 		Algorithm: "HKDF",

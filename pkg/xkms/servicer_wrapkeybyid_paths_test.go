@@ -154,7 +154,7 @@ func TestUnwrapKeyByID_WrongWrappingKey(t *testing.T) {
 	for _, algorithm := range []types.KeyWrapAlgorithm{types.WrapAESKW, types.WrapAESGCM} {
 		t.Run(string(algorithm), func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			for _, id := range []string{"kek-a", "kek-b", "wrong-kek-target"} {
 				generateTarget(id, "secret", "aes-256-gcm", 0)(t, svc, "")
 			}

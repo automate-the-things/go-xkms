@@ -121,7 +121,7 @@ func TestCertificateMethods_PlatformCertIsNotATenantCert(t *testing.T) {
 	own, err := svc.GetCertificate(identityCtx("acme"), "software", "sys")
 	require.NoError(t, err)
 	assert.Equal(t, acmePEM, own.CertificatePEM)
-	platform, err := svc.GetCertificate(context.Background(), "software", "sys")
+	platform, err := svc.GetCertificate(systemCtx(), "software", "sys")
 	require.NoError(t, err)
 	assert.Equal(t, platformPEM, platform.CertificatePEM, "the platform's certificate must not be overwritten")
 }
@@ -153,7 +153,7 @@ func TestListCertificates_ConfinedToTheCallersTenant(t *testing.T) {
 		assert.NotEmpty(t, resp.Certificates[0].CertificatePEM)
 	}
 
-	platform, err := svc.ListCertificates(context.Background(), "software")
+	platform, err := svc.ListCertificates(systemCtx(), "software")
 	require.NoError(t, err)
 	ids := make([]string, 0, len(platform.Certificates))
 	for _, c := range platform.Certificates {

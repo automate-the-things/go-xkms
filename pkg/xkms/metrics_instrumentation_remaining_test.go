@@ -121,7 +121,7 @@ func TestServiceBoundary_CopyKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpCopyKey, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpCopyKey, "software", metrics.StatusError)
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "src-be",
 		SourceKeyID:   "src-key",
 		DestBackend:   "software", // capability-free: cannot import
@@ -153,7 +153,7 @@ func TestServiceBoundary_WrapKey_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpWrapKey, "wrap-be", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpWrapKey, "wrap-be")
 
-	resp, err := svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:           "wrap-be",
 		KeyMaterial:       []byte("plaintext-key-bytes"),
 		WrappingPublicKey: pubDER,
@@ -178,7 +178,7 @@ func TestServiceBoundary_WrapKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpWrapKey, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpWrapKey, "software", metrics.StatusError)
 
-	_, err := svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	_, err := svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:     "software", // capability-free: no ImportExportBackend
 		KeyMaterial: []byte("plaintext-key-bytes"),
 		Algorithm:   string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -206,7 +206,7 @@ func TestServiceBoundary_UnwrapKey_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpUnwrapKey, "wrap-be", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpUnwrapKey, "wrap-be")
 
-	resp, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	resp, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "wrap-be",
 		WrappedKeyMaterial: []byte("wrapped-blob"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -230,7 +230,7 @@ func TestServiceBoundary_UnwrapKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpUnwrapKey, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpUnwrapKey, "software", metrics.StatusError)
 
-	_, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "software", // capability-free: no ImportExportBackend
 		WrappedKeyMaterial: []byte("wrapped-blob"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -266,7 +266,7 @@ func TestServiceBoundary_WrapKeyByID_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpWrapKeyByID, "kek-be", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpWrapKeyByID, "kek-be")
 
-	resp, err := svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	resp, err := svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
 		WrappingKeyBackend: "kek-be",
 		TargetKeyID:        "target-key",
@@ -414,7 +414,7 @@ func TestServiceBoundary_ExportKeyMaterial_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpExportKeyMaterial, "hsm", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpExportKeyMaterial, "hsm")
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		KeyID:   "aes-key",
 		Backend: "hsm",
 	})
@@ -463,7 +463,7 @@ func TestServiceBoundary_GetImportParameters_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpGetImportParameters, "wrap-be", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpGetImportParameters, "wrap-be")
 
-	resp, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		Backend:   "wrap-be",
 		KeyID:     "future-key",
 		Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -487,7 +487,7 @@ func TestServiceBoundary_GetImportParameters_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpGetImportParameters, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpGetImportParameters, "software", metrics.StatusError)
 
-	_, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		Backend:   "software", // capability-free: no ImportExportBackend
 		KeyID:     "future-key",
 		Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -570,7 +570,7 @@ func TestServiceBoundary_DeriveKeyECDH_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpDeriveKeyECDH, "hsm", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpDeriveKeyECDH, "hsm")
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	resp, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		KeyID:         "ecdh-key",
 		Backend:       "hsm",
 		PeerPublicKey: []byte("peer-public-key"),
@@ -627,7 +627,7 @@ func TestServiceBoundary_AttestKey_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpAttestKey, "tpm2", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpAttestKey, "tpm2")
 
-	resp, err := svc.AttestKey(context.Background(), &transport.AttestKeyRequest{
+	resp, err := svc.AttestKey(systemCtx(), &transport.AttestKeyRequest{
 		Backend: "tpm2",
 		KeyID:   "idevid",
 		Nonce:   []byte("challenge"),

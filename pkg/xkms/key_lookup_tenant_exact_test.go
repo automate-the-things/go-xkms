@@ -13,6 +13,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -97,10 +98,12 @@ func assertTenantKeysUnchanged(t *testing.T, svc *XKMSService, before map[string
 	}
 }
 
-// systemCtxs are the two ways a caller is in the system tenant.
+// systemCtxs are the two ways a caller is in the system tenant: an identity
+// with no TenantID and one naming the reserved system tenant. A ctx with no
+// identity is no caller and is refused (TestKeyLookup_NoIdentityIsRefused).
 func systemCtxs() map[string]context.Context {
 	return map[string]context.Context{
-		"background":      context.Background(),
+		"empty-tenant":    identityCtx(""),
 		"system-identity": identityCtx(qrdbsdk.SystemTenantID),
 	}
 }
@@ -143,7 +146,7 @@ func TestKeyLookup_TenantExact_SystemTenant(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, uint32(2), resp.KeyVersion)
 
-				rec, found, err := svc.KeyVersionStore().Load(context.Background(), "", "software", "k")
+				rec, found, err := svc.KeyVersionStore().Load(systemCtx(), "", "software", "k")
 				require.NoError(t, err)
 				require.True(t, found, "the platform key's rotation is recorded")
 				assert.Len(t, rec.Versions, 2)
@@ -155,12 +158,47 @@ func TestKeyLookup_TenantExact_SystemTenant(t *testing.T) {
 				require.NoError(t, svc.DeleteKey(ctx, "software", "k"))
 				purgeDeletedKeys(t, svc)
 
-				_, err := FindKeyAttributes(context.Background(), unscopedSoftware(t, svc), "k")
+				_, err := FindKeyAttributes(systemCtx(), unscopedSoftware(t, svc), "k")
 				assert.ErrorIs(t, err, ErrKeyNotFound, "the platform key is deleted")
 				assertTenantKeysUnchanged(t, svc, tenants)
 			})
 		})
 	}
+}
+
+// TestKeyLookup_NoIdentityIsRefused: a ctx with no caller identity never reads
+// as the system scope. Every key operation, on an existing key and to create
+// one, is refused with auth.ErrUnauthenticated and changes no key.
+func TestKeyLookup_NoIdentityIsRefused(t *testing.T) {
+	svc, tenants := setupSameCNKeys(t)
+	b := unscopedSoftware(t, svc)
+	want := publicKeyPEMOf(systemCtx(), b, platformAttrs(t, b, "k"))
+	require.NotEmpty(t, want)
+	ctx := context.Background()
+
+	_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d")})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "sign")
+	_, err = svc.GetKey(ctx, "software", "k")
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "get")
+	_, err = svc.GetPublicKey(ctx, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "get public key")
+	_, err = svc.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "list versions")
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "rotate")
+	err = svc.DeleteKey(ctx, "software", "k")
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "delete")
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "created", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "create")
+
+	assert.Equal(t, want, publicKeyPEMOf(systemCtx(), b, platformAttrs(t, b, "k")), "the platform key is unchanged")
+	_, err = svc.GetKey(systemCtx(), "software", "k")
+	require.NoError(t, err, "the platform key is still there")
+	_, err = svc.GetKey(systemCtx(), "software", "created")
+	assert.Error(t, err, "no key was created")
+	assertTenantKeysUnchanged(t, svc, tenants)
 }
 
 func TestKeyLookup_TenantExact_FindKeyAttributes(t *testing.T) {
@@ -185,9 +223,9 @@ func TestKeyLookup_TenantExact_NoPlatformKey(t *testing.T) {
 	genKey(t, svc, "acme", "only", "ecdsa", 0)
 	b := unscopedSoftware(t, svc)
 
-	_, err := FindKeyAttributes(context.Background(), b, "only")
+	_, err := FindKeyAttributes(systemCtx(), b, "only")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
-	_, err = findKeyAttrs(context.Background(), b, "only")
+	_, err = findKeyAttrs(systemCtx(), b, "only")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 
 	for name, ctx := range systemCtxs() {
@@ -264,11 +302,11 @@ func TestKeyLookup_TenantExact_OmittedTenantIsCaller(t *testing.T) {
 	_, err = svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "sysonly"})
 	assert.Error(t, err, "acme with no TenantID never reads a system-tenant key")
 
-	sys, err := svc.GetPublicKey(context.Background(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
+	sys, err := svc.GetPublicKey(systemCtx(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
-	assert.NotEqual(t, own.PublicKey, sys.PublicKey, "a no-identity caller with no TenantID reads the system key")
-	_, err = svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "sysonly", Data: []byte("d")})
-	assert.NoError(t, err, "a no-identity caller signs with the system tenant's key")
+	assert.NotEqual(t, own.PublicKey, sys.PublicKey, "a system caller with no TenantID reads the system key")
+	_, err = svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: "sysonly", Data: []byte("d")})
+	assert.NoError(t, err, "a system caller signs with the system tenant's key")
 	assertTenantKeysUnchanged(t, svc, tenants)
 }
 

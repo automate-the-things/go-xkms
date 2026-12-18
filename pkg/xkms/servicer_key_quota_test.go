@@ -86,7 +86,7 @@ func TestKeyQuota_GenerateKeyFailureTakesNoSlot(t *testing.T) {
 func TestKeyQuota_RotateKeyDoesNotCount(t *testing.T) {
 	svc, q := keyQuotaService(t, 1)
 	genKey(t, svc, "", "quota-rotate", "aes-256-gcm", 0)
-	_, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "quota-rotate"})
+	_, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "quota-rotate"})
 	require.NoError(t, err, "rotation must succeed at a full quota")
 	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 }
@@ -95,7 +95,7 @@ func TestKeyQuota_DeleteKeyFreesSlot(t *testing.T) {
 	svc, q := keyQuotaService(t, 1)
 	withKeyPolicyStore(t, svc)
 	genKey(t, svc, "", "quota-purge", "ecdsa", 0)
-	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-purge"))
+	require.NoError(t, svc.DeleteKey(systemCtx(), "software", "quota-purge"))
 	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""), "a key pending deletion keeps its slot")
 	purgeAllDue(t, svc)
 	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""))
@@ -295,7 +295,7 @@ func TestKeyQuota_UnwrapKeyByIDCountsOneKey(t *testing.T) {
 
 func TestKeyQuota_UnwrapKeyByIDFailureTakesNoSlot(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
-	ctx := context.Background()
+	ctx := systemCtx()
 	kek := storeSymmetricKey(t, svc, "quota-kek-fail")
 	target := storeSymmetricKey(t, svc, "quota-target-fail")
 	wrapped, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
