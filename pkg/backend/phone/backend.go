@@ -117,6 +117,22 @@ var rpcErrorMapping = map[int]error{
 	pairingproto.ErrorCodePINRequired:               pairingproto.ErrPINRequired,
 	pairingproto.ErrorCodePINIncorrect:              pairingproto.ErrPINIncorrect,
 	pairingproto.ErrorCodePINLocked:                 pairingproto.ErrPINLocked,
+	// Codes the phone reuses from local.verifyUser and the password vault
+	// keep their pairingproto sentinel too.
+	pairingproto.ErrorCodeVerifyUserNotEnrolled:     pairingproto.ErrUserVerificationNotEnrolled,
+	pairingproto.ErrorCodeVerifyUserLockout:         pairingproto.ErrUserVerificationLockout,
+	pairingproto.ErrorCodeNotPaired:                 pairingproto.ErrNotPaired,
+	pairingproto.ErrorCodeVaultNotInitialized:       pairingproto.ErrVaultNotInitialized,
+	pairingproto.ErrorCodeVaultCredentialRejected:   pairingproto.ErrVaultCredentialRejected,
+	pairingproto.ErrorCodeVaultInvalidCredential:    pairingproto.ErrVaultInvalidCredential,
+	pairingproto.ErrorCodeVaultFactorNotFound:       pairingproto.ErrVaultFactorNotFound,
+	pairingproto.ErrorCodeVaultLastFactor:           pairingproto.ErrVaultLastFactor,
+	pairingproto.ErrorCodeVaultRecoveryFactor:       pairingproto.ErrVaultRecoveryFactor,
+	pairingproto.ErrorCodeVaultPasskeyExists:        pairingproto.ErrVaultPasskeyExists,
+	pairingproto.ErrorCodeVaultKeyExists:            pairingproto.ErrVaultKeyExists,
+	pairingproto.ErrorCodeVaultRelyingPartyMismatch: pairingproto.ErrVaultRelyingPartyMismatch,
+	pairingproto.ErrorCodeVaultPasskeyUnavailable:   pairingproto.ErrVaultPasskeyUnavailable,
+	pairingproto.ErrorCodeVaultLocked:               pairingproto.ErrVaultLocked,
 }
 
 // Compile-time interface satisfaction checks.
