@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
 	"slices"
@@ -306,21 +305,6 @@ func canonicalClaimsCBOR(raw []byte, what string) error {
 // verifyClaimsSetEncoding refuses a trusted-firmware claims set whose map,
 // as the leaf carries it, is not in core deterministic encoding: claims out
 // of key order, or a header longer than it needs.
-func verifyClaimsSetEncoding(leaf *x509.Certificate) error {
-	value, err := extensionValue(leaf, OIDUccsEvidence, ErrUccsEvidenceNotFound)
-	if err != nil {
-		return err
-	}
-	elements, err := sequenceElements(value, ErrMalformedUccsEvidence)
-	if err != nil {
-		return err
-	}
-	if len(elements) == 0 {
-		return &errs.Detail{Err: ErrMalformedUccsEvidence, Detail: "the UCCS evidence carries no claims set"}
-	}
-	return canonicalClaimsCBOR(elements[0].Bytes, "the claims set")
-}
-
 func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byte) (*ClaimsSetTrustedFirmware, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet

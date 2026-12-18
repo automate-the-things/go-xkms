@@ -362,6 +362,15 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		}
 		claims.Other[key] = bytes.Clone(value)
 	}
+	// A trusted-firmware claims set has one encoding (eat-profile.md §1,
+	// §5), the whole map in core deterministic encoding, so every reader of
+	// the set refuses another. An eat_profile that cannot be read is left to
+	// ClaimsSetProfile's callers to refuse.
+	if version, err := ClaimsSetProfile(claims); err == nil && version == ProfileTrustedFirmware {
+		if err := canonicalClaimsCBOR(uccs, "the claims set"); err != nil {
+			return nil, err
+		}
+	}
 	return claims, nil
 }
 

@@ -315,14 +315,11 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		if paths == nil && !signerVerified {
 			return nil, ErrClaimsSetV2Unanchored
 		}
+		// A trusted-firmware claims set's whole-map encoding was held by
+		// ParseClaimsSet, which every reader of the set goes through.
 		claimsV2, claimsTFW, err = verifyProfileClaims(claims, opts)
 		if err != nil {
 			return nil, err
-		}
-		if claimsTFW != nil {
-			if err := verifyClaimsSetEncoding(chain[0]); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
