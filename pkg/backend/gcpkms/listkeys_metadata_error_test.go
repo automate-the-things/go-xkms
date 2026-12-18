@@ -86,3 +86,69 @@ func TestListKeys_MetadataFailureIsAnError(t *testing.T) {
 		t.Fatalf("ListKeys() with undecodable metadata = %v, nil; want an error", listed)
 	}
 }
+
+// nilOnAbsentStorage answers an absent key with no data and no error, as the
+// file and Pebble stores do.
+type nilOnAbsentStorage struct {
+	storage.Backend
+}
+
+func (s *nilOnAbsentStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	data, err := s.Backend.Get(ctx, key)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// TestListKeys_AbsentRecordOnNilStore proves that a CryptoKey without a
+// metadata record does not fail the listing on a store that answers an
+// absent key with no data and no error: the other keys still list.
+func TestListKeys_AbsentRecordOnNilStore(t *testing.T) {
+	keyStorage := &nilOnAbsentStorage{Backend: storage.New()}
+	config := newCoverageTestConfig()
+	config.KeyStorage = keyStorage
+	mockClient := &MockKMSClient{}
+	b, err := NewBackendWithClient(config, mockClient)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+	ctx := context.Background()
+	for _, cn := range []string{"listed-a", "listed-b", "record-gone"} {
+		attrs := &types.KeyAttributes{
+			CN:           cn,
+			TenantID:     "tenant-a",
+			KeyType:      backend.KEY_TYPE_SIGNING,
+			StoreType:    backend.STORE_GCPKMS,
+			KeyAlgorithm: x509.RSA,
+		}
+		if _, err := b.GenerateRSA(ctx, attrs); err != nil {
+			t.Fatalf("GenerateRSA(%s) error = %v", cn, err)
+		}
+	}
+	if err := storage.DeleteKey(ctx, keyStorage, "record-gone"); err != nil {
+		t.Fatalf("DeleteKey() error = %v", err)
+	}
+	mockClient.ListCryptoKeysFunc = func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
+		created := make([]*kmspb.CryptoKey, 0, len(mockClient.keys))
+		for _, k := range mockClient.keys {
+			created = append(created, k)
+		}
+		return created, nil
+	}
+
+	listed, err := b.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys() with one absent record error = %v; want the other keys", err)
+	}
+	got := map[string]bool{}
+	for _, a := range listed {
+		got[a.CN] = true
+	}
+	if !got["listed-a"] || !got["listed-b"] {
+		t.Fatalf("ListKeys() = %v; want listed-a and listed-b", got)
+	}
+	if got["record-gone"] {
+		t.Fatalf("ListKeys() listed record-gone, whose record is absent")
+	}
+}
