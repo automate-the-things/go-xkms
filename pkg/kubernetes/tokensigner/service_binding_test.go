@@ -86,6 +86,64 @@ func TestSign_ReplacedKeyRefused(t *testing.T) {
 	}
 }
 
+
+// replacingClient signs with the key to names once it is set, as a backend
+// does once the key was purged and recreated under the same name, and counts
+// the signatures that replacement made.
+type replacingClient struct {
+	transport.Client
+	to     string
+	signed atomic.Int32
+}
+
+func (c *replacingClient) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	if c.to == "" {
+		return c.Client.Sign(ctx, req)
+	}
+	replaced := *req
+	replaced.KeyID = c.to
+	resp, err := c.Client.Sign(ctx, &replaced)
+	if err == nil {
+		c.signed.Add(1)
+	}
+	return resp, err
+}
+
+// A replacement whose algorithm the policy denies signs nothing: the signer
+// names the version and scheme it checked, and the key service refuses
+// another before it signs, so the denied algorithm is never used.
+func TestSign_ReplacementWithADeniedAlgorithmSignsNothing(t *testing.T) {
+	ctx := context.Background()
+	es256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "ES256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{es256},
+	}}}
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "replacement", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	client := &replacingClient{Client: inner}
+	svc, err := tokensigner.New(ctx, &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour, OperatorPolicy: operator,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	payload := claims(t)
+	verifyWithFetchedKeys(t, svc, signToken(t, svc, payload), payload)
+
+	client.to = "replacement"
+	resp, err := svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: payload})
+	if err == nil || resp != nil {
+		t.Fatalf("Sign by an RS256 replacement under an ES256-only policy: token %v, error %v, want an error and no token", resp, err)
+	}
+	if n := client.signed.Load(); n != 0 {
+		t.Fatalf("the key service signed %d times with the replacement's RS256, which the policy denies; want none", n)
+	}
+}
+
 // failingSigner refuses every signature, as the key service does for a key
 // whose usage is not signing (an AWS ENCRYPT_DECRYPT RSA key).
 type failingSigner struct{ transport.Client }
