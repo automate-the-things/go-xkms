@@ -12,7 +12,9 @@
 #   denied". Now a new volume starts empty, only its top directory is given
 #   to IN_IMAGE_UID, and the first job fills it. A volume whose top
 #   directory has another owner (or is root's and not empty) is refused by
-#   name. SEED_MIN_KIB is gone. `main` is unchanged.
+#   name. SEED_MIN_KIB is gone. A pr or mq set is named per job uid
+#   (<prefix>cache-<class>-u<uid>-<kind>, #3356), so a uid change gets
+#   new empty volumes. `main` is unchanged.
 # v8: a `pr` or `mq` volume that is nearly empty is seeded too, not only an
 #   empty one: each kind (gobuild, golangci, gomod) is copied from main's
 #   when the class's holds less than SEED_MIN_KIB (512 MiB) and less than a
@@ -68,7 +70,8 @@
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod} (v9: pr
+# and mq add -u<uid> before the kind), one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
@@ -262,6 +265,14 @@ if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
   fi
 elif [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
+  # v9 (#3356): a pr or mq volume set is per job uid,
+  # <prefix>cache-<class>-u<uid>-<kind>, so a change of IN_IMAGE_UID starts a
+  # new empty set instead of reusing one the previous uid owns (which the
+  # new uid could not write, nor traverse into its mode-700 entries). The
+  # old set is never chowned or emptied under a job that may still use it;
+  # scripts/trim-ci-caches.sh removes it once unused. CLAIM_SH still refuses
+  # a set whose top directory another uid owns.
+  if [ "$class" != main ]; then vols="$vols-u$uid"; fi
   vargs=(-v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod")
   if [ "$class" = main ]; then
     docker run --rm --network none --cap-drop ALL --cap-add CHOWN \

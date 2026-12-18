@@ -46,7 +46,8 @@ case $1 in
         --network | --cap-drop | --cap-add | --security-opt | --user) shift 2 ;;
         sh)
           if [ "${2:-}" = -c ]; then
-            script=$3
+            # A literal /c/ in the script (main's chown loop) moves too.
+            script=${3//\/c\//$root/c/}
             shift 3
             argv=()
             for a in "$@"; do case $a in /c | /m) argv+=("$root$a") ;; *) argv+=("$a") ;; esac; done
@@ -225,29 +226,29 @@ runjob() {
 runjob
 eq "a job on new volumes exits 0" "0" "$RC"
 for k in gobuild golangci gomod; do
-	v="$kv/src-ci-cache-pr-$k"
+	v="$kv/src-ci-cache-pr-u$juid-$k"
 	eq "$k: the new volume's top directory goes to the job uid" "$juid:$juid" "$(cat "$v.owner" 2>/dev/null)"
 	eq "$k: only the top directory was chowned" "$juid:$juid $v" "$(grep -F " $v" "$kv.chowns")"
 done
-eq "nothing is copied from main's" "" "$(ls -A "$kv/src-ci-cache-pr-golangci"; ls -A "$kv/src-ci-cache-pr-gomod")"
-eq "the job wrote to its build cache" "job-wrote" "$(ls -A "$kv/src-ci-cache-pr-gobuild")"
+eq "nothing is copied from main's" "" "$(ls -A "$kv/src-ci-cache-pr-u$juid-golangci"; ls -A "$kv/src-ci-cache-pr-u$juid-gomod")"
+eq "the job wrote to its build cache" "job-wrote" "$(ls -A "$kv/src-ci-cache-pr-u$juid-gobuild")"
 eq "no lock or marker files anywhere" "" "$(find "$kv" -name '.ci-seed*' -print)"
 runjob
 eq "a second job exits 0" "0" "$RC"
 eq "a volume the job uid owns is not chowned again" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
-echo 0:0 >"$kv/src-ci-cache-pr-golangci.owner"
-touch "$kv/src-ci-cache-pr-golangci/half"
+echo 0:0 >"$kv/src-ci-cache-pr-u$juid-golangci.owner"
+touch "$kv/src-ci-cache-pr-u$juid-golangci/half"
 runjob
 eq "a root-owned volume that is not empty is refused" "1" "$RC"
-eq "the refusal names the volume" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-golangci is owned by 0:0, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
+eq "the refusal names the volume" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-u$juid-golangci is owned by 0:0, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
 eq "the refused job did not run" "no" "$([ -e "$FAKE_STATE/cmd" ] && echo yes || echo no)"
-rm -f "$kv/src-ci-cache-pr-golangci/half"
-echo 4242:4242 >"$kv/src-ci-cache-pr-golangci.owner"
+rm -f "$kv/src-ci-cache-pr-u$juid-golangci/half"
+echo 4242:4242 >"$kv/src-ci-cache-pr-u$juid-golangci.owner"
 runjob
 eq "a volume another uid owns is refused" "1" "$RC"
-eq "the refusal names the volume and its owner" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-golangci is owned by 4242:4242, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
-eq "the refused volume was not chowned" "4242:4242" "$(cat "$kv/src-ci-cache-pr-golangci.owner")"
-echo "$juid:$juid" >"$kv/src-ci-cache-pr-golangci.owner"
+eq "the refusal names the volume and its owner" "yes" "$(grep -qF "in-toolchain-image: the pr cache volume src-ci-cache-pr-u$juid-golangci is owned by 4242:4242, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
+eq "the refused volume was not chowned" "4242:4242" "$(cat "$kv/src-ci-cache-pr-u$juid-golangci.owner")"
+echo "$juid:$juid" >"$kv/src-ci-cache-pr-u$juid-golangci.owner"
 
 # --- #3356 (1): a later job never deletes what a running stage uses ---------
 # v8 reseeded a nearly empty marked volume by deleting its entries after the
@@ -255,13 +256,13 @@ echo "$juid:$juid" >"$kv/src-ci-cache-pr-golangci.owner"
 # reseed: the claim helper only reads the top directory's owner and chowns
 # that one directory, so a later job leaves every entry where it is.
 section "a later job keeps a live volume's entries (#3356)"
-mkdir -p "$kv/src-ci-cache-pr-gomod/cache/download/m" "$kv/src-ci-cache-pr-gobuild/0a"
-echo mod >"$kv/src-ci-cache-pr-gomod/cache/download/m/v1.zip"
-echo obj >"$kv/src-ci-cache-pr-gobuild/0a/0a-d"
+mkdir -p "$kv/src-ci-cache-pr-u$juid-gomod/cache/download/m" "$kv/src-ci-cache-pr-u$juid-gobuild/0a"
+echo mod >"$kv/src-ci-cache-pr-u$juid-gomod/cache/download/m/v1.zip"
+echo obj >"$kv/src-ci-cache-pr-u$juid-gobuild/0a/0a-d"
 runjob
 eq "a later job on a small, used volume exits 0" "0" "$RC"
-eq "the running stage's module file is still there" "mod" "$(cat "$kv/src-ci-cache-pr-gomod/cache/download/m/v1.zip" 2>/dev/null)"
-eq "the running stage's build entry is still there" "obj" "$(cat "$kv/src-ci-cache-pr-gobuild/0a/0a-d" 2>/dev/null)"
+eq "the running stage's module file is still there" "mod" "$(cat "$kv/src-ci-cache-pr-u$juid-gomod/cache/download/m/v1.zip" 2>/dev/null)"
+eq "the running stage's build entry is still there" "obj" "$(cat "$kv/src-ci-cache-pr-u$juid-gobuild/0a/0a-d" 2>/dev/null)"
 eq "nothing was chowned" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
 claim=$(sed -n "/^CLAIM_SH='/,/^done'/p" "$SCRIPT")
 eq "the claim helper removes, copies and moves nothing" "no" "$(grep -v '^ *echo ' <<<"$claim" | grep -qwE 'rm|cp|mv|find|tar|rsync' && echo yes || echo no)"
@@ -298,18 +299,52 @@ section "planted control files are ignored (#3356)"
 victim="$WORK/victim"
 echo untouched >"$victim"
 for k in gobuild golangci gomod; do
-	ln -sfn "$victim" "$kv/src-ci-cache-pr-$k/.ci-seed.lock"
-	ln -sfn "$victim" "$kv/src-ci-cache-pr-$k/.ci-seed.done"
-	echo garbage >"$kv/src-ci-cache-pr-$k/.ci-seed.lockdata"
+	ln -sfn "$victim" "$kv/src-ci-cache-pr-u$juid-$k/.ci-seed.lock"
+	ln -sfn "$victim" "$kv/src-ci-cache-pr-u$juid-$k/.ci-seed.done"
+	echo garbage >"$kv/src-ci-cache-pr-u$juid-$k/.ci-seed.lockdata"
 done
 runjob
 eq "a job beside planted lock and marker files exits 0" "0" "$RC"
 eq "the symlink target was not opened for writing or chowned" "untouched" "$(cat "$victim")"
 eq "nothing was chowned" "no" "$([ -e "$kv.chowns" ] && echo yes || echo no)"
-eq "the planted links are left as they were" "$victim" "$(readlink "$kv/src-ci-cache-pr-gomod/.ci-seed.lock")"
+eq "the planted links are left as they were" "$victim" "$(readlink "$kv/src-ci-cache-pr-u$juid-gomod/.ci-seed.lock")"
 runjob
 eq "invalid lock data does not stop the next job" "0" "$RC"
 eq "the claim helper reads nothing inside a volume" "no" "$(grep -v '^ *echo ' <<<"$claim" | grep -qE '\$(c/\$k|d)/[^.]|\$d/\.[^\"]' && echo yes || echo no)"
+
+# --- #3356 (4): a uid change never reuses the old uid's volumes -------------
+# Volume names carried no uid, so after an IN_IMAGE_UID change the new job
+# reused a set the old uid owned, and could neither write it nor traverse
+# its mode-700 entries. A pr or mq set is now named per uid: the new uid
+# gets a new empty set, handed over as any new one; the old set is neither
+# chowned nor emptied, since a job on the old uid may still use it.
+section "a uid change gets its own volumes (#3356)"
+ouid=$juid
+mkdir -p "$kv/src-ci-cache-pr-u$ouid-gobuild/old"
+echo kept >"$kv/src-ci-cache-pr-u$ouid-gobuild/old/e"
+juid=$((ouid + 1))
+runjob
+eq "a job on a new uid exits 0" "0" "$RC"
+has "the stage mounts the new uid's build volume" "$FAKE_STATE/create.args" "src-ci-cache-pr-u$juid-gobuild:/cache/gobuild"
+eq "no volume of the old uid is mounted" "no" "$(grep -qF "cache-pr-u$ouid-" "$FAKE_STATE/create.args" "$FAKE_STATE/run.args" && echo yes || echo no)"
+for k in gobuild golangci gomod; do
+	eq "$k: the new uid's volume goes to the new uid" "$juid:$juid" "$(cat "$kv/src-ci-cache-pr-u$juid-$k.owner" 2>/dev/null)"
+	eq "$k: the old uid's volume keeps its owner" "$ouid:$ouid" "$(cat "$kv/src-ci-cache-pr-u$ouid-$k.owner" 2>/dev/null)"
+done
+eq "the old uid's entries are kept" "kept" "$(cat "$kv/src-ci-cache-pr-u$ouid-gobuild/old/e")"
+eq "the new uid's job wrote its own volume" "job-wrote" "$(ls -A "$kv/src-ci-cache-pr-u$juid-gobuild")"
+echo "$ouid:$ouid" >"$kv/src-ci-cache-pr-u$juid-gomod.owner"
+runjob
+eq "a set of the new uid's name that another uid owns is still refused" "1" "$RC"
+eq "that refusal names the volume" "yes" "$(grep -qF "the pr cache volume src-ci-cache-pr-u$juid-gomod is owned by $ouid:$ouid, not the job's $juid:$juid" <<<"$OUT" && echo yes || echo no)"
+juid=$ouid
+for k in gobuild golangci gomod; do echo "$juid:$juid" >"$kv/src-ci-cache-main-$k.owner"; done
+rm -rf "$FAKE_STATE"
+mkdir -p "$FAKE_STATE"
+OUT=$(cd "$WORK/src" && PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=none IN_IMAGE_UID="$juid" FAKE_VOLS="$kv" CI_CACHE_CLASS=main \
+	"$SCRIPT" toolchain:test true 2>&1)
+eq "a main job exits 0" "0" "$?"
+has "main's volume names carry no uid" "$FAKE_STATE/create.args" "src-ci-cache-main-gobuild:/cache/gobuild"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
