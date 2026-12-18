@@ -14,7 +14,6 @@
 package rest
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -40,6 +39,6 @@ func withKeyPolicyStore(t *testing.T) *xkms.XKMSService {
 
 // purgeDeletedKeys purges every key whose default deletion window has run out.
 func purgeDeletedKeys(svc *xkms.XKMSService) error {
-	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	_, err := svc.PurgeAllDueKeys(systemCallerCtx(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
 	return err
 }

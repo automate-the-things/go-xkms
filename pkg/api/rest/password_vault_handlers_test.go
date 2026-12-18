@@ -259,8 +259,8 @@ func TestVaultHandlers_UsersAreIsolated(t *testing.T) {
 	require.Equal(t, http.StatusOK, f.unlockWith(t, alice, passkeyFor(alice)).Code)
 }
 
-// A request without an identity has no personal vault.
-func TestVaultHandlers_NoIdentityIsNotImplemented(t *testing.T) {
+// A request without an identity is refused as unauthenticated.
+func TestVaultHandlers_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 
 	f := newPasswordFixture(t)
@@ -274,7 +274,7 @@ func TestVaultHandlers_NoIdentityIsNotImplemented(t *testing.T) {
 		{http.MethodPost, "/api/v1/password-vault/recover", `{"recovery_code":"c","factor":"passphrase","passphrase":"correct horse"}`},
 	} {
 		w := f.do(t, nil, tc.method, tc.path, tc.body)
-		assert.Equal(t, http.StatusNotImplemented, w.Code, tc.method+" "+tc.path)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, tc.method+" "+tc.path)
 	}
 }
 
