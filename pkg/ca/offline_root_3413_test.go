@@ -2,8 +2,13 @@ package ca
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,4 +50,37 @@ func TestOfflineRoot3413_CRLActivatesAWaitingReplica(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, crl)
 	assert.True(t, nodeB.IsInitialized())
+}
+
+// Each issuer is held to the expiry of its own chain (#3413): an expired
+// TPM endorsement sibling refuses EK issuance and its named issuer, while
+// the selected TLS issuer, valid longer, still issues.
+func TestOfflineRoot3413_SiblingChainsExpireOnTheirOwn(t *testing.T) {
+	ctx := context.Background()
+	f := newOfflineRootFixture(t)
+	ca, requests := f.initWaiting(t)
+	ekNotAfter := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	_, err := ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineEKCN], func(c *x509.Certificate) { c.NotAfter = ekNotAfter }))
+	require.NoError(t, err)
+	_, err = ca.ImportIssuedCA(ctx, f.root.sign(t, requests[offlineIssuingCN], nil))
+	require.NoError(t, err)
+	require.True(t, ca.IsInitialized())
+
+	chains := *ca.offlineIssuerNotAfter.Load()
+	assert.Equal(t, ekNotAfter.Unix(), chains[offlineEKCN], "the endorsement chain's own expiry is tracked")
+	assert.Greater(t, chains[offlineIssuingCN], ekNotAfter.Unix())
+
+	// The endorsement sibling expires first.
+	expired := map[string]int64{offlineEKCN: time.Now().Add(-time.Second).Unix(), offlineIssuingCN: chains[offlineIssuingCN]}
+	ca.offlineIssuerNotAfter.Store(&expired)
+	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, err = ca.IssueEKCertificate(ctx, &CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: "ek"}}, ekKey.Public())
+	require.ErrorIs(t, err, ErrCertificateExpired)
+	_, _, err = ca.IssuerForIdentity(ctx, offlineEKCN)
+	require.ErrorIs(t, err, ErrCertificateExpired)
+
+	_, _, err = ca.IssuerForIdentity(ctx, offlineIssuingCN)
+	require.NoError(t, err)
+	require.NoError(t, issueLeaf(ctx, ca, "svc.example.com"))
 }

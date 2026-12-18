@@ -384,6 +384,13 @@ type CA struct {
 	// none. Issuance is refused once it passes (#3405).
 	offlineChainNotAfter atomic.Int64
 
+	// offlineIssuerNotAfter maps each CA of the active offline hierarchy,
+	// by common name, to the earliest NotAfter (Unix seconds) of its own
+	// chain: the CA, its ancestors and the offline root. An issuer other
+	// than the selected one (the TPM endorsement CA, a named cluster
+	// issuer) is held to its own chain's validity (#3413).
+	offlineIssuerNotAfter atomic.Pointer[map[string]int64]
+
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
 }
