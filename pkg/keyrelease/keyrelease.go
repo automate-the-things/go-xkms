@@ -70,7 +70,10 @@ type Appraisal interface {
 	// PolicyExceptions lists the policy exceptions the appraised
 	// measurement log records; any one refuses a release.
 	PolicyExceptions() []string
-	// EvidenceTime is when the evidence was produced.
+	// EvidenceTime is when the evidence was produced, or the zero time
+	// when the evidence carries no wall-clock production time (a TPM quote
+	// carries only TPM uptime). The release judges a given time; the age
+	// that decides is always measured from the bound nonce's issue time.
 	EvidenceTime() time.Time
 	// BoundKey is the uncompressed SEC 1 P-256 public key the evidence
 	// binds; a release is wrapped to it.
@@ -308,12 +311,16 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	if n := len(a.PolicyExceptions()); n > 0 {
 		return nil, ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
 	}
+	// A production time is judged when the evidence carries one. A TPM
+	// quote carries only TPM uptime, so its adapter leaves the time unset:
+	// the nonce's issue time below then decides alone, as the contract (§3)
+	// defines the age.
 	at := a.EvidenceTime()
 	if at.After(now) {
 		return nil, ReasonEvidenceFuture, ""
 	}
 	maxAge := r.maxAge(cond)
-	if at.IsZero() || now.Sub(at) > maxAge {
+	if !at.IsZero() && now.Sub(at) > maxAge {
 		return nil, ReasonEvidenceStale, ""
 	}
 	// The age that decides is the nonce's (contract §3): the server issued
