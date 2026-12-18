@@ -324,6 +324,34 @@ func TestFiles_Folders(t *testing.T) {
 	}
 }
 
+
+// TestFiles_FolderWithOtherValuesIsRefused: a folder carries a raw value
+// that is not read and nothing else. A folder whose measurement also
+// states a security version number, a version, flags, a raw-value mask or
+// any other value the Verifier does not apply to a folder is refused, so a
+// condition the signer attached never turns into an unconditional
+// exception.
+func TestFiles_FolderWithOtherValuesIsRefused(t *testing.T) {
+	folder := testFile{path: "/var/lib/data/"}
+	for name, set := range map[string]func(*comid.Measurement){
+		"svn":            func(m *comid.Measurement) { m.SetSVN(2) },
+		"min svn":        func(m *comid.Measurement) { m.SetMinSVN(2) },
+		"version":        func(m *comid.Measurement) { m.SetVersion("1.2.3", swid.VersionSchemeSemVer) },
+		"flags":          func(m *comid.Measurement) { m.SetFlagsTrue(comid.FlagIsConfigured) },
+		"raw value mask": func(m *comid.Measurement) { m.SetRawValueBytes([]byte("unknown files allowed"), []byte{0xff}) },
+		"serial number":  func(m *comid.Measurement) { m.SetSerialNumber("A1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rv := fileReferenceValue(t, nil, folder)
+			set(&rv.Measurements[0])
+			m := signFiles(t, []string{folder.path}, rv)
+			if folders, err := m.Folders(); !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Folders = %q, %v; want ErrFileEntry", folders, err)
+			}
+		})
+	}
+}
+
 // TestFiles_TwoOSEnvironmentsAreRefused: file and folder entries signed for
 // two os-layer environments that differ in model, class or instance are
 // refused, by Files and by Folders, so a folder signed for one never
