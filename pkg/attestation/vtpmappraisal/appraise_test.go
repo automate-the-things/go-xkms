@@ -205,12 +205,23 @@ func signQuoteClock(t *testing.T, ak *appraisaltest.AttestationKey, qualifying [
 	return toQuote(attest, signature, values)
 }
 
-// generations is a GenerationSource over a map.
-type generations map[string]uint64
+// generations is a GenerationSource over a map keyed by the whole VM name.
+type generations map[VMRef]uint64
 
-func (g generations) Generation(_ context.Context, vmID string) (uint64, bool, error) {
-	n, ok := g[vmID]
+func (g generations) Generation(_ context.Context, vm VMRef) (uint64, bool, error) {
+	n, ok := g[vm]
 	return n, ok, nil
+}
+
+// vmRef names the VM vmID on the host whose EK key is hostEK, in the
+// world's tenant.
+func (w *world) vmRef(vmID string, hostEK crypto.PublicKey) VMRef {
+	w.t.Helper()
+	digest, err := evidence.HostEKDigest(hostEK)
+	if err != nil {
+		w.t.Fatalf("host EK digest: %v", err)
+	}
+	return VMRef{Tenant: scope.TenantName(w.recordTenant), HostEKDigest: digest, VMID: vmID}
 }
 
 // world is a host with a stored result, a VM with a vTPM on it, and the
@@ -352,7 +363,7 @@ func newWorldIn(t *testing.T, tenant string) *world {
 		Issuer:                  issuer,
 		Quotes:                  w.quotes,
 		EndorsementIntermediate: w.intermediate.Certificate,
-		Generations:             generations{testVMID: 3},
+		Generations:             generations{w.vmRef(testVMID, &w.hostEKKey.PublicKey): 3},
 		Now:                     func() time.Time { return w.now },
 	}
 	return w
@@ -585,7 +596,7 @@ func TestAppraise_NoGenerationSourceRefused(t *testing.T) {
 
 func TestAppraise_GenerationUnknownForVMRefused(t *testing.T) {
 	w := newWorld(t)
-	w.app.Generations = generations{"vm-2": 3}
+	w.app.Generations = generations{w.vmRef("vm-2", &w.hostEKKey.PublicKey): 3}
 	w.refused(ErrGenerationUnknown)
 }
 

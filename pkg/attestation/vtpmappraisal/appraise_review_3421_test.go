@@ -14,6 +14,7 @@ package vtpmappraisal
 
 import (
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -74,4 +75,40 @@ func TestAppraise_HostAKChainMissingRefused(t *testing.T) {
 	w := newWorld(t)
 	w.hostAKUnder(newAuthority(t, "host AK intermediate", w.akCA))
 	w.refused(ErrHostAKRefused)
+}
+
+// The generation lookup names the VM by tenant, host and VM ID: a VM of
+// the same ID on another host, or in another tenant, gives none of its
+// generation to this one (SPEC virtual-tpm-appraisal).
+func TestAppraise_GenerationOfSameNamedVMOnAnotherHost(t *testing.T) {
+	w := newWorld(t)
+	otherHost := newKey(t)
+	this := w.vmRef(testVMID, &w.hostEKKey.PublicKey)
+	other := w.vmRef(testVMID, &otherHost.PublicKey)
+	if this == other {
+		t.Fatal("the two hosts' VMs share one name")
+	}
+	otherTenant := this
+	otherTenant.Tenant = "other-tenant"
+
+	w.app.Generations = generations{other: 9, this: 3}
+	got, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if got.Generation != 3 {
+		t.Fatalf("vtpm.generation = %d, want this host's VM's 3", got.Generation)
+	}
+
+	for name, source := range map[string]generations{
+		"another host only":   {other: 9},
+		"another tenant only": {otherTenant: 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w.app.Generations = source
+			if _, err := w.appraise(); !errors.Is(err, ErrGenerationUnknown) {
+				t.Fatalf("Appraise error = %v, want %v", err, ErrGenerationUnknown)
+			}
+		})
+	}
 }

@@ -90,10 +90,11 @@ type recorded struct {
 	Generation uint64                      `json:"generation"`
 }
 
-type generations map[string]uint64
+// generations is a GenerationSource over a map keyed by the whole VM name.
+type generations map[vtpmappraisal.VMRef]uint64
 
-func (g generations) Generation(_ context.Context, vmID string) (uint64, bool, error) {
-	n, ok := g[vmID]
+func (g generations) Generation(_ context.Context, vm vtpmappraisal.VMRef) (uint64, bool, error) {
+	n, ok := g[vm]
 	return n, ok, nil
 }
 
@@ -154,10 +155,11 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		t.Fatalf("record host result: %v", err)
 	}
 	intermediate := parse(t, rec.EndorsementIntermediate)
+	hostEK := parse(t, rec.HostEK)
 	ev := &vtpmappraisal.Evidence{
 		Tenant:            rec.Tenant,
 		HostAKCertificate: parse(t, rec.HostAK),
-		HostEKCertificate: parse(t, rec.HostEK),
+		HostEKCertificate: hostEK,
 		Binding:           rec.Binding,
 		VTPMEKCertificate: parse(t, rec.VTPMEK),
 		VTPMEKChain:       []*x509.Certificate{intermediate},
@@ -166,6 +168,10 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		Nonce:             rec.Nonce,
 		Params:            rec.Params,
 		ReferenceValues:   rec.ReferenceValuesName,
+	}
+	hostDigest, err := evidence.HostEKDigest(hostEK.PublicKey)
+	if err != nil {
+		t.Fatalf("host EK digest: %v", err)
 	}
 	// local-keygen-ok: the verifier's result signing key, made per run.
 	resultKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -181,7 +187,7 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		Results:                 stored,
 		Quotes:                  quotes,
 		EndorsementIntermediate: intermediate,
-		Generations:             generations{rec.VMID: rec.Generation},
+		Generations:             generations{{Tenant: rec.Tenant, HostEKDigest: hostDigest, VMID: rec.VMID}: rec.Generation},
 		Now:                     now,
 	}
 	return &rec, ev, app

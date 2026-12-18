@@ -35,7 +35,7 @@
 //     parameters, the nonce and the vTPM attestation key, on the TPM boot
 //     and restart of the stored result and not before it;
 //  5. the VM quote, appraised against the VM's signed reference values, and
-//     the vTPM state generation of the VM;
+//     the vTPM state generation of the VM on that host for that tenant;
 //  6. the result: root class virtual, boundary hypervisor, host class none,
 //     signed by the Issuer as the vm layer of the VM quote's appraisal,
 //     its basis naming the host's appraisal, never above the host's result.
@@ -46,6 +46,7 @@ package vtpmappraisal
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -75,10 +76,26 @@ type Quote struct {
 	PCRs      map[int][]byte `json:"pcrs"`
 }
 
+// VMRef names a VM as its verified vTPM EK certificate does. A VM ID is a
+// name within its host (ca.VTPMEKRequest), so two hosts may each run a VM
+// of the same ID: the host EK digest and the tenant are part of the name.
+type VMRef struct {
+	// Tenant is the appraised tenant (the system tenant's name for the
+	// empty tenant).
+	Tenant string
+	// HostEKDigest is the digest of the verified host EK that the vTPM EK
+	// certificate's subject names (evidence.HostEKDigest).
+	HostEKDigest [sha256.Size]byte
+	// VMID is the VM's ID within that host.
+	VMID string
+}
+
 // GenerationSource returns the vTPM state generation the vTPM manager
 // recorded for a VM at its last start; found is false when it has none.
+// A source answers for exactly vm: a VM of the same ID on another host or
+// of another tenant is another VM.
 type GenerationSource interface {
-	Generation(ctx context.Context, vmID string) (generation uint64, found bool, err error)
+	Generation(ctx context.Context, vm VMRef) (generation uint64, found bool, err error)
 }
 
 // Evidence is what a vTPM appraisal judges: certificates and quotes only.
@@ -219,7 +236,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}
 
 	// 2. The vTPM EK certificate.
-	vmID, err := a.checkVTPMEK(ev, ekRoots, withdrawn, now)
+	vmID, hostEKDigest, err := a.checkVTPMEK(ev, ekRoots, withdrawn, now)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +272,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	if a.Generations == nil {
 		return nil, ErrGenerationSourceMissing
 	}
-	generation, found, err := a.Generations.Generation(ctx, vmID)
+	generation, found, err := a.Generations.Generation(ctx, VMRef{Tenant: tenant, HostEKDigest: hostEKDigest, VMID: vmID})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrGenerationUnknown, err)
 	}
@@ -496,39 +513,40 @@ func ofEK(ak, ek *x509.Certificate, mismatch error) error {
 	return nil
 }
 
-// checkVTPMEK is step 2; it returns the VM ID the subject names.
-func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) (string, error) {
+// checkVTPMEK is step 2; it returns the VM ID the subject names and the
+// digest of the verified host EK it names beside it.
+func (a *Appraiser) checkVTPMEK(ev *Evidence, ekRoots *x509.CertPool, withdrawn map[string]struct{}, now time.Time) (string, [sha256.Size]byte, error) {
 	ek := ev.VTPMEKCertificate
 	if ek == nil {
-		return "", ErrVTPMEKMissing
+		return "", [sha256.Size]byte{}, ErrVTPMEKMissing
 	}
 	if len(appraisal.WithoutWithdrawn([]*x509.Certificate{a.EndorsementIntermediate}, withdrawn)) == 0 {
-		return "", fmt.Errorf("%w: the endorsement intermediate is withdrawn from the platform trust roots", ErrVTPMEKIssuer)
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: the endorsement intermediate is withdrawn from the platform trust roots", ErrVTPMEKIssuer)
 	}
 	chain := appraisal.WithoutWithdrawn(ev.VTPMEKChain, withdrawn)
 	intermediate := x509.NewCertPool()
 	intermediate.AddCert(a.EndorsementIntermediate)
 	if err := evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: intermediate, Now: now}); err != nil {
 		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: ekRoots, Now: now}) == nil {
-			return "", ErrVTPMEKManufacturerRooted
+			return "", [sha256.Size]byte{}, ErrVTPMEKManufacturerRooted
 		}
-		return "", fmt.Errorf("%w: %v", ErrVTPMEKIssuer, err)
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: %v", ErrVTPMEKIssuer, err)
 	}
 	if !evidence.HasVirtualTPMPolicy(ek) {
-		return "", ErrVTPMEKNotVirtual
+		return "", [sha256.Size]byte{}, ErrVTPMEKNotVirtual
 	}
 	vmID, named, err := evidence.ParseVirtualTPMSubject(ek.Subject.CommonName)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVTPMEKSubject, err)
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: %v", ErrVTPMEKSubject, err)
 	}
 	host, err := evidence.HostEKDigest(ev.HostEKCertificate.PublicKey)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVTPMEKOtherHost, err)
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: %v", ErrVTPMEKOtherHost, err)
 	}
 	if named != host {
-		return "", ErrVTPMEKOtherHost
+		return "", [sha256.Size]byte{}, ErrVTPMEKOtherHost
 	}
-	return vmID, nil
+	return vmID, host, nil
 }
 
 // checkVTPMAK is step 3; it returns the vTPM attestation key.
