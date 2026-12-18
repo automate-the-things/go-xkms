@@ -625,6 +625,9 @@ func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x5
 	if list != nil {
 		return parseRootPEMs(list.Roots), nil
 	}
+	if s.snapshotRead != nil {
+		s.snapshotRead()
+	}
 	return s.storedByPurpose(ctx, purpose)
 }
 
