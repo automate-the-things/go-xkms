@@ -41,15 +41,19 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
-	testTenant = "acme"
 	testVMID   = "vm-1"
 	testRVName = "vm-golden"
 )
+
+// testTenant is the tenant newWorld stores under; a test may set it before
+// newWorld and restore it on cleanup.
+var testTenant = "acme"
 
 func newKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
@@ -442,6 +446,30 @@ func TestAppraise_AffirmsInApprovedNames(t *testing.T) {
 	}
 }
 
+// The empty tenant is the system tenant: the vm result is signed and
+// returned under the same tenant name as its sibling hardware result.
+func TestAppraise_EmptyTenantSignedAsSystemTenant(t *testing.T) {
+	old := testTenant
+	testTenant = scope.SystemTenant
+	t.Cleanup(func() { testTenant = old })
+	w := newWorld(t)
+	w.ev.Tenant = ""
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if r.Tenant != scope.SystemTenant {
+		t.Fatalf("result tenant %q, want %q", r.Tenant, scope.SystemTenant)
+	}
+	signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+	if err != nil {
+		t.Fatalf("vm result token: %v", err)
+	}
+	if signed.Tenant != scope.SystemTenant {
+		t.Fatalf("vm result tenant %q, want %q", signed.Tenant, scope.SystemTenant)
+	}
+}
+
 func TestAppraise_NoIssuerRefused(t *testing.T) {
 	w := newWorld(t)
 	w.app.Issuer = nil
@@ -595,7 +623,6 @@ func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
 	w.ev.HostAKCertificate = w.hostAK.Certificate
 	w.refused(ErrHostIsVirtual)
 }
-
 
 // A host AK certificate carrying the virtual TPM policy is a vTPM AK,
 // whatever EK it names, and never vouches as the host.
