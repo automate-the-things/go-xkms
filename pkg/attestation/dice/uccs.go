@@ -366,7 +366,7 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	// §5), the whole map in core deterministic encoding, so every reader of
 	// the set refuses another. An eat_profile that cannot be read is left to
 	// ClaimsSetProfile's callers to refuse.
-	if version, err := ClaimsSetProfile(claims); err == nil && version == ProfileTrustedFirmware {
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
 		if err := canonicalClaimsCBOR(uccs, "the claims set"); err != nil {
 			return nil, err
 		}
@@ -413,7 +413,7 @@ func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 	}
 	// A claim value is written verbatim, so a trusted-firmware set is held
 	// here to the one encoding ParseClaimsSet reads it in.
-	if version, err := ClaimsSetProfile(claims); err == nil && version == ProfileTrustedFirmware {
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
 		if err := canonicalClaimsCBOR(encoded, "the claims set"); err != nil {
 			return nil, err
 		}

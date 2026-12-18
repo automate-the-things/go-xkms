@@ -26,9 +26,14 @@ import (
 )
 
 // tfwProfileClaim is the eat_profile claim value of the trusted-firmware EAT
-// profile exactly as docs/dice-device-identity/eat-profile.md §1 gives it:
-// the OID's DER content bytes as an untagged CBOR byte string.
-var tfwProfileClaim = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
+// profile's current revision, .102.2, exactly as
+// docs/dice-device-identity/eat-profile.md §1 gives it: the OID's DER content
+// bytes as an untagged CBOR byte string.
+var tfwProfileClaim = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}
+
+// tfwProfileClaim1 is the eat_profile claim value of the profile's first
+// revision, .102.1, whose evidence files are always a list.
+var tfwProfileClaim1 = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
 
 // tfwTagID is the image's CoSWID tag-id, a 16-byte UUID.
 var tfwTagID = []byte{
@@ -119,7 +124,7 @@ func tfwModelReference(tag refvalue.SoftwareTag) LayerReference {
 // evidence files.
 func tfwEvidence(t *testing.T, files any) *LayerEvidence {
 	t.Helper()
-	evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(files)))
+	evidence, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid(files)))
 	require.NoError(t, err)
 	return evidence
 }
@@ -138,7 +143,7 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 	}{
 		"no eat_profile is version 1":         {v1, ProfileVersion1},
 		"the uccs/2 URL is version 2":         {v2, ProfileVersion2},
-		"the OID is the trusted-firmware set": {tfw, ProfileTrustedFirmware},
+		"the OID is the trusted-firmware set": {tfw, ProfileTrustedFirmware2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := ClaimsSetProfile(tc.claims)
@@ -159,7 +164,7 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 		assert.Nil(t, evidence.ClaimsV2)
 		require.NotNil(t, evidence.ClaimsTrustedFirmware)
 		got := evidence.ClaimsTrustedFirmware
-		assert.Equal(t, OIDEATProfileTrustedFirmware, got.Profile)
+		assert.Equal(t, OIDEATProfileTrustedFirmware2, got.Profile)
 		assert.Equal(t, testUeid, got.Ueid)
 		assert.Equal(t, uint64(29377), got.OEMID.PEN)
 		assert.Nil(t, got.OEMID.Random)
@@ -465,7 +470,7 @@ func TestEATProfile_DuplicateFsNameRefused(t *testing.T) {
 			tfwLayer("fw", 1, tfwLayerDigest(0x22)),
 			tfwLayer("fw", 1, tfwLayerDigest(0x23)),
 		}
-		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(files)))
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid(files)))
 		assert.ErrorIs(t, err, ErrDuplicateLayer)
 		_, err = VerifyClaimsSetTrustedFirmware(tfwProfileClaims(t, ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(files))), nil)
 		assert.ErrorIs(t, err, ErrDuplicateLayer)
@@ -486,36 +491,40 @@ func TestEATProfile_EvidenceFilesOneOrMore(t *testing.T) {
 	fw := tfwLayer("fw", 1, tfwLayerDigest(0x22))
 
 	t.Run("one layer, bare", func(t *testing.T) {
-		evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(fw)))
+		evidence, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid(fw)))
 		require.NoError(t, err)
 		require.Len(t, evidence.Layers, 1)
 		assert.Equal(t, "fw", evidence.Layers[0].FsName)
 		_, err = VerifyClaimsSetTrustedFirmware(tfwProfileClaims(t, ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(fw))), nil)
 		require.NoError(t, err)
 
-		reference := tfwReference(t, tfwTagID, []any{fw})
+		// The reference CoSWID follows the same one-or-more rule: one
+		// layer is a bare file-entry there too.
+		reference := tfwReference(t, tfwTagID, fw)
+		require.Len(t, reference.Files, 1)
+		assert.Equal(t, "fw", reference.Files[0].FsName)
 		require.NoError(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{reference}))
 	})
 
 	t.Run("one layer in a list", func(t *testing.T) {
-		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid([]any{fw})))
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid([]any{fw})))
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 		_, err = VerifyClaimsSetTrustedFirmware(tfwProfileClaims(t, ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid([]any{fw}))), nil)
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 	})
 
 	t.Run("neither a file-entry nor a list", func(t *testing.T) {
-		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid("fw")))
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid("fw")))
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 	})
 
 	t.Run("an empty list", func(t *testing.T) {
-		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid([]any{})))
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid([]any{})))
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 	})
 
 	t.Run("two layers in a list", func(t *testing.T) {
-		evidence, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(tfwLayers()[1:])))
+		evidence, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid(tfwLayers()[1:])))
 		require.NoError(t, err)
 		assert.Len(t, evidence.Layers, 2)
 	})
@@ -543,7 +552,7 @@ func TestEATProfile_TagVersionMustMatchReference(t *testing.T) {
 		0:  tfwTagID,
 		1:  "tfw",
 		2:  map[int64]any{31: "tfw", 33: 1},
-		6:  map[int64]any{17: []any{fw}},
+		6:  map[int64]any{17: fw},
 		12: 1,
 	})
 	newer, err := refvalue.SoftwareTagFromCoSWID(body)
@@ -557,7 +566,7 @@ func TestEATProfile_TagVersionMustMatchReference(t *testing.T) {
 		claims, err := VerifyClaimsSetTrustedFirmware(tfwProfileClaims(t, ClaimMeasurements, measurementsClaim(t, tfwProfileCoswid(fw))), nil)
 		require.NoError(t, err)
 		assert.ErrorIs(t, AppraiseModelLayers(claims, []LayerReference{tfwModelReference(newer)}), ErrLayerMismatch)
-		require.NoError(t, AppraiseModelLayers(claims, []LayerReference{tfwModelReference(tfwReference(t, tfwTagID, []any{fw}))}))
+		require.NoError(t, AppraiseModelLayers(claims, []LayerReference{tfwModelReference(tfwReference(t, tfwTagID, fw))}))
 	})
 }
 
@@ -617,6 +626,11 @@ func TestEATProfile_DeviceDoesNotSelectItsModel(t *testing.T) {
 // The profile has one OID, 1.3.6.1.4.1.29377.102.1 (§1), whose evidence
 // files follow CoSWID's one-or-more rule; an OID beyond it in the arc is not this
 // profile.
+// The profile's revisions each have their own OID (§1): .102.1 sends its
+// evidence files as a list of one or more, .102.2 follows CoSWID's
+// one-or-more rule, and the verifier dispatches the singleton rule by the
+// revision the claims set names, so a producer of either revision is read by
+// its own contract. An OID beyond them in the arc is not this profile.
 func TestEATProfile_OneProfileOID(t *testing.T) {
 	fw := tfwLayer("fw", 1, tfwLayerDigest(0x22))
 	set := func(profile []byte, files any) *ClaimsSet {
@@ -627,19 +641,47 @@ func TestEATProfile_OneProfileOID(t *testing.T) {
 	}
 
 	assert.Equal(t, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 102, 1}, OIDEATProfileTrustedFirmware)
-	assert.Equal(t, []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}, tfwProfileClaim)
+	assert.Equal(t, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 102, 2}, OIDEATProfileTrustedFirmware2)
+	assert.Equal(t, []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}, tfwProfileClaim1)
+	assert.Equal(t, []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}, tfwProfileClaim)
 
-	t.Run(".102.1, one layer as a bare file-entry", func(t *testing.T) {
-		version, err := ClaimsSetProfile(set(tfwProfileClaim, fw))
+	t.Run(".102.1, one layer in a list", func(t *testing.T) {
+		version, err := ClaimsSetProfile(set(tfwProfileClaim1, []any{fw}))
 		require.NoError(t, err)
 		assert.Equal(t, ProfileTrustedFirmware, version)
-		got, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim, fw), nil)
+		got, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim1, []any{fw}), nil)
 		require.NoError(t, err)
 		assert.Equal(t, OIDEATProfileTrustedFirmware, got.Profile)
 		assert.Len(t, got.Measurements.Layers, 1)
 	})
-	t.Run(".102.2 is not this profile", func(t *testing.T) {
-		next := []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}
+	t.Run(".102.1, one layer as a bare file-entry, is refused", func(t *testing.T) {
+		_, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim1, fw), nil)
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+	t.Run(".102.1, two layers in a list", func(t *testing.T) {
+		got, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim1, tfwLayers()[1:]), nil)
+		require.NoError(t, err)
+		assert.Len(t, got.Measurements.Layers, 2)
+	})
+	t.Run(".102.2, one layer as a bare file-entry", func(t *testing.T) {
+		version, err := ClaimsSetProfile(set(tfwProfileClaim, fw))
+		require.NoError(t, err)
+		assert.Equal(t, ProfileTrustedFirmware2, version)
+		got, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim, fw), nil)
+		require.NoError(t, err)
+		assert.Equal(t, OIDEATProfileTrustedFirmware2, got.Profile)
+		assert.Len(t, got.Measurements.Layers, 1)
+	})
+	t.Run(".102.2, one layer in a list, is refused", func(t *testing.T) {
+		_, err := VerifyClaimsSetTrustedFirmware(set(tfwProfileClaim, []any{fw}), nil)
+		assert.ErrorIs(t, err, ErrMeasurementsShape)
+	})
+	t.Run("ParseLayerEvidence reads only a trusted-firmware revision", func(t *testing.T) {
+		_, err := ParseLayerEvidence(ProfileVersion2, measurementsClaim(t, tfwProfileCoswid(tfwLayers())))
+		assert.ErrorIs(t, err, ErrEATProfileClaims)
+	})
+	t.Run(".102.3 is not this profile", func(t *testing.T) {
+		next := []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x03}
 		_, err := ClaimsSetProfile(set(next, fw))
 		assert.ErrorIs(t, err, ErrUnknownEatProfile)
 		_, err = VerifyClaimsSetTrustedFirmware(set(next, fw), nil)

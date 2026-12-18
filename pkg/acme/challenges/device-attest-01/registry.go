@@ -506,7 +506,7 @@ func refuseUnacceptedProfile(leaf *x509.Certificate) error {
 	if err != nil {
 		return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the alias eat_profile could not be read", Cause: err}
 	}
-	if version == dice.ProfileTrustedFirmware {
+	if version == dice.ProfileTrustedFirmware || version == dice.ProfileTrustedFirmware2 {
 		return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
 	}
 	return nil

@@ -46,15 +46,26 @@ const ClaimOemid = 258
 // only within the oemid.
 const ClaimHwmodel = 259
 
-// OIDEATProfileTrustedFirmware is the trusted-firmware EAT profile's
-// identifier in go-xkms's private arc (.102), whose evidence files are a
-// list of one or more (§1, §6).
+// OIDEATProfileTrustedFirmware is the first revision of the trusted-firmware
+// EAT profile in go-xkms's private arc (.102), whose evidence files are
+// always a list of one or more file-entries (§1, §6).
 var OIDEATProfileTrustedFirmware = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 102, 1}
 
-// profileTrustedFirmwareContent is the OID's DER content bytes, which a
-// device sends in eat_profile as an untagged CBOR byte string (RFC 9711
-// §7.2.1, RFC 9090).
-var profileTrustedFirmwareContent = []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
+// OIDEATProfileTrustedFirmware2 is the second revision of the
+// trusted-firmware EAT profile. It differs from the first only in what a
+// device sends for one layer: a bare file-entry, as CoSWID's one-or-more rule
+// says (RFC 9393), with two or more layers a list (§1, §6). A revision that
+// changes what a device sends takes the next number in the arc, so a
+// producer and a verifier of either revision upgrade independently.
+var OIDEATProfileTrustedFirmware2 = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 102, 2}
+
+// profileTrustedFirmwareContent and profileTrustedFirmware2Content are the
+// OIDs' DER content bytes, which a device sends in eat_profile as an
+// untagged CBOR byte string (RFC 9711 §7.2.1, RFC 9090).
+var (
+	profileTrustedFirmwareContent  = []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01}
+	profileTrustedFirmware2Content = []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}
+)
 
 const (
 	// tfwNonceLen is the profile's eat_nonce length, the Verifier's 32-byte
@@ -90,10 +101,32 @@ const (
 	// ProfileVersion2 is the version-2 set, eat_profile
 	// ProfileAliasClaimsSetV2.
 	ProfileVersion2 ProfileVersion = 2
-	// ProfileTrustedFirmware is the trusted-firmware EAT profile,
-	// eat_profile OIDEATProfileTrustedFirmware.
+	// ProfileTrustedFirmware is the trusted-firmware EAT profile's first
+	// revision, eat_profile OIDEATProfileTrustedFirmware.
 	ProfileTrustedFirmware ProfileVersion = 3
+	// ProfileTrustedFirmware2 is the trusted-firmware EAT profile's second
+	// revision, eat_profile OIDEATProfileTrustedFirmware2.
+	ProfileTrustedFirmware2 ProfileVersion = 4
 )
+
+// trustedFirmware reports whether v is a revision of the trusted-firmware
+// EAT profile.
+func (v ProfileVersion) trustedFirmware() bool {
+	return v == ProfileTrustedFirmware || v == ProfileTrustedFirmware2
+}
+
+// oid is the eat_profile OID of a trusted-firmware revision, nil for any
+// other version.
+func (v ProfileVersion) oid() asn1.ObjectIdentifier {
+	switch v {
+	case ProfileTrustedFirmware:
+		return slices.Clone(OIDEATProfileTrustedFirmware)
+	case ProfileTrustedFirmware2:
+		return slices.Clone(OIDEATProfileTrustedFirmware2)
+	default:
+		return nil
+	}
+}
 
 // ClaimsSetProfile chooses the rules a claims set is read by from its
 // eat_profile (265): none is version 1, the uccs/2 URL version 2, the
@@ -162,8 +195,11 @@ func profileFromOID(raw []byte) (ProfileVersion, error) {
 	if err != nil {
 		return 0, err
 	}
-	if bytes.Equal(content, profileTrustedFirmwareContent) {
+	switch {
+	case bytes.Equal(content, profileTrustedFirmwareContent):
 		return ProfileTrustedFirmware, nil
+	case bytes.Equal(content, profileTrustedFirmware2Content):
+		return ProfileTrustedFirmware2, nil
 	}
 	return 0, &errs.Joined{
 		Lead:   ErrUnknownEatProfile,
@@ -204,7 +240,8 @@ func (o OEMID) String() string {
 // ClaimsSetTrustedFirmware is what a verified trusted-firmware claims set
 // states beside its nonce.
 type ClaimsSetTrustedFirmware struct {
-	// Profile is the OID the claims set names, OIDEATProfileTrustedFirmware.
+	// Profile is the OID the claims set names, OIDEATProfileTrustedFirmware
+	// or OIDEATProfileTrustedFirmware2.
 	Profile asn1.ObjectIdentifier
 
 	// Ueid is the device's UEID (256), type byte included.
@@ -291,7 +328,7 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 	if err != nil {
 		return nil, err
 	}
-	if version != ProfileTrustedFirmware {
+	if !version.trustedFirmware() {
 		return nil, &errs.Detail{Err: ErrEATProfileClaims, Detail: "the claims set does not name the trusted-firmware profile"}
 	}
 	if len(claims.Nonce) != tfwNonceLen {
@@ -333,12 +370,12 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 	if err != nil {
 		return nil, err
 	}
-	layers, err := ParseLayerEvidence(claims.Other[ClaimMeasurements])
+	layers, err := ParseLayerEvidence(version, claims.Other[ClaimMeasurements])
 	if err != nil {
 		return nil, err
 	}
 	result := &ClaimsSetTrustedFirmware{
-		Profile:      slices.Clone(OIDEATProfileTrustedFirmware),
+		Profile:      version.oid(),
 		Ueid:         ueid,
 		OEMID:        oemid,
 		HWModel:      hwmodel,
@@ -412,13 +449,20 @@ func decodeHwmodel(raw []byte) ([]byte, error) {
 // ParseLayerEvidence reads the trusted-firmware profile's measurements claim
 // (273, §6): exactly one [258, bstr .cbor concise-swid-tag] entry whose
 // CoSWID holds only tag-id, tag-version, software-name "tfw", the entity
-// {entity-name "tfw", role tag-creator} and evidence {file: one-or-more
-// file-entry}: one layer is a bare file-entry, two or more are a list, and a
-// list of one is refused (RFC 9393's one-or-more rule).
+// {entity-name "tfw", role tag-creator} and evidence {file: ...}, under the
+// rules of the profile revision the claims set names. Under
+// ProfileTrustedFirmware (.102.1) the file is always a list of one or more
+// file-entries and a bare file-entry is refused; under
+// ProfileTrustedFirmware2 (.102.2) one layer is a bare file-entry, two or
+// more are a list, and a list of one is refused (RFC 9393's one-or-more
+// rule). Any other version is ErrEATProfileClaims.
 // Each file-entry is a hash [1, 32-byte digest] and one of the profile's
 // fs-names, each at most once (ErrDuplicateLayer) and in the order of §2. A
 // claim that is not this shape is ErrMeasurementsShape.
-func ParseLayerEvidence(measurements []byte) (*LayerEvidence, error) {
+func ParseLayerEvidence(profile ProfileVersion, measurements []byte) (*LayerEvidence, error) {
+	if !profile.trustedFirmware() {
+		return nil, &errs.Detail{Err: ErrEATProfileClaims, Detail: "the layer evidence is read only under a trusted-firmware profile revision"}
+	}
 	coswid, err := measurementsCoSWID(measurements)
 	if err != nil {
 		return nil, err
@@ -433,7 +477,7 @@ func ParseLayerEvidence(measurements []byte) (*LayerEvidence, error) {
 	if err := measurementsDecMode.Unmarshal(coswid[coswidTagVersion], &tagVersion); err != nil {
 		return nil, measurementsShapeError("the tag-version is not a 64-bit integer", err)
 	}
-	files, err := evidenceFiles(coswid)
+	files, err := evidenceFiles(coswid, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -481,11 +525,12 @@ func tfwProducer(coswid map[int64]cbor.RawMessage) error {
 	return nil
 }
 
-// evidenceFiles returns the evidence's file-entries under RFC 9393's
-// one-or-more rule (§6: file-entry / [2* file-entry]): one layer is a bare
-// file-entry and two or more are a list. A list of one is refused, so every
-// claims set has one encoding.
-func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) {
+// evidenceFiles returns the evidence's file-entries under the rule of the
+// profile revision (§6). Revision .102.1 sends a list of one or more
+// ([+ file-entry]) and refuses a bare file-entry; revision .102.2 follows RFC
+// 9393's one-or-more rule (file-entry / [2* file-entry]) and refuses a list
+// of one. Either way a claims set has one encoding under its revision.
+func evidenceFiles(coswid map[int64]cbor.RawMessage, profile ProfileVersion) ([]cbor.RawMessage, error) {
 	rawEvidence, present := coswid[coswidEvidence]
 	if !present {
 		return nil, measurementsShapeError("the payload is not an evidence CoSWID", nil)
@@ -503,6 +548,9 @@ func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) 
 	}
 	switch rawFiles[0] >> cborMajorTypeShift {
 	case cborMajorTypeMap:
+		if profile == ProfileTrustedFirmware {
+			return nil, measurementsShapeError("the evidence's file is a bare file-entry, and profile .102.1 sends a list", nil)
+		}
 		return []cbor.RawMessage{rawFiles}, nil
 	case cborMajorTypeArray:
 	default:
@@ -516,7 +564,9 @@ func evidenceFiles(coswid map[int64]cbor.RawMessage) ([]cbor.RawMessage, error) 
 	case 0:
 		return nil, measurementsShapeError("the evidence holds no file", nil)
 	case 1:
-		return nil, measurementsShapeError("the evidence's one file is a list, not a bare file-entry", nil)
+		if profile == ProfileTrustedFirmware2 {
+			return nil, measurementsShapeError("the evidence's one file is a list, and profile .102.2 sends a bare file-entry", nil)
+		}
 	}
 	return files, nil
 }

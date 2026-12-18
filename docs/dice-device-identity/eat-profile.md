@@ -24,7 +24,8 @@ and `.200.1` (a test CoMID class). This profile opens `.102` for EAT profiles:
 | Item | Value |
 |------|-------|
 | Arc for EAT profiles | `1.3.6.1.4.1.29377.102` |
-| This profile | **`1.3.6.1.4.1.29377.102.1`** |
+| This profile, revision 1 | **`1.3.6.1.4.1.29377.102.1`** (evidence files always a list, §6) |
+| This profile, revision 2 | **`1.3.6.1.4.1.29377.102.2`** (one layer a bare file-entry, §6); content bytes end `66 02`, CBOR `4A 2B 06 01 04 01 81 E5 41 66 02` |
 | DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 01` |
 | DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 01` |
 | CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 01` |
@@ -39,10 +40,15 @@ CBOR row. A Verifier refuses the same content bytes under RFC 9090 tag 111
 claims set has one encoding.
 
 A later revision of this profile that changes anything a device sends takes
-the next number in the arc; a number is never reused. go-xkms reads
-`.102.1` only and refuses any other OID in `eat_profile` as an unknown
-profile (`VerifyClaimsSetTrustedFirmware`,
+the next number in the arc; a number is never reused. Revision 2 (`.102.2`)
+changes one thing a device sends: one measured layer is a bare file-entry
+where revision 1 (`.102.1`) sends a list of one (§6). go-xkms reads both
+revisions, each by its own rule, chosen by the OID the claims set names
+(`ProfileTrustedFirmware`, `ProfileTrustedFirmware2`), so a producer and a
+verifier upgrade independently; it refuses any other OID in `eat_profile`
+as an unknown profile (`VerifyClaimsSetTrustedFirmware`,
 `pkg/attestation/dice/eat_profile.go`; `TestEATProfile_OneProfileOID`). A
+new device sends `.102.2`. A
 claims set has exactly one encoding: the whole set and each claim in core
 deterministic encoding (§5), and any other encoding is refused.
 
@@ -310,14 +316,16 @@ others:
 | tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): file-entry / [2* file-entry]}`: one layer is a bare file-entry, two or more are a list (RFC 9393's one-or-more rule) |
+| evidence | 3 | `.102.2`: `{file (17): file-entry / [2* file-entry]}`, one layer a bare file-entry, two or more a list (RFC 9393's one-or-more rule); `.102.1`: `{file (17): [+ file-entry]}` |
 
-`file` follows CoSWID's one-or-more rule (RFC 9393 §2.3): an image with
-one layer, such as a `fw`-only image, carries that layer as a bare
-file-entry, and an image with two or more carries a definite-length array of
-them. An array of one is refused, so every claims set has one encoding
-(`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
-`TestEATProfile_EvidenceFilesOneOrMore`).
+Under revision 2 (`.102.2`) `file` follows CoSWID's one-or-more rule (RFC
+9393 §2.3): an image with one layer, such as a `fw`-only image, carries that
+layer as a bare file-entry, and an image with two or more carries a
+definite-length array of them; an array of one is refused. Under revision 1
+(`.102.1`) `file` is always a definite-length array of one or more, and a
+bare file-entry is refused. Each revision so has one encoding of a claims
+set (`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
+`TestEATProfile_EvidenceFilesOneOrMore`, `TestEATProfile_OneProfileOID`).
 
 Each `file-entry` is one layer, in the order of §2's table:
 
@@ -429,7 +437,7 @@ Versions 1 and 2 stay accepted exactly as the `dice-device-identity` and
 |---------|--------|---------------|
 | 1 | {10, 256, 273} | none |
 | 2 | {10, 256, 265, 266, 273} | `https://github.com/jeremyhahn/trusted-firmware/uccs/2` |
-| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.1` (§1) |
+| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.2`, or `.102.1` (§1) |
 
 A device declares this profile by sending its OID in `eat_profile`; the
 Verifier chooses the rules by that value, and a set with no `eat_profile` is
