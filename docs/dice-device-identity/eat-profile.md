@@ -24,12 +24,11 @@ and `.200.1` (a test CoMID class). This profile opens `.102` for EAT profiles:
 | Item | Value |
 |------|-------|
 | Arc for EAT profiles | `1.3.6.1.4.1.29377.102` |
-| This profile (revision 2) | **`1.3.6.1.4.1.29377.102.2`** |
-| DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 02` |
-| DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 02` |
-| CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 02` |
-| Claim with its key (14) | `19 01 09` `4A 2B 06 01 04 01 81 E5 41 66 02` |
-| Revision 1 | `1.3.6.1.4.1.29377.102.1`, CBOR `4A 2B 06 01 04 01 81 E5 41 66 01` |
+| This profile | **`1.3.6.1.4.1.29377.102.1`** |
+| DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 01` |
+| DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 01` |
+| CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 01` |
+| Claim with its key (14) | `19 01 09` `4A 2B 06 01 04 01 81 E5 41 66 01` |
 
 RFC 9711 §4.3.2 lets `eat_profile` (claim 265) be a URI or an OID, and §7.2.1
 encodes an OID as the RFC 9090 `oid` type **without the tag number**: a CBOR
@@ -37,26 +36,15 @@ byte string (major type 2) holding the DER content bytes, no `06` identifier
 and no length octet of its own. The device sends the 11 bytes in the table's
 CBOR row. A Verifier refuses the same content bytes under RFC 9090 tag 111
 (`D8 6F 4A ...`, 13 bytes), as it refuses any tag in a claims set: each
-revision has one encoding.
+claims set has one encoding.
 
 A later revision of this profile that changes anything a device sends takes
-the next number; a number is never reused. `.102.1` was the first revision:
-its evidence `file` (§6) is always a list, `[+ file-entry]`, even for one
-layer. `.102.2` changes only that: one layer is a bare file-entry, two or
-more a list of at least two, as CoSWID's one-or-more rule says. Everything
-else is the same.
-
-**Dispatch.** A Verifier reads `eat_profile` first and applies the `file`
-rule of the revision it names: under `.102.1` a list of one or more, and a
-bare file-entry is refused; under `.102.2` a bare file-entry for one layer,
-and a one-entry list is refused. Each revision has exactly one encoding of
-a claims set: the whole set and each claim in core deterministic encoding
-(§5), and any other encoding is refused. go-xkms reads both (`VerifyClaimsSetTrustedFirmware`,
-`pkg/attestation/dice/eat_profile.go`;
-`TestEATProfile_SingleLayerEncodingHasItsOwnOID`), so a device that still
-sends `.102.1` keeps working, and a device moves to `.102.2` by changing its
-`eat_profile` and its single-layer `file` together. A device always sends
-`.102.2`'s bytes from the table above; `.102.1` is read, not recommended.
+the next number in the arc; a number is never reused. go-xkms reads
+`.102.1` only and refuses any other OID in `eat_profile` as an unknown
+profile (`VerifyClaimsSetTrustedFirmware`,
+`pkg/attestation/dice/eat_profile.go`; `TestEATProfile_OneProfileOID`). A
+claims set has exactly one encoding: the whole set and each claim in core
+deterministic encoding (§5), and any other encoding is refused.
 
 ## 2. Measured layers (fs-names)
 
@@ -322,15 +310,12 @@ others:
 | tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): file-entry}` for one layer, `{file (17): [2* file-entry]}` for two or more (`.102.2`; under `.102.1`, `{file (17): [+ file-entry]}`, §1) |
+| evidence | 3 | `{file (17): [+ file-entry]}`, a list of one or more, one layer included |
 
-`file` follows CoSWID's one-or-more rule (RFC 9393 §2.1, `one-or-more<T> = T
-/ [ 2* T ]`, as the vendored CoRIM draft reproduces it): an image with one
-layer, such as a `fw`-only image, sends that file-entry bare, and an image
-with two or more sends a definite-length array of them. A one-entry array is
-the other encoding of one file and is refused, so every claims set has one
-encoding (`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
-`TestEATProfile_OneLayerIsABareFileEntry`).
+`file` is always a definite-length array, even for an image with one
+layer, such as a `fw`-only image. A bare file-entry is refused, so every
+claims set has one encoding (`evidenceFiles`,
+`pkg/attestation/dice/eat_profile.go`; `TestEATProfile_EvidenceFilesAreAList`).
 
 Each `file-entry` is one layer, in the order of §2's table:
 
@@ -440,7 +425,7 @@ Versions 1 and 2 stay accepted exactly as the `dice-device-identity` and
 |---------|--------|---------------|
 | 1 | {10, 256, 273} | none |
 | 2 | {10, 256, 265, 266, 273} | `https://github.com/jeremyhahn/trusted-firmware/uccs/2` |
-| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.2`, or its first revision `.102.1` (§1) |
+| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.1` (§1) |
 
 A device declares this profile by sending its OID in `eat_profile`; the
 Verifier chooses the rules by that value, and a set with no `eat_profile` is
