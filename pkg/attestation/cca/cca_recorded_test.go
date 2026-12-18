@@ -415,7 +415,8 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 
 // TestVerifyRefusesNullRealmProfileOnLegacyPair: the legacy realm token
 // carries no profile claim, so a present one is refused even when its
-// value is CBOR null, on a legacy pair that otherwise verifies.
+// value is empty text, CBOR null or CBOR undefined, on a legacy pair
+// that otherwise verifies.
 func TestVerifyRefusesNullRealmProfileOnLegacyPair(t *testing.T) {
 	v := newVendor(t)
 	opts := v.options(testChallenge)
@@ -431,14 +432,23 @@ func TestVerifyRefusesNullRealmProfileOnLegacyPair(t *testing.T) {
 		t.Fatalf("realm profile = %q, want none", ev.RealmProfile)
 	}
 
-	p = newParts(v, t)
-	p.legacyPlatform, p.nullRealmProfile, p.rawRAK = true, true, true
-	ev, err = Verify(p.build(t), opts)
-	if !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
-		t.Fatalf("Verify error = %v, want ErrMalformed for the null realm profile", err)
-	}
-	if ev != nil {
-		t.Fatalf("refused token yielded evidence %+v", ev)
+	for name, set := range map[string]func(*tokenParts){
+		"empty":     func(p *tokenParts) { p.emptyRealmProfile = true },
+		"null":      func(p *tokenParts) { p.nullRealmProfile = true },
+		"undefined": func(p *tokenParts) { p.undefinedRealmProfile = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			p.legacyPlatform, p.rawRAK = true, true
+			set(p)
+			ev, err := Verify(p.build(t), opts)
+			if !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
+				t.Fatalf("Verify error = %v, want ErrMalformed for the %s realm profile", err, name)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
 	}
 }
 
