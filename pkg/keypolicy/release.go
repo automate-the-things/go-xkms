@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -70,18 +71,46 @@ type (
 	launchMeasurementFields LaunchMeasurement
 )
 
-// UnmarshalJSON replaces c with the condition data gives. The condition is
-// decoded into fresh storage, so a field data omits is not kept from c and a
-// list c shares with another condition is never written into. A field the
-// condition does not define is refused, whatever decoder calls this, so an
-// unknown restriction is never ignored.
+// UnmarshalJSON sets the fields of c that data gives and keeps every field
+// data omits, as the decoder does for any struct, so an update decoded onto
+// a stored condition never drops a restriction it does not name. A whole
+// replacement decodes into a fresh ReleaseCondition. A list data gives is
+// decoded into fresh storage: a list c shares with another condition is
+// never written into, and [null] never keeps the entry it would overwrite.
+// A field the condition does not define is refused, whatever decoder calls
+// this, so an unknown restriction is never ignored. A null data leaves c as
+// it was.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
-	var f releaseConditionFields
-	if err := decodeStrict(data, &f); err != nil {
+	var given releaseConditionFields
+	if err := decodeStrict(data, &given); err != nil {
 		return err
 	}
-	*c = ReleaseCondition(f)
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	merged := releaseConditionFields(*c)
+	dst := reflect.ValueOf(&merged).Elem()
+	src := reflect.ValueOf(given)
+	for i := range dst.NumField() {
+		if fieldGiven(keys, dst.Type().Field(i)) {
+			dst.Field(i).Set(src.Field(i))
+		}
+	}
+	*c = ReleaseCondition(merged)
 	return nil
+}
+
+// fieldGiven reports whether keys, the object members of the decoded data,
+// name f, matching its JSON name case-insensitively as the decoder does.
+func fieldGiven(keys map[string]json.RawMessage, f reflect.StructField) bool {
+	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+	for k := range keys {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // UnmarshalJSON replaces m with the launch measurement data gives, refusing
