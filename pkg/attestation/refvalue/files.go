@@ -196,7 +196,9 @@ func fileEntry(meas Measurement) (File, error) {
 // does not read). A folder that is not absolute, is "/" (it would excuse
 // every file), is not clean (an empty, "." or ".." element: a folder
 // excuses the paths that begin with it, compared exactly), carries a digest
-// or is listed twice is refused. Like Files, it reads the os layer (LayerOS)
+// or any value but its raw value (a security version number, a version,
+// flags, a raw-value mask, ...: a condition no folder applies) or is listed
+// twice is refused. Like Files, it reads the os layer (LayerOS)
 // only: a folder signed for another layer excuses nothing.
 func (m *Manifest) Folders() ([]string, error) {
 	if err := m.oneOSEnvironment(); err != nil {
@@ -222,6 +224,10 @@ func (m *Manifest) Folders() ([]string, error) {
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not a clean path (an empty, \".\" or \"..\" element)"}
 			case len(meas.Digests) > 0:
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " carries a digest"}
+			case meas.SVN != nil || meas.MinSVN != nil || meas.otherValues:
+				// A folder excuses its files unconditionally: a condition
+				// the signer attached to it would never be applied.
+				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " states a value other than its raw value, which no folder applies"}
 			case seen[path]:
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is listed twice"}
 			}
