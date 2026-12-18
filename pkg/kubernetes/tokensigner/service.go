@@ -445,7 +445,6 @@ func (s *Service) keySet(ctx context.Context) (*signing.PublicKeySet, error) {
 	return set, nil
 }
 
-
 // publishedSet is the set FetchKeys publishes. A disabled key is paused,
 // not revoked: its enabled versions stay published, so tokens it already
 // issued still verify, while Sign, which reads keySet, refuses it. A key in
