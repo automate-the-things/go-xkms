@@ -16,11 +16,15 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -102,6 +106,47 @@ func TestTenantStatus_AuthoritativeStatusGatesOrderAndFinalize(t *testing.T) {
 			}
 		})
 	}
+}
+
+
+// A TCG-CSR-IDEVID finalize (enroll-01) is refused for an account of a
+// tenant that is not active, as an x509 finalize is: the order is failed
+// before the CSR is bound to any activation.
+func TestTenantStatus_SuspendedTenantCannotFinalizeEnrollOrder(t *testing.T) {
+	ctx := context.Background()
+	tenantDAO := &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{
+		"tenant-1": {ID: "tenant-1", Status: entities.TenantStatusActive},
+	}}
+	service, _, cleanup := setupTenantCAService(t, tenantDAO)
+	defer cleanup()
+	service.tenantStatus = func(context.Context, string) (bool, error) { return false, nil }
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+	account.TenantID = "tenant-1"
+	accountDAO, err := service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, accountDAO.Save(ctx, account))
+
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	order := createTestOrderSimple(t, service, account.ID)
+	order.Status = common.StatusReady
+	order.Identifiers = []entities.ACMEIdentifier{{Type: common.AuthzTypePermanentIdentifier, Value: "device-1"}}
+	require.NoError(t, orderDAO.Save(ctx, order))
+
+	// Not an x509 CSR: the handler takes it for a TCG-CSR-IDEVID.
+	payload := OrderFinalizeRequest{CSR: base64.RawURLEncoding.EncodeToString([]byte("tcg-csr-idevid"))}
+	url := fmt.Sprintf("%s/acme/orders/%d/finalize", service.baseRESTURI, order.ID)
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+	resp := httptest.NewRecorder()
+	service.OrderFinalizeHandler(resp, req)
+
+	assert.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	persisted, err := orderDAO.Get(ctx, order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusInvalid, persisted.Status, "the ready enroll-01 order must not stay finalizable")
 }
 
 // A service with no status source keeps the record check alone, and an
