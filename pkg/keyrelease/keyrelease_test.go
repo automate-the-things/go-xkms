@@ -45,6 +45,9 @@ const (
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
+// testHostResultID identifies the host appraisal a hypervisor vTPM relies on.
+const testHostResultID = "ar-host-0001"
+
 type fakeAppraisal struct {
 	resultID     string
 	format       EvidenceFormat
@@ -57,7 +60,8 @@ type fakeAppraisal struct {
 	binding      []byte
 	rootClass    string
 	boundary     string
-	hostResult   string
+	hostID       string
+	hostAffirm   bool
 }
 
 func (a *fakeAppraisal) ResultID() string                { return a.resultID }
@@ -71,7 +75,7 @@ func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
 func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
-func (a *fakeAppraisal) HostResult() string              { return a.hostResult }
+func (a *fakeAppraisal) HostResult() (string, bool)      { return a.hostID, a.hostAffirm }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -409,7 +413,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	a.format = formatTPM
-	a.hostResult = "affirming"
+	a.hostID, a.hostAffirm = testHostResultID, true
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
@@ -417,7 +421,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
 	a.rootClass = string(claims.RootPlatformRooted)
-	a.boundary, a.hostResult = "", ""
+	a.boundary, a.hostID, a.hostAffirm = "", "", false
 	requireJudged(t, r, rec, a, "")
 }
 
@@ -498,31 +502,43 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
 
-	a := virtualAppraisal(t, claims.BoundaryHypervisor)
-	requireJudged(t, r, rec, a, ReasonNotVerified)
+	cases := map[string]struct {
+		id     string
+		affirm bool
+	}{
+		"no host result":            {"", false},
+		"affirming without an id":   {"", true},
+		"identified, not affirming": {testHostResultID, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := virtualAppraisal(t, claims.BoundaryHypervisor)
+			a.hostID, a.hostAffirm = tc.id, tc.affirm
+			requireJudged(t, r, rec, a, ReasonNotVerified)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-	assert.Nil(t, rel)
-	var refusal *RefusalError
-	require.True(t, errors.As(err, &refusal))
-	assert.Equal(t, ReasonNotVerified, refusal.Reason)
-	assert.NotErrorIs(t, err, ErrReleaseClassRefused)
-
-	a.hostResult = "affirming"
-	requireJudged(t, r, rec, a, "")
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal))
+			assert.Equal(t, ReasonNotVerified, refusal.Reason)
+			assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+		})
+	}
 }
 
-// A virtual TPM behind the hypervisor releases only when its host result is
-// affirming: a warning, contraindicated or unknown host tier is not
-// verified.
-func TestJudge_HypervisorHostResultNotAffirming(t *testing.T) {
+// A virtual TPM behind the hypervisor whose host result is identified and
+// affirming releases.
+func TestJudge_HypervisorIdentifiedAffirmingHostReleases(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
-	for _, tier := range []string{"warning", "contraindicated", "ar-host-0001", "Affirming"} {
-		a := virtualAppraisal(t, claims.BoundaryHypervisor)
-		a.hostResult = tier
-		requireJudged(t, r, rec, a, ReasonNotVerified)
-	}
+
+	a := virtualAppraisal(t, claims.BoundaryHypervisor)
+	a.hostID, a.hostAffirm = testHostResultID, true
+	requireJudged(t, r, rec, a, "")
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
 }
 
 // The root class and boundary are judged after the platform class and
