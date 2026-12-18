@@ -17,6 +17,7 @@ import (
 	pkgtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 )
 
 // The attestation Verifier: appraisal of TPM evidence against a tenant's
@@ -45,7 +46,7 @@ type AttestationAppraiser = appraisal.Appraiser
 type AttestationAppraiserOption = appraisal.Option
 
 // NewAttestationAppraiser constructs an AttestationAppraiser over a store.
-var NewAttestationAppraiser = appraisal.NewAppraiser
+var NewAttestationAppraiser = newAttestationAppraiser
 
 // WithAttestationAppraiserClock sets the clock the Appraiser stamps records
 // and results with.
@@ -346,6 +347,19 @@ type (
 	AttestationLaunchEntry       = appraisal.LaunchEntry
 	AttestationPolicyException   = appraisal.PolicyException
 )
+
+// newAttestationAppraiser is NewAttestationAppraiser. The Appraiser takes its
+// endorsement kinds from the process's start-up format registry
+// (compose.BuildAttestationFormats), the one xkmsd's appraiser reads, so an
+// in-process appraiser accepts exactly the kinds the server does under the
+// same build. A WithAttestationFormats among opts replaces it (#3425).
+func newAttestationAppraiser(store *AttestationAppraisalStore, opts ...AttestationAppraiserOption) (*AttestationAppraiser, error) {
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
+	return appraisal.NewAppraiser(store, append([]AttestationAppraiserOption{appraisal.WithFormats(formats)}, opts...)...)
+}
 
 // The result format this code writes, the platform class of a TPM quote
 // appraisal and the policy exception of an allow-unsigned launch.
