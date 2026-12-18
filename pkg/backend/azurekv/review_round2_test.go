@@ -20,6 +20,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
+
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -63,6 +65,40 @@ func TestSave_TenantRecordNeedsTheTenantsKey(t *testing.T) {
 	for _, ka := range listed {
 		if ka.CN == "root-ca" {
 			t.Errorf("ListKeys reports root-ca under tenant %q from a record that does not follow from it", ka.TenantID)
+		}
+	}
+}
+
+// TestCreate_SecretOfTheNameBlocksAKey: a key create of a name a secret
+// already holds, a pre-upgrade secret with no owner tag or the caller's own,
+// is refused like one a key holds; no key appears beside the secret.
+func TestCreate_SecretOfTheNameBlocksAKey(t *testing.T) {
+	b, mock, secrets := tenantCheckBackend(t)
+	ctx := context.Background()
+
+	if _, err := secrets.SetSecret(ctx, "legacy", azsecrets.SetSecretParameters{Value: ptrString("c2VjcmV0")}, nil); err != nil {
+		t.Fatalf("SetSecret() error = %v", err)
+	}
+	if _, err := b.CreateKey(tenantAttrs("legacy", "")); !errors.Is(err, ErrKeyNotAdopted) {
+		t.Errorf("CreateKey over a pre-upgrade secret error = %v, want ErrKeyNotAdopted", err)
+	}
+	if _, err := b.CreateSecretKey(tenantAttrs("legacy", ""), 2048); !errors.Is(err, ErrKeyNotAdopted) {
+		t.Errorf("CreateSecretKey over a pre-upgrade secret error = %v, want ErrKeyNotAdopted", err)
+	}
+
+	sym := symmetricTenantAttrs("shared", "tenant-a")
+	if _, err := b.GenerateSymmetricKey(ctx, sym); err != nil {
+		t.Fatalf("GenerateSymmetricKey() error = %v", err)
+	}
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, vaultName(sym)); err != nil {
+		t.Fatalf("DeleteKey(metadata) error = %v", err)
+	}
+	if _, err := b.CreateKey(tenantAttrs("shared", "tenant-a")); !errors.Is(err, ErrKeyAlreadyExists) {
+		t.Errorf("CreateKey over the tenant's own secret, its record lost, error = %v, want ErrKeyAlreadyExists", err)
+	}
+	for _, name := range []string{"legacy", vaultName(sym)} {
+		if keyInVault(t, mock, name) {
+			t.Errorf("a key was created beside the secret %q", name)
 		}
 	}
 }

@@ -148,6 +148,12 @@ func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) e
 	if err := b.checkKeyFree(ctx, attrs); err != nil {
 		return err
 	}
+	// A key and a secret share one name: every create and import, of a
+	// key or a secret, checks both namespaces. A backend over an injected
+	// keys client alone has no secrets to collide with.
+	if b.keysOnly && b.secretsClient == nil {
+		return nil
+	}
 	name, resp, found, err := b.findSecret(ctx, attrs)
 	if err != nil {
 		return err
