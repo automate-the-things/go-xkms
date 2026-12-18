@@ -198,6 +198,8 @@ var TPMPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrTenantIDRequired, ClassInvalidArgument},
 	{xkms.ErrTPMPolicyNotSupported, ClassInvalidArgument},
 	{xkms.ErrTPMPolicyBranchUpdate, ClassInvalidArgument},
+	// A call with no caller identity is refused before any read or write.
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// A tenant-scoped caller naming another tenant, or any tenant-scoped
 	// caller of a system-scope operation, is refused with
 	// xkms.TenantBindingError, which unwraps to go-qrdb's unknown-tenant
