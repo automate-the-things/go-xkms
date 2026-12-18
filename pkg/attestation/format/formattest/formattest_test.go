@@ -37,6 +37,10 @@ type toy struct {
 	emptyOther bool
 	// nonceDevice names the device by the nonce, a new name per challenge.
 	nonceDevice bool
+	// refuseOther refuses the other device, though the same anchors anchor it.
+	refuseOther bool
+	// seen refuses evidence, and used refuses a nonce, already accepted once.
+	seen, used map[string]bool
 }
 
 func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, error) {
@@ -61,6 +65,21 @@ func (v toy) Verify(_ context.Context, ev format.Evidence) (*format.Result, erro
 		return nil, errors.New("evidence does not verify")
 	}
 	name := string(device)
+	if v.seen != nil {
+		if v.seen[string(ev.Payload)] {
+			return nil, errors.New("evidence already presented")
+		}
+		v.seen[string(ev.Payload)] = true
+	}
+	if v.used != nil {
+		if v.used[string(ev.Nonce)] {
+			return nil, errors.New("nonce already used")
+		}
+		v.used[string(ev.Nonce)] = true
+	}
+	if v.refuseOther && name == "B" {
+		return nil, errors.New("unknown device")
+	}
 	if v.emptyOther && name == "B" {
 		return nil, nil
 	}
@@ -114,6 +133,10 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 		"another device": {toy{sameDevice: true}, "another device"},
 		"empty result":   {toy{emptyOther: true}, "another device"},
 		"fresh identity": {toy{nonceDevice: true}, "same device"},
+		// A replay cache or a one-time nonce must not hide a missing check.
+		"untrusted root behind a replay cache": {toy{ignoreAnchors: true, seen: map[string]bool{}}, "untrusted root"},
+		"another device behind a used nonce":   {toy{sameDevice: true, used: map[string]bool{}}, "another device"},
+		"another device refused":               {toy{refuseOther: true}, "another device"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -126,6 +149,12 @@ func TestCheck_FindsEachBrokenCheck(t *testing.T) {
 			assert.Contains(t, text.String(), tc.want)
 		})
 	}
+}
+
+// A sound format that refuses evidence and nonces it has seen before passes:
+// each check presents evidence and a nonce of its own.
+func TestCheck_ASoundFormatWithAReplayCachePasses(t *testing.T) {
+	assert.Empty(t, Check(toyEntry(toy{seen: map[string]bool{}, used: map[string]bool{}}), toyFixture()))
 }
 
 func TestCheck_RefusesAnIncompleteEntryOrFixture(t *testing.T) {
