@@ -66,7 +66,9 @@ type VerifyOptions struct {
 	// (273) must be the application evidence shape (ApplicationEvidence)
 	// and carry exactly these bytes, or Verify refuses the chain with
 	// ErrApplicationEvidenceMismatch. Nil leaves the claim unchecked; any
-	// length other than 32 is ErrInvalidApplicationReference.
+	// length other than 32 is ErrInvalidApplicationReference. A
+	// trusted-firmware claims set is refused when it is set: that profile is
+	// appraised with LayerReferences, never an application reference.
 	ApplicationReference []byte
 
 	// RequireMeasurement demands that the leaf's DiceTcbInfo carry at least
@@ -353,12 +355,21 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 // length other than 32 is ErrInvalidApplicationReference. It reads claims
 // only, so a caller re-checking a leaf Verify already accepted (a registry
 // re-query at finalization) need not verify the chain again.
+//
+// A claims set whose eat_profile is an OID (the trusted-firmware profile)
+// is refused against any reference: it is appraised against the layer
+// references of the model the device is registered as (AppraiseModelLayers),
+// and a reference that names no model would accept the model and layers the
+// device states for itself.
 func VerifyApplicationReference(claims *ClaimsSet, reference []byte) error {
 	if reference == nil {
 		return nil
 	}
 	if len(reference) != sha256.Size {
 		return ErrInvalidApplicationReference
+	}
+	if claims != nil && isOIDProfile(claims) {
+		return &errs.Detail{Err: ErrApplicationEvidenceMismatch, Detail: "a trusted-firmware claims set is appraised against its model's layer references, not an application reference"}
 	}
 	var measurements []byte
 	if claims != nil {
