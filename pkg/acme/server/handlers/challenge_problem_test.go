@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,7 @@ func TestChallengeProblem_NamesTheUnsupportedFormat(t *testing.T) {
 	err := fmt.Errorf("device-attest-01: %w", &format.UnknownFormatError{Name: "apple"})
 	problem := challengeProblem(err)
 	require.NotNil(t, problem)
-	assert.Equal(t, "badAttestationStatement", problem.Type)
+	assert.Equal(t, common.BadAttestationStatement("").Type, problem.Type)
 	assert.Contains(t, problem.Detail, `"apple"`)
 
 	long := fmt.Errorf("device-attest-01: %w", &format.UnknownFormatError{Name: format.Name(strings.Repeat("x", 4096))})
