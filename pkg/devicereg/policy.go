@@ -18,7 +18,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,6 +290,13 @@ type policyKeyEntity struct {
 	ID     uint64    `json:"id"`
 	Key    string    `json:"key"`
 	Record PolicyKey `json:"record"`
+	// Claim, when set, makes the entity a pending provisioning claim and
+	// not yet a record: the token of the provisioning attempt that holds
+	// it (ClaimPolicyKey). Record then names the backend and key ID only.
+	Claim string `json:"claim,omitempty"`
+	// ClaimedAt is when the claim was taken; a claim older than
+	// policyKeyClaimTTL may be taken over.
+	ClaimedAt time.Time `json:"claimed_at,omitempty"`
 }
 
 // EntityID implements the qrdb entity interface.
@@ -309,10 +318,14 @@ func policyKeyRecordKey(tenant string) (string, error) {
 // service's provisioning path records one: a call without its grant is
 // refused with ErrInvalidPolicy. The record is written once: a tenant
 // that has one is refused with ErrPolicyConflict and the record is
-// unchanged. A record without a backend, whose key ID is not the reserved
+// unchanged. With claim, the token ClaimPolicyKey returned, the record
+// replaces that pending claim and is refused with ErrPolicyConflict when
+// the claim is not this attempt's (taken over) or names another backend or
+// key ID; without one it is written only where there is no entity at all.
+// A record without a backend, whose key ID is not the reserved
 // policy key name, or whose public key is not an Ed25519 key, is refused
 // with ErrInvalidPolicy.
-func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Grant, tenant string, key *PolicyKey) error {
+func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Grant, tenant, claim string, key *PolicyKey) error {
 	if !grant.Granted() {
 		return fmt.Errorf("%w: only the service's provisioning path records a policy key", ErrInvalidPolicy)
 	}
@@ -326,10 +339,27 @@ func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Gr
 	if _, err := key.ed25519Key(); err != nil {
 		return err
 	}
-	won, err := r.policyKeys.SaveIfAbsent(ctx, &policyKeyEntity{
+	next := &policyKeyEntity{
 		Key:    natural,
 		Record: PolicyKey{Backend: key.Backend, KeyID: key.KeyID, PublicKey: bytes.Clone(key.PublicKey)},
-	})
+	}
+	var won bool
+	if claim == "" {
+		won, err = r.policyKeys.SaveIfAbsent(ctx, next)
+	} else {
+		stored, gerr := r.policyKeys.GetByNaturalKey(ctx, natural)
+		if qrdbsdk.IsDAONotFound(gerr) {
+			return fmt.Errorf("%w: the provisioning claim is gone", ErrPolicyConflict)
+		}
+		if gerr != nil {
+			return &StoreError{Op: "get policy key", Err: gerr}
+		}
+		if stored.Claim != claim || stored.Record.Backend != key.Backend || stored.Record.KeyID != key.KeyID {
+			return fmt.Errorf("%w: the provisioning claim is not this attempt's", ErrPolicyConflict)
+		}
+		next.ID = stored.ID
+		won, err = r.policyKeys.CompareAndSwap(ctx, stored, next)
+	}
 	if err != nil {
 		return &StoreError{Op: "record policy key", Err: err}
 	}
@@ -339,8 +369,98 @@ func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Gr
 	return nil
 }
 
+// policyKeyClaimTTL is how long a provisioning claim holds off other
+// attempts: a claim older than this is taken to be abandoned (its holder
+// crashed or stalled) and may be taken over.
+const policyKeyClaimTTL = 2 * time.Minute
+
+// ClaimPolicyKey claims the provisioning of tenant's policy key, to be
+// created under keyID in backend, before any key is created, so that of
+// attempts on several nodes only one creates a key: a backend such as
+// PKCS#11 keeps two objects under one label. It returns the claim's token,
+// which RecordPolicyKey and ReleasePolicyKeyClaim take. Only the service's
+// provisioning path claims (ErrInvalidPolicy without its grant). A tenant
+// with a record, or whose claim another attempt took less than
+// policyKeyClaimTTL ago, is refused with ErrPolicyConflict; an older or
+// released claim is taken over.
+func (r *Registry) ClaimPolicyKey(ctx context.Context, grant devicepolicykey.Grant, tenant, backend, keyID string) (string, error) {
+	if !grant.Granted() {
+		return "", fmt.Errorf("%w: only the service's provisioning path claims a policy key", ErrInvalidPolicy)
+	}
+	natural, err := policyKeyRecordKey(tenant)
+	if err != nil {
+		return "", err
+	}
+	if backend == "" || !devicepolicykey.IsKeyName(keyID) {
+		return "", fmt.Errorf("%w: a policy key claim needs a backend and the reserved policy key name", ErrInvalidPolicy)
+	}
+	var tok [16]byte
+	if _, err := rand.Read(tok[:]); err != nil {
+		return "", &StoreError{Op: "claim policy key", Err: err}
+	}
+	next := &policyKeyEntity{
+		Key:       natural,
+		Record:    PolicyKey{Backend: backend, KeyID: keyID},
+		Claim:     hex.EncodeToString(tok[:]),
+		ClaimedAt: time.Now().UTC(),
+	}
+	stored, err := r.policyKeys.GetByNaturalKey(ctx, natural)
+	var won bool
+	switch {
+	case qrdbsdk.IsDAONotFound(err):
+		won, err = r.policyKeys.SaveIfAbsent(ctx, next)
+	case err != nil:
+		return "", &StoreError{Op: "get policy key", Err: err}
+	case stored.Claim == "":
+		return "", fmt.Errorf("%w: the tenant's policy key is recorded", ErrPolicyConflict)
+	case time.Since(stored.ClaimedAt) < policyKeyClaimTTL:
+		return "", fmt.Errorf("%w: another attempt is provisioning the tenant's policy key", ErrPolicyConflict)
+	default:
+		next.ID = stored.ID
+		won, err = r.policyKeys.CompareAndSwap(ctx, stored, next)
+	}
+	if err != nil {
+		return "", &StoreError{Op: "claim policy key", Err: err}
+	}
+	if !won {
+		return "", ErrPolicyConflict
+	}
+	return next.Claim, nil
+}
+
+// ReleasePolicyKeyClaim gives up the provisioning claim claim of tenant,
+// held by an attempt that did not record a key, so the next attempt takes
+// it over at once instead of after policyKeyClaimTTL. A claim that is not
+// claim's (taken over, or recorded) is left unchanged.
+func (r *Registry) ReleasePolicyKeyClaim(ctx context.Context, grant devicepolicykey.Grant, tenant, claim string) error {
+	if !grant.Granted() {
+		return fmt.Errorf("%w: only the service's provisioning path releases a policy key claim", ErrInvalidPolicy)
+	}
+	natural, err := policyKeyRecordKey(tenant)
+	if err != nil {
+		return err
+	}
+	stored, err := r.policyKeys.GetByNaturalKey(ctx, natural)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return &StoreError{Op: "get policy key", Err: err}
+	}
+	if claim == "" || stored.Claim != claim {
+		return nil
+	}
+	next := *stored
+	next.ClaimedAt = time.Time{}
+	if _, err := r.policyKeys.CompareAndSwap(ctx, stored, &next); err != nil {
+		return &StoreError{Op: "release policy key claim", Err: err}
+	}
+	return nil
+}
+
 // ProvisionedPolicyKey returns tenant's policy key provisioning record, or
-// ErrPolicyKeyNotProvisioned when the tenant has none.
+// ErrPolicyKeyNotProvisioned when the tenant has none, also while a
+// provisioning claim is pending.
 func (r *Registry) ProvisionedPolicyKey(ctx context.Context, tenant string) (*PolicyKey, error) {
 	natural, err := policyKeyRecordKey(tenant)
 	if err != nil {
@@ -352,6 +472,10 @@ func (r *Registry) ProvisionedPolicyKey(ctx context.Context, tenant string) (*Po
 	}
 	if err != nil {
 		return nil, &StoreError{Op: "get policy key", Err: err}
+	}
+	if stored.Claim != "" {
+		// A pending claim is not a record: no key is provisioned yet.
+		return nil, ErrPolicyKeyNotProvisioned
 	}
 	rec := stored.Record
 	rec.PublicKey = bytes.Clone(rec.PublicKey)

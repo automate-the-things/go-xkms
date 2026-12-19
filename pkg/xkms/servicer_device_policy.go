@@ -207,27 +207,72 @@ func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *
 	return signer, nil
 }
 
-// provisionDeviceSharePolicyKey creates tenant's policy key in the tenant's
-// view of the default backend, against a reserved slot of the tenant's key
-// quota, and records it in reg. A key already under the name, which no
-// record explains, is refused with devicereg.ErrPolicyKeyMismatch and never
-// adopted. A key created but not recorded is deleted again, and only when
-// the key read back is the very key this call created.
-func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
+// provisionDeviceSharePolicyKey provisions tenant's policy key in the
+// tenant's view of the default backend and records it in reg. It first
+// claims the provisioning in reg (devicereg.Registry.ClaimPolicyKey), so of
+// attempts on several nodes only one creates a key; another attempt's live
+// claim answers devicereg.ErrPolicyConflict. Under the claim, a key already
+// under the reserved name, left by an interrupted earlier attempt, is
+// adopted; otherwise one is created. No key is ever deleted here, and a
+// claim not followed by a record is released.
+func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *devicereg.Registry, tenant string) (_ crypto.Signer, retErr error) {
 	b, backendName, err := s.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
-	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
-	if err == nil {
-		return nil, fmt.Errorf("%w: key %q of backend %q has no provisioning record", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
-	}
-	if !errors.Is(err, ErrKeyNotFound) {
-		return nil, err
-	}
-	done, err := s.reserveKey(ctx)
+	grant := devicepolicykey.ProvisioningGrant()
+	claim, err := reg.ClaimPolicyKey(ctx, grant, tenant, backendName, deviceSharePolicyKeyID)
 	if err != nil {
 		return nil, err
+	}
+	recorded := false
+	defer func() {
+		if recorded {
+			return
+		}
+		if relErr := reg.ReleasePolicyKeyClaim(ctx, grant, tenant, claim); relErr != nil {
+			retErr = errors.Join(retErr, relErr)
+		}
+	}()
+	var signer crypto.Signer
+	var der []byte
+	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	switch {
+	case err == nil:
+		// Under the claim, a key under the reserved name is one an earlier
+		// attempt created and did not record: no caller can create a key by
+		// that name. It is adopted, and still refused when exportable or not
+		// an Ed25519 key.
+		signer, der, err = deviceSharePolicySignerOf(ctx, b, stored)
+		if err != nil {
+			return nil, err
+		}
+	case errors.Is(err, ErrKeyNotFound):
+		signer, der, err = s.createDeviceSharePolicyKey(ctx, b, backendName)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	// A key that is not recorded is never deleted: the next attempt adopts
+	// it, so an interrupted first write does not block later ones.
+	if err := reg.RecordPolicyKey(ctx, grant, tenant, claim, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
+		return nil, err
+	}
+	recorded = true
+	return signer, nil
+}
+
+// createDeviceSharePolicyKey creates the policy key in b, the tenant's view
+// of backendName, against a reserved slot of the tenant's key quota, and
+// returns its signer and public key, PKIX DER, read back through the view.
+// A key read back that is not the one the generation returned is refused
+// with devicereg.ErrPolicyKeyMismatch.
+func (s *XKMSService) createDeviceSharePolicyKey(ctx context.Context, b Backend, backendName string) (crypto.Signer, []byte, error) {
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer done()
 	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{
@@ -236,38 +281,25 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 		Algorithm: "ed25519",
 	}, backendName, b.Type())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	attrs.Exportable = false
-	// A key another process created first is refused here as taken, never
-	// read back and used.
 	created, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// The key is read back through the tenant's view. A key the view does
-	// not show is not provably the one created here, so nothing is deleted.
 	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	signer, der, err := deviceSharePolicySignerOf(ctx, b, stored)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// Only the object this attempt created is ever deleted: the key read
-	// back must carry the public key the generation returned. Another
-	// object under the name is refused and left in place.
 	if !isCreatedKey(created, signer.Public()) {
-		return nil, fmt.Errorf("%w: key %q of backend %q is not the key just created", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
+		return nil, nil, fmt.Errorf("%w: key %q of backend %q is not the key just created", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
 	}
-	if err := reg.RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
-		if delErr := b.DeleteKey(ctx, stored); delErr != nil {
-			return nil, errors.Join(err, &ErrKeyOperation{Operation: "delete unrecorded device-share policy key", KeyID: deviceSharePolicyKeyID, Err: delErr})
-		}
-		return nil, err
-	}
-	return signer, nil
+	return signer, der, nil
 }
 
 // deviceSharePolicySignerOf returns the signer of the policy key attrs names

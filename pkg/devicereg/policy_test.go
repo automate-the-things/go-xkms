@@ -50,7 +50,7 @@ func provision(t *testing.T, r *Registry, tenant string, pub ed25519.PublicKey) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.RecordPolicyKey(context.Background(), devicepolicykey.ProvisioningGrant(), tenant, &PolicyKey{Backend: "software", KeyID: devicepolicykey.KeyCN, PublicKey: der}); err != nil {
+	if err := r.RecordPolicyKey(context.Background(), devicepolicykey.ProvisioningGrant(), tenant, "", &PolicyKey{Backend: "software", KeyID: devicepolicykey.KeyCN, PublicKey: der}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -351,6 +351,78 @@ func TestDecodeStatementStrict(t *testing.T) {
 	}
 }
 
+// TestPolicyKeyClaim holds that provisioning is claimed before a key is
+// created: a live claim refuses another attempt (another node), a released
+// claim is taken over, only the claim's holder records under it, and a
+// pending claim is not a record.
+func TestPolicyKeyClaim(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRegistry(t)
+	grant := devicepolicykey.ProvisioningGrant()
+	pub, _ := testPolicyKey(t)
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &PolicyKey{Backend: "software", KeyID: devicepolicykey.KeyCN, PublicKey: der}
+
+	if _, err := r.ClaimPolicyKey(ctx, devicepolicykey.Grant{}, "acme", "software", devicepolicykey.KeyCN); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("ClaimPolicyKey(no grant) = %v; want ErrInvalidPolicy", err)
+	}
+	if _, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", "signing-key"); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("ClaimPolicyKey(other name) = %v; want ErrInvalidPolicy", err)
+	}
+	first, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", devicepolicykey.KeyCN)
+	if err != nil || first == "" {
+		t.Fatalf("ClaimPolicyKey = %q, %v", first, err)
+	}
+	if _, err := r.ProvisionedPolicyKey(ctx, "acme"); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
+		t.Fatalf("ProvisionedPolicyKey(pending claim) = %v; want ErrPolicyKeyNotProvisioned", err)
+	}
+	if _, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", devicepolicykey.KeyCN); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("ClaimPolicyKey(live claim) = %v; want ErrPolicyConflict", err)
+	}
+	if err := r.RecordPolicyKey(ctx, grant, "acme", "", rec); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("RecordPolicyKey(unclaimed, claim pending) = %v; want ErrPolicyConflict", err)
+	}
+	if err := r.ReleasePolicyKeyClaim(ctx, grant, "acme", first); err != nil {
+		t.Fatalf("ReleasePolicyKeyClaim = %v", err)
+	}
+	second, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", devicepolicykey.KeyCN)
+	if err != nil || second == "" || second == first {
+		t.Fatalf("ClaimPolicyKey(released) = %q, %v; want a new claim", second, err)
+	}
+	if err := r.RecordPolicyKey(ctx, grant, "acme", first, rec); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("RecordPolicyKey(taken-over claim) = %v; want ErrPolicyConflict", err)
+	}
+	if err := r.ReleasePolicyKeyClaim(ctx, grant, "acme", first); err != nil {
+		t.Fatalf("ReleasePolicyKeyClaim(not ours) = %v", err)
+	}
+	if _, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", devicepolicykey.KeyCN); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("a release by a former holder freed the live claim: %v", err)
+	}
+	other := &PolicyKey{Backend: "other", KeyID: devicepolicykey.KeyCN, PublicKey: der}
+	if err := r.RecordPolicyKey(ctx, grant, "acme", second, other); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("RecordPolicyKey(other backend than claimed) = %v; want ErrPolicyConflict", err)
+	}
+	if err := r.RecordPolicyKey(ctx, grant, "acme", second, rec); err != nil {
+		t.Fatalf("RecordPolicyKey(claim holder) = %v", err)
+	}
+	got, err := r.ProvisionedPolicyKey(ctx, "acme")
+	if err != nil || !bytes.Equal(got.PublicKey, der) {
+		t.Fatalf("ProvisionedPolicyKey = %+v, %v; want the record", got, err)
+	}
+	if _, err := r.ClaimPolicyKey(ctx, grant, "acme", "software", devicepolicykey.KeyCN); !errors.Is(err, ErrPolicyConflict) {
+		t.Fatalf("ClaimPolicyKey(recorded) = %v; want ErrPolicyConflict", err)
+	}
+	if err := r.ReleasePolicyKeyClaim(ctx, grant, "acme", second); err != nil {
+		t.Fatalf("ReleasePolicyKeyClaim(recorded) = %v", err)
+	}
+	if got, err := r.ProvisionedPolicyKey(ctx, "acme"); err != nil || !bytes.Equal(got.PublicKey, der) {
+		t.Fatalf("a release after the record changed it: %+v, %v", got, err)
+	}
+}
+
 // TestPolicyKeyRecord holds that a policy is written only under the
 // tenant's provisioned key, recorded once, and that the committed policy
 // carries the pin.
@@ -378,20 +450,20 @@ func TestPolicyKeyRecord(t *testing.T) {
 		"not the policy key": {Backend: "b", KeyID: "signing-key", PublicKey: der},
 		"garbage":            {Backend: "b", KeyID: devicepolicykey.KeyCN, PublicKey: []byte{1}},
 	} {
-		if err := r.RecordPolicyKey(ctx, grant, "acme", rec); !errors.Is(err, ErrInvalidPolicy) {
+		if err := r.RecordPolicyKey(ctx, grant, "acme", "", rec); !errors.Is(err, ErrInvalidPolicy) {
 			t.Errorf("%s: RecordPolicyKey = %v; want ErrInvalidPolicy", name, err)
 		}
 	}
 	// A caller without the provisioning grant records nothing, however
 	// well-formed its record: it cannot choose the tenant's trust anchor.
-	if err := r.RecordPolicyKey(ctx, devicepolicykey.Grant{}, "acme", &PolicyKey{Backend: "b", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrInvalidPolicy) {
+	if err := r.RecordPolicyKey(ctx, devicepolicykey.Grant{}, "acme", "", &PolicyKey{Backend: "b", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("RecordPolicyKey(no grant) = %v; want ErrInvalidPolicy", err)
 	}
 	if _, err := r.ProvisionedPolicyKey(ctx, "acme"); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
 		t.Fatalf("ProvisionedPolicyKey after refusals = %v; want ErrPolicyKeyNotProvisioned", err)
 	}
 	provision(t, r, "acme", pub)
-	if err := r.RecordPolicyKey(ctx, grant, "acme", &PolicyKey{Backend: "other", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrPolicyConflict) {
+	if err := r.RecordPolicyKey(ctx, grant, "acme", "", &PolicyKey{Backend: "other", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("RecordPolicyKey(again) = %v; want ErrPolicyConflict", err)
 	}
 	got, err := r.ProvisionedPolicyKey(ctx, "acme")
