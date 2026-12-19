@@ -25,6 +25,16 @@
 // golang-jwt/jwt for JWT: security-critical crypto should rely on established,
 // well-tested libraries that have undergone extensive review.
 //
+// One exception: ECDH-ES and ECDH-ES+A128KW/A192KW/A256KW with A128GCM,
+// A192GCM or A256GCM content encryption (ecdhes.go). go-jose seals AES-GCM
+// with a nonce it draws itself, which GODEBUG=fips140=only refuses, so this
+// package builds those tokens itself: it parses and writes the protected
+// header, runs the ECDH key agreement (crypto/ecdh) and seals and opens the
+// content with crypto/cipher.NewGCMWithRandomNonce. It still delegates the
+// Concat KDF, AES Key Wrap and JWK encoding of the ephemeral key to go-jose.
+// The tokens are the same as the ones go-jose writes and reads. Every other
+// alg/enc combination goes through go-jose.
+//
 // Supported Key Management Algorithms (alg):
 //   - RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
 //   - ECDH-ES (Elliptic Curve Diffie-Hellman Ephemeral Static)
