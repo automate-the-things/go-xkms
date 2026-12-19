@@ -714,7 +714,9 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 
 	resp, err := t.client.WrapKeyByID(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A wrapping key refused for its size keeps its type, so the
+		// PKCS#11 module reports CKR_WRAPPING_KEY_SIZE_RANGE.
+		return nil, pbconv.RSAKeySizeFromStatus(err)
 	}
 
 	return &transport.WrapKeyByIDResponse{
