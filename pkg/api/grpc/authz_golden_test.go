@@ -125,6 +125,7 @@ var goldenRPCPermissions = map[string]string{
 	"GetTLSCertificate":     "certs:read",
 	"GetTenant":             "tenants:read",
 	"GetUser":               "users:read",
+	"ImportIssuedCA":        "certs:issue",
 	"ImportKey":             "keys:import",
 	"ImportPIVCertificate":  "piv:write",
 	"IsRevoked":             "certs:read",
@@ -142,6 +143,7 @@ var goldenRPCPermissions = map[string]string{
 	"ListTenants":                "tenants:list",
 	"ListUserCredentials":        "users:read",
 	"ListUsers":                  "users:list",
+	"OfflineSigningRequests":     "certs:read",
 	"PasswordAdd":                "passwords:write",
 	"PasswordDelete":             "passwords:delete",
 	"PasswordGenerate":           "passwords:generate",
@@ -226,6 +228,10 @@ var goldenRPCPermissions = map[string]string{
 	"TrustRootImport":     "trust_roots:import",
 	"TrustRootQuarantine": "trust_roots:update",
 	"TrustRootRemove":     "trust_roots:delete",
+
+	// pkg/auth.ResourceCryptoPolicy: the operator and tenant crypto policies.
+	"CryptoPolicyGet": "crypto_policy:get",
+	"CryptoPolicySet": "crypto_policy:update",
 	// PKCS#11 remote-state RPCs persist a token's key/object state, so they
 	// gate on the keys resource with the same per-verb CRUD actions REST's
 	// /api/v1/pkcs11state/* routes carry (go-xkms#1249): create for the two

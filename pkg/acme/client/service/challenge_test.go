@@ -257,7 +257,7 @@ func TestHTTP01TokenFile_RemoveAfterWebrootSwitch(t *testing.T) {
 	require.NoError(t, os.Symlink(first, link))
 
 	const token = "switch-token"
-	tf, err := createHTTP01TokenFile(link, token, "ka", testLogger())
+	tf, err := writeHTTP01TokenFile(link, token, "ka", true, testLogger())
 	require.NoError(t, err)
 
 	// Switch the webroot to a second tree holding an unrelated file at the
@@ -268,7 +268,7 @@ func TestHTTP01TokenFile_RemoveAfterWebrootSwitch(t *testing.T) {
 	require.NoError(t, os.Remove(link))
 	require.NoError(t, os.Symlink(second, link))
 
-	tf.remove(testLogger())
+	tf.cleanup(testLogger())
 
 	_, err = os.Stat(filepath.Join(first, ".well-known", "acme-challenge", token))
 	assert.True(t, os.IsNotExist(err), "the token file created must be removed")
@@ -315,7 +315,7 @@ func TestSetupHTTP01Challenge_CleanupAfterWebrootSwitch(t *testing.T) {
 func TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement(t *testing.T) {
 	webroot := t.TempDir()
 	const token = "replaced-token"
-	tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
 	require.NoError(t, err)
 
 	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
@@ -323,7 +323,7 @@ func TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement(t *testing.T) {
 	require.NoError(t, os.WriteFile(replacement, []byte("keep"), 0o600))
 	require.NoError(t, os.Rename(replacement, tokenPath))
 
-	tf.remove(testLogger())
+	tf.cleanup(testLogger())
 
 	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err, "removal must not unlink a replacement at the token name")
@@ -362,6 +362,191 @@ func TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace(t *testing.T) {
 
 	_, err := os.Stat(tokenPath)
 	require.NoError(t, err, "cleanup must not remove a file it did not create")
+}
+
+// TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling writes with one
+// spelling of the webroot and cleans up with another: cleanup finds the
+// registration, removes the token file and releases the directory handle.
+func TestCleanupHTTP01TokenFile_EquivalentWebrootSpelling(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "spelling-token"
+	require.NoError(t, WriteHTTP01TokenFile(webroot+"/", token, "ka", testLogger()))
+
+	CleanupHTTP01TokenFile(webroot+"/.//", token, testLogger())
+
+	_, err := os.Stat(filepath.Join(webroot, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "cleanup under an equivalent spelling must remove the token file")
+	createdHTTP01TokenFiles.Lock()
+	defer createdHTTP01TokenFiles.Unlock()
+	_, ok := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+	assert.False(t, ok, "the registration and its directory handle must be released")
+}
+
+// TestWriteHTTP01TokenFile_RefusesOverlappingSetup switches the webroot
+// while a challenge is outstanding and sets up the same token again: the
+// second setup is refused, so the first setup's cleanup still removes its own
+// file and nothing in the switched-in webroot. Once cleanup completes the
+// pair can be set up again.
+func TestWriteHTTP01TokenFile_RefusesOverlappingSetup(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	require.NoError(t, os.MkdirAll(first, 0o750))
+	require.NoError(t, os.MkdirAll(second, 0o750))
+	link := filepath.Join(base, "webroot")
+	require.NoError(t, os.Symlink(first, link))
+
+	const token = "overlap-token"
+	require.NoError(t, WriteHTTP01TokenFile(link, token, "first", testLogger()))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(second, link))
+
+	err := WriteHTTP01TokenFile(link, token, "second", testLogger())
+	require.Error(t, err, "an overlapping setup of the same webroot/token must be refused")
+	secondPath := filepath.Join(second, ".well-known", "acme-challenge", token)
+	_, err = os.Stat(secondPath)
+	assert.True(t, os.IsNotExist(err), "the refused setup must create nothing")
+
+	CleanupHTTP01TokenFile(link, token, testLogger())
+	_, err = os.Stat(filepath.Join(first, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "cleanup must remove the first setup's file")
+
+	require.NoError(t, WriteHTTP01TokenFile(link, token, "second", testLogger()),
+		"after cleanup the pair can be set up again")
+	CleanupHTTP01TokenFile(link, token, testLogger())
+	_, err = os.Stat(secondPath)
+	assert.True(t, os.IsNotExist(err))
+}
+
+// TestHTTP01TokenFile_HoldsFileOpenUntilRemoval: the token file stays open
+// from creation to removal, so after the original is unlinked its inode
+// cannot be reused by a new file at the token's name; removal leaves that new
+// file in place and then releases the handle.
+func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
+	if !http01HoldTokenFile {
+		t.Skip("the token file is closed once written here; see TestWriteHTTP01TokenFile_ClosedHandleCleanup")
+	}
+	webroot := t.TempDir()
+	const token = "reuse-token"
+	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+	require.NoError(t, err)
+	require.NotNil(t, tf.file)
+	held, err := tf.file.Stat()
+	require.NoError(t, err, "the token file must be open after creation")
+	require.True(t, os.SameFile(tf.info, held))
+
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.Remove(tokenPath))
+	require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+	fresh, err := os.Lstat(tokenPath)
+	require.NoError(t, err)
+	require.False(t, os.SameFile(tf.info, fresh), "the open original's inode must not be reused")
+
+	heldFile := tf.file
+	tf.cleanup(testLogger())
+
+	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+	require.NoError(t, err, "removal must leave a new file at the token name")
+	assert.Equal(t, "keep", string(got))
+	_, err = heldFile.Stat()
+	assert.ErrorIs(t, err, os.ErrClosed, "removal must release the token file handle")
+}
+
+// testHTTP01Key is the registry key of webroot and token.
+func testHTTP01Key(webroot, token string) http01TokenKey {
+	key, _, _ := newHTTP01TokenKey(webroot, token)
+	return key
+}
+
+// TestCreateHTTP01TokenFile_RollbackOwnership fails setup after the
+// exclusive create and checks the rollback applies the ownership rule: with
+// the file's identity unknown the entry is left alone; after a failed write
+// the file created is removed, but a replacement installed at the token's
+// name is not.
+func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
+	failWrite := func(replace bool) func(*os.File, string) error {
+		return func(f *os.File, _ string) error {
+			if replace {
+				p := f.Name()
+				if err := os.Rename(p, p+".old"); err != nil {
+					return err
+				}
+				if err := os.WriteFile(p, []byte("keep"), 0o600); err != nil {
+					return err
+				}
+			}
+			return fmt.Errorf("injected write failure")
+		}
+	}
+	t.Run("identity unknown", func(t *testing.T) {
+		http01StatTokenFile = func(*os.File) (os.FileInfo, error) { return nil, fmt.Errorf("injected stat failure") }
+		t.Cleanup(func() { http01StatTokenFile = func(f *os.File) (os.FileInfo, error) { return f.Stat() } })
+		webroot := t.TempDir()
+		const token = "stat-fail"
+		tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+		err := WriteHTTP01TokenFile(webroot, token, "ka", testLogger())
+		require.Error(t, err)
+		_, err = os.Lstat(tokenPath)
+		require.NoError(t, err, "an entry whose identity is unknown must be left in place")
+		createdHTTP01TokenFiles.Lock()
+		tf := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+		createdHTTP01TokenFiles.Unlock()
+		require.NotNil(t, tf, "the created file must stay registered for a retried rollback")
+		require.True(t, tf.pending)
+		require.Error(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()),
+			"a setup must not reuse the pair while the stat still fails")
+
+		http01StatTokenFile = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		_, err = os.Lstat(tokenPath)
+		assert.True(t, os.IsNotExist(err), "the retried rollback must stat the held file and remove it")
+		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()), "the pair is free again")
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+	})
+	for name, replace := range map[string]bool{"own file removed": false, "replacement kept": true} {
+		t.Run(name, func(t *testing.T) {
+			defaultWrite := http01WriteTokenFile
+			http01WriteTokenFile = failWrite(replace)
+			t.Cleanup(func() { http01WriteTokenFile = defaultWrite })
+			webroot := t.TempDir()
+			const token = "write-fail"
+			tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+			err := WriteHTTP01TokenFile(webroot, token, "ka", testLogger())
+			require.Error(t, err)
+			if replace {
+				got, rerr := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+				require.NoError(t, rerr, "rollback must not remove a replacement at the token name")
+				assert.Equal(t, "keep", string(got))
+				_, rerr = os.Lstat(tokenPath + ".old")
+				require.NoError(t, rerr, "the file created was moved away by the test, not by rollback")
+			} else {
+				_, rerr := os.Lstat(tokenPath)
+				assert.True(t, os.IsNotExist(rerr), "rollback must remove the file setup created")
+			}
+			createdHTTP01TokenFiles.Lock()
+			_, reserved := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+			createdHTTP01TokenFiles.Unlock()
+			assert.False(t, reserved, "a failed setup must release its reservation")
+		})
+	}
+}
+
+// TestHTTP01TokenFile_DirectoryReplacementLeftInPlace replaces the token
+// file with a directory: removal finds it is not the file created and leaves
+// it at the token's name.
+func TestHTTP01TokenFile_DirectoryReplacementLeftInPlace(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "dir-token"
+	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
+	require.NoError(t, err)
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.Remove(tokenPath))
+	require.NoError(t, os.Mkdir(tokenPath, 0o750))
+
+	require.True(t, tf.cleanup(testLogger()))
+	st, err := os.Lstat(tokenPath)
+	require.NoError(t, err, "the replacement directory must be back at the token name")
+	assert.True(t, st.IsDir())
 }
 
 // TestComputeDNS01Response verifies the DNS-01 response computation matches

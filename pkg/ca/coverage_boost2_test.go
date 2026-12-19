@@ -280,7 +280,7 @@ func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 // =============================================================================
 
 func TestCABundleCertPool_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundleCertPool()
 	assert.Error(t, err)
 }
@@ -636,7 +636,7 @@ func TestCABundleFiltered_RSAFilter_NoCerts(t *testing.T) {
 }
 
 func TestCABundleFiltered_NotInitialized_B2(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundleFiltered("", x509.ECDSA)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -646,7 +646,7 @@ func TestCABundleFiltered_NotInitialized_B2(t *testing.T) {
 // =============================================================================
 
 func TestRevokeCert_NotInitialized_B2(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	cert := &x509.Certificate{SerialNumber: big.NewInt(999)}
 	err := ca.RevokeCert(context.Background(), cert, RevokeOptions{})
 	assert.ErrorIs(t, err, ErrNotInitialized)
@@ -882,7 +882,7 @@ func TestBlob_NoObjectStore(t *testing.T) {
 // =============================================================================
 
 func TestIsAutoImportingIssuerCAs_False_NilCAConfig(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	assert.False(t, ca.IsAutoImportingIssuerCAs())
 }
 
@@ -937,7 +937,8 @@ func TestIssuingIdentity_NoInputIdentity(t *testing.T) {
 
 func TestDefaultSignatureAlgorithm_NilIssuing_B2(t *testing.T) {
 	ca := &CA{
-		config: &MultiIdentityCAConfig{},
+		unloggedIssuance: true,
+		config:           &MultiIdentityCAConfig{},
 	}
 	algo := ca.DefaultSignatureAlgorithm()
 	assert.Equal(t, x509.UnknownSignatureAlgorithm, algo)
@@ -949,7 +950,8 @@ func TestDefaultSignatureAlgorithm_NilIssuing_B2(t *testing.T) {
 
 func TestDefaultKeyAlgorithm_NilIssuing_B2(t *testing.T) {
 	ca := &CA{
-		config: &MultiIdentityCAConfig{},
+		unloggedIssuance: true,
+		config:           &MultiIdentityCAConfig{},
 	}
 	algo := ca.DefaultKeyAlgorithm()
 	assert.Equal(t, x509.UnknownPublicKeyAlgorithm, algo)
