@@ -45,30 +45,26 @@ func NewRegistry() *Registry {
 	return &Registry{formats: make(map[EvidenceFormat]registration)}
 }
 
-// Register records that evidence in format belongs to class and how it
-// binds the recipient key: by the protocol's binding digest (contract §3)
-// when protocolBound, otherwise by the SHA-512 digest of the raw key. The
-// binding is the format's own: no other registration changes it.
-// Registering the same entry again is a no-op; registering a format under a
-// second class or binding returns ErrFormatConflict. A blank format or
-// class, or a confidential-VM format (protocolBoundFormats) or a format of
-// a confidential-VM class (protocolBoundClasses) registered without the
-// protocol binding, returns ErrInvalidRegistration.
-func (r *Registry) Register(format EvidenceFormat, class string, protocolBound bool) error {
+// Register records that evidence in format belongs to class. The format
+// binds the recipient key by the protocol's binding digest (contract §3)
+// when it is a confidential-VM format (protocolBoundFormats) or of a
+// confidential-VM class (protocolBoundClasses), otherwise by the SHA-512
+// digest of the raw key; no other registration changes it. Registering the
+// same pair again is a no-op; registering a format under a second class
+// returns ErrFormatConflict, and a blank format or class
+// ErrInvalidRegistration.
+func (r *Registry) Register(format EvidenceFormat, class string) error {
 	if strings.TrimSpace(string(format)) == "" || strings.TrimSpace(class) == "" {
 		return ErrInvalidRegistration
 	}
-	if !protocolBound && (protocolBoundFormats[format] || protocolBoundClasses[class]) {
-		return fmt.Errorf("%w: %q under %q must bind by the protocol binding digest", ErrInvalidRegistration, format, class)
-	}
-	reg := registration{class: class, protocolBound: protocolBound}
+	reg := registration{class: class, protocolBound: protocolBoundFormats[format] || protocolBoundClasses[class]}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if have, ok := r.formats[format]; ok {
 		if have == reg {
 			return nil
 		}
-		return fmt.Errorf("%w: %q is registered as %q (protocol binding %t)", ErrFormatConflict, format, have.class, have.protocolBound)
+		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have.class)
 	}
 	r.formats[format] = reg
 	return nil
@@ -83,8 +79,8 @@ func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 }
 
 // protocolBoundClasses are the contract's confidential-VM platform classes:
-// a format registered under one must bind the recipient key by the
-// protocol's binding digest.
+// a format registered under one binds the recipient key by the protocol's
+// binding digest.
 var protocolBoundClasses = map[string]bool{
 	string(claims.HostClassSEVSNP): true,
 	string(claims.HostClassTDX):    true,

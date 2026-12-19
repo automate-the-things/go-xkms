@@ -26,7 +26,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
-	"crypto/fips140"
 	"crypto/hpke"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -37,6 +36,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -82,7 +82,8 @@ type Appraisal interface {
 	BoundKey() []byte
 	// KeyBinding is the value the evidence carries for BoundKey: its
 	// SHA-512 digest, or, for a format registered with the protocol binding,
-	// the BindingDigest of the protocol's report data.
+	// the BindingDigest of the protocol's report data, or, for one with a
+	// bound vTPM (vtpmBound), the VTPMBindingDigest of the report data.
 	KeyBinding() []byte
 	// BindingParams are the algorithm parameters of the challenge the
 	// evidence answers, as the appraisal found the evidence binds them: the
@@ -398,12 +399,11 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 }
 
 // boundKey parses the evidence's bound key as P-256 and checks that the
-// evidence's binding is its digest: BindingDigest over the parameters, the
-// bound nonce and the DER key when the format is registered with the
-// protocol binding (protocolBound), otherwise the SHA-512 digest of the raw
+// evidence's binding is its digest: the protocol binding (protocolBinding)
+// when the format is registered with it (protocolBound), otherwise the SHA-512 digest of the raw
 // key, or the refusal reason and detail. On both paths the release is then
-// wrapped only with a suite the bound offer names (selectSuite). A binding
-// hash this build does not compute, or an offer with no suite this build
+// wrapped only with a suite the bound offer names (selectSuite). On both
+// paths a binding hash this build does not compute, or an offer with no suite this build
 // seals with, is ReasonNoAllowedAlgorithm, not a mismatch.
 func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
@@ -412,12 +412,11 @@ func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string)
 		return nil, ReasonKeyBinding, "bound key is not a P-256 public key"
 	}
 	params := a.BindingParams()
+	if _, ok := bindingHashes[params.BindingHash]; !ok {
+		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: binding hash %q", ErrNoAllowedAlgorithm, params.BindingHash)
+	}
 	if protocolBound {
-		spki, err := x509.MarshalPKIXPublicKey(pub)
-		if err != nil {
-			return nil, ReasonKeyBinding, fmt.Sprintf("bound key has no DER encoding: %v", err)
-		}
-		want, err := BindingDigest(params, a.Nonce(), spki)
+		want, err := protocolBinding(a, pub, params)
 		if errors.Is(err, ErrNoAllowedAlgorithm) {
 			return nil, ReasonNoAllowedAlgorithm, err.Error()
 		}
@@ -439,32 +438,64 @@ func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string)
 	return pub, "", ""
 }
 
+// vtpmBound is implemented by the appraisal of confidential-VM evidence in
+// its bound-vTPM form (contract §3): the report data binds a vTPM
+// attestation key, and that key certifies the recipient key as a TPM's
+// attestation key does. VTPMAttestationKey returns the DER
+// SubjectPublicKeyInfo of that attestation key, as the Verifier found the
+// chain, or nil when the evidence carries no bound vTPM.
+type vtpmBound interface {
+	VTPMAttestationKey() []byte
+}
+
+// protocolBinding returns the report data protocol-bound evidence must
+// carry: the VTPMBindingDigest of the vTPM attestation key when the
+// appraisal established a bound vTPM, otherwise the BindingDigest of the
+// recipient key.
+func protocolBinding(a Appraisal, pub *ecdh.PublicKey, params Params) ([]byte, error) {
+	if v, ok := a.(vtpmBound); ok {
+		if ak := v.VTPMAttestationKey(); len(ak) > 0 {
+			return VTPMBindingDigest(params, a.Nonce(), ak)
+		}
+	}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("bound key has no DER encoding: %w", err)
+	}
+	return BindingDigest(params, a.Nonce(), spki)
+}
+
 // sealSuites are the suites this build wraps a release with.
 var sealSuites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
 
-// The default suite offer, the one an absent offer means (contract §6): the
-// hybrid X25519 with ML-KEM-768 suite, P-256 with ML-KEM-768 in a FIPS
-// build.
-const (
-	defaultSuite     Suite = "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
-	defaultFIPSSuite Suite = "DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
-)
-
-// selectSuite returns the first suite of offer this build seals with
-// (contract §6). An absent offer is the default suite.
+// selectSuite returns the suite a release is wrapped with, from the allowed
+// set of the cryptographic agility contract (cryptoagility.Allowed over
+// sealSuites): the first suite of offer in that set (contract §6), or, for an
+// absent offer, the use's default when allowed and otherwise the strongest
+// allowed suite (cryptoagility.Choose, agility contract §4).
 func selectSuite(offer []Suite) (Suite, bool) {
+	supported := make([]cryptoagility.Name, len(sealSuites))
+	for i, s := range sealSuites {
+		supported[i] = cryptoagility.Name(s)
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseKeyReleaseWrap, cryptoagility.NewSet(supported...), nil, nil, nil)
+	if err != nil {
+		return "", false
+	}
+	var name cryptoagility.Name
 	if len(offer) == 0 {
-		offer = []Suite{defaultSuite}
-		if fips140.Enabled() {
-			offer = []Suite{defaultFIPSSuite}
+		name, err = cryptoagility.Choose(cryptoagility.UseKeyReleaseWrap, allowed)
+	} else {
+		names := make([]cryptoagility.Name, len(offer))
+		for i, s := range offer {
+			names[i] = cryptoagility.Name(s)
 		}
+		name, err = cryptoagility.Negotiate(names, allowed)
 	}
-	for _, s := range offer {
-		if slices.Contains(sealSuites, s) {
-			return s, true
-		}
+	if err != nil {
+		return "", false
 	}
-	return "", false
+	return Suite(name), true
 }
 
 func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Release, error) {
