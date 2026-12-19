@@ -702,12 +702,26 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 	default:
-		if ca.keyStore == nil {
+		callerManaged, err := ca.issuedKeyCallerManaged(ctx, cert.SerialNumber)
+		switch {
+		case err != nil:
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
+		case callerManaged:
+			// A bound CSR's key is the caller's: the revoked certificate
+			// stops being a user of it, and the key stays.
+			slog.Info("ca: revoke delete-keys: the certificate certifies a caller-managed key; keeping it",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+			if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+				cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+			}
+		case ca.keyStore == nil:
 			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		} else if err := ca.deleteRevokedKey(ctx, cert, attrs, stored); err != nil {
-			cleanupErrs = append(cleanupErrs, err)
-		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+		default:
+			if err := ca.deleteRevokedKey(ctx, cert, attrs, stored); err != nil {
+				cleanupErrs = append(cleanupErrs, err)
+			} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+				cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+			}
 		}
 	}
 
@@ -1236,6 +1250,11 @@ type persistedIssuedKey struct {
 	KeyAlgorithm x509.PublicKeyAlgorithm `json:"key_algorithm"`
 	ECCCurve     string                  `json:"ecc_curve,omitempty"`
 	RSAKeySize   int                     `json:"rsa_key_size,omitempty"`
+	// CallerManaged marks the key of a certificate signed for a bound CSR
+	// (SignOptions.BoundKey): the certificate is a user of the key, which
+	// keeps the key from another certificate's cleanup, but the key is the
+	// caller's, so revoking the certificate never deletes it.
+	CallerManaged bool `json:"caller_managed,omitempty"`
 }
 
 // issuedKeyStorageKey returns the object-store key for a given serial
@@ -1256,19 +1275,33 @@ func issuedKeyStorageKey(serial *big.Int) string {
 // attrs must be non-nil; a nil attrs is a caller error and returns
 // ErrInvalidKeyAttributes rather than silently doing nothing.
 func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
+	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false)
+}
+
+// recordBoundKey persists attrs, the caller-managed keystore key a bound CSR
+// certifies, as used by the certificate identified by serial, without the
+// authority to delete it on revocation.
+func (ca *CA) recordBoundKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
+	return ca.writeIssuedKeyRecord(ctx, serial, attrs, true)
+}
+
+// writeIssuedKeyRecord persists the issued-key record of serial for attrs,
+// marked caller-managed when callerManaged is set.
+func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged bool) error {
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
 
 	rec := persistedIssuedKey{
-		Serial:       serial.Text(10),
-		CN:           attrs.CN,
-		TenantID:     attrs.TenantID,
-		Partition:    string(attrs.Partition),
-		Backend:      attrs.Backend,
-		StoreType:    string(attrs.StoreType),
-		KeyType:      attrs.KeyType,
-		KeyAlgorithm: attrs.KeyAlgorithm,
+		Serial:        serial.Text(10),
+		CN:            attrs.CN,
+		TenantID:      attrs.TenantID,
+		Partition:     string(attrs.Partition),
+		Backend:       attrs.Backend,
+		StoreType:     string(attrs.StoreType),
+		KeyType:       attrs.KeyType,
+		KeyAlgorithm:  attrs.KeyAlgorithm,
+		CallerManaged: callerManaged,
 	}
 	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
 		rec.ECCCurve = types.CurveName(attrs.ECCAttributes.Curve)
@@ -1296,6 +1329,16 @@ func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types
 // where the CA never held the requester's key, and RevokeCert's DeleteKeys
 // must treat it as a no-op rather than a failure.
 func (ca *CA) resolveIssuedKeyAttributes(ctx context.Context, serial *big.Int) (*types.KeyAttributes, error) {
+	rec, err := ca.readIssuedKeyRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return nil, err
+	}
+	return rec.keyAttributes()
+}
+
+// readIssuedKeyRecord reads serial's issued-key record, nil when there is
+// none.
+func (ca *CA) readIssuedKeyRecord(ctx context.Context, serial *big.Int) (*persistedIssuedKey, error) {
 	data, err := ca.revocationStore.Get(ctx, issuedKeyStorageKey(serial))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -1308,7 +1351,17 @@ func (ca *CA) resolveIssuedKeyAttributes(ctx context.Context, serial *big.Int) (
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
 	}
-	return rec.keyAttributes()
+	return &rec, nil
+}
+
+// issuedKeyCallerManaged reports whether serial's issued-key record marks
+// its key caller-managed.
+func (ca *CA) issuedKeyCallerManaged(ctx context.Context, serial *big.Int) (bool, error) {
+	rec, err := ca.readIssuedKeyRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return false, err
+	}
+	return rec.CallerManaged, nil
 }
 
 // keyAttributes rebuilds the KeyAttributes the record was written from.
