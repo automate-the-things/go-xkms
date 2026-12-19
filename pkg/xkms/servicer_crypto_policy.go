@@ -45,13 +45,14 @@ func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
 }
 
 // SetCryptoPolicyStoreFailed records that the crypto policy store could not
-// be built. Every crypto policy call then returns cause rather than serve as
-// if no policy were stored.
+// be built. Every crypto policy call then refuses with ErrNotConfigured,
+// wrapping cause, rather than serve as if no policy were stored.
 func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
-	if cause == nil {
-		cause = ErrNotConfigured
+	fault := ErrNotConfigured
+	if cause != nil {
+		fault = fmt.Errorf("%w: %w", ErrNotConfigured, cause)
 	}
-	s.cryptoPolicyFault.Store(&cause)
+	s.cryptoPolicyFault.Store(&fault)
 }
 
 // cryptoPolicyStore returns the wired store, the recorded build fault, or
