@@ -87,9 +87,14 @@ type Manifest struct {
 	NotBefore, NotAfter time.Time
 	// ReferenceValues lists every reference-value triple of every CoMID.
 	ReferenceValues []ReferenceValue
-	// SoftwareTags lists every CoSWID tag whose payload lists files with
-	// their digests: an image's reference values by fs-name, looked up by
-	// tag-id (docs/dice-device-identity/eat-profile.md section 7).
+	// SoftwareTags lists every CoSWID tag of the CoRIM that has a payload (a
+	// tag carrying evidence alone is not listed): an image's reference
+	// values by fs-name, looked up by tag-id
+	// (docs/dice-device-identity/eat-profile.md section 7). A CoSWID that is
+	// no reference, one with a file inside a directory or with no files, is
+	// listed with no files, so a lookup of its tag-id finds more than one
+	// candidate and is refused, in this manifest or in any set of
+	// references it is combined with.
 	SoftwareTags []SoftwareTag
 }
 
@@ -360,29 +365,51 @@ type SoftwareFile struct {
 }
 
 // SoftwareTagFromCoSWID decodes an untagged CoSWID into its tag-id,
-// tag-version and payload files. Files under a payload directory are not
-// read: the reference an image is appraised against lists its files at the
-// payload's top level. A CoSWID that is not well formed is ErrMalformed.
-func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
+// tag-version and payload files. The reference an image is appraised
+// against lists its files at the payload's top level, so a payload holding a
+// file under a directory is refused with ErrMalformed. A CoSWID that is not
+// well formed is ErrMalformed.
+func SoftwareTagFromCoSWID(body []byte) (SoftwareTag, error) {
+	tag, nested, _, err := decodeSoftwareTag(body)
+	if err != nil {
+		return SoftwareTag{}, err
+	}
+	if nested {
+		// A reference names only top-level files: a file under a directory
+		// would be dropped silently and its digest never compared.
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: errNestedFiles}
+	}
+	return tag, nil
+}
+
+// decodeSoftwareTag decodes an untagged CoSWID into its tag-id, tag-version
+// and top-level payload files, and reports whether a payload directory holds
+// a file, which the returned tag does not carry, and whether it has a
+// payload at all. The tag-id is read either way, so a manifest can tell one
+// CoSWID's tag-id from another's.
+func decodeSoftwareTag(body []byte) (tag SoftwareTag, nested, payload bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			tag, nested, payload = SoftwareTag{}, false, false
 			err = &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("coswid decoder: %v", r)}
 		}
 	}()
 	var s swid.SoftwareIdentity
 	if err := s.FromCBOR(body); err != nil {
-		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return SoftwareTag{}, false, false, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
 	if err := checkCoSWID(&s, body); err != nil {
-		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return SoftwareTag{}, false, false, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
 	id, err := s.TagID.MarshalCBOR()
 	if err != nil {
-		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return SoftwareTag{}, false, false, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
 	tag = SoftwareTag{TagID: id, TagVersion: s.TagVersion}
+	payload = s.Payload != nil
+	nested = payload && directoriesHoldFiles(s.Payload.Directories)
 	if s.Payload == nil || s.Payload.Files == nil {
-		return tag, nil
+		return tag, nested, payload, nil
 	}
 	for _, f := range *s.Payload.Files {
 		file := SoftwareFile{FsName: f.FsName}
@@ -391,7 +418,32 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 		}
 		tag.Files = append(tag.Files, file)
 	}
-	return tag, nil
+	return tag, nested, payload, nil
+}
+
+// errNestedFiles is SoftwareTagFromCoSWID's refusal of a payload that holds
+// a file inside a directory, which no flat file list can carry.
+var errNestedFiles = errors.New("coswid: the payload holds a file inside a directory, and a reference names only top-level files")
+
+// directoriesHoldFiles reports whether any directory, at any depth, holds a
+// file.
+func directoriesHoldFiles(directories *swid.Directories) bool {
+	if directories == nil {
+		return false
+	}
+	for _, directory := range *directories {
+		elements := directory.PathElements
+		if elements == nil {
+			continue
+		}
+		if elements.Files != nil && len(*elements.Files) > 0 {
+			return true
+		}
+		if directoriesHoldFiles(elements.Directories) {
+			return true
+		}
+	}
+	return false
 }
 
 // ComponentDigests returns every component measurement of the manifest with
@@ -606,13 +658,28 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 
 	for _, tag := range signed.UnsignedCorim.Tags {
 		if body, ok := bytes.CutPrefix(tag, corim.CoswidTag); ok {
-			software, err := SoftwareTagFromCoSWID(body)
+			software, nested, payload, err := decodeSoftwareTag(body)
 			if err != nil {
 				return nil, err
 			}
-			if len(software.Files) > 0 {
-				m.SoftwareTags = append(m.SoftwareTags, software)
+			// A CoSWID with no payload, one that carries only evidence,
+			// states no reference values and is no candidate for a
+			// reference lookup: the evidence it mirrors shares the
+			// reference's tag-id by design.
+			if !payload {
+				continue
 			}
+			// A well-formed tag that measures files inside a directory
+			// serves other appraisals; it is no layer reference, so it is
+			// never matched on its top-level files. It is listed all the
+			// same, with no files: a layer reference is found by its tag-id,
+			// and another CoSWID holding that tag-id, in this CoRIM or in
+			// any other the caller combines with it, makes the lookup
+			// ambiguous, so the appraisal refuses the image.
+			if nested {
+				software.Files = nil
+			}
+			m.SoftwareTags = append(m.SoftwareTags, software)
 			continue
 		}
 		body, ok := bytes.CutPrefix(tag, corim.ComidTag)
