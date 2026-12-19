@@ -327,6 +327,16 @@ func WithCA(cfg *ca.MultiIdentityCAConfig) Option {
 	}
 }
 
+// WithCAIssuanceLog gives the Certificate Authority enabled by WithCA its
+// transparency log: every certificate it issues has its cert-issued entry
+// written to log before it is stored or returned, and a failed append
+// refuses the issuance.
+func WithCAIssuanceLog(log ca.IssuanceLog) Option {
+	return func(m *Module) {
+		m.caIssuanceLog = log
+	}
+}
+
 // WithVTPM makes vtpm mode available to the TPM policy service a self-built
 // module composes when its XKMSService has a TPM2 backend: each vtpm-mode
 // tenant's objects live in a virtual TPM (swtpm) the module's process
@@ -381,6 +391,7 @@ type Module struct {
 	platformSealer         *compose.PlatformSealer
 	credentialStrategy     string
 	caConfig               *ca.MultiIdentityCAConfig
+	caIssuanceLog          ca.IssuanceLog
 	vtpm                   *vtpm.Config
 
 	uiPrefix       string

@@ -87,6 +87,11 @@ type Deps struct {
 	// never from configuration. Unset, the CA refuses to issue.
 	CAUnloggedIssuance bool
 
+	// CAIssuanceLog receives the cert-issued transparency log entry of
+	// every certificate the CA issues (CAParams.IssuanceLog). Exclusive
+	// with CAUnloggedIssuance.
+	CAIssuanceLog ca.IssuanceLog
+
 	// DAOs serves the go-qrdb database of each feature that persists through
 	// DAOs; Databases names them, for the composition root to open first.
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
@@ -268,6 +273,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 				Storage:          d.Storage,
 				BackendForStore:  backendForStore(d.Service),
 				Logger:           b.logger,
+				IssuanceLog:      d.CAIssuanceLog,
 				UnloggedIssuance: d.CAUnloggedIssuance,
 			})
 		})

@@ -67,3 +67,25 @@ func TestBuildCA_IssuanceLogPolicy(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+// A host composing through Build can give its CA a transparency log
+// (Deps.CAIssuanceLog), not only the opt-out.
+func TestBuild_CAIssuanceLog(t *testing.T) {
+	log := &composeIssuanceLog{}
+	st, err := Build(context.Background(), Deps{
+		Service:       hostdeps.NewService(t),
+		DAOs:          testutil.NewMemoryDAOFactory(),
+		Storage:       memoryStorage(t),
+		CA:            hostdeps.NewCAConfig("Composed Logged Root"),
+		CAIssuanceLog: log,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, st.CA, "%v", st.Disabled)
+	root, err := st.CA.CACertificate()
+	require.NoError(t, err)
+
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	require.NotEmpty(t, log.entries)
+	assert.Equal(t, sha256.Sum256(root.Raw), log.entries[0].CertificateSHA256)
+}
