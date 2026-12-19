@@ -151,13 +151,17 @@ const commandLocality = 0
 type PolicyPCRMismatchError struct {
 	Scope  string
 	Policy string
+	// Branch is the position, counted from 0, of the refused branch among
+	// the policy's approved branches, in the order the resolver answered
+	// them. It is the branch's position in the policy while every branch is
+	// approved; a revoked branch has no approval, so it is not counted.
 	Branch int
 	Err    error
 }
 
 // Error describes the mismatch.
 func (e *PolicyPCRMismatchError) Error() string {
-	return fmt.Sprintf("tpm2: live PCRs do not match the approved values of branch %d of policy %q in scope %q: %v",
+	return fmt.Sprintf("tpm2: live PCRs do not match the approved values of approved branch %d of policy %q in scope %q: %v",
 		e.Branch, e.Policy, e.Scope, e.Err)
 }
 
@@ -170,6 +174,10 @@ func (e *PolicyPCRMismatchError) Unwrap() error { return e.Err }
 type PolicyApprovalRevokedError struct {
 	Scope  string
 	Policy string
+	// Branch is the position, counted from 0, of the refused branch among
+	// the policy's approved branches, in the order the resolver answered
+	// them. It is the branch's position in the policy while every branch is
+	// approved; a revoked branch has no approval, so it is not counted.
 	Branch int
 	Epoch  uint64
 	Err    error
@@ -177,7 +185,7 @@ type PolicyApprovalRevokedError struct {
 
 // Error describes the revocation.
 func (e *PolicyApprovalRevokedError) Error() string {
-	return fmt.Sprintf("tpm2: the approval of branch %d of policy %q in scope %q at epoch %d is no longer current: %v",
+	return fmt.Sprintf("tpm2: the approval of approved branch %d of policy %q in scope %q at epoch %d is no longer current: %v",
 		e.Branch, e.Policy, e.Scope, e.Epoch, e.Err)
 }
 
@@ -190,8 +198,12 @@ func (e *PolicyApprovalRevokedError) Unwrap() error { return e.Err }
 // compares the branch with its own command locality to move on to the next
 // branch; the TPM still refuses the command (TPM_RC_LOCALITY) if it is used.
 type PolicyLocalityMismatchError struct {
-	Scope    string
-	Policy   string
+	Scope  string
+	Policy string
+	// Branch is the position, counted from 0, of the refused branch among
+	// the policy's approved branches, in the order the resolver answered
+	// them. It is the branch's position in the policy while every branch is
+	// approved; a revoked branch has no approval, so it is not counted.
 	Branch   int
 	Locality uint8
 	Allowed  tpm2.TPMALocality
@@ -199,7 +211,7 @@ type PolicyLocalityMismatchError struct {
 
 // Error describes the mismatch.
 func (e *PolicyLocalityMismatchError) Error() string {
-	return fmt.Sprintf("tpm2: branch %d of policy %q in scope %q does not allow locality %d (allowed TPMA_LOCALITY 0x%02x)",
+	return fmt.Sprintf("tpm2: approved branch %d of policy %q in scope %q does not allow locality %d (allowed TPMA_LOCALITY 0x%02x)",
 		e.Branch, e.Policy, e.Scope, e.Locality, localityBits(e.Allowed))
 }
 
@@ -209,18 +221,22 @@ func (e *PolicyLocalityMismatchError) Error() string {
 type PolicyAuthValueMissingError struct {
 	Scope  string
 	Policy string
+	// Branch is the position, counted from 0, of the refused branch among
+	// the policy's approved branches, in the order the resolver answered
+	// them. It is the branch's position in the policy while every branch is
+	// approved; a revoked branch has no approval, so it is not counted.
 	Branch int
 }
 
 // Error describes the skipped branch.
 func (e *PolicyAuthValueMissingError) Error() string {
-	return fmt.Sprintf("tpm2: branch %d of policy %q in scope %q requires the object's password, and none was supplied",
+	return fmt.Sprintf("tpm2: approved branch %d of policy %q in scope %q requires the object's password, and none was supplied",
 		e.Branch, e.Policy, e.Scope)
 }
 
 // PolicyBranchesRefusedError reports that no branch of a named policy
-// authorized the session. Branches holds each branch's refusal in branch
-// order: *PolicyLocalityMismatchError, *PolicyPCRMismatchError,
+// authorized the session. Branches holds each approved branch's refusal in
+// branch order (a revoked branch has no approval to refuse): *PolicyLocalityMismatchError, *PolicyPCRMismatchError,
 // *PolicyApprovalRevokedError or *PolicyAuthValueMissingError.
 type PolicyBranchesRefusedError struct {
 	Scope    string
