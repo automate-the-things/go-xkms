@@ -170,6 +170,7 @@ func peMLDSA(t *testing.T) (*policyEnforcer, []byte) {
 	Reset()
 	t.Cleanup(Reset)
 	backends := map[string]Backend{}
+	providers := map[BackendType]types.KeyProvider{}
 	for name, cfg := range map[BackendType]map[string]interface{}{
 		BackendSoftware: {"key_dir": "memory"},
 		BackendQuantum:  {},
@@ -178,6 +179,7 @@ func peMLDSA(t *testing.T) (*policyEnforcer, []byte) {
 		require.True(t, ok, name)
 		provider, err := factory(cfg)
 		require.NoError(t, err)
+		providers[name] = provider
 		b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 		require.NoError(t, err)
 		backends[string(name)] = b
@@ -191,8 +193,11 @@ func peMLDSA(t *testing.T) (*policyEnforcer, []byte) {
 	svc.SetCryptoPolicyStore(store)
 	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
 
-	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
-		Backend: "quantum", KeyID: "pq", KeyType: "signing", Algorithm: "ml-dsa-65",
+	// The service's GenerateKey names no ML-DSA algorithm, so the key is
+	// created on the quantum provider itself.
+	_, err = providers[BackendQuantum].GenerateKey(context.Background(), &types.KeyAttributes{
+		CN: "pq", KeyType: types.KeyTypeSigning, StoreType: types.StoreQuantum,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
 	})
 	require.NoError(t, err)
 	sig, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: []byte("d")})
