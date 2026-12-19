@@ -60,7 +60,7 @@
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-<class>-locked{gobuild,golangci,gomod}, one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
@@ -184,7 +184,7 @@ args=(
   --name "$name"
   --cpus "$cpus"
   --env GOMAXPROCS="$cpus"
-  --env GOFLAGS="-p=$cpus"
+  --env GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=$cpus"
   --init
   --cap-drop ALL
   --security-opt no-new-privileges:true
@@ -234,30 +234,96 @@ if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
     modcache=/cache/gomod
   fi
 elif [ "$cache" = on ]; then
-  vols="${prefix}cache-${class}"
-  main="${prefix}cache-main"
+  # The locked generation: every stage that mounts these volumes holds their
+  # cache lock (below). Older revisions mount <prefix>cache-<class>-<kind>
+  # (gobuild, golangci, gomod) without a lock, so they keep those volumes, which scripts/trim-ci-caches.sh never
+  # trims inside, and never share a volume a trim may clean.
+  vols="${prefix}cache-${class}-locked"
+  # The shared module cache only for a bridge stage: a no-network stage uses
+  # the image's baked module cache, so it neither creates, mounts nor locks
+  # the gomod volume, and never keeps it in use for the trim.
+  cvols=(gobuild golangci)
+  if [ "$network" = bridge ]; then cvols+=(gomod); fi
+  main="${prefix}cache-main-locked"
   # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
   # and under a quarter of main's, by du -sk) starts from main's (read-only
-  # here); main's is never mounted writable by another class.
+  # here); main's is never mounted writable by another class. The seed copies
+  # before this stage takes its locks, so a trim running meanwhile at most
+  # drops copied entries: a Go cache miss, never a corrupt entry (cp reads a
+  # whole file even if the trim unlinks it).
   seed=
   if [ "$class" != main ]; then
-    seed="for k in gobuild golangci gomod; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+    seed="for k in ${cvols[*]}; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
   fi
-  margs=()
-  if [ -n "$seed" ]; then
-    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
-  fi
+  chown_mounts=()
+  for v in "${cvols[@]}"; do
+    chown_mounts+=(-v "$vols$v:/c/$v")
+    if [ -n "$seed" ]; then chown_mounts+=(-v "$main$v:/m/$v:ro"); fi
+  done
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
+    "${chown_mounts[@]}" \
     "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
-  args+=(
-    -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
-    -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
-  )
-  if [ "$network" = bridge ]; then
-    args+=(-v "$vols-gomod:/cache/gomod")
-    modcache=/cache/gomod
+  # Each cache volume's lock, held shared until this script exits (the whole
+  # stage): scripts/trim-ci-caches.sh takes it exclusively before it cleans or
+  # unlinks anything in an in-use volume, so it never evicts an entry a running
+  # build has already resolved. The lock lives in the volume itself,
+  # <volume>/.ci-cache.lock, so the trim in another job container on this
+  # daemon reaches the same inode; a one-shot holder container mounting the
+  # volume (after the chown above, so the lock file is the build uid's) takes
+  # it and keeps it until its stdin, this script's fd, closes at exit. A lock
+  # that cannot be taken (mktemp, mkfifo, flock or the holder failing) never
+  # blocks the build: it warns and the stage runs on private caches.
+  # The trim takes the lock in the same container that deletes (its
+  # under_lock), so only stages use a separate holder.
+  # shellcheck disable=SC2016
+  hold='command -v flock >/dev/null || exit 0
+{ exec 3>>"$1/.ci-cache.lock"; } 2>/dev/null || exit 0
+flock "$2" 3 || { echo held; exit 0; }
+echo locked
+read -r _ || :'
+  lockfifo=$(mktemp -d 2>/dev/null) || lockfifo=
+  lockfds=()
+  lockpids=()
+  for v in "${cvols[@]}"; do
+    state=
+    if [ -n "$lockfifo" ] && mkfifo "$lockfifo/$v.in" "$lockfifo/$v.out" 2>/dev/null; then
+      docker run -i --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+        --user "$uid:$uid" -v "$vols$v:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -sn \
+        <"$lockfifo/$v.in" >"$lockfifo/$v.out" 2>/dev/null &
+      lockpids+=("$!")
+      exec {lockfd}>"$lockfifo/$v.in"
+      lockfds+=("$lockfd")
+      read -r state <"$lockfifo/$v.out" || state=
+    fi
+    if [ "$state" != locked ]; then
+      echo "in-toolchain-image: warn: cache lock in volume $vols$v not taken; using private caches" >&2
+      cache=private
+    fi
+  done
+  [ -z "$lockfifo" ] || rm -rf "$lockfifo"
+  if [ "$cache" = private ]; then
+    # A shared volume without its lock is open to a trim's eviction: release
+    # the locks taken and mount none, as with CI_CACHE=off.
+    for fd in ${lockfds[@]+"${lockfds[@]}"}; do exec {fd}>&-; done
+    [ -z "${lockpids[*]:-}" ] || wait "${lockpids[@]}" 2>/dev/null || true
+    lockfds=()
+    lockpids=()
+  else
+    args+=(
+      -v "${vols}gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
+      -v "${vols}golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+    )
+    lockdirs="/cache/gobuild /cache/golangci"
+    if [ "$network" = bridge ]; then
+      args+=(-v "${vols}gomod:/cache/gomod")
+      modcache=/cache/gomod
+      lockdirs="$lockdirs /cache/gomod"
+    fi
+    # The stage container takes the same shared locks itself (stagelock,
+    # below) and holds them for its command's lifetime, so losing a holder
+    # container after it acknowledged never leaves the build unlocked.
+    args+=(--env "CI_CACHE_LOCK_DIRS=$lockdirs")
   fi
 fi
 if [ "$network" = bridge ]; then
@@ -282,14 +348,45 @@ for v in RELEASABILITY_PATTERNS PUBLIC_LITERALS_SKIP; do
   if [ -n "${!v:-}" ]; then args+=(--env "$v"); fi
 done
 
-cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
+cleanup() {
+  docker rm -f -v "$name" >/dev/null 2>&1 || true
+  # Release the cache-volume locks: each holder exits at the end of its stdin.
+  local fd
+  for fd in ${lockfds[@]+"${lockfds[@]}"}; do exec {fd}>&-; done
+  [ -z "${lockpids[*]:-}" ] || wait "${lockpids[@]}" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 # A scratch directory the image lacks, or the run's user cannot write, fails
 # the stage here by name, not later as a tool's ENOSPC or EACCES.
 # shellcheck disable=SC2016 # expands in the container, not here
 guard='[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { echo "in-toolchain-image: scratch directory $TMPDIR is missing or not writable" >&2; exit 2; }'
-docker create "${args[@]}" "$image" sh -c "$guard; $*" >/dev/null
+# The stage's own shared cache locks, held by its shell (and inherited by the
+# command) until the command ends: a trim's exclusive lock is refused for as
+# long as the build runs, whatever becomes of the holder containers above.
+# A lock the stage cannot take moves its caches to private directories on
+# the scratch volume before the command starts.
+# shellcheck disable=SC2016 # expands in the container, not here
+stagelock='if [ -n "${CI_CACHE_LOCK_DIRS:-}" ]; then
+  n=7 ok=1
+  command -v flock >/dev/null || ok=
+  for d in $CI_CACHE_LOCK_DIRS; do
+    [ -n "$ok" ] || break
+    if ( exec 3>>"$d/.ci-cache.lock" ) 2>/dev/null; then
+      eval "exec $n>>\"\$d/.ci-cache.lock\""
+      flock -s -n "$n" || ok=
+    else
+      ok=
+    fi
+    n=$((n + 1))
+  done
+  if [ -z "$ok" ]; then
+    echo "in-toolchain-image: warn: stage cache locks not taken; using private caches" >&2
+    export GOCACHE="$TMPDIR/gocache" GOLANGCI_LINT_CACHE="$TMPDIR/golangci"
+    case " $CI_CACHE_LOCK_DIRS " in *" /cache/gomod "*) export GOMODCACHE=/tmp/gomodcache ;; esac
+  fi
+fi'
+docker create "${args[@]}" "$image" sh -c "$guard; $stagelock; $*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
 docker start -a "$name"

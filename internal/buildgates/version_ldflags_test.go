@@ -130,7 +130,14 @@ func TestMakefileLDFlagsTargetsExist(t *testing.T) {
 // set to a distinct probe, and asserts each binary prints every probe in
 // its own field.
 func TestBinariesReportStampedVersion(t *testing.T) {
-	requireStampedTargetSet(t, "Makefile LDFLAGS", makefileLDFlagsTargets(t))
+	var binaryTargets []string
+	for _, target := range makefileLDFlagsTargets(t) {
+		// The library version is checked by TestMakefileLDFLAGSSetXkmsVersion.
+		if target != xkmsVersionTarget {
+			binaryTargets = append(binaryTargets, target)
+		}
+	}
+	requireStampedTargetSet(t, "Makefile LDFLAGS", binaryTargets)
 	var ldflags []string
 	for _, f := range stampedFields {
 		ldflags = append(ldflags, "-X", f.target+"="+f.probe)
@@ -280,6 +287,46 @@ func TestReleaseLDFlagsStampVersionTargets(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestDockerfilesStampLibraryVersion: a server or CLI image built by a
+// Dockerfile bypasses the Makefile, and its main module version is (devel),
+// so pkg/xkms.Version() would report "unknown" to health clients unless the
+// same -ldflags line also sets pkg/xkms.buildVersion to the release version
+// it stamps into main.Version (Codex #2322).
+func TestDockerfilesStampLibraryVersion(t *testing.T) {
+	mainVersion := regexp.MustCompile(`-X main\.Version=(\S+)`)
+	libVersion := regexp.MustCompile(`-X ` + regexp.QuoteMeta(modulePath+"/pkg/xkms.buildVersion") + `=(\S+)`)
+	files, err := filepath.Glob(filepath.Join(repoRoot, "Dockerfile*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := 0
+	for _, abs := range files {
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			m := mainVersion.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			stamped++
+			where := fmt.Sprintf("%s:%d", filepath.Base(abs), i+1)
+			libs := libVersion.FindAllStringSubmatch(line, -1)
+			if len(libs) != 1 {
+				t.Errorf("%s: stamps main.Version but sets pkg/xkms.buildVersion %d times, want once", where, len(libs))
+				continue
+			}
+			if libs[0][1] != m[1] {
+				t.Errorf("%s: pkg/xkms.buildVersion=%s, want main.Version's value %s", where, libs[0][1], m[1])
+			}
+		}
+	}
+	if stamped == 0 {
+		t.Fatal("no Dockerfile stamps main.Version; the glob or pattern is stale")
+	}
 }
 
 // releaseWorkflow builds from RELEASE_TAG on a workflow_dispatch repair, so
