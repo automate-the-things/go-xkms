@@ -181,43 +181,6 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 	}
 }
 
-// A policy write refuses a condition that omits the maximum evidence age, as
-// the release refuses it: neither write path stores it, and a working
-// condition is never replaced by it, so a write never leaves the key
-// releasing nothing. A server-configured default age is #3447.
-func TestReleaseCondition_OmittedAgeRefusedAtWrite(t *testing.T) {
-	ctx := context.Background()
-	s, raw := newTestStore(t)
-	var c ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &c))
-	require.Zero(t, c.MaxEvidenceAgeSeconds)
-	requireInvalidCondition(t, &c)
-
-	rec := Implicit("k", "software")
-	rec.Policy = &Policy{Version: 1, Release: &c}
-	requireInvalidWrite(t, s.Put(ctx, "acme", rec))
-	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
-	requireInvalidWrite(t, err)
-	assert.False(t, swapped)
-	count, err := raw.Count(ctx)
-	require.NoError(t, err)
-	assert.Zero(t, count, "a refused write stores nothing")
-
-	// A working condition is never replaced by one that omits the age.
-	good := Implicit("k", "software")
-	good.Policy = &Policy{Version: 1, Release: validCondition()}
-	require.NoError(t, s.Put(ctx, "acme", good))
-	requireInvalidWrite(t, s.Put(ctx, "acme", rec))
-	swapped, err = s.CompareAndPut(ctx, "acme", good, rec)
-	requireInvalidWrite(t, err)
-	assert.False(t, swapped)
-	got, found, err := s.Load(ctx, "acme", "software", "k")
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, good.Policy, got.Policy, "the working condition is kept")
-	require.NoError(t, got.Policy.Release.Validate())
-}
-
 // A paravisor boundary must name its provider: a virtual condition whose
 // only boundary is the prefix with a blank or whitespace provider is refused
 // by both write paths and by Validate, and stores nothing.

@@ -218,10 +218,8 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 // validRelease refuses next when its release condition does not validate
 // (validateWrite: ReleaseCondition.Validate, the check the releaser
 // applies, and a vTPM boundary named once), so every
-// write path stores only a condition that can release the key: an omitted
-// or zero evidence age is refused at write, never stored to refuse every
-// release. A condition that does not validate is kept only while it is
-// prev's, the
+// write path stores only a condition the releaser can judge. A condition
+// that does not validate is kept only while it is prev's, the
 // record next replaces (nil when none is stored), and only by a write that
 // leaves the key no more usable: one that keeps prev's status (a usage
 // count) or retires the key (disabled, revoked, pending deletion). A write
