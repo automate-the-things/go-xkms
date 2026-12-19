@@ -89,6 +89,38 @@ func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testin
 	require.NoError(t, err, "the refused removal left the root")
 }
 
+
+// A list of one purpose speaks for that purpose only (docs/SPEC.md
+// trust-root-list-sync): an image-signer list that carries a TPM root
+// imported one by one leaves the operator free to quarantine and remove
+// the TPM grant, and the image-signer list keeps granting image signing.
+func TestRootList_OtherPurposeListLeavesIndependentGrantWithdrawable(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	quarantined := generateTestCert(t, "TPM Root To Quarantine")
+	removed := generateTestCert(t, "TPM Root To Remove")
+	require.NoError(t, store.Add(ctx, quarantined, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Add(ctx, removed, purposeOpts(PurposeTPMManufacturer)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, quarantined, removed))
+	require.NoError(t, err)
+
+	_, err = store.SetPurpose(ctx, Fingerprint(quarantined), PurposeSynced)
+	require.NoError(t, err, "an image-signer list blocked the quarantine of a TPM grant")
+	require.NoError(t, store.Delete(ctx, Fingerprint(removed)), "an image-signer list blocked the removal of a TPM grant")
+
+	snap, err := store.platformRootSnapshot(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, snap.Quarantined, Fingerprint(quarantined))
+	tpm, err := store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.NotContains(t, fingerprints(tpm), Fingerprint(quarantined))
+	assert.NotContains(t, fingerprints(tpm), Fingerprint(removed))
+	images, err := store.Anchors(ctx, PurposeImageSigner)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{Fingerprint(quarantined), Fingerprint(removed)}, fingerprints(images), "the image-signer list's grant changed")
+}
+
 // An attestation-key appraisal judges by the PurposeTPMManufacturer
 // list alone: that list dropping a root withdraws it even while an
 // image-signer list carries the root, and an image-signer list dropping a
