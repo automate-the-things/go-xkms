@@ -19,7 +19,7 @@ import "errors"
 // Each is returned wrapped with its cause.
 var (
 	// ErrAppraiserConfig: the Appraiser has no results store, no quote
-	// appraiser or no endorsement intermediate.
+	// appraiser, no endorsement intermediate or no result issuer.
 	ErrAppraiserConfig = errors.New("vtpm appraisal: appraiser is not configured")
 
 	// ErrHostResultMissing: no result is stored for the caller's tenant
@@ -30,12 +30,20 @@ var (
 	// ErrHostAKCheckMissing: the stored host result has no passing
 	// attestation key certificate check.
 	ErrHostAKCheckMissing = errors.New("vtpm appraisal: stored host result has no passing attestation key check")
+	// ErrHostAKRefused: the host AK certificate, with the intermediates
+	// delivered with it, does not chain now to the tenant's AK anchors
+	// the platform trust-root store has not withdrawn.
+	ErrHostAKRefused = errors.New("vtpm appraisal: host attestation key certificate refused")
 	// ErrHostQuoteCheckMissing: the stored host result has no passing
 	// quote check.
 	ErrHostQuoteCheckMissing = errors.New("vtpm appraisal: stored host result has no passing quote check")
 	// ErrHostBootCheckMissing: the stored host result has no passing
 	// baseline (boot) check.
 	ErrHostBootCheckMissing = errors.New("vtpm appraisal: stored host result has no passing boot check")
+	// ErrHostEventLogCheckMissing: the stored host result has no passing
+	// event-log check: the host's boot event log was not replayed against
+	// its quote (step 1 of the vm appraisal order), or did not match.
+	ErrHostEventLogCheckMissing = errors.New("vtpm appraisal: stored host result has no passing event-log check")
 	// ErrHostNotAffirming: a check of the stored host result is absent or
 	// forged, so the result warns or contraindicates.
 	ErrHostNotAffirming = errors.New("vtpm appraisal: stored host result does not affirm")
@@ -47,9 +55,13 @@ var (
 	// ErrHostEKRefused: the host EK certificate does not chain to the
 	// tenant's EK anchors.
 	ErrHostEKRefused = errors.New("vtpm appraisal: host EK certificate refused")
-	// ErrHostIsVirtual: the host EK certificate carries the virtual TPM
-	// policy: the host is itself a virtual TPM.
-	ErrHostIsVirtual = errors.New("vtpm appraisal: host EK certificate is a virtual TPM's")
+	// ErrHostEKRevokedIntermediate: the host EK certificate was issued by a
+	// TPM endorsement intermediate the tenant's records now revoke.
+	ErrHostEKRevokedIntermediate = errors.New("vtpm appraisal: host EK certificate is of a revoked tenant endorsement intermediate")
+	// ErrHostIsVirtual: the host EK or AK certificate carries the virtual
+	// TPM policy, or the stored host result has root class virtual: the
+	// host is itself a virtual TPM.
+	ErrHostIsVirtual = errors.New("vtpm appraisal: host is a virtual TPM")
 	// ErrHostEKNotOfHostAK: the host AK certificate's permanent identifier
 	// is not the host EK certificate's.
 	ErrHostEKNotOfHostAK = errors.New("vtpm appraisal: host EK certificate is not the host attestation key's")
