@@ -16,11 +16,13 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -62,4 +64,33 @@ func TestRevokeCert_SignerFailureLeavesCleanupPending(t *testing.T) {
 	require.NoError(t, ca.RevokeCert(ctx, cert, opts), "the retry finishes the pending cleanup")
 	_, err = ca.keyStore.Signer(ctx, attrs)
 	require.Error(t, err, "the retry deletes the key")
+}
+
+// destroyedKeyStore reports every key confirmed destroyed, as the GCP KMS
+// backend does for a retained CryptoKey whose versions are all destroyed or
+// scheduled for destruction.
+type destroyedKeyStore struct {
+	xkms.Backend
+}
+
+func (f *destroyedKeyStore) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return nil, fmt.Errorf("retained: %w", backenderr.ErrKeyDestroyed)
+}
+
+// TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup: a key its backend
+// confirms destroyed is cleaned up, so a retry after the key was destroyed
+// but its record was not removed finishes rather than staying pending.
+func TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup(t *testing.T) {
+	ca := setupTestCA(t)
+	ctx := context.Background()
+	cert, _ := issueServerKeyedCert(t, ca, "destroyed-key.example.com")
+	ca.keyStore = &destroyedKeyStore{Backend: ca.keyStore}
+
+	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
+	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.Nil(t, rec, "the record of the destroyed key is removed")
+	revocation, err := ca.readRevocationRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.False(t, revocation.CleanupPending, "the cleanup is finished")
 }

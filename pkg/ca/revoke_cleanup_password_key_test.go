@@ -39,7 +39,8 @@ func passwordKeyAttrs(t *testing.T, keyCN, password string) *types.KeyAttributes
 // once it has read the stored key's public key and matched it to the
 // revoked certificate. A password-protected key, whose password the
 // issued-key record does not keep, cannot be opened to show that, so it is
-// kept; the certificate is still revoked and deleted.
+// kept; the certificate is still revoked and deleted, and the cleanup is
+// reported unfinished and stays pending with the record naming the key.
 func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
@@ -49,7 +50,8 @@ func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	_, err := ca.keyStore.Signer(ctx, passwordKeyAttrs(t, cn, "key-password"))
 	require.NoError(t, err, "the key opens with its password before revocation")
 
-	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
+	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true})
+	require.ErrorIs(t, err, ErrKeyRetrievalFailed, "the unfinished cleanup is reported")
 
 	_, err = ca.keyStore.Signer(ctx, passwordKeyAttrs(t, cn, "key-password"))
 	require.NoError(t, err, "the password-protected key is kept")
@@ -58,4 +60,11 @@ func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	revoked, err := ca.IsRevoked(cert.SerialNumber)
 	require.NoError(t, err)
 	require.True(t, revoked, "the certificate is revoked")
+
+	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec, "the record naming the kept key stays")
+	revocation, err := ca.readRevocationRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.True(t, revocation.CleanupPending, "the cleanup stays pending")
 }
