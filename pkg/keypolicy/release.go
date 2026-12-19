@@ -214,10 +214,12 @@ func decodeLaunchMeasurement(raw json.RawMessage) (digest []byte, old bool, err 
 	return d, false, nil
 }
 
-// legacyLaunchFault returns why the old {name, digest} launch measurements
-// c was read with were refused when names were kept: an entry with no name,
-// or a name repeated. It returns "" when c was not read in the old form or
-// its launch measurements have changed since.
+// legacyLaunchFault returns why launch measurements c was read with in the
+// old {name, digest} form release nothing: each named the measurement its
+// digest had to equal, which a digest matched against any launch entry no
+// longer checks, so the owner rewrites them as digests first. It returns ""
+// when c was not read in the old form or its launch measurements have
+// changed since.
 func (c *ReleaseCondition) legacyLaunchFault() string {
 	if c.legacyLaunch == nil {
 		return ""
@@ -226,30 +228,7 @@ func (c *ReleaseCondition) legacyLaunchFault() string {
 	if err != nil || !slices.EqualFunc(read, c.LaunchMeasurements, bytes.Equal) {
 		return ""
 	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(c.legacyLaunch, &entries); err != nil {
-		return ""
-	}
-	seen := make(map[string]struct{}, len(entries))
-	for i, entry := range entries {
-		if trimmed := bytes.TrimLeft(entry, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
-			continue
-		}
-		var obj struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(entry, &obj); err != nil {
-			return fmt.Sprintf("launch measurement %d: %v", i, err)
-		}
-		if strings.TrimSpace(obj.Name) == "" {
-			return fmt.Sprintf("launch measurement %d has no name", i)
-		}
-		if _, dup := seen[obj.Name]; dup {
-			return fmt.Sprintf("launch measurement %q is repeated", obj.Name)
-		}
-		seen[obj.Name] = struct{}{}
-	}
-	return ""
+	return "launch measurements are stored by name; rewrite them as digests"
 }
 
 // TCB is a class-specific trusted computing base level: the security
@@ -305,8 +284,13 @@ func (c *ReleaseCondition) Validate() error {
 	if c.MaxEvidenceAgeSeconds < 0 {
 		return &InvalidReleaseConditionError{Reason: "maximum evidence age is negative"}
 	}
-	// Launch measurements stored in the old form stay as invalid as they
-	// were then until they are changed: each needed a unique name.
+	// A zero age stored before zero meant the server's maximum released
+	// nothing, and stays so until it is changed.
+	if c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0 {
+		return &InvalidReleaseConditionError{Reason: "maximum evidence age is zero"}
+	}
+	// Launch measurements stored in the old form release nothing until
+	// they are rewritten as digests.
 	if reason := c.legacyLaunchFault(); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}

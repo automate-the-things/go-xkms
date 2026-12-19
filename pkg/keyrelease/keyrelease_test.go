@@ -1111,35 +1111,69 @@ func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
 func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
-	for form, launch := range map[string]string{
-		"bare digest":           string(digest),
-		"stored {name, digest}": `{"name":"launch","digest":` + string(digest) + `}`,
-	} {
-		t.Run(form, func(t *testing.T) {
-			var cond keypolicy.ReleaseCondition
-			require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
-				`"],"launch_measurements":[`+launch+`],"max_evidence_age_seconds":300}`), &cond))
-			require.Equal(t, [][]byte{launchDigest()}, cond.LaunchMeasurements)
-
-			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
-				rec.Policy.Release = &cond
-				a.format = formatTPM
-				virtual(a, claims.BoundaryHypervisor)
-				a.hostID, a.hostAffirm = testHostResultID, true
-			}, ErrReleaseClassRefused)
-
-			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
-				rec.Policy.Release = &cond
-				a.format = formatTPM
-			}, nil)
-
-			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
-				rec.Policy.Release = &cond
-				a.format = formatTPM
-				a.entries = [][]byte{{0x01}}
-			}, ErrLaunchMeasurementAbsent)
-		})
+	decode := func(t *testing.T, launch string) *keypolicy.ReleaseCondition {
+		t.Helper()
+		var cond keypolicy.ReleaseCondition
+		require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
+			`"],"launch_measurements":[`+launch+`],"max_evidence_age_seconds":300}`), &cond))
+		require.Equal(t, [][]byte{launchDigest()}, cond.LaunchMeasurements)
+		return &cond
 	}
+	cond := decode(t, string(digest))
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = cond
+		a.format = formatTPM
+		virtual(a, claims.BoundaryHypervisor)
+		a.hostID, a.hostAffirm = testHostResultID, true
+	}, ErrReleaseClassRefused)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = cond
+		a.format = formatTPM
+	}, nil)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = cond
+		a.format = formatTPM
+		a.entries = [][]byte{{0x01}}
+	}, ErrLaunchMeasurementAbsent)
+}
+
+// A condition stored with {name, digest} launch measurements named the
+// measurement each digest had to equal; matching the digest against any
+// launch entry would release to more evidence than its owner set, so it
+// releases nothing until it is rewritten as digests.
+func TestJudge_StoredNamedLaunchMeasurementsReleaseNothing(t *testing.T) {
+	digest, err := json.Marshal(launchDigest())
+	require.NoError(t, err)
+	var cond keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
+		`"],"launch_measurements":[{"name":"launch","digest":`+string(digest)+`}],"max_evidence_age_seconds":300}`), &cond))
+	require.Equal(t, [][]byte{launchDigest()}, cond.LaunchMeasurements)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &cond
+		a.format = formatTPM
+	}, ErrNoReleasePolicy)
+}
+
+// A condition stored with an explicit zero evidence age released nothing
+// before zero meant the server's maximum, and still releases nothing.
+func TestJudge_StoredZeroEvidenceAgeReleasesNothing(t *testing.T) {
+	var cond keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
+		`"],"max_evidence_age_seconds":0}`), &cond))
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) {
+		rec.Policy.Release = &cond
+	}, ErrNoReleasePolicy)
+
+	var unset keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
+		`"]}`), &unset))
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) {
+		rec.Policy.Release = &unset
+	}, nil)
 }
 
 // Every root class against every minimum: a result releases only at or

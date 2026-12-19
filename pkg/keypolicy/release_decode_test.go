@@ -35,7 +35,12 @@ func TestReleaseCondition_DecodesOldLaunchMeasurements(t *testing.T) {
 	assert.Equal(t, [][]byte{{0xaa, 0xbb, 0xcc}, {1, 2, 3}}, p.Release.LaunchMeasurements)
 	assert.Equal(t, []string{"tpm"}, p.Release.PlatformClasses)
 	assert.Equal(t, int64(300), p.Release.MaxEvidenceAgeSeconds)
-	require.NoError(t, p.Release.Validate())
+	requireInvalidCondition(t, p.Release)
+
+	// The same digests written as digests validate.
+	rewritten := *p.Release
+	rewritten.legacyLaunch = nil
+	require.NoError(t, rewritten.Validate())
 }
 
 // Launch measurements stored in the old form that were invalid then stay
