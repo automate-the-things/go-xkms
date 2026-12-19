@@ -2921,8 +2921,8 @@ func (ca *CA) issueSignedSpec(
 
 	// The cert-issued entry is written before the certificate is stored or
 	// returned: a certificate whose entry could not be written is refused.
-	// A precertificate is signed by this CA's key, so it is logged too,
-	// marked as one (RFC 6962 §3.1).
+	// A precertificate is signed by this CA's key, so it is logged too
+	// (RFC 6962 §3.1).
 	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
 		return nil, err
 	}

@@ -1,14 +1,12 @@
 package ca
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"math/big"
 
-	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -66,19 +64,15 @@ type IssuedEntry struct {
 
 	// TenantID is the issuing tenant, empty for a tenantless issuance.
 	TenantID string
-
-	// AuthorityKeyID is the certificate's authority key identifier, which
-	// names the issuing CA: a serial is unique only per issuer. Empty when
-	// the certificate carries none.
-	AuthorityKeyID []byte
-
-	// Precertificate marks an RFC 6962 §3.1 precertificate: its final
-	// certificate shares its serial and has an entry of its own.
-	Precertificate bool
 }
 
 // IssuanceLog appends the cert-issued entry of every certificate a CA
-// issues to the transparency log. An error refuses the issuance.
+// issues to the transparency log, an RFC 6962 §3.1 precertificate included.
+// An error refuses the issuance: the certificate is neither stored nor
+// returned, though a key generated for it stays in the keystore for a retry
+// to reuse. The entry is appended before the certificate is stored, so a
+// store that then fails leaves an entry for a certificate never returned:
+// the log can name more certificates than were handed out, never fewer.
 type IssuanceLog interface {
 	AppendIssued(ctx context.Context, entry *IssuedEntry) error
 }
@@ -112,8 +106,6 @@ func (ca *CA) logIssued(ctx context.Context, cert *x509.Certificate, profile Pro
 		CertificateSHA256: sha256.Sum256(cert.Raw),
 		Serial:            new(big.Int).Set(cert.SerialNumber),
 		TenantID:          tenantID,
-		AuthorityKeyID:    bytes.Clone(cert.AuthorityKeyId),
-		Precertificate:    isPrecertificate(cert),
 	}
 	if profile != nil {
 		entry.Profile = profile.Name()
@@ -122,15 +114,4 @@ func (ca *CA) logIssued(ctx context.Context, cert *x509.Certificate, profile Pro
 		return &errs.Joined{Lead: ErrIssuanceLogFailed, Cause: err}
 	}
 	return nil
-}
-
-// isPrecertificate reports whether cert carries the RFC 6962 §3.1 poison
-// extension.
-func isPrecertificate(cert *x509.Certificate) bool {
-	for _, ext := range cert.Extensions {
-		if ext.Id.Equal(ct.OIDPrecertPoison) {
-			return true
-		}
-	}
-	return false
 }

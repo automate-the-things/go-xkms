@@ -57,9 +57,6 @@ func TestIssuanceLog_SignCSRExternalSignerLogged(t *testing.T) {
 
 	require.Len(t, log.entries, 1)
 	assert.True(t, log.loggedSerial(cert))
-	assert.Equal(t, issuerCert.SubjectKeyId, log.entries[0].AuthorityKeyID,
-		"the entry names the issuer that signed the certificate")
-	assert.False(t, log.entries[0].Precertificate)
 }
 
 // A log that refuses the append refuses a caller-signed certificate too.
@@ -79,7 +76,7 @@ func TestIssuanceLog_SignCSRExternalSignerAppendFailure(t *testing.T) {
 }
 
 // A precertificate is signed with the CA's key, so it has an entry of its
-// own, marked as a precertificate, before it is returned.
+// own before it is returned.
 func TestIssuanceLog_PrecertificateLogged(t *testing.T) {
 	log := &recordingIssuanceLog{}
 	ca := newIssuanceLogTestCA(t, log)
@@ -93,11 +90,10 @@ func TestIssuanceLog_PrecertificateLogged(t *testing.T) {
 
 	require.Len(t, log.entries, 1)
 	entry := log.entries[0]
-	assert.True(t, entry.Precertificate)
+	assert.Equal(t, EntryKindCertIssued, entry.Kind)
 	assert.Equal(t, sha256.Sum256(precert.Raw), entry.CertificateSHA256)
 	assert.Zero(t, entry.Serial.Cmp(precert.SerialNumber))
-	assert.NotEmpty(t, entry.AuthorityKeyID)
-	assert.Equal(t, precert.AuthorityKeyId, entry.AuthorityKeyID)
+	assert.Equal(t, testTenant, entry.TenantID)
 }
 
 // A log that refuses the append refuses the precertificate: it is not
