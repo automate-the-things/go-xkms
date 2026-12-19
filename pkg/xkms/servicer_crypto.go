@@ -964,11 +964,27 @@ func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req 
 		return &transport.VerifyResponse{Valid: valid}, nil
 
 	default:
+		// An opaque public key, such as a PKCS#11 token's ML-DSA object
+		// handle, is checked by the backend that holds it, against the same
+		// version's key.
+		if v, ok := b.KeyProvider().(backendVerifier); ok {
+			if verifyErr := v.Verify(attrs, digest, req.Signature); verifyErr != nil {
+				return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
+			}
+			return &transport.VerifyResponse{Valid: true}, nil
+		}
 		return nil, &ErrOperationWrap{
 			Sentinel: ErrVerificationFailed,
 			Detail:   fmt.Sprintf("unsupported public key type %T", pubKey),
 		}
 	}
+}
+
+// backendVerifier is a backend that checks a signature with the key attrs
+// describes itself, as a PKCS#11 token does for a key whose public half it
+// does not export.
+type backendVerifier interface {
+	Verify(attrs *types.KeyAttributes, digest, signature []byte) error
 }
 
 // mldsaPublicKey is an ML-DSA public key a backend's signer returns
