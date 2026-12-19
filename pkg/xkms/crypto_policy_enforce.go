@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -407,4 +408,62 @@ func storedSecretName(k *versionedKey, mode string) cryptoagility.Name {
 	}
 	name, _ := aeadName(k.representative().SymmetricAlgorithm)
 	return name
+}
+
+
+// wrapNamedAESBits is the AES key size a size-named key wrap names.
+var wrapNamedAESBits = map[types.KeyWrapAlgorithm]int{
+	types.WrapAES128KWP: 128,
+	types.WrapAES256KWP: 256,
+}
+
+// aesKeyBits is the size of an AES key by its symmetric algorithm.
+var aesKeyBits = map[types.SymmetricAlgorithm]int{
+	types.SymmetricAES128GCM: 128,
+	types.SymmetricAES192GCM: 192,
+	types.SymmetricAES256GCM: 256,
+}
+
+// checkWrapKeySize refuses a size-named AES key wrap (AES_128_KWP,
+// AES_256_KWP) by a key that is not an AES key of that size. The wrap
+// implementation runs every AES-KWP name as generic AES-KWP over the key it
+// is given, so without this a policy allowing only AES_256_KWP would admit
+// a wrap under a 128-bit key. It runs before the target is exported or a
+// use counted. A key whose size is not known is refused.
+func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
+	want, named := wrapNamedAESBits[types.KeyWrapAlgorithm(algorithm)]
+	if !named {
+		return nil
+	}
+	got := 0
+	if attrs != nil && attrs.IsSymmetric() {
+		got = aesKeyBits[attrs.SymmetricAlgorithm]
+	}
+	if got == want {
+		return nil
+	}
+	if got == 0 {
+		return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs a %d-bit AES key; the wrapping key is not an AES key of known size", algorithm, want)}
+	}
+	return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs a %d-bit AES key; the wrapping key is %d-bit", algorithm, want, got)}
+}
+
+
+// precheckWrapKeySize runs checkWrapKeySize on a WrapKeyByID request's
+// wrapping key before the target is exported. A wrapping key that does not
+// resolve is left to the lookup that follows the export, which reports it
+// in its usual order; the check runs again on the version that wraps.
+func (s *XKMSService) precheckWrapKeySize(ctx context.Context, req *transport.WrapKeyByIDRequest) error {
+	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named {
+		return nil
+	}
+	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil
+	}
+	k, err := s.resolveKey(ctx, b, req.WrappingKeyBackend, req.WrappingKeyID)
+	if err != nil {
+		return nil
+	}
+	return checkWrapKeySize(req.Algorithm, k.representative())
 }

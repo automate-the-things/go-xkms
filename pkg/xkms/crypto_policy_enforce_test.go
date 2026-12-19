@@ -404,6 +404,38 @@ func TestEnforce_WrappedKeyRetiredAfterGrace(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 }
 
+
+// TestEnforce_SizeNamedWrapNeedsThatKeySize: a policy allowing only
+// AES_256_KWP does not admit a wrap or unwrap under a 128-bit key, though
+// the wrap implementation would run it as generic AES-KWP.
+func TestEnforce_SizeNamedWrapNeedsThatKeySize(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "kek", "aes-128-gcm", 0)
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true,
+	})
+	require.NoError(t, err)
+	wrapped, err := peWrap(e.svc, types.WrapAESKWP)
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, []string{string(types.WrapAES256KWP)})
+
+	_, err = peWrap(e.svc, types.WrapAES256KWP)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	assert.Contains(t, err.Error(), "128-bit")
+	_, err = peUnwrap(e.svc, types.WrapAES256KWP, wrapped.WrappedKey)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+	// A 256-bit KEK runs the name the policy allows.
+	genKey(t, e.svc, "", "kek256", "aes-256-gcm", 0)
+	resp, err := e.svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+		WrappingKeyBackend: "software", WrappingKeyID: "kek256",
+		TargetKeyBackend: "software", TargetKeyID: "target",
+		Algorithm: string(types.WrapAES256KWP),
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.WrappedKey)
+}
+
 // --- key creation ---
 
 func TestEnforce_GenerateKeyRefusedOutsidePolicy(t *testing.T) {
