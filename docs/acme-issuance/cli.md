@@ -127,7 +127,7 @@ the ACME server (draft-ietf-acme-device-attest). There is no flag-based, config-
 
 | Verb | Args | Purpose |
 |---|---|---|
-| `device enroll <name> [--config-out <path>]` | spec name | Enroll the device via `enroll-01`, issuing its IAK and IDevID certificates. With `mac:` on the spec, the server is first asked for the configuration the device's tenant pre-defined for it (matched by its EK and MAC): a device with none is issued nothing (endorse-01); `--config-out` writes the downloaded configuration to a file at mode 0600 and needs `mac:` on the spec |
+| `device enroll <name> [--config-out <path>]` | spec name | Enroll the device via `enroll-01`, issuing its IAK and IDevID certificates. With `mac:` on the spec, the server is first asked for the configuration the device's tenant pre-defined for it (matched by its EK and MAC): a device with none is issued nothing and goes to endorse-01: the command prints its endorsement request (`Endorsement request: ...`, its EK, MAC and a nonce) for an admin to approve, then fails; `--config-out` writes the downloaded configuration to a file at mode 0600 and needs `mac:` on the spec |
 | `device attest <name>` | spec name | Attest the device via `device-attest-01`: the IAK certifies the certificate key, which the TPM holds under the Platform SRK |
 
 ```

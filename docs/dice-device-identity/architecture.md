@@ -18,6 +18,9 @@ certificate profile for them.
 DICE is the **fourth** attestation format in this repository, beside TPM 2.0,
 Android Key and YubiKey PIV. It is the only one for a device with no clock.
 
+The EAT profile trusted-firmware's devices declare, with its OID, measured
+layers, hardware models and crypto tiers, is [eat-profile.md](eat-profile.md).
+
 ## Language
 
 This feature provides **DICE-based device identity with a hardware root of

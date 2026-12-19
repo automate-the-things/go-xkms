@@ -552,8 +552,13 @@ func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identi
 // unchanged otherwise.
 func (s *XKMSService) authorizeAudited(ctx context.Context, tenantID, resource, action string) error {
 	identity := auth.GetIdentity(ctx)
-	err := s.authorizeTenant(ctx, identity, tenantID, resource, action)
+	return s.auditDecision(ctx, identity, tenantID, resource, action, s.authorizeTenant(ctx, identity, tenantID, resource, action))
+}
 
+// auditDecision records the decision err (nil is an allow) on identity's
+// resource:action against tenantID on the audit chain and returns err, or
+// go-qrdb's *AuditGateError when the audit write fails.
+func (s *XKMSService) auditDecision(ctx context.Context, identity *auth.Identity, tenantID, resource, action string, err error) error {
 	event := &audit.Event{
 		Timestamp: time.Now(),
 		Action:    action,
@@ -1845,7 +1850,7 @@ func RotateKey(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 		backendName = svc.defaultBackendName()
 	}
 
-	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN)
+	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN, nil)
 	if errors.Is(err, ErrKeyNotFound) {
 		// A kid operation reports a missing key as the backend sentinel,
 		// as loadStoredKeyAttrs does.
