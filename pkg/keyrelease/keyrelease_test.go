@@ -1133,3 +1133,44 @@ func TestJudge_FormatRegisteredUnderCVMClassNeedsProtocolBinding(t *testing.T) {
 	a.format = formatTPM
 	requireJudged(t, r, rec, a, "")
 }
+
+// A report-data format registered under the contract's SEV-SNP or TDX
+// class as the only entry of that class is held to the protocol binding
+// too: the requirement comes with the class it is registered under, not
+// with a canonical format registered beside it.
+func TestJudge_AlternateFormatAloneInCVMClassNeedsProtocolBinding(t *testing.T) {
+	for _, class := range []string{string(claims.HostClassSEVSNP), string(claims.HostClassTDX)} {
+		t.Run(class, func(t *testing.T) {
+			const alternate EvidenceFormat = "test/alternate-cvm-report"
+			reg := NewRegistry()
+			require.NoError(t, reg.Register(alternate, class))
+			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+			rec := testRecord()
+			rec.Policy.Release.PlatformClasses = []string{class}
+
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = alternate
+			requireJudged(t, r, rec, a, ReasonKeyBinding)
+
+			p := protocolBound(t, workloadKey(t).PublicKey())
+			p.format = alternate
+			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: p})
+			require.NoError(t, err, "the alternate format bound by the protocol digest releases")
+		})
+	}
+}
+
+// A result whose platform class the condition does not allow is refused by
+// the public ReleaseKey with the documented step-7 error.
+func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	a.format = formatTPM
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonPlatformClass, refusal.Reason)
+	assert.ErrorIs(t, err, ErrReleaseClassRefused)
+}

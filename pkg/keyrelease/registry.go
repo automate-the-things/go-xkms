@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // EvidenceFormat names an evidence format the Verifier appraises, for
@@ -64,11 +66,22 @@ func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	return class, ok
 }
 
+// protocolBoundClasses are the contract's confidential-VM platform classes:
+// a format registered under one must bind the recipient key by the
+// protocol's binding digest, whether or not a format of
+// protocolBoundFormats is registered beside it.
+var protocolBoundClasses = map[string]bool{
+	string(claims.HostClassSEVSNP): true,
+	string(claims.HostClassTDX):    true,
+}
+
 // protocolBound reports whether evidence in format must bind the recipient
 // key by the protocol's binding digest: a confidential-VM format of
-// protocolBoundFormats, or any format registered under the same class as
-// one, so a further report-data format registered for a confidential-VM
-// class carries its binding requirement with its registration.
+// protocolBoundFormats, a format registered under a confidential-VM class
+// of protocolBoundClasses, or any format registered under the same class
+// as one of protocolBoundFormats, so a further report-data format
+// registered for a confidential-VM class carries its binding requirement
+// with its registration, alone or beside the canonical format.
 func (r *Registry) protocolBound(format EvidenceFormat) bool {
 	if protocolBoundFormats[format] {
 		return true
@@ -78,6 +91,9 @@ func (r *Registry) protocolBound(format EvidenceFormat) bool {
 	class, ok := r.classes[format]
 	if !ok {
 		return false
+	}
+	if protocolBoundClasses[class] {
+		return true
 	}
 	for f := range protocolBoundFormats {
 		if have, ok := r.classes[f]; ok && have == class {
