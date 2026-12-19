@@ -12,6 +12,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // cancellingTenantCAKeys fails its first EnsureTenant after cancelling the
@@ -68,7 +70,7 @@ func TestProvisioningTenantService_CancelledCreateRollsBackForRetry(t *testing.T
 	keys := &cancellingTenantCAKeys{cancel: cancel}
 	p := newProvisioningTenantService(newRealTenantService(t), keys)
 
-	_, err := p.CreateTenant(ctx, "tenant-a", "Tenant A", "")
+	_, err := p.CreateTenant(ctx, "tenant-a", "Tenant A", "", testutil.NoFirstAdmin())
 	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 
@@ -119,13 +121,13 @@ func TestProvisioningTenantService_NativeOnboardingAfterUndoneCreateGetsLoginCA(
 	require.NoError(t, s.provisionTenantCAKeys(ctx))
 
 	p := newProvisioningTenantService(native, failingEnsureTenantCAKeys{f})
-	_, err := p.CreateTenant(ctx, "tenant-u", "U", "")
+	_, err := p.CreateTenant(ctx, "tenant-u", "U", "", testutil.NoFirstAdmin())
 	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-u")
 	require.Error(t, err, "the failed create must be undone")
 
-	_, err = native.CreateTenant(ctx, "tenant-u", "U", qrdbsdk.TenantIsolationType(""))
+	_, err = native.CreateTenant(ctx, "tenant-u", "U", qrdbsdk.TenantIsolationType(""), testutil.NoFirstAdmin())
 	require.NoError(t, err)
 
 	prov, err := f.ProviderForTenant("tenant-u")
@@ -175,15 +177,15 @@ func TestProvisionTenantCAKeys_RestartAfterFailedRollbackResumesUndo(t *testing.
 
 	// A finished undo, then a native re-create of the same ID that never
 	// asks for its provider before the restart.
-	_, err := p.CreateTenant(ctx, "tenant-n", "N", "")
+	_, err := p.CreateTenant(ctx, "tenant-n", "N", "", testutil.NoFirstAdmin())
 	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
-	_, err = native.CreateTenant(ctx, "tenant-n", "N", qrdbsdk.TenantIsolationType(""))
+	_, err = native.CreateTenant(ctx, "tenant-n", "N", qrdbsdk.TenantIsolationType(""), testutil.NoFirstAdmin())
 	require.NoError(t, err)
 
 	// A rollback whose CA cleanup fails keeps the tenant.
 	base.fail.Store(true)
-	_, err = p.CreateTenant(ctx, "tenant-r", "R", "")
+	_, err = p.CreateTenant(ctx, "tenant-r", "R", "", testutil.NoFirstAdmin())
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-r")
 	require.NoError(t, err, "a rollback whose CA cleanup failed keeps the tenant")

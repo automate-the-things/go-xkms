@@ -18881,8 +18881,14 @@ type CreateTenantRequest struct {
 	// barrier_auto_unseal opts a dedicated-isolation tenant into system-managed
 	// auto-unseal (entitlement-gated). Default false is self-managed.
 	BarrierAutoUnseal bool `protobuf:"varint,5,opt,name=barrier_auto_unseal,json=barrierAutoUnseal,proto3" json:"barrier_auto_unseal,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// admin_username names the tenant's first admin (required): the user created
+	// in the tenant with the Admin role.
+	AdminUsername string `protobuf:"bytes,6,opt,name=admin_username,json=adminUsername,proto3" json:"admin_username,omitempty"`
+	// admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+	// DER SubjectPublicKeyInfo (required), bound to the admin user.
+	AdminKeyFingerprint string `protobuf:"bytes,7,opt,name=admin_key_fingerprint,json=adminKeyFingerprint,proto3" json:"admin_key_fingerprint,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CreateTenantRequest) Reset() {
@@ -18948,6 +18954,20 @@ func (x *CreateTenantRequest) GetBarrierAutoUnseal() bool {
 		return x.BarrierAutoUnseal
 	}
 	return false
+}
+
+func (x *CreateTenantRequest) GetAdminUsername() string {
+	if x != nil {
+		return x.AdminUsername
+	}
+	return ""
+}
+
+func (x *CreateTenantRequest) GetAdminKeyFingerprint() string {
+	if x != nil {
+		return x.AdminKeyFingerprint
+	}
+	return ""
 }
 
 // CreateTenantResponse contains the created tenant.
@@ -31513,13 +31533,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12-\n" +
 	"\x06quotas\x18\x02 \x01(\v2\x15.xkms.v1.TenantQuotasR\x06quotas\"I\n" +
 	"\x1aUpdateTenantQuotasResponse\x12+\n" +
-	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\xb2\x01\n" +
+	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\x8d\x02\n" +
 	"\x13CreateTenantRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12%\n" +
 	"\x0eisolation_type\x18\x04 \x01(\tR\risolationType\x12.\n" +
-	"\x13barrier_auto_unseal\x18\x05 \x01(\bR\x11barrierAutoUnseal\"C\n" +
+	"\x13barrier_auto_unseal\x18\x05 \x01(\bR\x11barrierAutoUnseal\x12%\n" +
+	"\x0eadmin_username\x18\x06 \x01(\tR\radminUsername\x122\n" +
+	"\x15admin_key_fingerprint\x18\a \x01(\tR\x13adminKeyFingerprint\"C\n" +
 	"\x14CreateTenantResponse\x12+\n" +
 	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"/\n" +
 	"\x10GetTenantRequest\x12\x1b\n" +

@@ -4059,6 +4059,12 @@ message CreateTenantRequest {
   // barrier_auto_unseal opts a dedicated-isolation tenant into system-managed
   // auto-unseal (entitlement-gated). Default false is self-managed.
   bool barrier_auto_unseal = 5;
+  // admin_username names the tenant's first admin (required): the user created
+  // in the tenant with the Admin role.
+  string admin_username = 6;
+  // admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+  // DER SubjectPublicKeyInfo (required), bound to the admin user.
+  string admin_key_fingerprint = 7;
 }
 
 // CreateTenantResponse contains the created tenant.
