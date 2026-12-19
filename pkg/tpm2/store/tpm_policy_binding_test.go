@@ -182,15 +182,41 @@ func TestUnmarshalTPMPolicyBinding_RejectsMalformed(t *testing.T) {
 
 // TestUnmarshalTPMPolicyBinding_RejectsUnknownVersion proves a record from a
 // newer writer is refused with a version error, not decoded by guesswork.
+// TestTPMPolicyBinding_PartialRecordIsVersioned proves a record of a policy
+// approved in part, whose revoked branch is an empty entry, is written at
+// TPMPolicyBindingPartialVersion, so a reader of version 3 records, which
+// refuses an empty entry, refuses it by its version; a record of a policy
+// approved in full stays at TPMPolicyBindingVersion, and a version 3 record
+// with an empty entry is malformed.
+func TestTPMPolicyBinding_PartialRecordIsVersioned(t *testing.T) {
+	full, err := validBinding().MarshalBinary()
+	require.NoError(t, err)
+	assert.Equal(t, TPMPolicyBindingVersion, full[4], "a policy approved in full keeps version 3")
+
+	partial := validBinding()
+	partial.Approvals[0] = []byte{}
+	record, err := partial.MarshalBinary()
+	require.NoError(t, err)
+	assert.Equal(t, TPMPolicyBindingPartialVersion, record[4])
+	got, err := UnmarshalTPMPolicyBinding(record)
+	require.NoError(t, err)
+	assert.Equal(t, partial.Approvals, got.Approvals)
+
+	record[4] = TPMPolicyBindingVersion
+	_, err = UnmarshalTPMPolicyBinding(record)
+	var formatErr *TPMPolicyBindingFormatError
+	require.ErrorAs(t, err, &formatErr, "a version 3 record has no empty entry")
+}
+
 func TestUnmarshalTPMPolicyBinding_RejectsUnknownVersion(t *testing.T) {
 	record, err := validBinding().MarshalBinary()
 	require.NoError(t, err)
-	record[4] = TPMPolicyBindingVersion + 1
+	record[4] = TPMPolicyBindingPartialVersion + 1
 
 	_, err = UnmarshalTPMPolicyBinding(record)
 	var versionErr *TPMPolicyBindingVersionError
 	require.ErrorAs(t, err, &versionErr)
-	assert.Equal(t, TPMPolicyBindingVersion+1, versionErr.Version)
+	assert.Equal(t, TPMPolicyBindingPartialVersion+1, versionErr.Version)
 	assert.Contains(t, versionErr.Error(), "version")
 }
 
