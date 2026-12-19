@@ -59,6 +59,7 @@ type XKMSServicer interface {
 	CredentialManagementServicer
 	BootstrapServicer
 	InviteServicer
+	DeviceServicer
 }
 
 // InviteServicer redeems administrator-issued account-activation
@@ -84,6 +85,36 @@ type InviteServicer interface {
 	// ActivateInvitePIV activates the account by verifying a presented PIV
 	// certificate instead of a WebAuthn ceremony.
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
+}
+
+// DeviceServicer pairs devices into, revokes them from, shares them out of
+// and syncs the caller's tenant device registry (SPEC row
+// device-share-policy). Each verb is gated
+// on its device:* permission through the Authorizer and acts on the caller's
+// own tenant only.
+type DeviceServicer interface {
+	// PairDevice pairs req's device into the caller's tenant, gated on
+	// device:pair.
+	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
+
+	// RevokeDevice revokes the caller's tenant's device deviceID, gated on
+	// device:revoke. A device already revoked keeps its first revocation
+	// time and the call succeeds.
+	RevokeDevice(ctx context.Context, deviceID string) error
+
+	// ShareDevice grants subject use of the caller's tenant's device
+	// deviceID, gated on device:share. A revoked device cannot be shared,
+	// and a subject already shared keeps its first share.
+	ShareDevice(ctx context.Context, deviceID, subject string) error
+
+	// UnshareDevice withdraws subject's use of the caller's tenant's device
+	// deviceID, gated on device:share. A subject the device is not shared
+	// with is a success.
+	UnshareDevice(ctx context.Context, deviceID, subject string) error
+
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, gated on device:sync.
+	SyncDevices(ctx context.Context) (*SyncDevicesResponse, error)
 }
 
 // HealthServicer handles health checks.

@@ -60,6 +60,19 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// WithAttestationEndorsementIntermediate sets the endorsement intermediate:
+// an EK certificate under it makes the result root.class platform-rooted.
+var WithAttestationEndorsementIntermediate = appraisal.WithEndorsementIntermediate
+
+// AttestationTenantEndorsementIntermediates finds the endorsement
+// intermediates of a tenant's own CA: an EK certificate under one is
+// platform-rooted, never hardware-rooted.
+type AttestationTenantEndorsementIntermediates = appraisal.TenantEndorsementIntermediates
+
+// WithAttestationTenantEndorsementIntermediates sets the source of the
+// tenant endorsement intermediates.
+var WithAttestationTenantEndorsementIntermediates = appraisal.WithTenantEndorsementIntermediates
+
 // AttestationResultIssuer signs the per-layer attestation results of an
 // appraisal.
 type AttestationResultIssuer = appraisal.ResultIssuer
@@ -67,6 +80,11 @@ type AttestationResultIssuer = appraisal.ResultIssuer
 // WithAttestationResultIssuer makes the Appraiser issue signed per-layer
 // attestation results after each quote appraisal.
 var WithAttestationResultIssuer = appraisal.WithResultIssuer
+
+// WithAttestationLaunchRegisters names the registers a container runtime
+// extends at launch; a quote appraisal replays a submitted launch log to
+// each, and without them a submitted log proves no launch.
+var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
 
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
@@ -332,6 +350,17 @@ type (
 	AttestationQuoteClock        = appraisal.QuoteClock
 	AttestationResultStore       = appraisal.ResultStore
 	AttestationAtomicResultStore = appraisal.AtomicResultStore
+	AttestationDAOResultStore    = appraisal.DAOResultStore
+	AttestationLaunchEntry       = appraisal.LaunchEntry
+	AttestationPolicyException   = appraisal.PolicyException
+)
+
+// The result format this code writes, the platform class of a TPM quote
+// appraisal and the policy exception of an allow-unsigned launch.
+const (
+	AttestationResultFormatVersion          = appraisal.ResultFormatVersion
+	AttestationPlatformClassTPM             = appraisal.PlatformClassTPM
+	AttestationPolicyExceptionAllowUnsigned = appraisal.PolicyExceptionAllowUnsigned
 )
 
 // Attestation results constructors and the appraiser option recording them.
@@ -339,6 +368,12 @@ var (
 	NewAttestationResults  = appraisal.NewResults
 	WithAttestationResults = appraisal.WithResults
 	AttestationSubject     = appraisal.AttestationSubject
+
+	NewAttestationDAOResultStore = appraisal.NewDAOResultStore
+
+	// AttestationLayerResultID is the result identifier of one layer's
+	// stored result under an appraisal identifier.
+	AttestationLayerResultID = appraisal.LayerResultID
 )
 
 // Measurement log and results sentinel errors.
@@ -346,4 +381,6 @@ var (
 	ErrAttestationResultsConfig               = appraisal.ErrResultsConfig
 	ErrAttestationResultContended             = appraisal.ErrResultContended
 	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
+	ErrAttestationResultExists                = appraisal.ErrResultExists
+	ErrAttestationResultKeepNotAtomic         = appraisal.ErrResultKeepNotAtomic
 )

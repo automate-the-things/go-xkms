@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"context"
+	"crypto/elliptic"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestTLSPeer_IssuesServerAndClientAuth checks that a certificate signed under
+// tls-peer authenticates both ways, is not a CA, carries the names of the
+// request and the caller's tenant, and has the client profile's default
+// validity.
+func TestTLSPeer_IssuesServerAndClientAuth(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := codeSigningCSR(t, key, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: "agent-01.fleet.example"},
+		DNSNames: []string{"agent-01.fleet.example"},
+		ExtraExtensions: []pkix.Extension{
+			requestedExtension(t, oidBasicConstraintsExt, struct{}{}),
+		},
+	})
+
+	cert, err := c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameTLSPeer})
+	require.NoError(t, err)
+
+	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, cert.ExtKeyUsage)
+	assert.Equal(t, x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment, cert.KeyUsage)
+	assert.True(t, cert.BasicConstraintsValid, "basic constraints are present")
+	assert.False(t, cert.IsCA)
+	assert.Equal(t, []string{"agent-01.fleet.example"}, cert.DNSNames)
+	requireTenant(t, cert, testTenant)
+	assert.Equal(t, NewClientProfile().DefaultValidity(), NewTLSPeerProfile().DefaultValidity())
+
+	profile, err := NewDefaultProfileRegistry().Get("TLS-Peer")
+	require.NoError(t, err, "tls-peer is a built-in profile")
+	assert.Equal(t, ProfileNameTLSPeer, profile.Name())
+}
+
+// TestTLSPeer_RefusesACARequest checks that a CSR asking for a CA, or for a
+// path length, and a certificate request asking for a CA are refused with
+// ErrCARequestNotPermitted before anything is signed.
+func TestTLSPeer_RefusesACARequest(t *testing.T) {
+	type basicConstraints struct {
+		IsCA       bool `asn1:"optional"`
+		MaxPathLen int  `asn1:"optional,default:-1"`
+	}
+	csrs := map[string]pkix.Extension{
+		"cA true":        requestedExtension(t, oidBasicConstraintsExt, basicConstraints{IsCA: true, MaxPathLen: -1}),
+		"path length":    requestedExtension(t, oidBasicConstraintsExt, basicConstraints{MaxPathLen: 0}),
+		"does not parse": {Id: oidBasicConstraintsExt, Value: []byte{0x01}},
+	}
+	for name, ext := range csrs {
+		t.Run("csr/"+name, func(t *testing.T) {
+			c := setupTestCA(t)
+			csr := codeSigningCSR(t, newECKey(t, elliptic.P256()), &x509.CertificateRequest{
+				Subject:         pkix.Name{CommonName: "agent-01"},
+				ExtraExtensions: []pkix.Extension{ext},
+			})
+			cert, err := c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNameTLSPeer})
+			assert.Nil(t, cert)
+			require.ErrorIs(t, err, ErrCARequestNotPermitted)
+		})
+	}
+
+	requests := map[string]*CertificateRequest{
+		"IsCA":          {IsCA: true, MaxPathLen: 1},
+		"path length":   {MaxPathLen: 2},
+		"path length 0": {MaxPathLenZero: true},
+	}
+	for name, request := range requests {
+		t.Run("request/"+name, func(t *testing.T) {
+			template := &x509.Certificate{}
+			err := NewTLSPeerProfile().Apply(template, request)
+			require.ErrorIs(t, err, ErrCARequestNotPermitted)
+			assert.False(t, template.IsCA)
+		})
+	}
+
+	t.Run("template", func(t *testing.T) {
+		validator, ok := NewTLSPeerProfile().(TemplateValidator)
+		require.True(t, ok)
+		require.ErrorIs(t, validator.ValidateTemplate(&x509.Certificate{IsCA: true}), ErrCARequestNotPermitted)
+		err := validator.ValidateTemplate(&x509.Certificate{ExtraExtensions: []pkix.Extension{{Id: oidBasicConstraintsExt}}})
+		require.ErrorIs(t, err, ErrCARequestNotPermitted)
+		require.NoError(t, validator.ValidateTemplate(&x509.Certificate{BasicConstraintsValid: true}))
+	})
+}
+
+// TestTLSPeer_TenantSPIFFEAsClient checks that tls-peer and client stamp the
+// same tenant SPIFFE SAN, and that both refuse a tenant equal to the cluster
+// trust domain.
+func TestTLSPeer_TenantSPIFFEAsClient(t *testing.T) {
+	for _, profile := range []string{"client", ProfileNameTLSPeer} {
+		t.Run(profile, func(t *testing.T) {
+			c := setupTestCA(t)
+			csrPEM, _ := makeLeafCSR(t, "agent-01")
+
+			cert, err := c.SignCSRWithSPIFFE(context.Background(), csrPEM, profile, 30, "kms.example.com", "tenant-b", "", "")
+			require.NoError(t, err)
+			require.Len(t, cert.URIs, 1)
+			assert.Equal(t, "spiffe://tenant-b/user/agent-01", cert.URIs[0].String())
+
+			_, err = c.SignCSRWithSPIFFE(context.Background(), csrPEM, profile, 30, "kms.example.com", "kms.example.com", "", "")
+			require.ErrorIs(t, err, spiffe.ErrTenantIsClusterTrustDomain)
+		})
+	}
+}

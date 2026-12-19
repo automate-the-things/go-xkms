@@ -28,6 +28,7 @@ const (
 	PurposeBootstrapCA     = truststore.PurposeBootstrapCA
 	PurposeIDevIDIssuer    = truststore.PurposeIDevIDIssuer
 	PurposeImageSigner     = truststore.PurposeImageSigner
+	PurposeVMVendor        = truststore.PurposeVMVendor
 	PurposeSynced          = truststore.PurposeSynced
 )
 

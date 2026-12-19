@@ -80,13 +80,16 @@ func (e *UnansweredError) Error() string {
 func (e *UnansweredError) Unwrap() error { return e.Err }
 
 // BarrierState is what a node's sealed window reports about its barrier.
+// xkmsd's sealed window reports "initialized"; InitializedAt is kept for a
+// node that reports when instead.
 type BarrierState struct {
-	Sealed        bool   `json:"sealed"`
-	InitializedAt string `json:"initialized_at"`
+	Sealed          bool   `json:"sealed"`
+	InitializedFlag bool   `json:"initialized,omitempty"`
+	InitializedAt   string `json:"initialized_at,omitempty"`
 }
 
 // Initialized reports whether the barrier has a root key.
-func (s BarrierState) Initialized() bool { return s.InitializedAt != "" }
+func (s BarrierState) Initialized() bool { return s.InitializedFlag || s.InitializedAt != "" }
 
 // SealedWindowClient returns a client for an xkmsd node, trusting only the
 // anchors the node persisted: the bootstrap TLS certificate at certPath

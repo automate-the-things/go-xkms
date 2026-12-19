@@ -1473,8 +1473,9 @@ func TestParseACMEError(t *testing.T) {
 			t.Fatal("expected error")
 		}
 
-		if errors.Code(err) != errors.CodeUnknown {
-			t.Errorf("expected CodeUnknown for unknown type, got: %v", errors.Code(err))
+		// An unrecognized type falls back to the HTTP status (#3137).
+		if errors.Code(err) != errors.CodeInvalidInput {
+			t.Errorf("expected CodeInvalidInput (status 400) for unknown type, got: %v", errors.Code(err))
 		}
 	})
 }
