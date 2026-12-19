@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,8 +29,10 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -229,6 +232,184 @@ func TestVerifier_ConcurrentListUpdatesReportTheListUsed(t *testing.T) {
 	}
 	if !ok || seq != 1+lists {
 		t.Fatalf("appraisal after the last list reported list %d (read=%v), want %d", seq, ok, 1+lists)
+	}
+}
+
+// newEKListedWorld returns a world whose attestation key names an EK the
+// tenant's ek-root (the manufacturer) issued, and a platform store whose
+// tpm-manufacturer roots are the ak-root and the manufacturer, at list 1.
+// Lists alternate (ekListOf): even lists carry both roots, odd lists, list
+// 1 among them, carry the ak-root only, so the quote always verifies
+// and only the class follows the list: hardware-rooted under an even list,
+// none under an odd one, which withdraws the manufacturer.
+func newEKListedWorld(t *testing.T) (*rootClassWorld, *truststore.DAOStore, *updateListAuthority, []byte) {
+	t.Helper()
+	w := newRootClassWorld(t)
+	ek := issueEK(t, w.manufacturer, false)
+	w.akNamingEK(t, ek, false)
+	backend := storage.NewMemory()
+	t.Cleanup(func() { backend.Close() })
+	kv, err := kvadapter.New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := truststore.NewDAOStore(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	for _, root := range []*x509.Certificate{w.akCA.Certificate, w.manufacturer.Certificate} {
+		if err := store.Add(w.ctx, root, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auth := newUpdateListAuthority(t)
+	if _, err := store.ApplyRootList(w.ctx, auth.authority(), w.ekListOf(t, auth, 1)); err != nil {
+		t.Fatal(err)
+	}
+	return w, store, auth, pemOf(ek)
+}
+
+// ekListOf returns the signed list at seq: even lists carry the ak-root and
+// the manufacturer, odd lists the ak-root only.
+func (w *rootClassWorld) ekListOf(t testing.TB, auth *updateListAuthority, seq uint64) []byte {
+	if seq%2 == 0 {
+		return auth.list(t, seq, w.akCA.Certificate, w.manufacturer.Certificate)
+	}
+	return auth.list(t, seq, w.akCA.Certificate)
+}
+
+// wantClassAt is the class an appraisal judged by list seq reports.
+func wantClassAt(seq uint64) claims.RootClass {
+	if seq%2 == 0 {
+		return claims.RootHardwareRooted
+	}
+	return ""
+}
+
+// checkClassAgainstList returns the list sequence result reports, or a
+// failure when the result does not verify or its class is not the class
+// of the list it reports.
+func checkClassAgainstList(result *AttestationResult) (uint64, error) {
+	if len(result.TrustRootLists) != 1 {
+		return 0, fmt.Errorf("appraisal reported list positions %+v, want one", result.TrustRootLists)
+	}
+	seq := result.TrustRootLists[0].Sequence
+	if !result.Verified {
+		return 0, fmt.Errorf("appraisal under list %d did not verify: %+v", seq, result.Checks)
+	}
+	if result.RootClass != wantClassAt(seq) {
+		return 0, fmt.Errorf("appraisal reported list %d but root class %q, want %q", seq, result.RootClass, wantClassAt(seq))
+	}
+	return seq, nil
+}
+
+// Appraisals carrying an EK certificate while lists are applied: the root
+// class, like the verdict, is judged by the list the result reports. Odd
+// lists withdraw the manufacturer the EK chains to, so a class taken from
+// another read than the reported list's shows as a mismatch.
+func TestVerifier_ConcurrentListUpdatesJudgeTheClassByTheListUsed(t *testing.T) {
+	w, store, auth, ekPEM := newEKListedWorld(t)
+	w.withPlatformRoots(t, store)
+
+	const lists = 12
+	signed := make([][]byte, 0, lists)
+	for seq := uint64(2); seq < 2+lists; seq++ {
+		signed = append(signed, w.ekListOf(t, auth, seq))
+	}
+	// As in TestVerifier_ConcurrentListUpdatesReportTheListUsed, the
+	// writer's one outcome is received before the test returns.
+	applied := make(chan error, 1)
+	go func() {
+		for _, list := range signed {
+			if _, err := store.ApplyRootList(w.ctx, auth.authority(), list); err != nil {
+				applied <- err
+				return
+			}
+		}
+		applied <- nil
+	}()
+	req := w.quoteRequest(t, ekPEM)
+	check := func() (uint64, bool, error) {
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			if errors.Is(err, truststore.ErrStorageRead) {
+				return 0, false, nil
+			}
+			return 0, false, fmt.Errorf("AppraiseQuote: %w", err)
+		}
+		seq, err := checkClassAgainstList(result)
+		return seq, err == nil, err
+	}
+	var failure, writerErr error
+	for running := true; running; {
+		select {
+		case writerErr = <-applied:
+			running = false
+		default:
+		}
+		if _, _, err := check(); err != nil && failure == nil {
+			failure = err
+		}
+	}
+	if writerErr != nil {
+		t.Fatalf("ApplyRootList: %v", writerErr)
+	}
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	seq, ok, err := check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || seq != 1+lists {
+		t.Fatalf("appraisal after the last list reported list %d (read=%v), want %d", seq, ok, 1+lists)
+	}
+}
+
+// listAfterSnapshotStore is the platform store, which applies the next
+// list right after each snapshot an appraisal reads: any later read of the
+// store within that appraisal sees another list than the one reported.
+type listAfterSnapshotStore struct {
+	*truststore.DAOStore
+	t    *testing.T
+	w    *rootClassWorld
+	auth *updateListAuthority
+	next uint64
+}
+
+func (s *listAfterSnapshotStore) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
+	snap, err := rootsnapshot.Read[truststore.RootListPosition](ctx, s.DAOStore)
+	if err != nil {
+		return snap, err
+	}
+	if _, err := s.ApplyRootList(ctx, s.auth.authority(), s.w.ekListOf(s.t, s.auth, s.next)); err != nil {
+		return snap, fmt.Errorf("apply list %d: %w", s.next, err)
+	}
+	s.next++
+	return snap, nil
+}
+
+// The root class is judged by the snapshot the result reports, whatever
+// list the store holds by the time the class is judged: a list applied
+// after the snapshot changes neither the class nor the reported position.
+func TestVerifier_ClassJudgedByTheReportedSnapshot(t *testing.T) {
+	w, store, auth, ekPEM := newEKListedWorld(t)
+	roots := &listAfterSnapshotStore{DAOStore: store, t: t, w: w, auth: auth, next: 2}
+	w.withPlatformRoots(t, roots)
+	req := w.quoteRequest(t, ekPEM)
+	for want := uint64(1); want <= 4; want++ {
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatalf("AppraiseQuote under list %d: %v", want, err)
+		}
+		seq, err := checkClassAgainstList(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq != want {
+			t.Fatalf("appraisal reported list %d, want %d", seq, want)
+		}
 	}
 }
 
