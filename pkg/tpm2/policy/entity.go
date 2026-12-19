@@ -70,20 +70,19 @@ func (e *policyEntity) SetEntityID(id uint64) { e.ID = id }
 type plainPolicyEntity policyEntity
 
 // partialBranches holds, in the stored form of a policy approved in part,
-// every branch of the policy and the approvals index-aligned with them.
+// the approvals index-aligned with the policy's branches.
 type partialBranches struct {
-	Branches  []Branch    `json:"branches"`
 	Approvals []*Approval `json:"approvals"`
 }
 
 // partialPolicy is the stored form of a policy approved in part. Its
-// branches and approvals are the approved branches alone, each with its
-// approval, so a service built before branches could be approved in part,
-// which reads a nil approval as a revoked policy, reads a policy approved in
-// full: its revoke moves the counter, and its re-sign cannot restore the
-// revoked branch, which it does not see. That service decodes the record,
-// so it never fails a listing of every scope on a shared store. Partial
-// holds the whole policy, which this service reads.
+// branches are every branch of the policy and it holds no approvals, so a
+// service built before branches could be approved in part reads a revoked
+// policy of the whole structure: it serves no approval of it, binds a new
+// object to it knowing every condition of every branch, and its write of
+// the record keeps every branch definition. That service decodes the
+// record, so it never fails a listing of every scope on a shared store.
+// Partial holds the approvals, which this service reads.
 type partialPolicy struct {
 	*Policy
 	Partial *partialBranches `json:"partial,omitempty"`
@@ -95,22 +94,16 @@ func (e *policyEntity) MarshalJSON() ([]byte, error) {
 	if !e.Policy.partial() {
 		return json.Marshal((*plainPolicyEntity)(e))
 	}
-	approved := e.Policy
-	approved.Branches, approved.Approvals = nil, nil
-	for i := range e.Policy.Branches {
-		if e.Policy.approvedAt(i) {
-			approved.Branches = append(approved.Branches, e.Policy.Branches[i])
-			approved.Approvals = append(approved.Approvals, e.Policy.Approvals[i])
-		}
-	}
+	revoked := e.Policy
+	revoked.Approvals = nil
 	return json.Marshal(struct {
 		*plainPolicyEntity
 		Policy partialPolicy `json:"policy"`
 	}{
 		plainPolicyEntity: (*plainPolicyEntity)(e),
 		Policy: partialPolicy{
-			Policy:  &approved,
-			Partial: &partialBranches{Branches: e.Policy.Branches, Approvals: e.Policy.Approvals},
+			Policy:  &revoked,
+			Partial: &partialBranches{Approvals: e.Policy.Approvals},
 		},
 	})
 }
@@ -127,7 +120,6 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if policy := wire.Policy; policy != nil && policy.Partial != nil {
-		e.Policy.Branches = policy.Partial.Branches
 		e.Policy.Approvals = policy.Partial.Approvals
 		// Only a policy approved in part is stored in this form. Any other
 		// content reads as revoked: it authorizes nothing, and its revoke
