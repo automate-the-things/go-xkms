@@ -141,7 +141,6 @@ func TestCreateTenantHandler_Success(t *testing.T) {
 	assert.Equal(t, "Acme Corporation", resp.Tenant.Name)
 }
 
-
 // postTenant POSTs body as a tenant create and returns the recorder.
 func postTenant(t *testing.T, router *chi.Mux, body createTenantRequest) *httptest.ResponseRecorder {
 	t.Helper()

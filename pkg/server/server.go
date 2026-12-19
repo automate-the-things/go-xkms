@@ -2050,7 +2050,6 @@ func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) fun
 	}
 }
 
-
 // nodeFirstAdminUsers returns the embedded node's user service, read at each
 // tenant create, as the one a new tenant's first admin is created through;
 // it gives nil while the node has not published the service. The node is
