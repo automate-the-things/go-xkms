@@ -41,7 +41,7 @@ A default is what is used when neither side states a preference and policy allow
 
 | Use | Parameter carried | Where it is carried | Default |
 |---|---|---|---|
-| Key release wrap (`attested-key-release`) | key-encapsulation suite | `ReleaseRequest.Suites` (offer), `ReleaseResponse.Suite` (choice) | the hybrid suite with KEM `DHKEM-X25519+ML-KEM-768` (FIPS build: `DHKEM-P-256+ML-KEM-768`), KDF `HKDF-SHA-256` and AEAD `AES-256-GCM` |
+| Key release wrap (`attested-key-release`) | key-encapsulation suite | `ReleaseRequest.Suites` (offer), `ReleaseResponse.Suite` (choice) | `DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` (FIPS build: `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM`; `pq-kem-wrap`), the same default the key-release protocol ([attested-key-release/engineering.md](../attested-key-release/engineering.md)) states; the classical `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` is offered for a caller without ML-KEM, and policy may refuse it |
 | Evidence binding digest | hash | `ReleaseChallengeResponse.BindingHash`; the digest input names it | `SHA-512` |
 | Measurement log digests | hash | each log entry and the log header | `SHA-384`, or the bank the launch register provides |
 | Image layer key wrap (`image-key-wrap`) | key wrap, or a key-encapsulation suite | the ocicrypt key-provider annotation | `AES_256_KWP` under the tenant image key |
@@ -51,7 +51,7 @@ A default is what is used when neither side states a preference and policy allow
 | Seeds (`seed-signing`) | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | `ECDSA-SHA384` in a DSSE envelope, as the `seed-signing` row states; the hybrid pair `ECDSA-SHA384+ML-DSA-65` is offered, and becomes the default only when that row names it |
 | Device-share policy statement (`device-policy-document`) | signature algorithm (or a hybrid pair) | inside the signed statement, which names it | `Ed25519`, as the `device-policy-document` row states; `ML-DSA-65` and the hybrid pair `Ed25519+ML-DSA-65` are offered, and one becomes the default only when that row names it |
 | Reference values (signed CoRIM) | signature algorithm | the COSE_Sign1 protected header (`alg`) | `ML-DSA-65`; COSE_Sign1 carries one signature, so a reference value is never a hybrid pair, and `ECDSA-SHA384` on `P-384` is offered for a verifier without ML-DSA |
-| Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | an `ECDSA` `P-256` certificate for the TLS handshake and an `ML-DSA-65` certificate for the session proof (`pq-tls-auth`) |
+| Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | subject key `ECDSA` on `P-256`; issuer signature as the tenant CA's key gives. An endpoint of a transport go-xkms serves or the SDK dials also holds an `ML-DSA-65` certificate (`pq-x509`) for the post-handshake proof of `pq-tls-auth`, beside the `ECDSA` certificate its TLS handshake carries; the certificates of other transports keep the single classical default until a row names theirs |
 | Kubernetes service-account tokens | signature algorithm | the token header's `alg`, mapped from the registry | `ECDSA-SHA256` on `P-256`; upstream verifiers fix the JOSE algorithms |
 | Transparency-log heads | signature algorithm, more than one allowed | the signed note | the log key's algorithm, co-signed with `ML-DSA-65` |
 | LUKS2 volumes (`luks-key-release`) | cipher, key size, key-derivation function, integrity mode | the LUKS2 header | `aes-xts-plain64`; integrity mode none unless go-luks2 `integrity` is used |
@@ -92,6 +92,18 @@ Envelopes are formats, not algorithms. go-xkms supports these, each for its own 
 | X.509 | certificates | the profile's key policy; pure `ML-DSA-*` certificates; alternative-signature certificates are verified only |
 
 A use whose format is fixed by an outside standard (CoRIM, ACME, Kubernetes tokens, log checkpoints) keeps that envelope. Every other signed document of the stack uses DSSE.
+
+An envelope with its own algorithm registry carries that registry's value for an ML-DSA signature, mapped to the canonical name by the one table of section 1 (`ToRegistry` and `FromRegistry`, `pkg/cryptoagility/registry.go`). A verifier reads the value from the authenticated position (the COSE protected header, the JWS protected header, the certificate's signature algorithm) and refuses a value the table does not map:
+
+| Envelope | Field | `ML-DSA-44` | `ML-DSA-65` | `ML-DSA-87` |
+|---|---|---|---|---|
+| COSE_Sign1 (IETF ML-DSA for JOSE and COSE) | protected header `alg` (label 1) | `-48` | `-49` | `-50` |
+| JWS (IETF ML-DSA for JOSE and COSE) | protected header `alg` | `"ML-DSA-44"` | `"ML-DSA-65"` | `"ML-DSA-87"` |
+| X.509 (NIST CSOR) | `signatureAlgorithm` and the subject key's algorithm | `2.16.840.1.101.3.4.3.17` | `2.16.840.1.101.3.4.3.18` | `2.16.840.1.101.3.4.3.19` |
+| TLS (IANA SignatureScheme) | the post-handshake proof of `pq-tls-auth` | `0x0904` | `0x0905` | `0x0906` |
+| DSSE | none: DSSE has no algorithm field | the canonical name in the signed payload | the canonical name in the signed payload | the canonical name in the signed payload |
+
+An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JOSE `kty` `"AKP"`) of the same draft; the table holds no key-type entry for it yet, and `pq-envelopes` adds it before a COSE or JOSE ML-DSA key is produced or accepted. A DSSE signature names the signer's key and key version in its `keyid`, and the signed payload names the algorithm or hybrid pair (step 5 above).
 
 ## 6. Retiring an algorithm
 
