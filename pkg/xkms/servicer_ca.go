@@ -499,6 +499,12 @@ func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.Revo
 	if req.SerialNumber == "" {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "serial number required"}
 	}
+	// A reason RFC 5280 §5.3.1 leaves unassigned is the caller's error on
+	// every transport, MCP included, which calls this method directly: it is
+	// refused here as a validation failure before anything is read.
+	if !validRevocationReason(req.Reason) {
+		return nil, &ErrValidation{Sentinel: errInvalidRevocationReason, Detail: fmt.Sprintf("unassigned revocation reason %d", req.Reason)}
+	}
 
 	ca, err := s.getCA()
 	if err != nil {
@@ -527,6 +533,13 @@ func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.Revo
 		Success: true,
 		Message: fmt.Sprintf("certificate %s revoked", req.SerialNumber),
 	}, nil
+}
+
+// validRevocationReason reports whether reason is a CRLReason RFC 5280
+// §5.3.1 assigns: 0-6 and 8-10. It mirrors ca.IsValidRevocationReason, which
+// this package cannot import (pkg/ca imports pkg/xkms).
+func validRevocationReason(reason int) bool {
+	return reason >= 0 && reason <= 10 && reason != 7
 }
 
 // GenerateCRL generates a certificate revocation list.

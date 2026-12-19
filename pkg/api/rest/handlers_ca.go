@@ -241,6 +241,12 @@ func (h *CAHandlers) HandleRevokeCertificate(w http.ResponseWriter, r *http.Requ
 		writeError(w, ErrMissingSerialNumber, http.StatusBadRequest)
 		return
 	}
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: the
+	// CA refuses such a reason, and it is the caller's error, not a 500.
+	if !ca.IsValidRevocationReason(req.Reason) {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
 
 	resp, err := h.ca.RevokeCertificate(r.Context(), &req)
 	if err != nil {
