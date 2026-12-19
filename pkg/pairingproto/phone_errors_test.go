@@ -177,12 +177,61 @@ func TestErrorCodeScan_SeesFileNameConstraints(t *testing.T) {
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureC": -32902}, builds[""])
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureC": -32902}, builds["linux"])
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32901, "ErrorCodeFixtureC": -32902}, builds["darwin"])
-	assert.Equal(t, map[string]int64{"ErrorCodeFixtureB": -32900, "ErrorCodeFixtureC": -32902}, builds["amd64,windows"])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixtureB": -32900, "ErrorCodeFixtureC": -32902}, builds["windows,amd64"])
 	assert.Equal(t, map[string]int64{"ErrorCodeFixtureC": -32902}, builds["windows"])
 
 	conflicts := errorCodeConflicts(builds)
 	assert.Contains(t, conflicts, "ErrorCodeFixtureA has numbers [-32901 -32900] across builds")
 	assert.Contains(t, conflicts, "error code -32900 means [ErrorCodeFixtureA ErrorCodeFixtureB] across builds")
+}
+
+// TestErrorCodeScan_PlatformFilesNeverBuildTogether proves the scan builds
+// one GOOS and one GOARCH at a time: files for two platforms that define the
+// same name with the same number pass, as Go never builds both, while the
+// same files with different numbers still fail.
+func TestErrorCodeScan_PlatformFilesNeverBuildTogether(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) {
+		t.Helper()
+		dir := t.TempDir()
+		for name, src := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+		}
+		t.Chdir(dir)
+	}
+
+	t.Run("same number", func(t *testing.T) {
+		write(t, map[string]string{
+			"codes_linux.go":   "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_windows.go": "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_amd64.go":   "package fixture\n\nconst ErrorCodeFixtureB = -32901\n",
+			"codes_arm64.go":   "package fixture\n\nconst ErrorCodeFixtureB = -32901\n",
+		})
+		builds, redeclared := errorCodeScan(t, ".")
+		assert.Empty(t, redeclared)
+		assert.Empty(t, errorCodeConflicts(builds))
+		assert.NotContains(t, builds, "linux,windows")
+		assert.NotContains(t, builds, "amd64,arm64")
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900, "ErrorCodeFixtureB": -32901}, builds["windows,arm64"])
+	})
+
+	t.Run("different numbers", func(t *testing.T) {
+		write(t, map[string]string{
+			"codes_linux.go":   "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_windows.go": "package fixture\n\nconst ErrorCodeFixtureA = -32902\n",
+		})
+		builds, redeclared := errorCodeScan(t, ".")
+		assert.Empty(t, redeclared)
+		assert.Contains(t, errorCodeConflicts(builds), "ErrorCodeFixtureA has numbers [-32902 -32900] across builds")
+	})
+
+	t.Run("implied OS", func(t *testing.T) {
+		write(t, map[string]string{
+			"codes_linux.go":   "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+			"codes_android.go": "package fixture\n\nconst ErrorCodeFixtureA = -32900\n",
+		})
+		_, redeclared := errorCodeScan(t, ".")
+		assert.Equal(t, []string{`build "android": ErrorCodeFixtureA is declared 2 times`}, redeclared)
+	})
 }
 
 func TestErrorCodeScan_SeesPlusBuildConstraints(t *testing.T) {
@@ -233,7 +282,7 @@ func TestErrorCodeScan_SeesPlusBuildConstraints(t *testing.T) {
 		})
 		builds := errorCodeConstantsByBuild(t, dir)
 		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["linux"])
-		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["amd64,linux"])
+		assert.Equal(t, map[string]int64{"ErrorCodeFixtureA": -32900}, builds["linux,amd64"])
 		assert.Empty(t, errorCodeConflictsIn(t, dir))
 	})
 
@@ -350,6 +399,13 @@ func errorCodeConstantsByBuild(t *testing.T, dir string) map[string]map[string]i
 	return builds
 }
 
+// errorCodeSource is a non-test file of the scanned package, with its build
+// constraint (nil when it has none).
+type errorCodeSource struct {
+	file       *ast.File
+	constraint constraint.Expr
+}
+
 // errorCodeScan returns what errorCodeConstantsByBuild returns, and the
 // ErrorCode constants a build declares more than once: the type checker keeps
 // one declaration of a redeclared name, so its map alone cannot show them.
@@ -360,12 +416,8 @@ func errorCodeScan(t *testing.T, dir string) (map[string]map[string]int64, []str
 
 	// Each non-test file with its build constraint (nil when it has none),
 	// and every tag any constraint names.
-	type source struct {
-		file       *ast.File
-		constraint constraint.Expr
-	}
 	fset := token.NewFileSet()
-	var sources []source
+	var sources []errorCodeSource
 	tagSet := make(map[string]bool)
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
@@ -373,7 +425,7 @@ func errorCodeScan(t *testing.T, dir string) (map[string]map[string]int64, []str
 		}
 		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		require.NoError(t, err)
-		src := source{file: constDeclsOnly(file), constraint: fileNameConstraint(path)}
+		src := errorCodeSource{file: constDeclsOnly(file), constraint: fileNameConstraint(path)}
 		if src.constraint != nil {
 			src.constraint.Eval(func(tag string) bool { tagSet[tag] = true; return false })
 		}
@@ -414,54 +466,102 @@ func errorCodeScan(t *testing.T, dir string) (map[string]map[string]int64, []str
 		}
 		sources = append(sources, src)
 	}
-	tags := make([]string, 0, len(tagSet))
+	// A target has exactly one GOOS and one GOARCH, so the OS and
+	// architecture tags are not combined freely: each build takes one OS
+	// named in a constraint (or one named nowhere, "") and one architecture
+	// likewise, with the OS tags it implies. The other tags combine freely.
+	oses, arches, tags := []string{""}, []string{""}, []string(nil)
 	for tag := range tagSet {
-		tags = append(tags, tag)
+		switch {
+		case knownOS[tag]:
+			oses = append(oses, tag)
+		case knownArch[tag]:
+			arches = append(arches, tag)
+		default:
+			tags = append(tags, tag)
+		}
 	}
+	sort.Strings(oses)
+	sort.Strings(arches)
 	sort.Strings(tags)
 	require.LessOrEqual(t, len(tags), 10, "too many build tags to check every combination: %v", tags)
 
 	builds := make(map[string]map[string]int64)
 	var redeclared []string
-	for mask := 0; mask < 1<<len(tags); mask++ {
-		enabled := make(map[string]bool)
-		var names []string
-		for i, tag := range tags {
-			if mask&(1<<i) != 0 {
-				enabled[tag] = true
-				names = append(names, tag)
-			}
-		}
-		var files []*ast.File
-		declared := make(map[string]int)
-		for _, src := range sources {
-			if src.constraint == nil || src.constraint.Eval(func(tag string) bool { return enabled[tag] }) {
-				files = append(files, src.file)
-				for _, decl := range src.file.Decls {
-					gen, ok := decl.(*ast.GenDecl)
-					if !ok || gen.Tok != token.CONST {
-						continue
-					}
-					for _, spec := range gen.Specs {
-						for _, ident := range spec.(*ast.ValueSpec).Names {
-							if strings.HasPrefix(ident.Name, "ErrorCode") {
-								declared[ident.Name]++
-							}
-						}
+	for _, goos := range oses {
+		for _, goarch := range arches {
+			for mask := 0; mask < 1<<len(tags); mask++ {
+				enabled, names := targetTags(goos, goarch)
+				for i, tag := range tags {
+					if mask&(1<<i) != 0 {
+						enabled[tag] = true
+						names = append(names, tag)
 					}
 				}
-			}
-		}
-		build := strings.Join(names, ",")
-		builds[build] = errorCodeConstants(t, fset, files)
-		for name, n := range declared {
-			if n > 1 {
-				redeclared = append(redeclared, fmt.Sprintf("build %q: %s is declared %d times", build, name, n))
+				redeclared = append(redeclared, scanBuild(t, fset, sources, enabled, strings.Join(names, ","), builds)...)
 			}
 		}
 	}
 	sort.Strings(redeclared)
 	return builds, redeclared
+}
+
+// impliedOS names the OS tag each GOOS also satisfies, as go/build does.
+var impliedOS = map[string]string{"android": "linux", "illumos": "solaris", "ios": "darwin"}
+
+// targetTags returns the tags a target with goos and goarch satisfies (an
+// empty value names no tag) and its build's label parts.
+func targetTags(goos, goarch string) (map[string]bool, []string) {
+	enabled := make(map[string]bool)
+	var names []string
+	if goos != "" {
+		enabled[goos] = true
+		if implied, ok := impliedOS[goos]; ok {
+			enabled[implied] = true
+		}
+		names = append(names, goos)
+	}
+	if goarch != "" {
+		enabled[goarch] = true
+		names = append(names, goarch)
+	}
+	return enabled, names
+}
+
+// scanBuild records in builds, under build, the ErrorCode constants of the
+// sources whose constraint the enabled tags satisfy, and returns a line for
+// each such constant declared more than once in that build.
+func scanBuild(t *testing.T, fset *token.FileSet, sources []errorCodeSource, enabled map[string]bool, build string, builds map[string]map[string]int64) []string {
+	t.Helper()
+	var files []*ast.File
+	declared := make(map[string]int)
+	for _, src := range sources {
+		if src.constraint != nil && !src.constraint.Eval(func(tag string) bool { return enabled[tag] }) {
+			continue
+		}
+		files = append(files, src.file)
+		for _, decl := range src.file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				for _, ident := range spec.(*ast.ValueSpec).Names {
+					if strings.HasPrefix(ident.Name, "ErrorCode") {
+						declared[ident.Name]++
+					}
+				}
+			}
+		}
+	}
+	builds[build] = errorCodeConstants(t, fset, files)
+	var redeclared []string
+	for name, n := range declared {
+		if n > 1 {
+			redeclared = append(redeclared, fmt.Sprintf("build %q: %s is declared %d times", build, name, n))
+		}
+	}
+	return redeclared
 }
 
 // knownOS and knownArch list the GOOS and GOARCH values a file name suffix
