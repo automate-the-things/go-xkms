@@ -801,10 +801,14 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 // same key. A key generated since under the same attributes was issued a
 // certificate of its own, which those records name, so it is kept too.
 //
-// The decision reads only public metadata (certificates and issued-key
-// records) and never opens the key: a password-protected key, whose password
-// the issued-key record does not keep, is deleted like any other. A key
-// already gone is not an error.
+// The key stored under attrs is deleted only while it is provably the key
+// the revoked certificate certifies: its public key is read and compared
+// with the certificate's. A key replaced under the same attributes since
+// (rotated before any certificate for the new key exists) is another key
+// and is kept, and so is a key that cannot be opened to read its public
+// key (a password-protected one, whose password the issued-key record does
+// not keep): cleanup never deletes a key it cannot show is the revoked
+// certificate's. A key already gone is not an error.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
 	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) && samePublicKey(stored.PublicKey, cert.PublicKey) {
 		slog.Info("ca: revoke delete-keys: a replacement certificate uses the key; keeping it",
@@ -817,6 +821,20 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	}
 	if used {
 		slog.Info("ca: revoke delete-keys: another unrevoked certificate uses the key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		return nil
+	}
+	signer, err := ca.keyStore.Signer(ctx, attrs)
+	if err != nil {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+			return nil
+		}
+		slog.Info("ca: revoke delete-keys: the stored key cannot be opened to match it to the certificate; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
+		return nil
+	}
+	if !samePublicKey(signer.Public(), cert.PublicKey) {
+		slog.Info("ca: revoke delete-keys: the stored key is not the certificate's key; keeping it",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 		return nil
 	}
