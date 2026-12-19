@@ -61,6 +61,63 @@ func readString(t *testing.T, path string) string {
 	return string(b)
 }
 
+
+// http01PendingCount is the number of registrations whose removal is pending.
+func http01PendingCount() int {
+	createdHTTP01TokenFiles.Lock()
+	defer createdHTTP01TokenFiles.Unlock()
+	return createdHTTP01TokenFiles.pending
+}
+
+// TestCleanupHTTP01TokenFile_BoundsPendingRemovals: removals that keep
+// failing are kept for a retry, each holding its handles open, only up to
+// maxPendingHTTP01TokenFiles; a further one is released (its handles
+// closed) and its file left in place, so the process cannot run out of file
+// handles. A retry that finishes frees its place.
+func TestCleanupHTTP01TokenFile_BoundsPendingRemovals(t *testing.T) {
+	restoreHTTP01Seams(t)
+	base := http01PendingCount()
+	prevMax := maxPendingHTTP01TokenFiles
+	maxPendingHTTP01TokenFiles = base + 2
+	t.Cleanup(func() { maxPendingHTTP01TokenFiles = prevMax })
+
+	real := http01RemoveTokenFile
+	http01RemoveTokenFile = failRemoval
+	webroots := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	for i, webroot := range webroots {
+		token := fmt.Sprintf("bounded-%d", i)
+		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+	}
+	assert.Equal(t, base+2, http01PendingCount(), "pending removals are bounded")
+	assert.True(t, http01Registered(webroots[0], "bounded-0"))
+	assert.True(t, http01Registered(webroots[1], "bounded-1"))
+	assert.False(t, http01Registered(webroots[2], "bounded-2"), "a removal beyond the bound is released")
+	_, err := os.Lstat(http01ChallengePath(webroots[2], "bounded-2"))
+	assert.NoError(t, err, "the released registration's file is left in place")
+
+	// A rollback that cannot finish beyond the bound is released too.
+	http01WriteTokenFile = func(*os.File, string) error { return os.ErrInvalid }
+	err = WriteHTTP01TokenFile(webroots[2], "bounded-rollback", "ka", testLogger())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "left in place")
+	assert.False(t, http01Registered(webroots[2], "bounded-rollback"))
+	assert.Equal(t, base+2, http01PendingCount())
+
+	http01WriteTokenFile = func(f *os.File, keyAuth string) error {
+		_, err := f.WriteString(keyAuth)
+		return err
+	}
+	http01RemoveTokenFile = real
+	for i, webroot := range webroots[:2] {
+		token := fmt.Sprintf("drain-%d", i)
+		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		assert.False(t, http01Registered(webroot, fmt.Sprintf("bounded-%d", i)))
+	}
+	assert.Equal(t, base, http01PendingCount(), "finished retries free their places")
+}
+
 // TestWriteHTTP01TokenFile_RetriesPendingRemovalInSameWebroot: a removal
 // that failed transiently is finished by the next setup in the same webroot,
 // even for another token.
