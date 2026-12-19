@@ -93,6 +93,11 @@ type Appraisal interface {
 	// Nonce is the release nonce the appraisal found the evidence binds
 	// (contract §3). A release is refused unless it is the nonce the
 	// request presents, so the nonce's issue time is this evidence's.
+	// An adapter must return only a nonce it verified inside the signed
+	// evidence (the report data of confidential-VM evidence, the qualifying
+	// data of a TPM quote), never one the caller supplied, and nil when the
+	// evidence binds none. On the raw-key binding path, and for evidence
+	// with no EvidenceTime, this check is the only proof of freshness.
 	Nonce() []byte
 	// RootClass is the root class the appraisal established for the
 	// attesting TPM (a claims.RootClass name), or "" when it cannot tell;
@@ -246,7 +251,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	a := req.Appraisal
 	ev := AuditEvent{KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now}
 
-	pub, reason, detail := r.judge(req.Record, a, req.Nonce, req.NonceIssuedAt, now)
+	pub, suite, reason, detail := r.judge(req.Record, a, req.Nonce, req.NonceIssuedAt, now)
 	if reason != "" {
 		refusal := &RefusalError{KeyID: ev.KeyID, ResultID: ev.ResultID, Reason: reason, Detail: detail}
 		ev.Reason = reason
@@ -256,7 +261,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		return nil, refusal
 	}
 
-	rel, err := seal(pub, req.Record.KeyID, ev.ResultID, req.Material)
+	rel, err := seal(pub, suite, req.Record.KeyID, ev.ResultID, req.Material)
 	if err != nil {
 		return nil, err
 	}
@@ -267,55 +272,56 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
-// judge returns the bound public key when a meets rec's release
-// condition at now, or the refusal reason and detail.
-func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issued, now time.Time) (*ecdh.PublicKey, Reason, string) {
+// judge returns the bound public key and the suite the release is wrapped
+// with when a meets rec's release condition at now, or the refusal reason
+// and detail.
+func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issued, now time.Time) (*ecdh.PublicKey, Suite, Reason, string) {
 	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
-		return nil, ReasonKeyUnavailable, fmt.Sprintf("key status %s", status)
+		return nil, "", ReasonKeyUnavailable, fmt.Sprintf("key status %s", status)
 	}
 	if rec.Policy == nil || rec.Policy.Release == nil {
-		return nil, ReasonNoCondition, ""
+		return nil, "", ReasonNoCondition, ""
 	}
 	cond := rec.Policy.Release
 	if err := cond.Validate(); err != nil {
-		return nil, ReasonInvalidCondition, err.Error()
+		return nil, "", ReasonInvalidCondition, err.Error()
 	}
 	if !a.Verified() {
-		return nil, ReasonNotVerified, ""
+		return nil, "", ReasonNotVerified, ""
 	}
 	class, ok := r.registry.Class(a.Format())
 	if !ok {
-		return nil, ReasonUnknownFormat, string(a.Format())
+		return nil, "", ReasonUnknownFormat, string(a.Format())
 	}
 	// The binding is step 6 of the decision and the class policy step 7:
 	// a result that binds the wrong recipient key is refused as such, never
 	// masked by a class refusal.
-	pub, reason, detail := boundKey(a, r.registry.protocolBound(a.Format()))
+	pub, suite, reason, detail := boundKey(a, r.registry.protocolBound(a.Format()))
 	if reason != "" {
-		return nil, reason, detail
+		return nil, "", reason, detail
 	}
 	// The issue time judged below is the presented nonce's, so it times
 	// this evidence only when the evidence binds that same nonce.
 	if len(nonce) != NonceSize || subtle.ConstantTimeCompare(a.Nonce(), nonce) != 1 {
-		return nil, ReasonKeyBinding, "evidence does not bind the presented nonce"
+		return nil, "", ReasonKeyBinding, "evidence does not bind the presented nonce"
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
-		return nil, ReasonPlatformClass, class
+		return nil, "", ReasonPlatformClass, class
 	}
 	if reason, detail := judgeRootClass(cond, a); reason != "" {
-		return nil, reason, detail
+		return nil, "", reason, detail
 	}
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
-		return nil, ReasonReferenceValues, a.ReferenceValues()
+		return nil, "", ReasonReferenceValues, a.ReferenceValues()
 	}
 	measured := a.Measurements()
 	for _, m := range cond.LaunchMeasurements {
 		if got, ok := measured[m.Name]; !ok || !bytes.Equal(got, m.Digest) {
-			return nil, ReasonMeasurement, m.Name
+			return nil, "", ReasonMeasurement, m.Name
 		}
 	}
 	if n := len(a.PolicyExceptions()); n > 0 {
-		return nil, ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
+		return nil, "", ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
 	}
 	// A production time is judged when the evidence carries one. A TPM
 	// quote carries only TPM uptime, so its adapter leaves the time unset:
@@ -323,22 +329,22 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	// defines the age.
 	at := a.EvidenceTime()
 	if at.After(now) {
-		return nil, ReasonEvidenceFuture, ""
+		return nil, "", ReasonEvidenceFuture, ""
 	}
 	maxAge := cond.MaxEvidenceAge()
 	if !at.IsZero() && now.Sub(at) > maxAge {
-		return nil, ReasonEvidenceStale, ""
+		return nil, "", ReasonEvidenceStale, ""
 	}
 	// The age that decides is the nonce's (contract §3): the server issued
 	// it, so evidence that claims a recent production time is still stale
 	// once its nonce is older than the maximum.
 	if issued.IsZero() || issued.After(now) {
-		return nil, ReasonEvidenceStale, "no server nonce issue time"
+		return nil, "", ReasonEvidenceStale, "no server nonce issue time"
 	}
 	if age := now.Sub(issued); age > maxAge {
-		return nil, ReasonEvidenceStale, fmt.Sprintf("nonce issued %s ago, maximum %s", age, maxAge)
+		return nil, "", ReasonEvidenceStale, fmt.Sprintf("nonce issued %s ago, maximum %s", age, maxAge)
 	}
-	return pub, "", ""
+	return pub, suite, "", ""
 }
 
 // judgeRootClass checks the result's root class against the condition's
@@ -401,41 +407,42 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 // boundKey parses the evidence's bound key as P-256 and checks that the
 // evidence's binding is its digest: the protocol binding (protocolBinding)
 // when the format is registered with it (protocolBound), otherwise the SHA-512 digest of the raw
-// key, or the refusal reason and detail. On both paths the release is then
-// wrapped only with a suite the bound offer names (selectSuite). On both
+// key, or the refusal reason and detail. On both paths it then returns the
+// suite the release is wrapped with, one the bound offer names (selectSuite). On both
 // paths a binding hash this build does not compute, or an offer with no suite this build
 // seals with, is ReasonNoAllowedAlgorithm, not a mismatch.
-func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string) {
+func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Suite, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
 	if err != nil {
-		return nil, ReasonKeyBinding, "bound key is not a P-256 public key"
+		return nil, "", ReasonKeyBinding, "bound key is not a P-256 public key"
 	}
 	params := a.BindingParams()
 	if _, ok := bindingHashes[params.BindingHash]; !ok {
-		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: binding hash %q", ErrNoAllowedAlgorithm, params.BindingHash)
+		return nil, "", ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: binding hash %q", ErrNoAllowedAlgorithm, params.BindingHash)
 	}
 	if protocolBound {
 		want, err := protocolBinding(a, pub, params)
 		if errors.Is(err, ErrNoAllowedAlgorithm) {
-			return nil, ReasonNoAllowedAlgorithm, err.Error()
+			return nil, "", ReasonNoAllowedAlgorithm, err.Error()
 		}
 		if err != nil {
-			return nil, ReasonKeyBinding, fmt.Sprintf("binding digest: %v", err)
+			return nil, "", ReasonKeyBinding, fmt.Sprintf("binding digest: %v", err)
 		}
 		if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
-			return nil, ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
+			return nil, "", ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
 		}
 	} else {
 		sum := sha512.Sum512(raw)
 		if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
-			return nil, ReasonKeyBinding, "binding is not the SHA-512 digest of the bound key"
+			return nil, "", ReasonKeyBinding, "binding is not the SHA-512 digest of the bound key"
 		}
 	}
-	if _, ok := selectSuite(params.Suites); !ok {
-		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: the bound offer names no suite this build seals with", ErrNoAllowedAlgorithm)
+	suite, ok := selectSuite(params.Suites)
+	if !ok {
+		return nil, "", ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: the bound offer names no suite this build seals with", ErrNoAllowedAlgorithm)
 	}
-	return pub, "", ""
+	return pub, suite, "", ""
 }
 
 // vtpmBound is implemented by the appraisal of confidential-VM evidence in
@@ -498,7 +505,12 @@ func selectSuite(offer []Suite) (Suite, bool) {
 	return Suite(name), true
 }
 
-func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Release, error) {
+// seal wraps material to pub with suite, the suite selectSuite chose; a
+// suite this build cannot seal with is an error, never another suite.
+func seal(pub *ecdh.PublicKey, suite Suite, keyID, resultID string, material []byte) (*Release, error) {
+	if suite != SuiteDHKEMP256HKDFSHA256AES256GCM {
+		return nil, fmt.Errorf("keyrelease: cannot seal with suite %q", suite)
+	}
 	pk, err := hpke.NewDHKEMPublicKey(pub)
 	if err != nil {
 		return nil, fmt.Errorf("keyrelease: hpke public key: %w", err)
@@ -511,7 +523,7 @@ func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Releas
 	return &Release{
 		KeyID:      keyID,
 		ResultID:   resultID,
-		Suite:      SuiteDHKEMP256HKDFSHA256AES256GCM,
+		Suite:      suite,
 		Info:       info,
 		Ciphertext: ct,
 	}, nil

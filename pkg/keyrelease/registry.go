@@ -17,8 +17,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // EvidenceFormat names an evidence format the Verifier appraises, for
@@ -78,12 +76,21 @@ func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	return reg.class, ok
 }
 
-// protocolBoundClasses are the contract's confidential-VM platform classes:
-// a format registered under one binds the recipient key by the protocol's
-// binding digest.
+// The contract's confidential-VM platform classes, the names a release
+// condition's PlatformClasses and Register use. They are platform-class
+// names, kept apart from the claims host-class vocabulary, so a rename there
+// never changes which formats are protocol-bound.
+const (
+	platformClassSEVSNP = "sev-snp"
+	platformClassTDX    = "tdx"
+)
+
+// protocolBoundClasses are the confidential-VM platform classes: a format
+// registered under one binds the recipient key by the protocol's binding
+// digest.
 var protocolBoundClasses = map[string]bool{
-	string(claims.HostClassSEVSNP): true,
-	string(claims.HostClassTDX):    true,
+	platformClassSEVSNP: true,
+	platformClassTDX:    true,
 }
 
 // protocolBound reports whether evidence in format binds the recipient key

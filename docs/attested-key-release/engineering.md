@@ -106,7 +106,7 @@ Served on every transport like the other `XKMSService` verbs, and re-exported by
 | `KeyID`, `KeyVersion` | request | The key; version 0 means current |
 | `Nonce` | request | From `ReleaseChallenge` |
 | `Evidence` | request | The envelope of section 2 |
-| `Suites` | request | The caller's ordered offer of key-encapsulation suites; absent means the default |
+| `Suites` | request | The caller's ordered offer of key-encapsulation suites; absent means the default (`DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` when allowed, otherwise the strongest allowed suite) |
 | `RecipientPublicKey` | request | DER SubjectPublicKeyInfo, of the type the offered suites need |
 | `Suite` | response | The suite chosen: the first offered name in the allowed set |
 | `WrappedKey` | response | Section 8 |

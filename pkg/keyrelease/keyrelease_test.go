@@ -44,7 +44,7 @@ const (
 	// which binds by it too.
 	formatCVMReport EvidenceFormat = "tdx-quote"
 	formatOtherTEE  EvidenceFormat = "test/other-tee-report"
-	classOtherTEE                  = string(claims.HostClassSEVSNP)
+	classOtherTEE                  = platformClassSEVSNP
 	classCVM                       = "confidential-vm"
 	classTPM                       = "tpm"
 	refValues                      = "payments-cvm-2026-12"
@@ -251,10 +251,6 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
-// An update decoded onto a stored condition that names only the platform
-// classes and reference values keeps the condition's launch measurements
-// and its short age: evidence missing the measurement, or older than the
-// short age though within the server's maximum, still releases nothing.
 // A verified TPM quote carries TPM uptime, not a wall-clock production
 // time, so its appraisal gives no evidence time. Bound to a freshly
 // consumed nonce it releases: the age is the nonce's (contract §3). The same
@@ -286,25 +282,25 @@ func TestReleaseKey_TPMQuoteWithoutProductionTime(t *testing.T) {
 	var refusal *RefusalError
 	require.ErrorAs(t, err, &refusal)
 	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+
+	// With no production time the bound nonce is the only freshness proof:
+	// a quote binding another nonce, or none, is refused however fresh the
+	// presented nonce is.
+	for name, bound := range map[string][]byte{"other nonce": bytes.Repeat([]byte{0x5a}, NonceSize), "no nonce": {}} {
+		a := quote()
+		a.nonce = bound
+		rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
+		assert.Nil(t, rel, name)
+		require.ErrorAs(t, err, &refusal, name)
+		assert.Equal(t, ReasonKeyBinding, refusal.Reason, name)
+	}
 }
 
-// A policy stored without a maximum evidence age is judged against the
-// server's configured maximum (contract §5): evidence at that age releases,
-// evidence a second beyond it is refused as stale, and with no configured
-// maximum the default applies.
-// A condition stored with an explicit zero maximum evidence age, which an
-// older store could hold, is not an omitted age: it stays invalid and
-// releases nothing, whatever maximum the server is configured with (#3402).
-// A condition that omits its maximum evidence age is judged against the
-// configured duration exactly, never rounded up to whole seconds (#3402):
-// with a 500 ms maximum, evidence exactly 500 ms old releases and evidence
-// one nanosecond older, or 750 ms old, is stale.
 // Evidence age is measured from the nonce's issue, the server timestamp
 // ChallengeStore.Consume returns (contract §3, #3402): with a two-minute
 // maximum, a nonce issued three minutes ago and still unexpired refuses the
 // release even though the evidence claims it was produced five seconds ago,
-// and the same evidence on a nonce issued a minute ago releases. Both an
-// omitted age (the configured maximum) and a stored one are judged so.
+// and the same evidence on a nonce issued a minute ago releases.
 func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
 	rec := testRecord()
 	rec.Policy.Release.MaxEvidenceAgeSeconds = 120
@@ -491,13 +487,54 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
-	pub, reason, detail := r.judge(rec, a, testNonce, testIssuedAt, testNow)
+	pub, suite, reason, detail := r.judge(rec, a, testNonce, testIssuedAt, testNow)
 	require.Equal(t, want, reason, "detail %q", detail)
 	if want == "" {
 		assert.NotNil(t, pub)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, suite)
 	} else {
 		assert.Nil(t, pub)
+		assert.Empty(t, suite)
 	}
+	requireReleaseDecision(t, r, rec, a, want)
+}
+
+// requireReleaseDecision sends the case through the public ReleaseKey, on a
+// releaser with r's registry, and checks what it returns and what it audits:
+// a release when want is empty, otherwise a typed refusal with reason want
+// and no key material; either way one audit event with the verdict, the
+// reason and the attestation result's ID.
+func requireReleaseDecision(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
+	t.Helper()
+	sink := &recordingSink{}
+	rr, err := NewReleaser(r.registry, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	rel, err := rr.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+	if want == "" {
+		require.NoError(t, err)
+		require.NotNil(t, rel)
+		assert.Equal(t, rec.KeyID, rel.KeyID)
+		assert.Equal(t, a.resultID, rel.ResultID)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		assert.NotEmpty(t, rel.Ciphertext)
+	} else {
+		assert.Nil(t, rel, "a refusal returns no key material")
+		var refusal *RefusalError
+		require.True(t, errors.As(err, &refusal), "got %v", err)
+		assert.Equal(t, want, refusal.Reason)
+		assert.Equal(t, rec.KeyID, refusal.KeyID)
+		assert.Equal(t, a.resultID, refusal.ResultID)
+	}
+
+	require.Len(t, sink.events, 1, "every release decision is audited once")
+	ev := sink.events[0]
+	assert.Equal(t, want == "", ev.Released, "audit verdict")
+	assert.Equal(t, want, ev.Reason, "audit reason")
+	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
+	assert.Equal(t, rec.KeyID, ev.KeyID)
+	assert.Equal(t, a.format, ev.Format)
+	assert.Equal(t, testNow, ev.At)
 }
 
 // A condition written before root classes existed, for TPM evidence, does
@@ -646,8 +683,9 @@ func TestReleaseKey_StoredRepeatedBoundaryReleases(t *testing.T) {
 // A hypervisor vTPM whose host binding quote binds a suite offer is held to
 // that offer as confidential-VM evidence is: a valid result bound by the
 // SHA-512 digest of its key releases nothing when the offer names no suite
-// this build seals with, or is absent (the hybrid default), and releases
-// when the offer names one.
+// this build seals with, and releases when the offer names one. An absent
+// offer takes the agility contract's choice (cryptoagility.Choose) and
+// releases.
 func TestReleaseKey_TPMBindingJudgesTheOffer(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -655,7 +693,7 @@ func TestReleaseKey_TPMBindingJudgesTheOffer(t *testing.T) {
 		want   Reason
 	}{
 		{"no usable suite", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"}, ReasonNoAllowedAlgorithm},
-		{"absent offer chooses the strongest allowed suite", nil, ""},
+		{"absent offer takes the default suite", nil, ""},
 		{"sealed suite offered second", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", SuiteDHKEMP256HKDFSHA256AES256GCM}, ""},
 	}
 	for _, tc := range cases {
@@ -984,10 +1022,9 @@ func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisa
 
 // A binding hash this build does not compute is refused as no allowed
 // algorithm, never as a key-binding mismatch, and so is a bound offer that
-// does not name the suite the release is wrapped with: the release never
-// uses a suite the caller did not offer. An absent offer is the default
-// suite (contract §6), a hybrid suite this build does not seal with, so it
-// is refused too.
+// does not name the suite the release is wrapped with: a caller that offers
+// suites is never wrapped with one it did not offer. An absent offer is not
+// a refusal; TestReleaseKey_AbsentOfferReleases covers it.
 func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -1015,10 +1052,30 @@ func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 
 }
 
-// An absent suite offer is the default of the agility contract: the hybrid
-// default is not one this build seals with, so the strongest allowed suite
-// is chosen and an otherwise eligible release succeeds on both binding
-// paths, wrapped with that suite.
+// seal wraps with the suite it is given and refuses one it cannot seal
+// with, so a negotiated suite is never silently replaced by another.
+func TestSeal_UsesTheChosenSuite(t *testing.T) {
+	priv := workloadKey(t)
+	rel, err := seal(priv.PublicKey(), SuiteDHKEMP256HKDFSHA256AES256GCM, "payments-dek", "result-1", keyMaterial(t))
+	require.NoError(t, err)
+	assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+
+	rel, err = seal(priv.PublicKey(), "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", "payments-dek", "result-1", keyMaterial(t))
+	require.Error(t, err)
+	assert.Nil(t, rel)
+	rel, err = seal(priv.PublicKey(), "", "payments-dek", "result-1", keyMaterial(t))
+	require.Error(t, err)
+	assert.Nil(t, rel)
+}
+
+// An absent suite offer means the default (contract §3, Suites): the
+// agility contract's choice (cryptoagility.Choose), the use's default
+// DHKEM-P-256/HKDF-SHA-256/AES-256-GCM when it is allowed, otherwise the
+// strongest allowed suite. An otherwise eligible release succeeds on both
+// binding paths, wrapped with the default. A caller that needs a
+// post-quantum or hybrid wrap offers it, and an offer naming only suites
+// this build does not seal with is refused
+// (TestReleaseKey_ProtocolBindingAlgorithms).
 func TestReleaseKey_AbsentOfferReleases(t *testing.T) {
 	t.Run("protocol binding", func(t *testing.T) {
 		r := newTestReleaser(t, &recordingSink{})
@@ -1293,10 +1350,16 @@ func TestJudge_FormatBindingIsItsOwnRegistration(t *testing.T) {
 	requireJudged(t, r, testRecord(), p.fakeAppraisal, "")
 }
 
+// The protocol-bound classes are the contract's platform-class names
+// themselves, not the claims host-class constants that happen to share them.
+func TestProtocolBoundClassesAreThePlatformClassNames(t *testing.T) {
+	assert.Equal(t, map[string]bool{"sev-snp": true, "tdx": true}, protocolBoundClasses)
+}
+
 // Any format of the contract's SEV-SNP or TDX class, registered alone in
 // it with the two-argument Register, is held to the protocol binding.
 func TestJudge_AlternateFormatAloneInCVMClassNeedsProtocolBinding(t *testing.T) {
-	for _, class := range []string{string(claims.HostClassSEVSNP), string(claims.HostClassTDX)} {
+	for _, class := range []string{"sev-snp", "tdx"} {
 		t.Run(class, func(t *testing.T) {
 			const alternate EvidenceFormat = "test/alternate-cvm-report"
 			reg := NewRegistry()

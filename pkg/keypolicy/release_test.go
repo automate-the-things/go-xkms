@@ -173,6 +173,20 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 			requireInvalidWrite(t, err)
 			assert.False(t, swapped)
 
+			// Beside a stored record, creating a fresh key with the
+			// invalid condition is refused too and stores nothing.
+			fresh := Implicit("fresh", "software")
+			fresh.Policy = &Policy{Version: 1, Release: bad}
+			swapped, err = s.CompareAndPut(ctx, "acme", nil, fresh)
+			requireInvalidWrite(t, err)
+			assert.False(t, swapped)
+			_, found, err := s.Load(ctx, "acme", "software", "fresh")
+			require.NoError(t, err)
+			assert.False(t, found, "the refused fresh key is not stored")
+			count, err = raw.Count(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 1, count, "only the good record is stored")
+
 			got, found, err := s.Load(ctx, "acme", "software", "k")
 			require.NoError(t, err)
 			require.True(t, found)
@@ -519,9 +533,6 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.Policy.Release.VTPMBoundaries)
 }
 
-// A loaded record whose earlier version stored a zero age is repaired by
-// setting a positive age: the clone validates and CompareAndPut stores it,
-// with the age written as set. Setting the age back to zero is refused again.
 // storeWithStoredRelease returns a store holding the record of key k whose
 // stored release condition is exactly release, as an earlier version wrote
 // it, and the key-value store under it.
