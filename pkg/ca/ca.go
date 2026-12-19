@@ -2845,10 +2845,19 @@ func (ca *CA) issueSignedSpec(
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err
 	}
+	// A publication that fails hands the caller no certificate, so the
+	// tenant record written for it is removed again: no tenant is left on
+	// record as the owner of a certificate nobody received.
+	rollbackTenant := func(pubErr error) error {
+		if delErr := ca.deleteCertTenant(ctx, cert.SerialNumber); delErr != nil {
+			return errors.Join(pubErr, delErr)
+		}
+		return pubErr
+	}
 	if keyRecord != nil {
 		callerManaged := opts.issuedKey == nil
 		if err := ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, cert.RawSubjectPublicKeyInfo); err != nil {
-			return nil, err
+			return nil, rollbackTenant(err)
 		}
 	}
 	if publish {
@@ -2856,10 +2865,10 @@ func (ca *CA) issueSignedSpec(
 			storeErr := &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 			if keyRecord != nil {
 				if delErr := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); delErr != nil {
-					return nil, errors.Join(storeErr, delErr)
+					return nil, rollbackTenant(errors.Join(storeErr, delErr))
 				}
 			}
-			return nil, storeErr
+			return nil, rollbackTenant(storeErr)
 		}
 	}
 
