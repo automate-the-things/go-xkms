@@ -118,9 +118,10 @@ func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.
 	)
 	switch {
 	case req.Branch == "" && len(req.ReferenceValues) == 0:
-		// No reference values: the policy's branches without a pcr
-		// condition are re-approved; a pcr branch needs a signed named
-		// update, and a policy of pcr branches alone is refused.
+		// No reference values: only a policy without a pcr condition is
+		// re-approved. One with a pcr condition is refused: it needs a
+		// signed named update, which restores the named branch and the
+		// policy's branches without a pcr condition.
 		p, err = t.svc.ReapprovePolicy(ctx, t.tenant, req.Name)
 		if errors.Is(err, tpmpolicy.ErrPCRConditionNeedsReference) {
 			return nil, ErrTPMPolicyBranchUpdate
