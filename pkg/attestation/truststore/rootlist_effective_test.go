@@ -89,7 +89,6 @@ func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testin
 	require.NoError(t, err, "the refused removal left the root")
 }
 
-
 // A list of one purpose speaks for that purpose only (docs/SPEC.md
 // trust-root-list-sync): an image-signer list that carries a TPM root
 // imported one by one leaves the operator free to quarantine and remove

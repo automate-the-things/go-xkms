@@ -23,9 +23,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"strings"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 

@@ -193,7 +193,6 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	require.False(t, result.Verified, "the second service accepted a root its own store withdrew")
 }
 
-
 // TestStores_WireSecondServiceReportsAppraiserBuildFailure: when the
 // appraiser of a second wired service cannot be built (its appraisal or
 // result DAO does not reopen), the cause is recorded in Disabled, not
