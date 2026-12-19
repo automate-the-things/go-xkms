@@ -373,10 +373,18 @@ func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
 
 // createdHTTP01TokenFiles holds the registrations of the token files
 // writeHTTP01TokenFile reserved or created and cleanup has not yet released.
+// pending counts the registrations whose removal is pending.
 var createdHTTP01TokenFiles = struct {
 	sync.Mutex
-	files map[http01TokenKey]*http01TokenFile
+	files   map[http01TokenKey]*http01TokenFile
+	pending int
 }{files: map[http01TokenKey]*http01TokenFile{}}
+
+// maxPendingHTTP01TokenFiles bounds the pending removals kept for a retry.
+// Each keeps the challenge directory (and, where held, the token file) open,
+// so removals that keep failing must not accumulate without bound and
+// exhaust the process's file handles; tests lower it.
+var maxPendingHTTP01TokenFiles = 64
 
 // http01StatTokenFile, http01WriteTokenFile and http01RemoveTokenFile are
 // the token file's stat, write and removal; tests replace them to fail setup
@@ -492,11 +500,12 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 
 // rollback removes the token file of a failed setup through removeOwned and
 // returns cause; if the removal could not finish it marks the registration
-// pending and joins the rollback failure to cause.
+// pending (see markPending) and joins the rollback failure to cause.
 func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 	if err := tf.removeOwned(logger); err != nil {
-		tf.pending = true
-		logger.Warn("failed to roll back token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
+		if !tf.markPending(logger, err) {
+			return errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (left in place): %w", tf.path, err))
+		}
 		return errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (kept for a retry): %w", tf.path, err))
 	}
 	return cause
@@ -535,14 +544,11 @@ func (tf *http01TokenFile) cleanup(logger *slog.Logger) bool {
 }
 
 // removeAndRelease runs the removal; once its outcome is final it releases
-// the registration and returns true, otherwise it marks it pending, keeping
-// every handle, and returns false. The caller holds
-// tf.mu.
+// the registration and returns true, otherwise it marks it pending (see
+// markPending) and returns whether that released it. The caller holds tf.mu.
 func (tf *http01TokenFile) removeAndRelease(logger *slog.Logger) bool {
 	if err := tf.removeOwned(logger); err != nil {
-		tf.pending = true
-		logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
-		return false
+		return !tf.markPending(logger, err)
 	}
 	tf.release()
 	return true
@@ -550,6 +556,30 @@ func (tf *http01TokenFile) removeAndRelease(logger *slog.Logger) bool {
 
 // release closes the registration's handles and removes it from the
 // registry. The caller holds tf.mu.
+// markPending records that the removal could not finish (err) and reports
+// whether the registration is kept, with its handles, for a retry. Once
+// maxPendingHTTP01TokenFiles removals are pending, a further one is not
+// kept: the registration is released and its file left in place, so
+// persistent failures cannot exhaust the process's file handles. The caller
+// holds tf.mu.
+func (tf *http01TokenFile) markPending(logger *slog.Logger, err error) bool {
+	createdHTTP01TokenFiles.Lock()
+	if !tf.pending && createdHTTP01TokenFiles.pending >= maxPendingHTTP01TokenFiles {
+		createdHTTP01TokenFiles.Unlock()
+		logger.Error("failed to remove token file; too many removals pending, left in place",
+			slog.String("path", tf.path), slog.String("error", err.Error()))
+		tf.release()
+		return false
+	}
+	if !tf.pending {
+		tf.pending = true
+		createdHTTP01TokenFiles.pending++
+	}
+	createdHTTP01TokenFiles.Unlock()
+	logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
+	return true
+}
+
 func (tf *http01TokenFile) release() {
 	if tf.file != nil {
 		_ = tf.file.Close()
@@ -560,8 +590,11 @@ func (tf *http01TokenFile) release() {
 		tf.dir = nil
 	}
 	tf.released = true
-	tf.pending = false
 	createdHTTP01TokenFiles.Lock()
+	if tf.pending {
+		tf.pending = false
+		createdHTTP01TokenFiles.pending--
+	}
 	if createdHTTP01TokenFiles.files[tf.key] == tf {
 		delete(createdHTTP01TokenFiles.files, tf.key)
 	}
