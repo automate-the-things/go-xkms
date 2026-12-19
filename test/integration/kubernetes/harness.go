@@ -58,13 +58,23 @@ const harnessLabel = "xkms-kubernetes-harness"
 // RunEnv names the run that owns the harness's containers: the Makefile sets
 // it to the run's compose namespace, go-xkms-<run id> (go-xkms-ci-<run>-... on
 // CI). Every container name starts with it, so the CI stale-stack reaper
-// (scripts/reap-stale-ci-stacks.sh, prefix go-xkms-ci-) recovers one a dead
-// job left (a timeout or a cancellation the test process could not clean up
-// after), and every container carries it in harnessRunLabel.
+// (scripts/reap-stale-ci-stacks.sh, prefix go-xkms-ci-) recovers a stopped one
+// a dead job left (a timeout or a cancellation the test process could not
+// clean up after), and every container carries it in harnessRunLabel. The
+// reaper leaves a running container alone: reapOrphans removes that one once
+// its peer has ended (harnessPeerLabel).
 const RunEnv = "XKMS_K8S_RUN"
 
 // harnessRunLabel labels every container with the run that owns it (RunEnv).
 const harnessRunLabel = harnessLabel + ".run"
+
+// harnessPeerLabel labels every container that shares a peer container
+// (PeerContainerEnv) with that container's full id. The CI stale-stack reaper
+// never removes a running container, and a harness container whose test
+// process died keeps running; once its peer, the test's own container, is
+// gone or stopped, the job that owned it has ended, and reapOrphans removes
+// it.
+const harnessPeerLabel = harnessLabel + ".peer"
 
 // defaultRun is the run outside make: the Makefile's own default namespace.
 const defaultRun = "go-xkms-local"
@@ -89,8 +99,12 @@ func containerNames(run, id string) (etcd, api string) {
 }
 
 // ownerLabels are the labels of every container of harness id in run.
-func ownerLabels(run, id string) []string {
-	return []string{"--label", harnessLabel + "=" + id, "--label", harnessRunLabel + "=" + run}
+func ownerLabels(run, id, peer string) []string {
+	labels := []string{"--label", harnessLabel + "=" + id, "--label", harnessRunLabel + "=" + run}
+	if peer != "" {
+		labels = append(labels, "--label", harnessPeerLabel+"="+peer)
+	}
+	return labels
 }
 
 // Config is one API server to start.
@@ -151,6 +165,9 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := reapOrphans(ctx); err != nil {
+		return nil, fmt.Errorf("remove the containers of ended jobs: %w", err)
+	}
 	ports, err := freePorts(3)
 	if err != nil {
 		return nil, err
@@ -201,7 +218,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
-	etcdArgs := append(append([]string{"run", "--detach", "--name", h.etcd}, ownerLabels(run, id)...),
+	etcdArgs := append(append([]string{"run", "--detach", "--name", h.etcd}, ownerLabels(run, id, peer)...),
 		h.networkArgs()...)
 	etcdArgs = append(etcdArgs, "--tmpfs", "/var/lib/etcd", "--entrypoint", "/usr/local/bin/etcd", cfg.Minor.EtcdImage,
 		"--name=harness",
@@ -216,7 +233,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		return nil, fmt.Errorf("start etcd: %w", err)
 	}
 
-	apiArgs := append(append([]string{"create", "--name", h.api}, ownerLabels(run, id)...), h.networkArgs()...)
+	apiArgs := append(append([]string{"create", "--name", h.api}, ownerLabels(run, id, peer)...), h.networkArgs()...)
 	apiArgs = append(apiArgs, h.mountArgs()...)
 	apiArgs = append(apiArgs, "--entrypoint", "/usr/local/bin/kube-apiserver", cfg.Minor.APIServerImage)
 	apiArgs = append(apiArgs, apiServerFlags(cfg, ports[0], ports[1])...)
@@ -428,20 +445,78 @@ func docker(ctx context.Context, args ...string) (string, error) {
 // peerContainer is the container whose network and mounts the harness's
 // containers share, or "" to use the host network.
 func peerContainer(ctx context.Context) (string, error) {
-	if v := os.Getenv(PeerContainerEnv); v != "" {
-		return v, nil
+	name := os.Getenv(PeerContainerEnv)
+	if name == "" {
+		if _, err := os.Stat("/.dockerenv"); err != nil {
+			return "", nil
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			return "", err
+		}
+		name = host
 	}
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		return "", nil
-	}
-	host, err := os.Hostname()
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.Id}}", name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the test runs in a container docker does not know as %q; set %s: %w", name, PeerContainerEnv, err)
 	}
-	if _, err := docker(ctx, "inspect", "--format", "{{.Id}}", host); err != nil {
-		return "", fmt.Errorf("the test runs in a container docker does not know by its hostname %q; set %s: %w", host, PeerContainerEnv, err)
+	return strings.TrimSpace(out), nil
+}
+
+// reapOrphans removes every harness container whose peer container
+// (harnessPeerLabel) docker no longer has, or has exited or dead: the job
+// that ran the test in it has ended, and nothing else removes a container
+// that still runs. It selects by harnessPeerLabel alone, so it never touches
+// a container the harness did not start, and it removes nothing when docker
+// cannot say what became of a peer.
+func reapOrphans(ctx context.Context) error {
+	out, err := docker(ctx, "ps", "-a", "--filter", "label="+harnessPeerLabel,
+		"--format", `{{.ID}} {{.Label "`+harnessPeerLabel+`"}}`)
+	if err != nil {
+		return err
 	}
-	return host, nil
+	byPeer := map[string][]string{}
+	var peers []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		if _, ok := byPeer[f[1]]; !ok {
+			peers = append(peers, f[1])
+		}
+		byPeer[f[1]] = append(byPeer[f[1]], f[0])
+	}
+	for _, peer := range peers {
+		ended, err := peerEnded(ctx, peer)
+		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		if _, err := docker(ctx, append([]string{"rm", "-f", "-v"}, byPeer[peer]...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// peerEnded reports whether docker has no container peer, or has it exited
+// or dead.
+func peerEnded(ctx context.Context, peer string) (bool, error) {
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.State.Status}}", peer)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return true, nil
+		}
+		return false, err
+	}
+	switch strings.TrimSpace(out) {
+	case "exited", "dead":
+		return true, nil
+	}
+	return false, nil
 }
 
 // freePorts returns n distinct loopback ports that were free a moment ago and
