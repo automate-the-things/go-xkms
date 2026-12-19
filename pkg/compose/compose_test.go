@@ -167,8 +167,10 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 
 // TestWire_CryptoPolicyBuildFailureRefuses: a crypto-policy store that was
 // configured but failed to build leaves the service refusing policy reads
-// (and so every governed key verb) with ErrNotConfigured, while a feature
-// left off for a missing dependency limits nothing.
+// (and so every governed key verb) with ErrNotConfigured wrapping why, while
+// a feature left off for a missing dependency records no build fault: the
+// service refuses with the bare ErrNotConfigured, as with no store wired, and
+// never reads the missing store as an empty policy.
 func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
 	failed := hostdeps.NewService(t)
 	st := &Stores{Disabled: []error{&FeatureBuildError{Feature: FeatureCryptoPolicies, Err: errStorageDown}}}
@@ -181,7 +183,7 @@ func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
 	st = &Stores{Disabled: []error{&FeatureDisabledError{Feature: FeatureCryptoPolicies, Missing: "DAO factory"}}}
 	st.Wire(storeless)
 	op, tn, err := storeless.CryptoPolicies(context.Background())
-	require.NoError(t, err)
+	assert.Equal(t, xkms.ErrNotConfigured, err, "a disabled feature is not a build fault")
 	assert.Nil(t, op)
 	assert.Nil(t, tn)
 }

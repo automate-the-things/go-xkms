@@ -230,6 +230,7 @@ func TestCryptoPolicy_StoreFaultPropagates(t *testing.T) {
 	assert.ErrorIs(t, err, cause)
 	operator, tenant, err := svc.CryptoPolicies(tenantCtx("tenant-a"))
 	require.ErrorIs(t, err, cause)
+	assert.ErrorIs(t, err, ErrNotConfigured, "a build fault refuses as not configured")
 	assert.Nil(t, operator)
 	assert.Nil(t, tenant)
 
