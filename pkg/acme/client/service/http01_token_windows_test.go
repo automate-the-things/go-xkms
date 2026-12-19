@@ -52,11 +52,13 @@ func TestNewHTTP01TokenKey_RootedAndDriveRelativeOnWindows(t *testing.T) {
 		t.Skipf("working directory %q is not on a drive letter", wd)
 	}
 
-	key, err := newHTTP01TokenKey(`\sites\..\www`, "tok")
+	key, open, err := newHTTP01TokenKey(`\sites\..\www`, "tok")
 	require.NoError(t, err)
-	assert.Equal(t, vol+`\sites\..\www`, key.webroot)
+	assert.Equal(t, vol+`\sites\..\www`, open)
+	assert.Equal(t, vol+`\www`, key.webroot)
 
-	key, err = newHTTP01TokenKey(vol+`sites\..\www\`, "tok")
+	key, open, err = newHTTP01TokenKey(vol+`sites\..\www\`, "tok")
 	require.NoError(t, err)
-	assert.Equal(t, strings.TrimRight(wd, `\`)+`\sites\..\www`, key.webroot)
+	assert.Equal(t, strings.TrimRight(wd, `\`)+`\sites\..\www`, open)
+	assert.Equal(t, filepath.Join(wd, "www"), key.webroot)
 }
