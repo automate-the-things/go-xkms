@@ -41,10 +41,10 @@ type legacyEntity = plainPolicyEntity
 // TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely proves a policy
 // approved in part is stored so a service built before branches could be
 // approved in part decodes it -- a record it cannot decode would fail its
-// listing of every scope on a shared store -- and reads a policy of the
-// approved branches alone, approved in full: its revoke moves the counter
-// and its re-sign never restores the revoked branch. A policy approved in
-// full or revoked is stored as before, and every form reads back unchanged.
+// listing of every scope on a shared store -- and reads a revoked policy of
+// every branch: it serves no approval of it and its re-sign never restores
+// the revoked branch. A policy approved in full or revoked is stored as
+// before, and every form reads back unchanged.
 func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
 	approval := &Approval{Epoch: 3, AuthorityGeneration: 1, Signature: []byte{1, 2}}
 	for name, tc := range map[string]struct {
@@ -52,7 +52,7 @@ func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
 		legacyBranches []string
 		legacyApproved bool
 	}{
-		"partial":  {policy: twoBranchPolicy(nil, approval), legacyBranches: []string{"recovery"}, legacyApproved: true},
+		"partial":  {policy: twoBranchPolicy(nil, approval), legacyBranches: []string{"current", "recovery"}, legacyApproved: false},
 		"approved": {policy: twoBranchPolicy(approval, approval), legacyBranches: []string{"current", "recovery"}, legacyApproved: true},
 		"revoked":  {policy: twoBranchPolicy(nil, nil), legacyBranches: []string{"current", "recovery"}, legacyApproved: false},
 	} {
@@ -80,6 +80,51 @@ func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
 			assert.Equal(t, tc.policy.Branches, got.Policy.Branches)
 		})
 	}
+}
+
+
+// TestPolicyEntity_OlderServiceBindsAgainstEveryBranch proves a service
+// built before branches could be approved in part sees, in a policy
+// approved in part, the auth_value condition of a revoked branch: it binds a
+// new password-protected object with no outer password branch, which would
+// stay usable by password after the policy is revoked.
+func TestPolicyEntity_OlderServiceBindsAgainstEveryBranch(t *testing.T) {
+	p := testPolicy("boot")
+	p.Branches = []Branch{
+		{Name: "current", Conditions: []Condition{{Type: ConditionPCR, Bank: "sha256", PCRs: []uint{7}}, {Type: ConditionAuthValue}}},
+		{Name: "local", Conditions: []Condition{{Type: ConditionLocality, Localities: []uint{0}}}},
+	}
+	p.Approvals = []*Approval{nil, {Epoch: 3, Signature: []byte{1}}}
+	require.True(t, p.partial())
+	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *p})
+	require.NoError(t, err)
+
+	var legacy legacyEntity
+	require.NoError(t, json.Unmarshal(data, &legacy))
+	assert.True(t, legacy.Policy.hasAuthValueCondition(), "the revoked branch's auth_value condition is visible")
+}
+
+// TestPolicyEntity_OlderServiceWriteKeepsEveryBranch proves a service built
+// before branches could be approved in part, which drops the partial field
+// on its next write of the record, keeps every branch definition: after an
+// upgrade each branch can still be restored by name, and the policy reads as
+// revoked, authorizing nothing.
+func TestPolicyEntity_OlderServiceWriteKeepsEveryBranch(t *testing.T) {
+	p := twoBranchPolicy(nil, &Approval{Epoch: 3, Signature: []byte{1}})
+	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *p})
+	require.NoError(t, err)
+
+	var legacy legacyEntity
+	require.NoError(t, json.Unmarshal(data, &legacy))
+	legacy.Policy.Description = "edited by an older service"
+	rewritten, err := json.Marshal(&legacy)
+	require.NoError(t, err)
+
+	var got policyEntity
+	require.NoError(t, json.Unmarshal(rewritten, &got))
+	assert.Equal(t, p.Branches, got.Policy.Branches, "every branch definition survives")
+	assert.Equal(t, "edited by an older service", got.Policy.Description)
+	assert.False(t, got.Policy.approved())
 }
 
 // TestRegistry_StoresAPartialApproval proves a policy approved in part reads
