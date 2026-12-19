@@ -155,7 +155,9 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 	return &stored.Record, true, nil
 }
 
-// Put stores rec as the record of its key for tenant.
+// Put stores rec as the record of its key for tenant. A record whose
+// release condition breaks the write rules (validRelease) is refused with
+// an *InvalidReleaseConditionError and the stored record is left as it was.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
 		return ErrNilRecord
@@ -177,7 +179,10 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 // expected, as one guarded write. A nil expected means no record is stored,
 // as Load reports with found false. swapped is false, with a nil error, when
 // another writer changed the record since expected was read; the caller
-// loads it again and decides afresh.
+// loads it again and decides afresh. A next that sets or changes the
+// release condition to one that breaks the write rules is refused as Put
+// refuses it, before any write; a write that leaves expected's condition as
+// it was (a usage count) is not judged on it.
 func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
 	if next == nil {
 		return false, ErrNilRecord
