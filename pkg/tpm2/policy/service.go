@@ -435,8 +435,8 @@ func (s *Service) lockPolicy(ctx context.Context, tenant, name string) (*scopeSt
 // scope's counter moves to its next epoch and every other policy is
 // re-signed at it. The policy's objects then answer only to their outer
 // password branch, when they have one, until it is updated. Revoking a
-// revoked policy leaves it revoked and moves the counter again, which
-// finishes a revoke interrupted before the counter moved.
+// revoked policy leaves it revoked; it moves the counter only to finish a
+// revoke interrupted before the counter moved.
 func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
@@ -444,17 +444,25 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 	}
 	defer unlock()
 	// The revocation is stored before the counter moves, so a crash in
-	// between cannot let reconcile re-sign the revoked policy. A policy
-	// already stored revoked may be such an interrupted revoke, whose
-	// approvals, held offline, still match the counter: the counter moves
-	// on every revoke, so a retry never reports a revoke done while an
-	// approval of the policy stays redeemable.
-	if p.approved() {
+	// between cannot let reconcile re-sign the revoked policy. It records
+	// the counter value the revoke moves to, so a retry of a revoke
+	// interrupted before the counter moved finishes it, while a retry of a
+	// completed revoke changes nothing: moving the counter again would
+	// invalidate approvals of other policies exported since.
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	if err != nil {
+		return nil, &TPMError{Scope: st.name, Op: "read counter", Err: err}
+	}
+	switch {
+	case p.approved():
 		p.revoke()
+		p.revokeEpoch = counter + 1
 		p.UpdatedAt = s.clock()
 		if err := s.registry.UpdatePolicy(ctx, st.name, p); err != nil {
 			return nil, err
 		}
+	case counter >= p.revokeEpoch:
+		return p, nil
 	}
 	epoch, err := s.incrementCounter(st, scope)
 	if err != nil {

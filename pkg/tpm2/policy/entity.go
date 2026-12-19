@@ -58,6 +58,9 @@ type policyEntity struct {
 	Node   uint64 `json:"node"`
 	Tenant string `json:"tenant"`
 	Policy Policy `json:"policy"`
+
+	// RevokeEpoch stores Policy's revokeEpoch.
+	RevokeEpoch uint64 `json:"revoke_epoch,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -91,8 +94,10 @@ type partialPolicy struct {
 // MarshalJSON stores a policy approved in part as a partialPolicy, and any
 // other policy as it is.
 func (e *policyEntity) MarshalJSON() ([]byte, error) {
+	plain := plainPolicyEntity(*e)
+	plain.RevokeEpoch = e.Policy.revokeEpoch
 	if !e.Policy.partial() {
-		return json.Marshal((*plainPolicyEntity)(e))
+		return json.Marshal(&plain)
 	}
 	revoked := e.Policy
 	revoked.Approvals = nil
@@ -100,7 +105,7 @@ func (e *policyEntity) MarshalJSON() ([]byte, error) {
 		*plainPolicyEntity
 		Policy partialPolicy `json:"policy"`
 	}{
-		plainPolicyEntity: (*plainPolicyEntity)(e),
+		plainPolicyEntity: &plain,
 		Policy: partialPolicy{
 			Policy:  &revoked,
 			Partial: &partialBranches{Approvals: e.Policy.Approvals},
@@ -119,6 +124,7 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	e.Policy.revokeEpoch = e.RevokeEpoch
 	if policy := wire.Policy; policy != nil && policy.Partial != nil {
 		e.Policy.Approvals = policy.Partial.Approvals
 		// Only a policy approved in part is stored in this form. Any other

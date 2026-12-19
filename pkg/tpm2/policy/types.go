@@ -249,6 +249,12 @@ type Policy struct {
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// revokeEpoch is the scope counter's value a revoke of this policy
+	// moves it to, stored with the revocation: a retried revoke moves the
+	// counter only while it is below, finishing an interrupted revoke and
+	// leaving a completed one alone. Zero when unknown.
+	revokeEpoch uint64
 }
 
 // branchIndex returns the position of p's branch named name, or -1 when p
