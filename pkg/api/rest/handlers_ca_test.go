@@ -229,6 +229,27 @@ func TestHandleIssueCertificate_Error(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+// Generic issuance refusing an AK profile is a permanent policy refusal: both
+// SignCSR and IssueCertificate answer it Forbidden, not as a server fault
+// (owner ruling 2026, #3140).
+func TestHandleCA_AKProfileRefusedIsForbidden(t *testing.T) {
+	refused := &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}
+
+	h := newTestCAHandlers(&mockCAServicer{signCSRErr: refused})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr",
+		strings.NewReader(`{"csr_pem":"ZGF0YQ==","profile":"tcg-ak"}`))
+	w := httptest.NewRecorder()
+	h.HandleSignCSR(w, req)
+	assert.Equal(t, http.StatusForbidden, w.Code, "SignCSR")
+
+	h = newTestCAHandlers(&mockCAServicer{issueCertErr: refused})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ca/issue",
+		strings.NewReader(`{"common_name":"test","profile":"tcg-ak"}`))
+	w = httptest.NewRecorder()
+	h.HandleIssueCertificate(w, req)
+	assert.Equal(t, http.StatusForbidden, w.Code, "IssueCertificate")
+}
+
 func TestHandleRevokeCertificate_Success(t *testing.T) {
 	h := newTestCAHandlers(&mockCAServicer{
 		revokeCertResp: &transport.RevokeCertificateResponse{Success: true},
@@ -375,6 +396,7 @@ func TestMapCAError_AllCases(t *testing.T) {
 		{"CertificateAlreadyExists", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrCertificateAlreadyExists}, http.StatusConflict},
 		{"SPIFFEKindForbidden", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, http.StatusForbidden},
 		{"NoCallerIdentity", auth.ErrUnauthenticated, http.StatusUnauthorized},
+		{"AKProfileRefused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, http.StatusForbidden},
 		{"Unknown", errors.New("unknown"), http.StatusInternalServerError},
 	}
 	for _, tt := range tests {
