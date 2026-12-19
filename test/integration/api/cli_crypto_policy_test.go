@@ -28,13 +28,20 @@ import (
 // cliCryptoPolicy is the part of `xkmsctl crypto-policy get -o json` the
 // test reads.
 type cliCryptoPolicy struct {
-	Scope    string `json:"scope"`
-	Revision uint64 `json:"revision"`
+	Scope    string          `json:"scope"`
+	Revision uint64          `json:"revision"`
+	Policy   json.RawMessage `json:"policy"`
 }
 
 // cliTenantCryptoPolicyRevision reads the caller's tenant policy revision
 // through xkmsctl.
 func cliTenantCryptoPolicyRevision(t *testing.T, cfg *TestConfig) uint64 {
+	t.Helper()
+	return cliTenantCryptoPolicy(t, cfg).Revision
+}
+
+// cliTenantCryptoPolicy reads the caller's tenant policy through xkmsctl.
+func cliTenantCryptoPolicy(t *testing.T, cfg *TestConfig) cliCryptoPolicy {
 	t.Helper()
 	stdout, stderr, err := execCLI(t, cfg, "-o", "json", "crypto-policy", "get", "--scope", "tenant")
 	if err != nil {
@@ -47,7 +54,7 @@ func cliTenantCryptoPolicyRevision(t *testing.T, cfg *TestConfig) uint64 {
 	if got.Scope != "tenant" {
 		t.Fatalf("crypto-policy get scope = %q, want tenant", got.Scope)
 	}
-	return got.Revision
+	return got
 }
 
 // cliSetTenantCryptoPolicy writes doc as the caller's tenant policy over
@@ -78,14 +85,20 @@ func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 	}
 
 	keyDir := t.TempDir()
-	start := cliTenantCryptoPolicyRevision(t, cfg)
+	// The tenant's own policy is put back as it was when the test ends.
+	original := cliTenantCryptoPolicy(t, cfg)
+	start := original.Revision
+	restore := `{"uses":[]}`
+	if p := strings.TrimSpace(string(original.Policy)); p != "" && p != "null" {
+		restore = p
+	}
 	if err := cliSetTenantCryptoPolicy(t, cfg, start,
 		`{"uses":[{"use":"signed-document","allowed":["Ed25519"]}]}`); err != nil {
 		t.Fatalf("crypto-policy set: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := cliSetTenantCryptoPolicy(t, cfg, start+1, `{"uses":[]}`); err != nil {
-			t.Errorf("clear the tenant crypto policy: %v", err)
+		if err := cliSetTenantCryptoPolicy(t, cfg, start+1, restore); err != nil {
+			t.Errorf("restore the tenant crypto policy: %v", err)
 		}
 	})
 	if got := cliTenantCryptoPolicyRevision(t, cfg); got != start+1 {
@@ -108,7 +121,14 @@ func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 			if err == nil {
 				t.Fatalf("[%s] RSA key generated under an Ed25519-only policy\nstdout: %s", proto, stdout)
 			}
-			t.Logf("[%s] RSA key refused: %s", proto, strings.TrimSpace(stderr))
+			// The refusal is the policy's, carried as a validation
+			// error, not an internal fault or an argument parse failure.
+			if !strings.Contains(stderr, "no allowed algorithm") {
+				t.Fatalf("[%s] RSA key refused, but not by the crypto policy: %v\nstderr: %s", proto, err, stderr)
+			}
+			if strings.Contains(strings.ToLower(stderr), "internal") {
+				t.Fatalf("[%s] policy refusal classified as an internal error\nstderr: %s", proto, stderr)
+			}
 
 			edID := fmt.Sprintf("policy-ed25519-%s-%d", proto, testTimestamp())
 			if _, stderr, err := execCLIWithProtocol(t, cfg, proto,
