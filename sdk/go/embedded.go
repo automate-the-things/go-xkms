@@ -94,7 +94,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 
 	// The appraisal store is the last fallible storage setup; build it before
 	// the service singleton is published so a failure leaves none behind.
-	appraisalStore, err := newEmbeddedAttestationStore(cfg.KeyDir + "/attestation")
+	appraisalStore, appraisalResults, err := newEmbeddedAttestationStore(cfg.KeyDir + "/attestation")
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if cfg.DEKs != nil {
 		svc.SetDEKStatusSource(cfg.DEKs)
 	}
-	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
+	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults))
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
@@ -141,16 +141,31 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 
 // newEmbeddedAttestationStore builds the persistent appraisal store under dir
 // that the attestation Verifier's Appraiser uses, the way xkmsd does.
-func newEmbeddedAttestationStore(dir string) (*AttestationAppraisalStore, error) {
+func newEmbeddedAttestationStore(dir string) (*AttestationAppraisalStore, *AttestationResults, error) {
 	backend, err := NewFileStorageBackend(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	daos, err := NewBackendDAOFactory(backend)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
+	store, err := NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, nil, err
+	}
+	// Results are kept in the same database, as xkmsd keeps them
+	// (compose.BuildAttestationAppraiser), so a result an appraisal
+	// returned is still found after the service reopens.
+	resultStore, err := NewAttestationDAOResultStore(daos)
+	if err != nil {
+		return nil, nil, err
+	}
+	results, err := NewAttestationResults(resultStore)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store, results, nil
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service
