@@ -601,6 +601,13 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	for _, opt := range opts {
 		opt(a)
 	}
+	// A platform store that cannot read its withdrawals as one snapshot
+	// would fail every appraisal: it is refused here, before it serves.
+	switch a.platformRoots.(type) {
+	case nil, *truststore.DAOStore, platformRootSnapshotter:
+	default:
+		return nil, &ConfigError{Field: "platform roots", Reason: errPlatformRootsNoSnapshot.Error()}
+	}
 	return a, nil
 }
 
@@ -1461,13 +1468,16 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 // an exported method: the SDK aliases Appraiser, and the SPEC names no
 // public operation that enumerates the withdrawn fingerprints.
 func init() {
-	withdrawals.Register(func(appraiser any) (map[string]struct{}, error) {
+	withdrawals.Register(func(appraiser any) (withdrawals.Snapshot, error) {
 		a, ok := appraiser.(*Appraiser)
 		if !ok || a == nil {
-			return nil, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
+			return withdrawals.Snapshot{}, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
 		}
-		withdrawn, _, err := a.withdrawnPlatformRoots(context.Background())
-		return withdrawn, err
+		withdrawn, positions, err := a.withdrawnPlatformRoots(context.Background())
+		if err != nil {
+			return withdrawals.Snapshot{}, err
+		}
+		return withdrawals.Snapshot{Owner: a, Withdrawn: withdrawn, Positions: positions}, nil
 	})
 }
 
@@ -1488,6 +1498,12 @@ func init() {
 func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
+	}
+	// An appraisal that is one step of a larger one (the vTPM appraisal's
+	// VM quote) judges by the snapshot its other steps were judged by.
+	if snap, ok := withdrawals.SnapshotFor(ctx, a); ok {
+		positions, _ := snap.Positions.([]truststore.RootListPosition)
+		return snap.Withdrawn, positions, nil
 	}
 	var (
 		quarantined, removed []string

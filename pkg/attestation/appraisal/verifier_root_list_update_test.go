@@ -466,14 +466,17 @@ func TestVerifier_RemovingAQuarantinedListCarriedRootKeepsItRefused(t *testing.T
 
 // A store that answers its quarantine and its removals only apart is never
 // judged by: a root it keeps withdrawn, moving between the two on every
-// read, would be missed by every pair of reads, so the appraisal fails as a
-// store error rather than verify under the endorsement.
+// read, would be missed by every pair of reads, so the appraiser is not
+// built on it: the store is refused before it serves an appraisal.
 func TestVerifier_StoreWithoutSnapshotFailsAppraisal(t *testing.T) {
 	w := newVerifierWorld(t)
-	w.endorse(t)
-	w.withPlatformRoots(t, &movingWithdrawalRoots{root: w.akCA.Certificate})
-	_, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
-	if !errors.Is(err, errPlatformRootsNoSnapshot) {
-		t.Fatalf("AppraiseQuote error %v, want %v", err, errPlatformRootsNoSnapshot)
+	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(w.kv)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewAppraiser(store, WithPlatformRoots(&movingWithdrawalRoots{root: w.akCA.Certificate}))
+	var cfgErr *ConfigError
+	if !errors.As(err, &cfgErr) || cfgErr.Field != "platform roots" || app != nil {
+		t.Fatalf("NewAppraiser = %v, %v; want the platform-roots configuration error", app, err)
 	}
 }
