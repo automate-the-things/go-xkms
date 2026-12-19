@@ -149,7 +149,6 @@ func TestCryptoPolicy_TenantCannotWriteTheOperatorPolicy(t *testing.T) {
 	assert.Zero(t, got.Revision)
 }
 
-
 // TestCryptoPolicy_ServiceDecidesThePermission holds that the service itself
 // decides crypto_policy:get and crypto_policy:update, so an embedded caller
 // (no transport in front) without the grant is refused, and a refused write

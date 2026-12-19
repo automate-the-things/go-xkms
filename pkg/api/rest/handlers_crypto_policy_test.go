@@ -133,7 +133,6 @@ func TestCryptoPolicyREST_RefusesUnknownFields(t *testing.T) {
 	assert.Zero(t, got.Revision, "the refused write stored nothing")
 }
 
-
 // TestCryptoPolicyREST_RefusesTrailingData proves a body that is not exactly
 // one document (a second document, or trailing bytes) is refused before the
 // stored revision changes.

@@ -446,7 +446,6 @@ func TestCryptoPolicyCache_ClearDuringLoadIsNotUndone(t *testing.T) {
 	require.True(t, ok, "a load no write overtook is cached")
 }
 
-
 // TestCryptoPolicyCache_OvertakenOnEveryAttemptIsNotServed holds that a load
 // a write overtook on every attempt fails with a retryable conflict instead
 // of serving the policies the write replaced.
@@ -634,7 +633,6 @@ func TestEnforce_GenerateKeyJudgesTheBackendTemplate(t *testing.T) {
 	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "ec", KeyType: "signing", Algorithm: "ecdsa"})
 	require.NoError(t, err, "the P-256 template's scheme is allowed")
 }
-
 
 // azureProvider is a key provider that reports itself as Azure Key Vault,
 // which signs an ECDSA key only under the hash its curve names.
