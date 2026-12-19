@@ -4,6 +4,8 @@ package kubernetes
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +127,20 @@ func TestHarness_RunScopedOwnership(t *testing.T) {
 	t.Setenv(RunEnv, "go-xkms-ci-1;rm")
 	if _, err := runScope(); err == nil {
 		t.Errorf("runScope accepted %s=%q", RunEnv, "go-xkms-ci-1;rm")
+	}
+}
+
+// TestHarness_RunLabelIsTheMakefiles holds that the run label the harness
+// puts on its containers is the one the Makefile's cleanup (clean-test-containers
+// and integration-test-kubernetes) removes them by: a container labelled
+// otherwise outlives a timed-out or cancelled run.
+func TestHarness_RunLabelIsTheMakefiles(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\nKUBERNETES_HARNESS_RUN_LABEL := " + harnessRunLabel + "\n"; !strings.Contains(string(b), want) {
+		t.Errorf("Makefile does not set KUBERNETES_HARNESS_RUN_LABEL to the harness's run label %s", harnessRunLabel)
 	}
 }
 

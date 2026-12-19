@@ -2007,6 +2007,17 @@ clean-run-images:
 		echo "$(GREEN)✓ Removed this run's images tagged :$(XKMS_IMAGE_TAG)$(RESET)"; \
 	fi
 
+# The stock API server harness (test/integration/kubernetes) starts its etcd
+# and kube-apiserver containers with docker run, outside any compose project,
+# and labels each with the run that owns it: KUBERNETES_HARNESS_RUN_LABEL =
+# COMPOSE_NS (harness.go, harnessRunLabel). clean_kubernetes_harness removes
+# this run's, and only this run's, by that label: a go test timeout or a
+# cancelled job skips the harness's own cleanup, and the stale-stack reaper
+# takes a container only hours later. One line, so it splices into a
+# recipe's shell chain; it fails when docker cannot remove one it found.
+KUBERNETES_HARNESS_RUN_LABEL := xkms-kubernetes-harness.run
+clean_kubernetes_harness = ids=$$(docker ps -aq --filter "label=$(KUBERNETES_HARNESS_RUN_LABEL)=$(COMPOSE_NS)" 2>/dev/null) || ids=; if [ -n "$$ids" ]; then echo "→ Removing this run's Kubernetes harness containers"; docker rm -f -v $$ids >/dev/null || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) not removed"; exit 1; }; fi
+
 .PHONY: clean-test-containers
 ## clean-test-containers: Clean up Docker containers from previous test runs
 # Failures are NOT swallowed (go-xkms#2): the script exits non-zero when a
@@ -2016,6 +2027,7 @@ clean-run-images:
 # when it fails.
 clean-test-containers:
 	@echo "$(CYAN)→ Cleaning up test containers...$(RESET)"
+	@$(clean_kubernetes_harness)
 	@# COMPOSE_RUN_ID is passed explicitly so the script cannot compute a
 	@# different project name than the Makefile did and silently clean nothing.
 	@#
@@ -5404,11 +5416,14 @@ integration-test-initceremony:
 .PHONY: integration-test-kubernetes
 ## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
 # XKMS_K8S_RUN names the run that owns the harness's containers: they are
-# named and labelled with COMPOSE_NS, so the CI stale-stack reaper's prefix
-# covers a container a dead job left behind.
+# named and labelled with COMPOSE_NS (KUBERNETES_HARNESS_RUN_LABEL). The test's
+# own cleanup does not run when go test's -timeout panics, so the recipe
+# removes the run's harness containers after go test, whatever its exit code;
+# a job cancelled before that leaves them to clean-test-containers, which CI's
+# teardown runs if: always().
 integration-test-kubernetes:
 	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
-	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes); rc=$$?; $(clean_kubernetes_harness); exit $$rc
 	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote
