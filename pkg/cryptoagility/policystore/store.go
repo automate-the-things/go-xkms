@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package policystore persists the cryptographic agility policies of
+// contract §4 (docs/crypto-agility/engineering.md): one operator policy for
+// the cluster and one policy per tenant, in a go-qrdb DAO, each written by
+// compare-and-swap on its revision.
+//
+// A tenant policy can only narrow the operator's. PutTenant refuses one that
+// names something the operator's policy does not allow (Within); an operator
+// that narrows later is not refused for the tenants it narrows, because
+// cryptoagility.Allowed applies both policies at use.
+package policystore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+)
+
+const (
+	// DatabaseName is the go-qrdb database the policies live in. A
+	// composition root opens it on the datastore before calling New.
+	DatabaseName = "cryptopolicy"
+
+	// entityType is the DAO entity type of a policy record.
+	entityType = "crypto_policies"
+
+	// operatorName is the record name of the operator policy.
+	operatorName = "operator"
+
+	// tenantPrefix prefixes the record name of a tenant policy.
+	tenantPrefix = "tenant/"
+)
+
+var (
+	// ErrNilDAOFactory is returned by New without a DAO factory.
+	ErrNilDAOFactory = errors.New("policystore: nil DAO factory")
+
+	// ErrNilPolicy is returned for a write without a policy.
+	ErrNilPolicy = errors.New("policystore: nil policy")
+
+	// ErrInvalidTenant is returned for an empty tenant or one containing
+	// a slash.
+	ErrInvalidTenant = errors.New("policystore: invalid tenant")
+
+	// ErrRevisionConflict is returned for a write whose revision is not
+	// the stored one: another writer got there first.
+	ErrRevisionConflict = errors.New("policystore: revision conflict")
+
+	// ErrWiderThanOperator is returned for a tenant policy naming a name
+	// the operator policy does not allow (contract §4).
+	ErrWiderThanOperator = errors.New("policystore: tenant policy is wider than the operator policy")
+)
+
+// Record is a stored policy and its revision. Revision 0 means nothing is
+// stored, and the policy is then empty: it limits nothing.
+type Record struct {
+	Revision uint64               `json:"revision"`
+	Policy   cryptoagility.Policy `json:"policy"`
+}
+
+// Entity is the DAO entity of one policy record. Name, "operator" or
+// "tenant/{id}", is its natural key.
+type Entity struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+	Record
+}
+
+// EntityID returns the entity's unique identifier.
+func (e *Entity) EntityID() uint64 { return e.ID }
+
+// SetEntityID sets the entity's unique identifier.
+func (e *Entity) SetEntityID(id uint64) { e.ID = id }
+
+func newEntity() *Entity { return &Entity{} }
+
+// Store persists the operator policy and the tenant policies.
+type Store struct {
+	records qrdbsdk.GenericDAO[*Entity]
+}
+
+// New opens the store over the DatabaseName database daos serves.
+func New(daos *qrdbsdk.DAOFactory) (*Store, error) {
+	if daos == nil {
+		return nil, ErrNilDAOFactory
+	}
+	records, err := dao.New(daos, DatabaseName, entityType, newEntity,
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	if err != nil {
+		return nil, fmt.Errorf("policystore: open: %w", err)
+	}
+	return &Store{records: records}, nil
+}
+
+// Operator returns the operator policy.
+func (s *Store) Operator(ctx context.Context) (*Record, error) {
+	rec, _, err := s.load(ctx, operatorName)
+	return rec, err
+}
+
+// Tenant returns the policy of a tenant.
+func (s *Store) Tenant(ctx context.Context, tenant string) (*Record, error) {
+	name, err := tenantName(tenant)
+	if err != nil {
+		return nil, err
+	}
+	rec, _, err := s.load(ctx, name)
+	return rec, err
+}
+
+// PutOperator replaces the operator policy stored at revision (0 when none
+// is) and returns the new record.
+func (s *Store) PutOperator(ctx context.Context, revision uint64, p *cryptoagility.Policy) (*Record, error) {
+	if err := validate(p); err != nil {
+		return nil, err
+	}
+	return s.put(ctx, operatorName, revision, p)
+}
+
+// PutTenant replaces a tenant's policy stored at revision (0 when none is)
+// and returns the new record. A policy wider than the operator's is refused
+// with ErrWiderThanOperator.
+func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
+	name, err := tenantName(tenant)
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(p); err != nil {
+		return nil, err
+	}
+	operator, err := s.Operator(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := Within(p, &operator.Policy); err != nil {
+		return nil, err
+	}
+	return s.put(ctx, name, revision, p)
+}
+
+// Within reports whether a tenant policy stays inside an operator policy
+// (contract §4): every name the tenant policy allows for a use must be one
+// the operator policy allows for it. A use whose allow-list is empty names
+// nothing, and a minimum strength or a required class only narrows, so
+// neither can widen. A nil policy limits nothing: a nil tenant policy is
+// within any operator policy, and any tenant policy is within a nil one.
+func Within(tenant, operator *cryptoagility.Policy) error {
+	if tenant == nil {
+		return nil
+	}
+	for _, up := range tenant.Uses {
+		for _, name := range up.Allowed {
+			allowed, err := cryptoagility.Allowed(up.Use, cryptoagility.NewSet(name), operator, nil, nil)
+			if err != nil {
+				return err
+			}
+			if !allowed.Contains(name) {
+				return fmt.Errorf("%w: use %s: %s", ErrWiderThanOperator, up.Use, name)
+			}
+		}
+	}
+	return nil
+}
+
+// validate checks a policy for a write.
+func validate(p *cryptoagility.Policy) error {
+	if p == nil {
+		return ErrNilPolicy
+	}
+	return p.Validate()
+}
+
+// load reads a record by name: the empty record when none is stored.
+func (s *Store) load(ctx context.Context, name string) (*Record, *Entity, error) {
+	stored, err := s.records.GetByNaturalKey(ctx, name)
+	if qrdbsdk.IsDAONotFound(err) {
+		return &Record{}, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("policystore: get %s: %w", name, err)
+	}
+	return &stored.Record, stored, nil
+}
+
+// put writes the record name holds at revision.
+func (s *Store) put(ctx context.Context, name string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
+	current, entity, err := s.load(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if current.Revision != revision {
+		return nil, fmt.Errorf("%w: %s is at revision %d, not %d", ErrRevisionConflict, name, current.Revision, revision)
+	}
+	next := Record{Revision: revision + 1, Policy: *p}
+	var swapped bool
+	if entity == nil {
+		swapped, err = s.records.SaveIfAbsent(ctx, &Entity{Name: name, Record: next})
+	} else {
+		swapped, err = s.records.CompareAndSwap(ctx, entity, &Entity{ID: entity.ID, Name: name, Record: next})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("policystore: put %s: %w", name, err)
+	}
+	if !swapped {
+		return nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
+	}
+	return &next, nil
+}
+
+// tenantName returns the record name of a tenant's policy.
+func tenantName(tenant string) (string, error) {
+	if tenant == "" || strings.Contains(tenant, "/") {
+		return "", fmt.Errorf("%w: %q", ErrInvalidTenant, tenant)
+	}
+	return tenantPrefix + tenant, nil
+}

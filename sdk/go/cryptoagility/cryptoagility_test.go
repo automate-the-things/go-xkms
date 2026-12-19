@@ -58,6 +58,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Lookup", Lookup, pkgca.Lookup},
 		{"ParseName", ParseName, pkgca.ParseName},
 		{"ClassOf", ClassOf, pkgca.ClassOf},
+		{"ParseClass", ParseClass, pkgca.ParseClass},
 		{"ParseSuite", ParseSuite, pkgca.ParseSuite},
 		{"ParseHybrid", ParseHybrid, pkgca.ParseHybrid},
 		{"NewSet", NewSet, pkgca.NewSet},
