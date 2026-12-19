@@ -28,7 +28,6 @@ func IsKeyName(name string) bool {
 	return strings.EqualFold(name, KeyCN)
 }
 
-
 // Grant authorises the recording of a tenant's policy key. Its zero value
 // grants nothing, and only this module can make another, so a caller
 // outside go-xkms cannot record a policy key, the tenant's trust anchor.

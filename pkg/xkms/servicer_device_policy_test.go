@@ -428,7 +428,6 @@ func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
 	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyNotProvisioned, "the planted key is not recorded")
 }
 
-
 // An exportable key is never used as the tenant's policy key, even when a
 // provisioning record names it with its public key: the policy key is never
 // exported.
