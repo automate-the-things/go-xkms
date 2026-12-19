@@ -284,8 +284,8 @@ func TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName(t *testing.T)
 // branch nor a branch without a pcr condition, such as a password recovery
 // branch, is re-approved by an update with no CoRIM, and a refused update
 // leaves the revoked branch revoked. The signed update of the pcr branch
-// restores the recovery branch with it, so a revoke never disables a
-// recovery branch for good.
+// restores that branch alone: the recovery branch stays revoked, so its
+// password does not authorize the key again on the old image.
 func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
@@ -304,8 +304,8 @@ func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, updated.Approvals, 2)
 	assert.NotNil(t, updated.Approvals[0], "the named branch is re-signed")
-	assert.NotNil(t, updated.Approvals[1], "the recovery branch is restored with it")
-	require.NoError(t, f.sign("acme", key), "the recovery branch authorizes with its password again")
+	assert.Nil(t, updated.Approvals[1], "the recovery branch stays revoked")
+	require.Error(t, f.sign("acme", key), "the recovery branch's password does not authorize the key")
 }
 
 // TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy proves no
