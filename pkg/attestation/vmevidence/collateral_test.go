@@ -48,6 +48,26 @@ func snpVerifier(t *testing.T, f *snpFixture) *vmevidence.Verifier {
 	return collateralVerifier(t, f.ark, viewOf(t, testTenant, snpBundle(t, f, now.Add(-time.Hour), now.Add(time.Hour))))
 }
 
+// snpVerifierFor is a verifier anchored on the ARK of every fixture in fs,
+// with current collateral for each that revokes nothing.
+func snpVerifierFor(t *testing.T, fs ...*snpFixture) *vmevidence.Verifier {
+	t.Helper()
+	now := time.Now()
+	var roots []*x509.Certificate
+	var b collateral.Bundle
+	for _, f := range fs {
+		roots = append(roots, f.ark)
+		fb := snpBundle(t, f, now.Add(-time.Hour), now.Add(time.Hour))
+		b.Certificates = append(b.Certificates, fb.Certificates...)
+		b.RevocationLists = append(b.RevocationLists, fb.RevocationLists...)
+	}
+	v, err := vmevidence.NewVerifier(newRoots(truststore.PurposeVMVendor, roots...), vmevidence.WithCollateral(viewOf(t, testTenant, b)))
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	return v
+}
+
 func collateralVerifier(t *testing.T, root *x509.Certificate, view *collateral.View) *vmevidence.Verifier {
 	t.Helper()
 	v, err := vmevidence.NewVerifier(newRoots(truststore.PurposeVMVendor, root), vmevidence.WithCollateral(view))
@@ -105,16 +125,16 @@ func tdxBundle(t *testing.T, f *tdxFixture, edit func(*collateral.Bundle)) colla
 func TestAppraiseSNP_WithoutCollateralIsRefused(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
-	report := snpReportWith(t, f, testNonce, withHostData)
+	report := snpReportWith(t, f, boundData(t), withHostData)
 
-	res, err := v.Verify(context.Background(), snpEvidence(report), f.chain(), testNonce)
+	res, err := v.Verify(context.Background(), snpEvidence(report), f.chain(), boundData(t))
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 	if res.CollateralChecked {
 		t.Fatal("Verify without a collateral cache says the collateral was checked")
 	}
-	_, err = v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference())
+	_, err = v.AppraiseSNP(context.Background(), collateralFor(t, f), report, f.chain(), testBinding(), snpReference())
 	if !errors.Is(err, collateral.ErrCollateralUnavailable) {
 		t.Fatalf("AppraiseSNP without collateral = %v, want ErrCollateralUnavailable", err)
 	}
@@ -122,7 +142,8 @@ func TestAppraiseSNP_WithoutCollateralIsRefused(t *testing.T) {
 
 func TestAppraiseSNP_CollateralRefusals(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
-	report := snpReportWith(t, f, testNonce, withHostData)
+	coll := collateralFor(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
 	now := time.Now()
 	for _, tc := range []struct {
 		name string
@@ -141,7 +162,7 @@ func TestAppraiseSNP_CollateralRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := collateralVerifier(t, f.ark, tc.view)
-			_, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference())
+			_, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference())
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("AppraiseSNP = %v, want %v", err, tc.want)
 			}

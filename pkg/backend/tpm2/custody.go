@@ -108,6 +108,11 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	if b.closed {
 		return types.KeyCustodyUnknown, ErrNotInitialized
 	}
+	// A key kept at attrs' PersistentHandle is judged from the object at
+	// that handle, the one DeleteKey evicts (see persistentCustody).
+	if handle := persistentHandle(attrs); handle != 0 {
+		return b.persistentCustody(attrs, handle)
+	}
 	if namesPersistentHandle(attrs) {
 		return types.KeyCustodyUnknown, ErrCustodyPersistentHandle
 	}
