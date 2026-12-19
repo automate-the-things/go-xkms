@@ -100,9 +100,13 @@ func (c *cryptoPolicyCache) clear() {
 
 // enforcedCryptoPolicies returns the operator and tenant policies of the
 // caller's tenant from the cache, loading them when the cache has none.
-// With no policy store wired both are nil and limit nothing.
+// With no policy store wired both are nil and limit nothing; a store that
+// was configured but failed to build (SetCryptoPolicyStoreFailed) refuses.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	if s.cryptoPolicies.load() == nil {
+		if fault := s.cryptoPolicyFault.Load(); fault != nil {
+			return nil, nil, *fault
+		}
 		return nil, nil, nil
 	}
 	name, err := policyTenant(ctx, "read crypto policies", "")

@@ -396,6 +396,10 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.CryptoPolicies != nil {
 		svc.SetCryptoPolicyStore(st.CryptoPolicies)
+	} else if err := st.buildError(FeatureCryptoPolicies); err != nil {
+		// Configured storage that failed is not a storeless embedding: the
+		// key verbs refuse instead of running outside its policies.
+		svc.SetCryptoPolicyStoreFailed(err)
 	}
 	if st.Devices != nil {
 		svc.SetDeviceRegistry(st.Devices)
@@ -417,6 +421,19 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
 	}
+}
+
+
+// buildError returns the *FeatureBuildError Build recorded for feature: nil
+// when the feature was built or was left off for a missing dependency.
+func (st *Stores) buildError(feature Feature) error {
+	for _, err := range st.Disabled {
+		var buildErr *FeatureBuildError
+		if errors.As(err, &buildErr) && buildErr.Feature == feature {
+			return buildErr
+		}
+	}
+	return nil
 }
 
 // builder accumulates the stores and the reasons features are off.

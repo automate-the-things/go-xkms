@@ -14,6 +14,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -136,6 +137,28 @@ func TestEnforce_SignatureRetiredWithNoGraceDate(t *testing.T) {
 
 	_, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired, "with no grace date verification stops with use")
+}
+
+
+// TestEnforce_FailedPolicyStoreRefuses: a service whose configured policy
+// store failed to build refuses the key verbs a policy would judge; one
+// with no store wired at all signs unlimited.
+func TestEnforce_FailedPolicyStoreRefuses(t *testing.T) {
+	svc := setupDeriveService(t)
+	genKey(t, svc, "", "signer", "ed25519", 0)
+	sign(t, svc, "signer", []byte("d"))
+
+	svc.SetCryptoPolicyStoreFailed(errors.New("cryptopolicy database: open failed"))
+	_, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	require.ErrorIs(t, err, ErrNotConfigured)
+	assert.Contains(t, err.Error(), "open failed")
+	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "ed2", KeyType: "signing", Algorithm: "ed25519"})
+	require.ErrorIs(t, err, ErrNotConfigured)
+
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	sign(t, svc, "signer", []byte("d"))
 }
 
 // --- stored-secret: Encrypt and Decrypt ---

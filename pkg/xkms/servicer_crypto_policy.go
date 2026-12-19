@@ -39,8 +39,22 @@ var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 
 // SetCryptoPolicyStore wires the crypto policy store.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
+	s.cryptoPolicyFault.Store(nil)
 	s.cryptoPolicies.store(store)
 	s.cryptoPolicyCache.clear()
+}
+
+// SetCryptoPolicyStoreFailed records that the crypto policy store was
+// configured but could not be opened or built. Unlike a service with no
+// store wired, whose key verbs are not limited by any policy, every key
+// verb a policy would judge then fails with ErrNotConfigured naming cause:
+// the policies the unavailable store holds may be restrictive.
+func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
+	if cause == nil {
+		cause = errors.New("unknown failure")
+	}
+	err := fmt.Errorf("%w: the crypto policy store failed to open: %w", ErrNotConfigured, cause)
+	s.cryptoPolicyFault.Store(&err)
 }
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.
@@ -133,6 +147,9 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	store := s.cryptoPolicies.load()
 	if store == nil {
+		if fault := s.cryptoPolicyFault.Load(); fault != nil {
+			return nil, nil, *fault
+		}
 		return nil, nil, nil
 	}
 	name, err := policyTenant(ctx, "read crypto policies", "")
