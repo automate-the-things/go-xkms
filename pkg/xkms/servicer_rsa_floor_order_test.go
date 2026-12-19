@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -355,6 +356,59 @@ func TestWrapKeyByIDExportsTargetVersionAdmitted(t *testing.T) {
 	current, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: target})
 	require.NoError(t, err)
 	assert.Equal(t, current.KeyMaterial, recovered.KeyMaterial, "the wrap must carry the target version admitted")
+}
+
+
+// TestWrapKeyByIDPrecheckJudgesRotatedWrappingKey proves the wrap policy
+// precheck judges a wrapping key the way its admission will: a key whose
+// overdue schedule was met by a rotation the record has not yet reconciled
+// is wrapped with, not refused as overdue.
+func TestWrapKeyByIDPrecheckJudgesRotatedWrappingKey(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+	require.NoError(t, err)
+	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"}))
+	svc, err := Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
+	})
+	require.NoError(t, err)
+	target := storeSymmetricKey(t, svc, "target")
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "kek", Policy: &transport.KeyPolicy{RotationRequired: true}})
+	require.NoError(t, err)
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "kek"})
+	require.NoError(t, err)
+
+	// The record still counts version 1 and holds the deadline the
+	// rotation met: the state the meter reconciles on the next use.
+	rec, found, err := store.Load(ctx, "", "software", "kek")
+	require.NoError(t, err)
+	require.True(t, found)
+	stale := rec.Clone()
+	stale.Usage.Version = 1
+	stale.Rotation = &keypolicy.Rotation{Enabled: true, IntervalSeconds: 3600, NextRotation: time.Now().Unix() - 60}
+	swapped, err := store.CompareAndPut(ctx, "", rec, stale)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	resp, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+		WrappingKeyID: "kek", WrappingKeyBackend: "software",
+		TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapRSAOAEPSHA256),
+	})
+	require.NoError(t, err, "a wrapping key already rotated must not be refused as overdue")
+	assert.Equal(t, uint32(2), resp.WrappingKeyVersion)
 }
 
 // TestUnwrapKeyReportsMalformedTPMDuplicateAsValidation proves UnwrapKey maps
