@@ -56,6 +56,9 @@ var measuredSuiteSeconds = map[string]int{
 	"integration-test-frost":                  188,
 	"integration-test-cli":                    402,
 	"integration-test-initceremony":           117,
+	// Measured locally (build and run, cold test cache): the suite appraises
+	// recorded evidence, so its own run is well under a second.
+	"integration-test-virtual-tpm-appraisal": 20,
 }
 
 // measuredTogether are suites the measured run timed as one span. They count
