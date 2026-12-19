@@ -152,7 +152,6 @@ func TestRegistry_StoresAPartialApproval(t *testing.T) {
 	assert.True(t, listed[0].partial())
 }
 
-
 // TestRegistry_MalformedPartialApprovalFailsItsPolicyAlone stores, in one
 // scope, a partly approved record whose approvals do not decode, beside a
 // healthy policy of another scope: listing either scope succeeds, and the
