@@ -1134,10 +1134,18 @@ func TestReleaseKey_TPMBindingJudgesTheBindingHash(t *testing.T) {
 // certifies the recipient key.
 type boundVTPMAppraisal struct {
 	*fakeAppraisal
-	ak []byte
+	ak, certified []byte
 }
 
 func (a *boundVTPMAppraisal) VTPMAttestationKey() []byte { return a.ak }
+func (a *boundVTPMAppraisal) VTPMKeyBinding() []byte     { return a.certified }
+
+// certifiedDigest is the SHA-512 digest of key's raw form, the recipient
+// key a vTPM attestation key certified.
+func certifiedDigest(key *ecdh.PublicKey) []byte {
+	sum := sha512.Sum512(key.Bytes())
+	return sum[:]
+}
 
 // An SEV-SNP report with a bound vTPM binds the vTPM attestation key, not
 // the recipient key: the release judges the report data against that key's
@@ -1167,7 +1175,7 @@ func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
 		var err error
 		a.binding, err = VTPMBindingDigest(params, testNonce, boundAK)
 		require.NoError(t, err)
-		return &boundVTPMAppraisal{fakeAppraisal: a, ak: ak}
+		return &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certifiedDigest(priv.PublicKey())}
 	}
 
 	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: newAppraisal(ak)})
@@ -1184,9 +1192,45 @@ func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
 
 	recipient := protocolBound(t, priv.PublicKey())
 	recipient.format = "sev-snp-report"
-	_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: recipient.fakeAppraisal, ak: ak}})
+	_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: recipient.fakeAppraisal, ak: ak, certified: certifiedDigest(priv.PublicKey())}})
 	require.True(t, errors.As(err, &refusal), "got %v", err)
 	assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+}
+
+// A bound vTPM whose attestation key the report data binds correctly still
+// releases only to the recipient key that attestation key certified: a
+// certification of another key, or none, is refused and audited as a key
+// binding mismatch, and nothing is sealed.
+func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
+	akKey, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	ak, err := x509.MarshalPKIXPublicKey(akKey.PublicKey())
+	require.NoError(t, err)
+	params := Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}
+	recipient := workloadKey(t)
+	for name, certified := range map[string][]byte{
+		"another key certified": certifiedDigest(workloadKey(t).PublicKey()),
+		"no certification":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := testRegistry(t)
+			require.NoError(t, reg.Register("sev-snp-report", classCVM))
+			sink := &recordingSink{}
+			r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+			a := boundAppraisal(t, recipient.PublicKey())
+			a.format, a.params = "sev-snp-report", params
+			a.binding, err = VTPMBindingDigest(params, testNonce, ak)
+			require.NoError(t, err)
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certified}})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, ReasonKeyBinding, sink.events[0].Reason)
+		})
+	}
 }
 
 // Confidential-VM evidence must bind the key by the protocol's binding

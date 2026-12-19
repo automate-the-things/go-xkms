@@ -450,18 +450,27 @@ func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Suite, Reason, 
 // attestation key, and that key certifies the recipient key as a TPM's
 // attestation key does. VTPMAttestationKey returns the DER
 // SubjectPublicKeyInfo of that attestation key, as the Verifier found the
-// chain, or nil when the evidence carries no bound vTPM.
+// chain, or nil when the evidence carries no bound vTPM. VTPMKeyBinding
+// returns the SHA-512 digest of the recipient key that attestation key
+// certified, as the Verifier checked the certification, or nil when none
+// was checked.
 type vtpmBound interface {
 	VTPMAttestationKey() []byte
+	VTPMKeyBinding() []byte
 }
 
 // protocolBinding returns the report data protocol-bound evidence must
 // carry: the VTPMBindingDigest of the vTPM attestation key when the
 // appraisal established a bound vTPM, otherwise the BindingDigest of the
-// recipient key.
+// recipient key. A bound vTPM releases only to the recipient key its
+// attestation key certified: any other key, or no certification, is an error.
 func protocolBinding(a Appraisal, pub *ecdh.PublicKey, params Params) ([]byte, error) {
 	if v, ok := a.(vtpmBound); ok {
 		if ak := v.VTPMAttestationKey(); len(ak) > 0 {
+			sum := sha512.Sum512(a.BoundKey())
+			if subtle.ConstantTimeCompare(sum[:], v.VTPMKeyBinding()) != 1 {
+				return nil, errors.New("the vTPM attestation key did not certify the recipient key")
+			}
 			return VTPMBindingDigest(params, a.Nonce(), ak)
 		}
 	}
