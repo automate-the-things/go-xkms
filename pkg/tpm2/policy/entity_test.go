@@ -100,3 +100,57 @@ func TestRegistry_StoresAPartialApproval(t *testing.T) {
 	require.Len(t, listed, 1)
 	assert.True(t, listed[0].partial())
 }
+
+
+// TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked proves an
+// approvals array holding a nil entry, which a service built before
+// branches could be approved in part reads as a revoked policy, is read as
+// revoked: an upgrade never reactivates the approvals it holds.
+func TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked(t *testing.T) {
+	data := []byte(`{"key":"0/acme/boot","tenant":"acme","policy":{"name":"boot",` +
+		`"branches":[{"name":"current","conditions":[{"type":"auth_value"}]},{"name":"recovery","conditions":[{"type":"auth_value"}]}],` +
+		`"approvals":[{"epoch":3,"signature":"AQI="},null]}}`)
+	var legacy legacyEntity
+	require.NoError(t, json.Unmarshal(data, &legacy), "an older service reads the record")
+
+	var got policyEntity
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Len(t, got.Policy.Branches, 2)
+	assert.False(t, got.Policy.approved(), "the older service's revoked policy stays revoked")
+	assert.False(t, got.Policy.partial())
+	assert.Equal(t, []*Approval{nil, nil}, got.Policy.Approvals)
+}
+
+// TestPolicyEntity_MalformedPartialApprovalIsRefused proves an approvals
+// object that does not hold a policy approved in part is refused, rather
+// than read as a revoked policy whose revoke would report success without
+// moving the scope's counter.
+func TestPolicyEntity_MalformedPartialApprovalIsRefused(t *testing.T) {
+	approval := &Approval{Epoch: 3, Signature: []byte{1, 2}}
+	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *twoBranchPolicy(nil, approval)})
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &raw))
+	var policy map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw["policy"], &policy))
+
+	for name, approvals := range map[string]string{
+		"no branches":   `{}`,
+		"null branches": `{"branches":null}`,
+		"short":         `{"branches":[{"epoch":3}]}`,
+		"long":          `{"branches":[null,{"epoch":3},{"epoch":3}]}`,
+		"all revoked":   `{"branches":[null,null]}`,
+		"all approved":  `{"branches":[{"epoch":3},{"epoch":3}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy["approvals"] = json.RawMessage(approvals)
+			stored, err := json.Marshal(policy)
+			require.NoError(t, err)
+			raw["policy"] = stored
+			malformed, err := json.Marshal(raw)
+			require.NoError(t, err)
+			var got policyEntity
+			require.ErrorIs(t, json.Unmarshal(malformed, &got), errMalformedPartialApproval)
+		})
+	}
+}
