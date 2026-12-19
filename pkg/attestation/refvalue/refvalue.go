@@ -330,11 +330,13 @@ func (m *Manifest) RegisterDigests(name string, hash crypto.Hash) ([][]byte, err
 // uint-keyed measurements names the PCR, the class index is the event's
 // position among the events extended into that PCR (counting from 0, as
 // evidence.Substitution counts), and the measurement's digest is the event
-// digest the new image produces.
+// digest the new image produces. Stage is the environment's class model:
+// in a stage table, the name of the boot stage the event is.
 type Component struct {
 	PCR     int
 	Ordinal int
 	Digest  []byte
+	Stage   string
 }
 
 // SoftwareTag is a CoSWID payload tag a CoRIM carries: the reference values
@@ -396,6 +398,8 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 // its digest computed with hash. A component measurement must carry exactly
 // one digest of that hash; none, or more than one, is refused with
 // ErrComponentDigest, because the event it replaces could not be predicted.
+// A measurement keyed by anything but a register is not an event and is
+// skipped; a stage table's stricter rules are the appraiser's.
 func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 	if !selectableHash(hash) {
 		return nil, &errs.Detail{Err: ErrUnsupportedHash, Detail: hash.String()}
@@ -411,6 +415,8 @@ func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 		ordinal := int(*rv.Environment.Index)
 		for _, meas := range rv.Measurements {
 			if meas.Key.Kind != KeyKindUint {
+				// A file's reference value (Files), a stage no event
+				// measures, or any other key: no boot event to replace.
 				continue
 			}
 			idx, err := pcrIndex(meas.Key)
@@ -433,7 +439,7 @@ func (m *Manifest) ComponentDigests(hash crypto.Hash) ([]Component, error) {
 			if digest == nil {
 				return nil, &errs.Detail{Err: ErrComponentDigest, Detail: "PCR " + meas.Key.String + ": no " + hash.String() + " digest"}
 			}
-			out = append(out, Component{PCR: idx, Ordinal: ordinal, Digest: digest})
+			out = append(out, Component{PCR: idx, Ordinal: ordinal, Digest: digest, Stage: rv.Environment.Model})
 		}
 	}
 	return out, nil
