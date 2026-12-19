@@ -487,13 +487,7 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	}
 	defer done()
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
-		// The TPM backend reports a malformed duplication blob -- one whose
-		// declared RSA size disagrees with its modulus, for one -- with its
-		// invalid-attributes sentinel: the caller's input, not a server fault.
-		if errors.Is(err, tpm2backend.ErrInvalidKeyAttributes) {
-			return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
-		}
-		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		return nil, importInputError(err)
 	}
 
 	incrementKeysTotal(backendName)
@@ -792,10 +786,10 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// source key's public key and checked, and the measured size is what the
 	// destination is told (go-xkms#2510). Measuring reads the source key, so
 	// the export policy is applied first: a caller the policy refuses never
-	// causes that read. Admission may move the key to its newest version, so
-	// the version is read again after it, and the measured version is the
-	// one exported below.
-	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
+	// causes that read. The policy is checked without charging a use, so a
+	// source refused for its size costs no allowance; the export is then
+	// admitted, and charged, against the measured version only.
+	if err := s.checkKeyPolicy(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
 	srcVersion, err := srcKey.current()
@@ -805,6 +799,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	srcAttrs := srcVersion.attrs
 	measuredBits, err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.admitKeyAt(ctx, srcKey, keypolicy.OpExportKey, srcVersion.number); err != nil {
 		return nil, err
 	}
 
@@ -870,6 +867,18 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		Success: true,
 		KeyID:   req.DestKeyID,
 	}, nil
+}
+
+// importInputError maps a backend's ImportKey or UnwrapKey refusal for the
+// service. The TPM backend reports a malformed duplication blob -- one whose
+// declared RSA size disagrees with its modulus, for one -- with its
+// invalid-attributes sentinel: the caller's input, not a server fault, on
+// either entry point.
+func importInputError(err error) error {
+	if errors.Is(err, tpm2backend.ErrInvalidKeyAttributes) {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+	}
+	return &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 }
 
 // checkCopySourceRSAKeySize measures a CopyKey source RSA key's modulus from
@@ -1146,7 +1155,7 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 
 	keyMaterial, err := importer.UnwrapKey(ctx, wrapped, params)
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		return nil, importInputError(err)
 	}
 
 	return &transport.UnwrapKeyResponse{
@@ -1206,13 +1215,9 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	// either key is charged a use or the target's plaintext is exported, so
 	// the refusal costs the caller nothing a corrected retry needs. The check
 	// runs after the target request is validated, so a malformed or
-	// unsupported target is still reported first. The wrap is bound to the
-	// version checked here.
-	var rsaVersion uint32
+	// unsupported target is still reported first.
 	keyMaterial, err := s.wrapTargetKeyMaterialChecked(ctx, req, func() error {
-		v, checkErr := s.checkRSAOAEPWrappingKey(ctx, req)
-		rsaVersion = v
-		return checkErr
+		return s.checkRSAOAEPWrappingKey(ctx, req)
 	})
 	if err != nil {
 		return nil, err
@@ -1242,12 +1247,33 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if mech.kind == kindAESGCM && aeadKey(wrappingKey) {
 		mode = meterFull
 	}
-	if err := s.meterKeyUseAt(ctx, wrappingKey, keypolicy.OpWrapKey, mode, rsaVersion, uint64(len(keyMaterial))); err != nil {
+	// A rotation of the wrapping key after the check above is followed, not
+	// refused: the version admitted here is re-checked for its RSA size
+	// before it is charged, and that version is the one the wrap uses, so a
+	// rotation never leaves the target's spent use without a wrap.
+	var wrappingVersion keyVersion
+	admitted := false
+	var admitCheck func(*versionedKey) error
+	if mech.kind == kindRSAOAEP {
+		admitCheck = func(k *versionedKey) error {
+			v, err := k.current()
+			if err != nil {
+				return roleLookupError("wrapping key", req.WrappingKeyID, err)
+			}
+			if _, err := rsaOAEPWrappingPublicKey(ctx, wrappingBackend, v.attrs); err != nil {
+				return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
+			}
+			wrappingVersion, admitted = v, true
+			return nil
+		}
+	}
+	if err := s.meterKeyUseChecked(ctx, wrappingKey, keypolicy.OpWrapKey, mode, 0, admitCheck, uint64(len(keyMaterial))); err != nil {
 		return nil, err
 	}
-	wrappingVersion, err := wrappingKey.current()
-	if err != nil {
-		return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
+	if !admitted {
+		if wrappingVersion, err = wrappingKey.current(); err != nil {
+			return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
+		}
 	}
 
 	wrapped, err := wrapKeyMaterial(ctx, wrappingBackend, wrappingVersion.attrs, req.Algorithm, wrapParams{
@@ -1268,31 +1294,35 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 }
 
 // checkRSAOAEPWrappingKey refuses, before WrapKeyByID charges or exports
-// anything, an RSA-OAEP wrapping key whose modulus is outside the RSA size
-// range. It returns the wrapping key version it checked, or 0 when the
-// request is not an RSA-OAEP wrap; a request naming an unknown algorithm is
-// left to the wrap, which reports it.
-func (s *XKMSService) checkRSAOAEPWrappingKey(ctx context.Context, req *transport.WrapKeyByIDRequest) (uint32, error) {
+// anything, an RSA-OAEP wrapping key its policy does not admit for wrapping
+// or whose modulus is outside the RSA size range. The policy is checked,
+// without charging a use, before the wrapping key is read. A request that is
+// not an RSA-OAEP wrap passes; one naming an unknown algorithm is left to the
+// wrap, which reports it.
+func (s *XKMSService) checkRSAOAEPWrappingKey(ctx context.Context, req *transport.WrapKeyByIDRequest) error {
 	mech, err := resolveWrapMechanism(req.Algorithm, "wrap")
 	if err != nil || mech.kind != kindRSAOAEP {
-		return 0, nil
+		return nil
 	}
 	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
-		return 0, roleLookupError("wrapping key backend", req.WrappingKeyBackend, err)
+		return roleLookupError("wrapping key backend", req.WrappingKeyBackend, err)
 	}
 	k, err := s.resolveKey(ctx, b, req.WrappingKeyBackend, req.WrappingKeyID)
 	if err != nil {
-		return 0, roleLookupError("wrapping key", req.WrappingKeyID, err)
+		return roleLookupError("wrapping key", req.WrappingKeyID, err)
+	}
+	if err := s.checkKeyPolicy(ctx, k, keypolicy.OpWrapKey); err != nil {
+		return err
 	}
 	version, err := k.current()
 	if err != nil {
-		return 0, roleLookupError("wrapping key", req.WrappingKeyID, err)
+		return roleLookupError("wrapping key", req.WrappingKeyID, err)
 	}
 	if _, err := rsaOAEPWrappingPublicKey(ctx, b, version.attrs); err != nil {
-		return 0, &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
+		return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
 	}
-	return version.number, nil
+	return nil
 }
 
 // wrapTargetKeyMaterial resolves the plaintext a WrapKeyByID request names.
