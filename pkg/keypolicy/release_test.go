@@ -632,22 +632,47 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 		c.VTPMBoundaries = []string{claims.BoundaryHypervisor}
 		return c
 	}
+	// The fields a body leaves out keep their value, as for any struct,
+	// except launch_measurements and max_evidence_age_seconds: the decode
+	// takes both from the body alone, so a body without them leaves them
+	// zero.
+	fromBody := func() *ReleaseCondition {
+		c := populated()
+		c.LaunchMeasurements, c.MaxEvidenceAgeSeconds = nil, 0
+		return c
+	}
 	for _, body := range []string{
 		`{"platform_classes":["confidential-vm"]}`,
 		`{"vtpm_boundaries":null,"min_root_class":null}`,
 		`{"launch_measurements":null}`,
 		`{"a_later_field":true,"platform_classes":["tpm"]}`,
 		`{"min_root_class":"hardware-rooted","MIN_ROOT_CLASS":"virtual"}`,
-		`{"launch_measurements":[{"name":"kernel","digest":"AQI=","later":1}]}`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			got := populated()
-			want := plain(*populated())
+			want := plain(*fromBody())
 			require.NoError(t, json.Unmarshal([]byte(body), &want))
 			require.NoError(t, json.Unmarshal([]byte(body), got))
 			assert.Equal(t, ReleaseCondition(want), *got)
 		})
 	}
+
+	// The old {name, digest} form decodes to its digests; a field it does
+	// not know is ignored and the other fields keep their value.
+	legacyBody := `{"launch_measurements":[{"name":"kernel","digest":"AQI=","later":1}]}`
+	t.Run(legacyBody, func(t *testing.T) {
+		got := populated()
+		require.NoError(t, json.Unmarshal([]byte(legacyBody), got))
+		want := fromBody()
+		want.LaunchMeasurements = [][]byte{{0x01, 0x02}}
+		assert.Equal(t, want.PlatformClasses, got.PlatformClasses)
+		assert.Equal(t, want.ReferenceValues, got.ReferenceValues)
+		assert.Equal(t, want.MinTCB, got.MinTCB)
+		assert.Equal(t, want.MinRootClass, got.MinRootClass)
+		assert.Equal(t, want.VTPMBoundaries, got.VTPMBoundaries)
+		assert.Equal(t, want.LaunchMeasurements, got.LaunchMeasurements)
+		assert.Zero(t, got.MaxEvidenceAgeSeconds)
+	})
 
 	later, err := json.Marshal(validCondition())
 	require.NoError(t, err)
