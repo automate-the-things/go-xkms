@@ -174,7 +174,6 @@ func TestStore_PutTenantRefusesWider(t *testing.T) {
 	assert.Zero(t, got.Revision, "nothing was written")
 }
 
-
 // TestStore_PutTenantFencedOnOperatorRevision: an operator narrowing that
 // commits between PutTenant's check and its commit fails the tenant write,
 // and the tenant record keeps the policy it held before.

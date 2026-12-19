@@ -148,7 +148,6 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 	return nil, unknownCryptoPolicyScope(req.Scope)
 }
 
-
 // sealingAEAD is the AEAD a backend's Seal runs (AES-256-GCM under a key
 // derived from the sealing key), which the stored-secret use names.
 const sealingAEAD = types.SymmetricAES256GCM
