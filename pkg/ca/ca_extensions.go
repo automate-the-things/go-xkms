@@ -927,8 +927,9 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 // sameBackendKey reports whether a and b may name one keystore key, by the
 // identity the backend addresses the key with. The software store addresses
 // a key by its full key identifier (tenant, partition, store type, key type,
-// common name and algorithm) within a registered backend, so two software
-// keys differ when that identifier or the backend does. Every other backend
+// common name and algorithm), which leaves out the backend name: attributes
+// that leave the backend empty and attributes that name it open one key, so
+// two software keys differ only when that identifier does. Every other backend
 // is taken to address a key by its common name alone, as the GCP KMS backend
 // does within its key ring (Signer, Delete and RotateKey all resolve
 // attrs.CN): two such records with one common name are the same key, whatever
@@ -936,7 +937,7 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 // is compared the same way, so a user of the key is never missed.
 func sameBackendKey(a, b *types.KeyAttributes) bool {
 	if a.StoreType == types.StoreSoftware && b.StoreType == types.StoreSoftware {
-		return a.ID() == b.ID() && a.Backend == b.Backend
+		return a.ID() == b.ID()
 	}
 	return a.CN == b.CN
 }
