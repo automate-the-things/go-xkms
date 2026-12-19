@@ -559,7 +559,6 @@ func TestReleaseCondition_PartialUpdateKeepsOmittedRestrictions(t *testing.T) {
 	assert.Equal(t, *stored, update)
 }
 
-
 // A member given as null keeps the stored field, as the decoder keeps a
 // string given null: an update naming the minimum root class null never
 // lowers a hardware-rooted condition to platform-rooted, a null list never
