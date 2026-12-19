@@ -62,3 +62,41 @@ func TestKubernetesKMSDocShellParses(t *testing.T) {
 		}
 	}
 }
+
+
+// TestKubernetesKMSDocMigrationKeepsOtherResources asserts the staged
+// migration tells the operator to keep every other entry of the resources
+// list: a configuration written from its examples alone drops the rules of
+// the other resources, and the API server can no longer read what their
+// providers stored.
+func TestKubernetesKMSDocMigrationKeepsOtherResources(t *testing.T) {
+	doc := docsPathsRead(t, "docs/kubernetes-kms-plugin/user.md")
+	start := strings.Index(doc, "### A cluster with existing Secrets")
+	end := strings.Index(doc, "## Rotate the key")
+	if start < 0 || end < start {
+		t.Fatal("user.md has no migration section before Rotate the key")
+	}
+	section := doc[start:end]
+	for _, want := range []string{
+		"Keep every other entry of the configuration's `resources` list",
+		"# ...every other entry of the current resources list, unchanged",
+		"add the `secrets` entry before it",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the migration section does not say %q", want)
+		}
+	}
+}
+
+// TestKubernetesKMSDocStatusMatchesCode asserts the user guide states the
+// health check Service.Status makes: the current version's state, not the
+// key's.
+func TestKubernetesKMSDocStatusMatchesCode(t *testing.T) {
+	doc := docsPathsRead(t, "docs/kubernetes-kms-plugin/user.md")
+	if strings.Contains(doc, "when the key is not enabled") {
+		t.Error("user.md says Status checks whether the key is enabled; it checks the current version")
+	}
+	if !strings.Contains(doc, "when its current version is not enabled") {
+		t.Error("user.md does not say Status is unhealthy when the current version is not enabled")
+	}
+}

@@ -75,7 +75,9 @@ Secrets are stored with the prefix `k8s:enc:kms:v2:xkms:`.
 
 ### A cluster with existing Secrets
 
-An API server reads a stored Secret only through a provider in its list, and it writes with the first one. The providers the cluster has now (`identity` for plaintext, or `aescbc`, `secretbox` or another `kms` provider, whose name must differ from `xkms`) must stay in every list until every Secret is rewritten and verified. Migrate in stages, and finish each stage on every API server before the next one starts, so no API server writes a Secret a peer cannot read:
+An API server reads a stored Secret only through a provider in its list, and it writes with the first one. The providers the cluster has now (`identity` for plaintext, or `aescbc`, `secretbox` or another `kms` provider, whose name must differ from `xkms`) must stay in every list until every Secret is rewritten and verified. Migrate in stages, and finish each stage on every API server before the next one starts, so no API server writes a Secret a peer cannot read.
+
+Each stage changes only the `secrets` entry. Keep every other entry of the configuration's `resources` list (ConfigMaps, custom resources or `'*.*'`, encrypted by `aescbc`, `secretbox` or another `kms` provider) in every stage exactly as it is: an entry left out of the file leaves its resources to `identity`, and the API server can no longer read what its providers stored. If `secrets` is listed in a wildcard entry (`'*.*'` or `'*.'`) rather than an entry of its own, add the `secrets` entry before it: the first entry that names a resource is the one the API server uses.
 
 1. Add the plugin as a read fallback. Keep the current providers first, unchanged, and put the plugin after them. Restart every API server with (here `identity` stands for the current providers):
 
@@ -92,6 +94,7 @@ An API server reads a stored Secret only through a provider in its list, and it 
              name: xkms
              endpoint: unix:///var/run/xkms-kms/kms.sock
              timeout: 10s
+     # ...every other entry of the current resources list, unchanged
    ```
 
    Every API server can now read what the plugin seals, and none writes with it yet.
@@ -153,7 +156,7 @@ An API server reads a stored Secret only through a provider in its list, and it 
 
 5. Only when the scan prints `scan complete`, remove the old providers and restart every API server again.
 
-An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the key is not enabled, or when its algorithm is not an AEAD.
+An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the encryption key is missing, when its current version is not enabled, or when its algorithm is not an AEAD. Only the current version is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)).
 
 ## Rotate the key
 
