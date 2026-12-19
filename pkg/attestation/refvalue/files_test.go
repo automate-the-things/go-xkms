@@ -1,0 +1,253 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package refvalue
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/sha512"
+	"errors"
+	"testing"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/veraison/corim/comid"
+	"github.com/veraison/corim/corim"
+	cose "github.com/veraison/go-cose"
+	"github.com/veraison/swid"
+)
+
+// testFile is one expected file of a test CoRIM.
+type testFile struct {
+	path    string
+	digests []swid.HashEntry
+}
+
+func sha256File(path string) testFile {
+	sum := sha256.Sum256([]byte(path))
+	return testFile{path: path, digests: []swid.HashEntry{{HashAlgID: swid.Sha256, HashValue: sum[:]}}}
+}
+
+// fileReferenceValue builds a reference value whose measurements are the
+// files, without their keys: Veraison's builder has no text key, so
+// withPathKeys adds them to the encoding.
+func fileReferenceValue(t *testing.T, index *uint64, files ...testFile) comid.ReferenceValue {
+	t.Helper()
+	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+	class.SetVendor("Example Vendor").SetModel("Example OS")
+	if index != nil {
+		class.SetIndex(*index)
+	}
+	measurements := comid.NewMeasurements()
+	for _, f := range files {
+		m := &comid.Measurement{}
+		for _, d := range f.digests {
+			m.AddDigest(d.HashAlgID, d.HashValue)
+		}
+		measurements.AddMeasurement(m)
+	}
+	return comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}
+}
+
+// withPathKeys sets the key of each keyless measurement of a CoMID, in
+// order, to the next path: the CoRIM text measurement key.
+func withPathKeys(t *testing.T, body []byte, paths []string) []byte {
+	t.Helper()
+	var m map[any]any
+	if err := cbor.Unmarshal(body, &m); err != nil {
+		t.Fatalf("comid decode: %v", err)
+	}
+	triples, ok := m[uint64(4)].(map[any]any)
+	if !ok {
+		t.Fatal("comid has no triples")
+	}
+	rvs, ok := triples[uint64(0)].([]any)
+	if !ok {
+		t.Fatal("comid has no reference values")
+	}
+	next := 0
+	for _, rv := range rvs {
+		for _, meas := range rv.([]any)[1].([]any) {
+			mm := meas.(map[any]any)
+			if _, keyed := mm[uint64(0)]; keyed {
+				continue
+			}
+			mm[uint64(0)] = paths[next]
+			next++
+		}
+	}
+	if next != len(paths) {
+		t.Fatalf("set %d path keys, want %d", next, len(paths))
+	}
+	out, err := cbor.Marshal(m)
+	if err != nil {
+		t.Fatalf("comid encode: %v", err)
+	}
+	return out
+}
+
+// signFiles signs a CoRIM whose CoMID carries rvs, the keyless measurements
+// of which are keyed with paths, and verifies it.
+func signFiles(t *testing.T, paths []string, rvs ...comid.ReferenceValue) *Manifest {
+	t.Helper()
+	c := comid.NewComid().SetTagIdentity("os-files", 0)
+	for _, rv := range rvs {
+		c = c.AddReferenceValue(rv)
+		if c == nil {
+			t.Fatal("comid builder rejected a reference value")
+		}
+	}
+	body, err := c.ToCBOR()
+	if err != nil {
+		t.Fatalf("comid cbor: %v", err)
+	}
+	u := corim.NewUnsignedCorim().SetID("os-files-1")
+	u.Tags = append(u.Tags, corim.Tag(append(bytes.Clone(corim.ComidTag), withPathKeys(t, body, paths)...)))
+	payload, err := u.ToCBOR()
+	if err != nil {
+		t.Fatalf("unsigned corim cbor: %v", err)
+	}
+	key := newKey(t, elliptic.P256())
+	signed, err := Sign(context.Background(), payload, key, cose.AlgorithmES256, testSignerName)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	m, err := VerifySigned(signed, VerifyOptions{PublicKey: key.Public(), Now: fixedNow})
+	if err != nil {
+		t.Fatalf("VerifySigned: %v", err)
+	}
+	return m
+}
+
+func TestFiles_RoundTrip(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	sum384 := sha512.Sum384([]byte("/usr/bin/bash"))
+	bash.digests = append(bash.digests, swid.HashEntry{HashAlgID: swid.Sha384, HashValue: sum384[:]})
+	spaced := sha256File("/usr/lib/a file with spaces")
+	accented := sha256File("/opt/données/run")
+
+	paths := []string{bash.path, spaced.path, accented.path}
+	m := signFiles(t, paths,
+		fileReferenceValue(t, nil, bash, spaced),
+		fileReferenceValue(t, nil, accented))
+
+	files, err := m.Files()
+	if err != nil {
+		t.Fatalf("Files: %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("Files returned %d entries, want 3", len(files))
+	}
+	for _, f := range []testFile{bash, spaced, accented} {
+		got, ok := files[f.path]
+		if !ok || got.Path != f.path {
+			t.Fatalf("file %q missing: %v", f.path, files)
+		}
+		if d, ok := got.Digest(crypto.SHA256); !ok || !bytes.Equal(d, f.digests[0].HashValue) {
+			t.Fatalf("file %q SHA-256 = %x", f.path, d)
+		}
+	}
+	if d, ok := files[bash.path].Digest(crypto.SHA384); !ok || !bytes.Equal(d, sum384[:]) {
+		t.Fatalf("SHA-384 digest = %x", d)
+	}
+	if _, ok := files[spaced.path].Digest(crypto.SHA384); ok {
+		t.Fatal("a SHA-384 digest that was never signed")
+	}
+	// Paths are compared exactly: the kernel's text form would write the
+	// space as "_", the signed path keeps it.
+	if _, ok := files["/usr/lib/a_file_with_spaces"]; ok {
+		t.Fatal("a path matched with its spaces rewritten")
+	}
+	// The result must not alias the manifest.
+	d, _ := files[bash.path].Digest(crypto.SHA256)
+	d[0] ^= 0xff
+	again, _ := m.Files()
+	if d2, _ := again[bash.path].Digest(crypto.SHA256); d2[0] == d[0] {
+		t.Fatal("Files aliases the manifest's digest")
+	}
+}
+
+func TestFiles_SamePathTwiceIsRefused(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	other := sha256File("/usr/bin/bash")
+	other.digests[0].HashValue = bytes.Repeat([]byte{0x5A}, sha256.Size)
+
+	for name, rvs := range map[string][]comid.ReferenceValue{
+		"one reference value":  {fileReferenceValue(t, nil, bash, other)},
+		"two reference values": {fileReferenceValue(t, nil, bash), fileReferenceValue(t, nil, other)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := signFiles(t, []string{bash.path, other.path}, rvs...)
+			_, err := m.Files()
+			if !errors.Is(err, ErrFileEntry) {
+				t.Fatalf("Files err = %v, want ErrFileEntry", err)
+			}
+		})
+	}
+}
+
+func TestFiles_BadEntriesAreRefused(t *testing.T) {
+	truncatedOnly := testFile{path: "/usr/bin/old", digests: []swid.HashEntry{{HashAlgID: swid.Sha256_128, HashValue: make([]byte, 16)}}}
+
+	for name, tc := range map[string]struct {
+		file testFile
+		want error
+	}{
+		"relative path":   {sha256File("usr/bin/bash"), ErrFileEntry},
+		"no SHA-2 digest": {truncatedOnly, ErrFileEntry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := signFiles(t, []string{tc.file.path}, fileReferenceValue(t, nil, tc.file))
+			if _, err := m.Files(); !errors.Is(err, tc.want) {
+				t.Fatalf("Files err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFiles_NotReadAsRegisters(t *testing.T) {
+	zero := uint64(0)
+	f1 := sha256File("/usr/bin/bash")
+	f2 := sha256File("/usr/bin/ls")
+	m := signFiles(t, []string{f1.path, f2.path},
+		fileReferenceValue(t, nil, f1),
+		fileReferenceValue(t, &zero, f2))
+
+	for _, rv := range m.ReferenceValues {
+		if k := rv.Measurements[0].Key; k.Kind != KeyKindPath || k.Uint != 0 {
+			t.Fatalf("file key = %+v, want kind %q", k, KeyKindPath)
+		}
+	}
+	pcrs, err := m.PCRDigests(crypto.SHA256)
+	if err != nil || len(pcrs) != 0 {
+		t.Fatalf("PCRDigests = %v, %v; want none", pcrs, err)
+	}
+	components, err := m.ComponentDigests(crypto.SHA256)
+	if err != nil || len(components) != 0 {
+		t.Fatalf("ComponentDigests = %v, %v; want none", components, err)
+	}
+
+	// And a register is never read as a file.
+	key := newKey(t, elliptic.P256())
+	pcrManifest, err := VerifySigned(signCoRIM(t, signOptions{alg: cose.AlgorithmES256, key: key}), VerifyOptions{PublicKey: key.Public(), Now: fixedNow})
+	if err != nil {
+		t.Fatalf("VerifySigned: %v", err)
+	}
+	files, err := pcrManifest.Files()
+	if err != nil || len(files) != 0 {
+		t.Fatalf("Files of a register manifest = %v, %v; want none", files, err)
+	}
+}

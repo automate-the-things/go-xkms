@@ -15,7 +15,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 
@@ -46,8 +45,20 @@ func (h *handlers) updateTenantStatus(w http.ResponseWriter, r *http.Request) {
 			writeErrorResponse(w, http.StatusNotFound, "NOT_FOUND", "tenant not found")
 			return
 		}
-		if errors.Is(err, sdkadmin.ErrTenantStatusUnsupported) || sdkerrors.IsInvalidInput(err) {
-			writeErrorResponse(w, http.StatusBadRequest, "TENANT_STATUS_UNSUPPORTED", "tenant status is not supported")
+		if sdkerrors.IsNotFound(err) {
+			writeErrorResponse(w, http.StatusNotFound, "NOT_FOUND", "tenant not found")
+			return
+		}
+		if sdkerrors.IsInvalidInput(err) {
+			writeErrorResponse(w, http.StatusBadRequest, "INVALID_TENANT_STATUS", "tenant status must be active, suspended or disabled")
+			return
+		}
+		if sdkerrors.IsForbidden(err) {
+			writeErrorResponse(w, http.StatusForbidden, "FORBIDDEN", "only a platform administrator can move a tenant's status")
+			return
+		}
+		if sdkerrors.IsConflict(err) {
+			writeErrorResponse(w, http.StatusConflict, "TENANT_STATUS_TRANSITION", "the tenant cannot move to this status from its current status")
 			return
 		}
 		h.logger.Error("failed to update tenant status",

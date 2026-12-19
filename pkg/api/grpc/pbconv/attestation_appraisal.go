@@ -16,7 +16,6 @@ package pbconv
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -25,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -223,13 +223,55 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
+		EkCertificatePem: r.EKCertificatePEM,
 		Quote:            r.Quote,
 		Signature:        r.Signature,
 		Nonce:            r.Nonce,
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
+		PcrBank:          r.PCRBank,
+		LaunchLog:        launchLogToProto(r.LaunchLog),
 	}
+}
+
+// launchLogToProto converts a node measurement log. A nil log is unset on
+// the wire and an empty one is an empty wrapper, so the server judges an
+// empty log rather than taking it as absent.
+func launchLogToProto(log []appraisal.MeasurementLogEntry) *pb.AttestationLaunchLog {
+	if log == nil {
+		return nil
+	}
+	out := &pb.AttestationLaunchLog{Entries: make([]*pb.AttestationMeasurementLogEntry, 0, len(log))}
+	for i := range log {
+		e := &log[i]
+		out.Entries = append(out.Entries, &pb.AttestationMeasurementLogEntry{
+			Sequence: e.Sequence, Kind: e.Kind, Base: e.Base, Image: e.Image, ImageDigest: e.ImageDigest,
+			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned, Pcr: int64(e.PCR), Bank: e.Bank, Measurement: e.Measurement,
+			RecordedAt: timeToProto(e.RecordedAt), Chain: e.Chain,
+		})
+	}
+	return out
+}
+
+// launchLogFromProto converts a node measurement log back: an unset log is
+// nil and a set one, empty or not, is non-nil.
+func launchLogFromProto(log *pb.AttestationLaunchLog) []appraisal.MeasurementLogEntry {
+	if log == nil {
+		return nil
+	}
+	out := make([]appraisal.MeasurementLogEntry, 0, len(log.GetEntries()))
+	for _, e := range log.GetEntries() {
+		out = append(out, appraisal.MeasurementLogEntry{
+			Sequence: e.GetSequence(), Kind: e.GetKind(), Base: e.GetBase(), Image: e.GetImage(),
+			ImageDigest: e.GetImageDigest(), ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(),
+			TrustLabel: e.GetTrustLabel(), AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()),
+			Bank: e.GetBank(), Measurement: e.GetMeasurement(), RecordedAt: timeFromProto(e.GetRecordedAt()),
+			Chain: e.GetChain(),
+		})
+	}
+	return out
 }
 
 // AppraiseAttestationQuoteRequestFromProto converts a proto appraisal request.
@@ -239,12 +281,15 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 	}
 	return &transport.AppraiseAttestationQuoteRequest{
 		AKCertificatePEM: r.GetAkCertificatePem(),
+		EKCertificatePEM: r.GetEkCertificatePem(),
 		Quote:            r.GetQuote(),
 		Signature:        r.GetSignature(),
 		Nonce:            r.GetNonce(),
 		PCRs:             r.GetPcrs(),
 		EventLog:         r.GetEventLog(),
 		ReferenceValues:  r.GetReferenceValues(),
+		PCRBank:          r.GetPcrBank(),
+		LaunchLog:        launchLogFromProto(r.GetLaunchLog()),
 	}
 }
 
@@ -265,6 +310,22 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
 		Results:              r.Results,
+		Id:                   r.ID,
+		FormatVersion:        int32(r.FormatVersion),
+		PlatformClass:        r.PlatformClass,
+		RootClass:            string(r.RootClass),
+	}
+	for _, e := range r.LaunchEntries {
+		out.LaunchEntries = append(out.LaunchEntries, &pb.AttestationLaunchEntry{
+			ImageDigest:  e.ImageDigest,
+			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned, Pcr: int32(e.PCR), Bank: e.Bank,
+		})
+	}
+	for _, x := range r.PolicyExceptions {
+		out.PolicyExceptions = append(out.PolicyExceptions, &pb.AttestationPolicyException{
+			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
+		})
 	}
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
@@ -297,6 +358,22 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
 		Results:              r.GetResults(),
+		ID:                   r.GetId(),
+		FormatVersion:        int(r.GetFormatVersion()),
+		PlatformClass:        r.GetPlatformClass(),
+		RootClass:            claims.RootClass(r.GetRootClass()),
+	}
+	for _, e := range r.GetLaunchEntries() {
+		out.LaunchEntries = append(out.LaunchEntries, appraisal.LaunchEntry{
+			ImageDigest:  e.GetImageDigest(),
+			ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(), TrustLabel: e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()), Bank: e.GetBank(),
+		})
+	}
+	for _, x := range r.GetPolicyExceptions() {
+		out.PolicyExceptions = append(out.PolicyExceptions, appraisal.PolicyException{
+			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
+		})
 	}
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
@@ -406,21 +483,33 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if req.LaunchLog != nil {
-		return nil, errLaunchLogNotCarried
-	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
+	// A server that predates launch logs drops the field unread and
+	// answers as though none was sent; its result never judged the log.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+		return nil, ErrLaunchLogNotAppraised
+	}
 	return AttestationResultFromProto(resp), nil
 }
 
-// errLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
-// request has no launch-log field, and a quote sent without the log it was
-// read with would be judged on different evidence than the caller holds.
-// Callers match the standard errors.ErrUnsupported it wraps.
-var errLaunchLogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
+// ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
+// log and the server's result carries no launch-log check: the server does
+// not read launch logs, so its result proves nothing about the launches.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+
+// judgedLaunchLog reports whether resp carries the launch-log check every
+// appraisal of a quote sent with a launch log reports.
+func judgedLaunchLog(resp *pb.AttestationResult) bool {
+	for _, c := range resp.GetChecks() {
+		if c.GetName() == appraisal.AppraisalCheckLaunchLog {
+			return true
+		}
+	}
+	return false
+}
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

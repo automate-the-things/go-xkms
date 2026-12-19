@@ -27,6 +27,8 @@
 // class carries no index states final PCR values (PCRDigests); one whose class
 // carries an index states the digest of one event a component image extends
 // into that PCR, the index being the event's position (ComponentDigests).
+// A text-string measurement key names a register a confidential guest's
+// evidence states by name (Registers, RegisterDigests).
 //
 // Decoding, CoRIM validation and the COSE signature check are delegated to
 // the Veraison reference implementation (github.com/veraison/corim and
@@ -41,6 +43,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -84,6 +87,10 @@ type Manifest struct {
 	NotBefore, NotAfter time.Time
 	// ReferenceValues lists every reference-value triple of every CoMID.
 	ReferenceValues []ReferenceValue
+	// SoftwareTags lists every CoSWID tag whose payload lists files with
+	// their digests: an image's reference values by fs-name, looked up by
+	// tag-id (docs/dice-device-identity/eat-profile.md section 7).
+	SoftwareTags []SoftwareTag
 }
 
 // ReferenceValue is one reference-value triple: an environment and the
@@ -209,6 +216,114 @@ func (m *Manifest) PCRDigests(hash crypto.Hash) (map[int][][]byte, error) {
 	return out, nil
 }
 
+// Named registers: the measurement keys a confidential guest's reference
+// values use for registers that have a name and no TPM index. A signed CoRIM
+// states one as a text-string mkey, which Veraison decodes as
+// KeyKindCCAPlatformConfigID; Registers and RegisterDigests read such a key
+// as a register name and refuse any name outside this list.
+const (
+	// RegisterSNPMeasurement is an SEV-SNP report's launch MEASUREMENT.
+	RegisterSNPMeasurement = "snp-measurement"
+	// RegisterSNPHostData is an SEV-SNP report's HOST_DATA, stated as a
+	// raw value.
+	RegisterSNPHostData = "snp-host-data"
+	// RegisterTDXMRTD is a TDX quote's build-time measurement (MRTD).
+	RegisterTDXMRTD = "tdx-mrtd"
+	// RegisterTDXRTMR0 to RegisterTDXRTMR3 are a TDX quote's runtime
+	// measurement registers.
+	RegisterTDXRTMR0 = "tdx-rtmr0"
+	RegisterTDXRTMR1 = "tdx-rtmr1"
+	RegisterTDXRTMR2 = "tdx-rtmr2"
+	RegisterTDXRTMR3 = "tdx-rtmr3"
+)
+
+// registerNames lists the named registers in the order Registers returns.
+var registerNames = []string{
+	RegisterSNPMeasurement, RegisterSNPHostData, RegisterTDXMRTD,
+	RegisterTDXRTMR0, RegisterTDXRTMR1, RegisterTDXRTMR2, RegisterTDXRTMR3,
+}
+
+// Registers returns every register name this package reads.
+func Registers() []string {
+	return slices.Clone(registerNames)
+}
+
+// checkRegisterName refuses a name that is not one of Registers.
+func checkRegisterName(name string) error {
+	if !slices.Contains(registerNames, name) {
+		return &errs.Detail{Err: ErrRegisterName, Detail: strconv.Quote(name)}
+	}
+	return nil
+}
+
+// NewRegisterMeasurement returns a CoRIM measurement keyed by the named
+// register name, for a reference-value author to add digests or a raw value
+// to. A name that is not one of Registers is refused with ErrRegisterName.
+func NewRegisterMeasurement(name string) (*comid.Measurement, error) {
+	if err := checkRegisterName(name); err != nil {
+		return nil, err
+	}
+	m, err := comid.NewMeasurement(name, comid.CCAPlatformConfigIDType)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrRegisterName, Detail: err.Error()}
+	}
+	return m, nil
+}
+
+// Registers collects every measurement keyed by a register name, grouped by
+// name, from reference values that are not components. A text-string key
+// that is not one of the package's Registers is refused with
+// ErrRegisterName, so a misspelt register never silently drops its
+// reference value.
+func (m *Manifest) Registers() (map[string][]Measurement, error) {
+	out := make(map[string][]Measurement)
+	for _, rv := range m.ReferenceValues {
+		if rv.Environment.Index != nil {
+			continue // a component's digests; see ComponentDigests
+		}
+		for _, meas := range rv.Measurements {
+			if meas.Key.Kind != KeyKindCCAPlatformConfigID {
+				continue
+			}
+			if err := checkRegisterName(meas.Key.String); err != nil {
+				return nil, err
+			}
+			out[meas.Key.String] = append(out[meas.Key.String], meas)
+		}
+	}
+	return out, nil
+}
+
+// RegisterDigests returns every acceptable value of the named register
+// computed with hash. A name that is not one of Registers, or a manifest
+// that names an unknown register, is refused with ErrRegisterName; a digest
+// of the wrong length with ErrDigestLength.
+func (m *Manifest) RegisterDigests(name string, hash crypto.Hash) ([][]byte, error) {
+	if !selectableHash(hash) {
+		return nil, &errs.Detail{Err: ErrUnsupportedHash, Detail: hash.String()}
+	}
+	if err := checkRegisterName(name); err != nil {
+		return nil, err
+	}
+	regs, err := m.Registers()
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for _, meas := range regs[name] {
+		for _, d := range meas.Digests {
+			if h, ok := d.Hash(); !ok || h != hash {
+				continue
+			}
+			if len(d.Value) != hash.Size() {
+				return nil, &errs.Detail{Err: ErrDigestLength, Detail: "register " + name}
+			}
+			out = append(out, bytes.Clone(d.Value))
+		}
+	}
+	return out, nil
+}
+
 // Component is the expected digest of one event a component image extends
 // into a PCR, rather than a PCR's final value. A reference value is a
 // component when its environment's class carries an index: each of its
@@ -220,6 +335,61 @@ type Component struct {
 	PCR     int
 	Ordinal int
 	Digest  []byte
+}
+
+// SoftwareTag is a CoSWID payload tag a CoRIM carries: the reference values
+// of one image, its files by fs-name.
+type SoftwareTag struct {
+	// TagID is the tag-id as its CBOR encoding, a text string or a 16-byte
+	// byte string, so a text and a UUID tag-id never compare equal.
+	TagID []byte
+	// TagVersion is the tag's tag-version.
+	TagVersion int
+	// Files are the payload's files, in the order the tag lists them.
+	Files []SoftwareFile
+}
+
+// SoftwareFile is one payload file of a SoftwareTag.
+type SoftwareFile struct {
+	// FsName is the file's fs-name.
+	FsName string
+	// Digest is the file's hash-entry; a zero Digest when the file has none.
+	Digest Digest
+}
+
+// SoftwareTagFromCoSWID decodes an untagged CoSWID into its tag-id,
+// tag-version and payload files. Files under a payload directory are not
+// read: the reference an image is appraised against lists its files at the
+// payload's top level. A CoSWID that is not well formed is ErrMalformed.
+func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("coswid decoder: %v", r)}
+		}
+	}()
+	var s swid.SoftwareIdentity
+	if err := s.FromCBOR(body); err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	if err := checkCoSWID(&s, body); err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	id, err := s.TagID.MarshalCBOR()
+	if err != nil {
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	tag = SoftwareTag{TagID: id, TagVersion: s.TagVersion}
+	if s.Payload == nil || s.Payload.Files == nil {
+		return tag, nil
+	}
+	for _, f := range *s.Payload.Files {
+		file := SoftwareFile{FsName: f.FsName}
+		if f.Hash != nil {
+			file.Digest = Digest{Algorithm: f.Hash.HashAlgID, Value: bytes.Clone(f.Hash.HashValue)}
+		}
+		tag.Files = append(tag.Files, file)
+	}
+	return tag, nil
 }
 
 // ComponentDigests returns every component measurement of the manifest with
@@ -429,20 +599,33 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 	}
 
 	for _, tag := range signed.UnsignedCorim.Tags {
+		if body, ok := bytes.CutPrefix(tag, corim.CoswidTag); ok {
+			software, err := SoftwareTagFromCoSWID(body)
+			if err != nil {
+				return nil, err
+			}
+			if len(software.Files) > 0 {
+				m.SoftwareTags = append(m.SoftwareTags, software)
+			}
+			continue
+		}
 		body, ok := bytes.CutPrefix(tag, corim.ComidTag)
 		if !ok {
-			continue // a CoSWID or CoTS tag carries no reference-value triples
+			continue // a CoTS tag carries no reference values
 		}
-		c, err := decodeCoMID(body)
+		c, paths, err := decodeCoMID(body)
 		if err != nil {
 			return nil, err
 		}
 		if c.Triples.ReferenceValues == nil {
 			continue
 		}
+		var rvs []ReferenceValue
 		for _, rv := range *c.Triples.ReferenceValues {
-			m.ReferenceValues = append(m.ReferenceValues, convertReferenceValue(rv))
+			rvs = append(rvs, convertReferenceValue(rv))
 		}
+		setPathKeys(rvs, paths)
+		m.ReferenceValues = append(m.ReferenceValues, rvs...)
 	}
 	return m, nil
 }
@@ -451,20 +634,24 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 // well-formed CBOR item with bounded container sizes first: the pinned comid
 // decoder indexes past the end of a bare tag head and panics. A panic the
 // decoder still raises on well-formed input is returned as ErrMalformed.
-func decodeCoMID(body []byte) (c *comid.Comid, err error) {
+func decodeCoMID(body []byte) (c *comid.Comid, paths [][]string, err error) {
 	if err := wellformedMode.Wellformed(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	body, paths, err = pathKeys(body)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			c, err = nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
+			c, paths, err = nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: fmt.Errorf("comid decoder: %v", r)}
 		}
 	}()
 	c = &comid.Comid{}
 	if err := c.FromCBOR(body); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrMalformed, Cause: err}
 	}
-	return c, nil
+	return c, paths, nil
 }
 
 // checkTags checks every embedded tag of an unsigned CoRIM before it is
@@ -491,7 +678,7 @@ func checkTag(tag corim.Tag) (err error) {
 		}
 	}()
 	if body, ok := bytes.CutPrefix(tag, corim.ComidTag); ok {
-		c, err := decodeCoMID(body)
+		c, _, err := decodeCoMID(body)
 		if err != nil {
 			return err
 		}
