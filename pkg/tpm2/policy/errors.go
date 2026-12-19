@@ -64,6 +64,13 @@ var (
 	// restored.
 	ErrStateKeyUnbound = errors.New("tpmpolicy: the vTPM state key's policy binding is missing")
 
+	// ErrStateKeyPolicyMismatch is returned when a named vTPM instance's
+	// sealed state key is not bound to the system scope's vtpm-state policy:
+	// its policy binding or its public authPolicy names another policy, or
+	// the object can be used without one. Such an object is neither adopted
+	// nor unsealed as the instance's key.
+	ErrStateKeyPolicyMismatch = errors.New("tpmpolicy: the vTPM state key is not bound to the vtpm-state policy")
+
 	// ErrStateKeyIncomplete is returned when some, but not all, of a named
 	// vTPM instance's sealed state key blobs exist. The missing part may be
 	// a read or restore failure, not a write that never finished, so the key

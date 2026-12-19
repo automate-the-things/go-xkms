@@ -29,9 +29,11 @@
 package vtpm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -76,9 +78,9 @@ const (
 
 // StateKeyProvider supplies a tenant's vTPM state-encryption key. The key
 // must be StateKeySize bytes and the same on every start, or swtpm cannot
-// read the state it wrote before. The returned slice is the Manager's: it
-// clears it once the key is written to swtpm, so a provider that keeps the
-// key returns a copy.
+// read the state it wrote before. The returned slice stays the provider's:
+// the Manager copies it and clears only its own copy, once the key is
+// written to swtpm, so a provider may keep the slice and return it again.
 type StateKeyProvider interface {
 	StateKey(tenant string) ([]byte, error)
 }
@@ -130,10 +132,13 @@ type Manager struct {
 	unrecordedMu sync.Mutex
 	unrecorded   map[string]bool
 
-	// instancesLock is the open lock file whose flock makes this Manager
-	// the only one starting named instances under StateDir; nil until the
-	// first named start. Guarded by mu; Close releases it.
-	instancesLock *os.File
+	// instancesLocks are the open lock files, in StateDir's and RunDir's
+	// instancesDir, whose flocks make this Manager the only one starting
+	// named instances under either; nil until the first named start. Every
+	// named instance's process inherits them, so the locks are held for as
+	// long as any such process runs, also past Close or the Manager's own
+	// death. Guarded by mu; Close releases its descriptors.
+	instancesLocks []*os.File
 }
 
 // instance is one tenant's supervised swtpm process.
@@ -154,6 +159,15 @@ type instance struct {
 	// stopping is set, under Manager.mu, once stop has claimed the
 	// instance; its ID stays reserved until released closes.
 	stopping bool
+
+	// stopResult is what the stop that claimed the instance returned, set
+	// before released closes: Close, finding a stop already in flight,
+	// reports it.
+	stopResult error
+
+	// locks are the Manager's instancesLocks, which a named instance's
+	// every process inherits; set by start, under Manager.mu.
+	locks []*os.File
 
 	stop     chan struct{} // closed to end supervision
 	stopped  chan struct{} // closed when the supervisor has returned
@@ -221,11 +235,11 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 }
 
 // logCollisions names, in an error log, every entry of stateDir that an
-// earlier release may have left under a tenant ID that now collides: an ID
-// validateTenant refuses (one with ':'), or a name the old layout gave the
-// Manager's own records ("_generations") or a named instance ("_instance-"),
-// which a tenant may now take. The Manager's own ":instances" and
-// ":generations" are skipped. It only logs: the operator moves or removes the
+// earlier release may have left under a tenant ID validateTenant now refuses
+// (one with ':'). The Manager's own ":instances" and ":generations" are
+// skipped. A name the old layout gave the Manager's own records
+// ("_generations") or a named instance ("_instance-") is not named: it is an
+// ordinary tenant ID, and the entry may be a tenant's own state. It only logs: the operator moves or removes the
 // entry, since the Manager cannot tell whose state it holds.
 func logCollisions(logger *slog.Logger, stateDir string) {
 	entries, err := os.ReadDir(stateDir)
@@ -240,8 +254,6 @@ func logCollisions(logger *slog.Logger, stateDir string) {
 			continue
 		case validateTenant(name) != nil:
 			reason = "tenant ID is now refused"
-		case name == legacyGenerationsDir || strings.HasPrefix(name, legacyInstancePrefix):
-			reason = "name was the Manager's own in the old layout"
 		default:
 			continue
 		}
@@ -301,7 +313,7 @@ func (m *Manager) newInstance(id string, mode Mode) *instance {
 }
 
 // start starts inst unless a vTPM with its ID is running.
-func (m *Manager) start(ctx context.Context, inst *instance) error {
+func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 	if m.closed.Load() {
 		return ErrManagerClosed
 	}
@@ -349,9 +361,25 @@ func (m *Manager) start(ctx context.Context, inst *instance) error {
 	}
 
 	if inst.runAs != nil {
+		// A first start reserves the name for its user (bindUID) and
+		// creates its state directory. If it fails before any state is
+		// written, the reservation is undone: a start refused, for example
+		// for want of its state key, must not keep the name bound to a
+		// user it never ran as.
+		_, statErr := os.Lstat(inst.stateDir)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			defer func() {
+				if err != nil {
+					if undoErr := m.unreserve(inst); undoErr != nil {
+						err = errors.Join(err, undoErr)
+					}
+				}
+			}()
+		}
 		if err := m.checkRunAs(inst); err != nil {
 			return &StartError{Tenant: inst.tenant, Err: err}
 		}
+		inst.locks = m.instancesLocks
 	}
 	if err := os.MkdirAll(inst.stateDir, 0o700); err != nil {
 		return &StartError{Tenant: inst.tenant, Err: err}
@@ -393,7 +421,7 @@ func (m *Manager) Stop(tenant string) error {
 }
 
 // stop stops the vTPM id.
-func (m *Manager) stop(id string) error {
+func (m *Manager) stop(id string) (err error) {
 	m.mu.Lock()
 	inst, ok := m.instances[id]
 	if ok && inst.stopping {
@@ -414,6 +442,7 @@ func (m *Manager) stop(id string) error {
 			delete(m.instances, id)
 		}
 		m.mu.Unlock()
+		inst.stopResult = err
 		close(inst.released)
 	}()
 
@@ -521,21 +550,27 @@ func (m *Manager) Close() error {
 	// The map holds tenants and named instances alike: each is stopped by
 	// its internal ID, never through the tenant-validating Stop. One a
 	// concurrent Stop is already stopping (ErrNotRunning here) is waited
-	// for all the same: Close returns only once every process has exited
-	// and every named instance's last exit is recorded.
+	// for all the same, and its result is Close's: Close returns only once
+	// every process has exited and every named instance's last exit is
+	// recorded, and reports every failure to record one.
 	var errs []error
 	for _, inst := range insts {
-		if err := m.stop(inst.tenant); err != nil && !errors.Is(err, ErrNotRunning) {
+		err := m.stop(inst.tenant)
+		<-inst.released
+		if errors.Is(err, ErrNotRunning) {
+			err = inst.stopResult
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
-		<-inst.released
 	}
 	m.mu.Lock()
-	if m.instancesLock != nil {
-		// Closing the descriptor releases its flock.
-		errs = append(errs, m.instancesLock.Close())
-		m.instancesLock = nil
+	for _, f := range m.instancesLocks {
+		// Closing the descriptor releases its flock, once no named
+		// instance's process holds a copy.
+		errs = append(errs, f.Close())
 	}
+	m.instancesLocks = nil
 	m.mu.Unlock()
 	return errors.Join(errs...)
 }
@@ -549,10 +584,11 @@ type process struct {
 }
 
 // childEnvAllowlist names the only variables of the Manager's environment a
-// vTPM process receives. A daemon may hold credentials in its environment
-// (a DNS provider's API keys, a cloud SDK's secrets), and a named instance
-// runs as its own user: copying the whole environment would hand those
-// credentials across that boundary. swtpm reads no variable to run in
+// named instance's process receives (a tenant vTPM, which runs as the
+// Manager, inherits the whole environment). A daemon may hold credentials
+// in its environment (a DNS provider's API keys, a cloud SDK's secrets),
+// and a named instance runs as its own user: copying the whole environment
+// would hand those credentials across that boundary. swtpm reads no variable to run in
 // either control mode (its options, state key and sockets all come from its
 // arguments and inherited descriptors), so the list keeps only PATH, for
 // any helper the binary or its libraries look up, and TZ, so the
@@ -587,12 +623,15 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// Manager's (0700, 0600, one link each), so the instance's user can open
 	// none of them; only a descriptor one of its processes opened before the
 	// park, and still holds, can write it (see checkGeneration).
-	key, err := m.keys.StateKey(inst.tenant)
+	provided, err := m.keys.StateKey(inst.tenant)
 	if err != nil {
 		return nil, &StateKeyError{Tenant: inst.tenant, Err: err}
 	}
-	// The key lives in the Manager's memory only until swtpm has it: it is
-	// cleared on every return, after the write to the pipe on success.
+	// The slice StateKey returned is the provider's, which may keep it and
+	// return it again at the next start: the Manager never writes it. Its
+	// own copy lives only until swtpm has it, and is cleared on every
+	// return, after the write to the pipe on success.
+	key := bytes.Clone(provided)
 	defer clear(key)
 	if len(key) != StateKeySize {
 		return nil, &StateKeySizeError{Tenant: inst.tenant, Size: len(key)}
@@ -623,29 +662,50 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	// resolveBinary in NewManager, to a regular, executable file; this is
 	// not a re-search of a tainted PATH value at every Start.
 	cmd := exec.Command(m.cfg.Binary, inst.args()...)
-	cmd.Env = childEnv()
+	if inst.name != "" {
+		// Only a named instance crosses to another user; a tenant vTPM
+		// runs as the Manager and inherits its environment as it always
+		// has, which a configured Binary wrapper may depend on.
+		cmd.Env = childEnv()
+	}
 	cmd.ExtraFiles = []*os.File{keyRead, listener} // keyFD, listenFD
 	cmd.SysProcAttr = runAsAttr(inst.runAs)
 
 	if inst.name != "" {
+		// The run is marked in progress, durably, before its user can
+		// change the state: a Manager that dies before the exit is recorded
+		// leaves the mark, and the next start is refused as an unrecorded
+		// exit rather than trusting state nothing vouches for. endRun
+		// clears it once the exit is recorded. A start that cannot write
+		// it is refused.
+		if err := writeMarker(filepath.Join(m.cfg.StateDir, generationsDir), inst.tenant+unrecordedSuffix); err != nil {
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(&GenerationError{ID: inst.tenant, Op: "mark", Err: err},
+				keyRead.Close(), keyWrite.Close())}
+		}
 		// swtpm, running as the instance's user, reaches its state through
 		// this descriptor (stateFD), opened while the directory is parked.
 		stateDir, err := openStateDir(inst.stateDir)
 		if err != nil {
-			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close())}
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.clearUnrecorded(inst.tenant))}
 		}
 		defer func() { _ = stateDir.Close() }()
+		// The child also inherits the Manager's locks (after stateFD,
+		// unused by swtpm): no other Manager takes this StateDir or RunDir
+		// while it runs, also once this Manager has closed its own copies
+		// or died. Its user can only release them early, which exposes
+		// only its own instance's state.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, stateDir)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, inst.locks...)
 		if err := m.handState(inst); err != nil {
-			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.parkState(inst))}
+			return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), m.endRun(inst, recKey))}
 		}
 	}
 	if err := cmd.Start(); err != nil {
-		var parkErr error
+		var endErr error
 		if inst.name != "" {
-			parkErr = m.parkState(inst)
+			endErr = m.endRun(inst, recKey)
 		}
-		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), parkErr)}
+		return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, keyRead.Close(), keyWrite.Close(), endErr)}
 	}
 	// The child holds its own copy of the read end; the key is written and
 	// the write end closed so swtpm reads exactly the key and then EOF.
@@ -653,7 +713,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	if err := errors.Join(writeErr, keyWrite.Close(), keyRead.Close()); err != nil {
 		err = errors.Join(err, cmd.Process.Kill(), waitIgnoringKill(cmd))
 		if inst.name != "" {
-			err = errors.Join(err, m.parkState(inst))
+			err = errors.Join(err, m.endRun(inst, recKey))
 		}
 		return nil, &StartError{Tenant: inst.tenant, Err: err}
 	}
@@ -676,17 +736,7 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 			return
 		}
 		defer clear(recKey)
-		err := m.parkState(inst)
-		if err == nil {
-			err = m.recordGeneration(inst, recKey)
-		} else {
-			err = &GenerationError{ID: inst.tenant, Op: "park", Err: err}
-		}
-		if err != nil {
-			proc.recordErr = err
-			m.markUnrecorded(inst.tenant)
-			m.logger.Error("vTPM generation not recorded", slog.String("tenant", inst.tenant), slog.Any("error", err))
-		}
+		proc.recordErr = m.endRun(inst, recKey)
 		close(proc.done)
 	}()
 	return proc, nil
