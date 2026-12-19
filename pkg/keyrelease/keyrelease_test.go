@@ -860,7 +860,6 @@ func TestReleaseKey_EvidenceAgeAfterNonceConsumed(t *testing.T) {
 	require.ErrorIs(t, err, ErrEvidenceStale, "evidence older than the maximum once the nonce is consumed")
 }
 
-
 // unsetNonces consumes from the fixture's ChallengeStore and reports no
 // issue time, as a store that lost it does.
 type unsetNonces struct{ f *fixture }
@@ -1360,7 +1359,6 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, rel)
 }
-
 
 // changingSink fails to record a release after another writer changed the
 // key's stored record, as a second server tagging the key meanwhile does.

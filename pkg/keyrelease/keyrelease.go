@@ -397,7 +397,6 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
-
 // giveBackAttempts bounds the guarded writes giveBack makes.
 const giveBackAttempts = 8
 

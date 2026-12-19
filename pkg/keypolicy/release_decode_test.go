@@ -38,7 +38,6 @@ func TestReleaseCondition_DecodesOldLaunchMeasurements(t *testing.T) {
 	require.NoError(t, p.Release.Validate())
 }
 
-
 // Launch measurements stored in the old form that were invalid then stay
 // invalid after they load, until they are changed.
 func TestReleaseCondition_OldFormKeepsInvalid(t *testing.T) {
