@@ -67,4 +67,9 @@ var (
 	// ErrKeyAlgorithmUnsupported indicates a key whose public key maps to no
 	// JOSE signature algorithm
 	ErrKeyAlgorithmUnsupported = errors.New("signing: key algorithm has no JOSE name")
+
+	// ErrSignatureSchemeMismatch indicates a key version whose recorded
+	// signature scheme does not fit its public key, such as an RSA scheme on
+	// an elliptic-curve key
+	ErrSignatureSchemeMismatch = errors.New("signing: key version signature scheme does not fit its public key")
 )
