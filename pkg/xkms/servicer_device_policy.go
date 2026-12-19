@@ -23,10 +23,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -40,7 +40,7 @@ import (
 // (devicereg.PolicyKey); it has that one use, is never exported, and no
 // caller creates, imports, unwraps, copies or reaches a key by the name
 // (refuseReservedKey).
-const deviceSharePolicyKeyID = "xkms-device-share-policy"
+const deviceSharePolicyKeyID = devicepolicykey.KeyCN
 
 // deviceSharePolicyMu serialises policy writes, and with them the
 // provisioning of policy keys, in this process.
@@ -55,7 +55,7 @@ const auditActionSetDeviceSharePolicy = "set_device_share_policy"
 
 // isDeviceSharePolicyKeyName reports whether name is the policy key's name.
 func isDeviceSharePolicyKeyName(name string) bool {
-	return strings.EqualFold(name, deviceSharePolicyKeyID)
+	return devicepolicykey.IsKeyName(name)
 }
 
 // SetDeviceSharePolicy replaces the caller's tenant's device-share policy,
@@ -197,7 +197,8 @@ func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *
 // view of the default backend, against a reserved slot of the tenant's key
 // quota, and records it in reg. A key already under the name, which no
 // record explains, is refused with devicereg.ErrPolicyKeyMismatch and never
-// adopted. A key created but not recorded is deleted again.
+// adopted. A key created but not recorded is deleted again, and only when
+// the key read back is the very key this call created.
 func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
 	b, backendName, err := s.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
 	if err != nil {
@@ -226,23 +227,28 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 	attrs.Exportable = false
 	// A key another process created first is refused here as taken, never
 	// read back and used.
-	if _, err := generateKeyWithAttributes(ctx, b, backendName, attrs); err != nil {
+	created, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
+	if err != nil {
 		return nil, err
 	}
-	var (
-		signer crypto.Signer
-		der    []byte
-	)
+	// The key is read back through the tenant's view. A key the view does
+	// not show is not provably the one created here, so nothing is deleted.
 	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
-	if err == nil {
-		attrs = stored
-		signer, der, err = deviceSharePolicySignerOf(ctx, b, attrs)
-	}
-	if err == nil {
-		err = reg.RecordPolicyKey(ctx, tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der})
-	}
 	if err != nil {
-		if delErr := b.DeleteKey(ctx, attrs); delErr != nil {
+		return nil, err
+	}
+	signer, der, err := deviceSharePolicySignerOf(ctx, b, stored)
+	if err != nil {
+		return nil, err
+	}
+	// Only the object this attempt created is ever deleted: the key read
+	// back must carry the public key the generation returned. Another
+	// object under the name is refused and left in place.
+	if !isCreatedKey(created, signer.Public()) {
+		return nil, fmt.Errorf("%w: key %q of backend %q is not the key just created", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
+	}
+	if err := reg.RecordPolicyKey(ctx, tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
+		if delErr := b.DeleteKey(ctx, stored); delErr != nil {
 			return nil, errors.Join(err, &ErrKeyOperation{Operation: "delete unrecorded device-share policy key", KeyID: deviceSharePolicyKeyID, Err: delErr})
 		}
 		return nil, err
@@ -266,6 +272,18 @@ func deviceSharePolicySignerOf(ctx context.Context, b Backend, attrs *types.KeyA
 		return nil, nil, &ErrKeyOperation{Operation: "encode device-share policy key", KeyID: deviceSharePolicyKeyID, Err: err}
 	}
 	return signer, der, nil
+}
+
+// isCreatedKey reports whether pub is the public key of created, the key a
+// generation returned. A generation that returned no public key proves
+// nothing, so it reports false.
+func isCreatedKey(created crypto.PrivateKey, pub crypto.PublicKey) bool {
+	k, ok := created.(interface{ Public() crypto.PublicKey })
+	if !ok || k.Public() == nil {
+		return false
+	}
+	want, ok := k.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && want.Equal(pub)
 }
 
 // auditDeviceSharePolicyWrite records a policy write of tenant at serial on
