@@ -57,18 +57,25 @@ type appraisal struct {
 	pub      []byte
 }
 
-func (a appraisal) ResultID() string                  { return "ar-node-1" }
-func (a appraisal) Format() keyrelease.EvidenceFormat { return format }
-func (a appraisal) Verified() bool                    { return a.verified }
-func (a appraisal) ReferenceValues() string           { return refValues }
-func (a appraisal) Measurements() map[string][]byte   { return map[string][]byte{"pcr7": {0x07}} }
-func (a appraisal) PolicyExceptions() []string        { return nil }
-func (a appraisal) EvidenceTime() time.Time           { return now.Add(-10 * time.Second) }
-func (a appraisal) BoundKey() []byte                  { return a.pub }
-func (a appraisal) KeyBinding() []byte                { s := sha512.Sum512(a.pub); return s[:] }
-func (a appraisal) RootClass() string                 { return string(claims.RootHardwareRooted) }
-func (a appraisal) VTPMBoundary() string              { return "" }
-func (a appraisal) HostResult() (string, bool)        { return "", false }
+func (a appraisal) ResultID() string                      { return "ar-node-1" }
+func (a appraisal) Format() keyrelease.EvidenceFormat     { return format }
+func (a appraisal) Verified() bool                        { return a.verified }
+func (a appraisal) ReferenceValues() string               { return refValues }
+func (a appraisal) Measurements() map[string][]byte       { return map[string][]byte{"pcr7": {0x07}} }
+func (a appraisal) PolicyExceptions() []string            { return nil }
+func (a appraisal) EvidenceTime() time.Time               { return now.Add(-10 * time.Second) }
+func (a appraisal) BoundKey() []byte                      { return a.pub }
+func (a appraisal) KeyBinding() []byte                    { s := sha512.Sum512(a.pub); return s[:] }
+func (a appraisal) RootClass() string                     { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string                  { return "" }
+func (a appraisal) HostResult() *keyrelease.HostAppraisal { return nil }
+func (a appraisal) Nonce() []byte                         { return itNonce }
+func (a appraisal) BindingParams() keyrelease.Params {
+	return keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash, Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
+}
+
+// itNonce is the release nonce the node presents and its evidence binds.
+var itNonce = bytes.Repeat([]byte{0x3c}, keyrelease.NonceSize)
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 
@@ -114,7 +121,7 @@ func (s *keyService) node(a keyrelease.Appraisal) luks.ReleaseFunc {
 			LaunchMeasurements:    []keypolicy.LaunchMeasurement{{Name: "pcr7", Digest: []byte{0x07}}},
 			MaxEvidenceAgeSeconds: 60,
 		}}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Record: rec, Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Nonce: itNonce, NonceIssuedAt: now.Add(-20 * time.Second), Record: rec, Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 

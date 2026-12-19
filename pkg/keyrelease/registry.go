@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // EvidenceFormat names an evidence format the Verifier appraises, for
@@ -24,35 +26,47 @@ import (
 type EvidenceFormat string
 
 // Registry maps evidence formats to the platform class a release
-// condition names. The hardware classes are whatever formats are
-// registered, not a fixed list. A Registry is safe for concurrent use.
+// condition names, and records with each format how its evidence binds the
+// recipient key. The hardware classes are whatever formats are registered,
+// not a fixed list. A Registry is safe for concurrent use.
 type Registry struct {
 	mu      sync.RWMutex
-	classes map[EvidenceFormat]string
+	formats map[EvidenceFormat]registration
+}
+
+// registration is what Register records for one format.
+type registration struct {
+	class         string
+	protocolBound bool
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{classes: make(map[EvidenceFormat]string)}
+	return &Registry{formats: make(map[EvidenceFormat]registration)}
 }
 
-// Register records that evidence in format belongs to class. Registering
-// the same pair again is a no-op; registering a format under a second class
+// Register records that evidence in format belongs to class. The format
+// binds the recipient key by the protocol's binding digest (contract §3)
+// when it is a confidential-VM format (protocolBoundFormats) or of a
+// confidential-VM class (protocolBoundClasses), otherwise by the SHA-512
+// digest of the raw key; no other registration changes it. Registering the
+// same pair again is a no-op; registering a format under a second class
 // returns ErrFormatConflict, and a blank format or class
 // ErrInvalidRegistration.
 func (r *Registry) Register(format EvidenceFormat, class string) error {
 	if strings.TrimSpace(string(format)) == "" || strings.TrimSpace(class) == "" {
 		return ErrInvalidRegistration
 	}
+	reg := registration{class: class, protocolBound: protocolBoundFormats[format] || protocolBoundClasses[class]}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if have, ok := r.classes[format]; ok {
-		if have == class {
+	if have, ok := r.formats[format]; ok {
+		if have == reg {
 			return nil
 		}
-		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have)
+		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have.class)
 	}
-	r.classes[format] = class
+	r.formats[format] = reg
 	return nil
 }
 
@@ -60,6 +74,22 @@ func (r *Registry) Register(format EvidenceFormat, class string) error {
 func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	class, ok := r.classes[format]
-	return class, ok
+	reg, ok := r.formats[format]
+	return reg.class, ok
+}
+
+// protocolBoundClasses are the contract's confidential-VM platform classes:
+// a format registered under one binds the recipient key by the protocol's
+// binding digest.
+var protocolBoundClasses = map[string]bool{
+	string(claims.HostClassSEVSNP): true,
+	string(claims.HostClassTDX):    true,
+}
+
+// protocolBound reports whether evidence in format binds the recipient key
+// by the protocol's binding digest, as its registration records.
+func (r *Registry) protocolBound(format EvidenceFormat) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.formats[format].protocolBound
 }

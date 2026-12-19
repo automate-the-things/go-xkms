@@ -80,7 +80,7 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
 | `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
-| `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
+| `VTPMBoundaries` (`vtpm_boundaries`) | list of distinct boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result, verified and affirming, with an approved host class and a root class no lower than `MinRootClass` and never below `platform-rooted` | refused at policy write when `MinRootClass` is `virtual` or a boundary repeats; named only when it is |
 | `MaxEvidenceAge` | duration | Section 3 | the server's configured maximum |
 
 The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable.
@@ -152,11 +152,11 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrNoReleasePolicy` | Step 2: the key has no release condition |
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
-| `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set |
+| `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set; a release refused for it is audited as `no-allowed-algorithm` (the bound offer names no suite the release is wrapped with, or its binding hash is not computed) |
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
 | `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
-| `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`) |
+| `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`). For a `hypervisor` vTPM the host's result is judged too: a host root class that is missing (`root-class-missing`) or below `MinRootClass`, and never below `platform-rooted` (`root-class-below-minimum`), is refused here. A `hypervisor` vTPM whose host result is absent, not verified, or names a host class other than `none`, `sev-snp`, `tdx` or `arm-trustzone` is refused with `evidence-not-verified` (`ReasonNotVerified`), which does not match `ErrReleaseClassRefused` |
 | `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
 | `ErrPolicyExceptionPresent` | Step 9 |
 | `ErrEvidenceStale` | The evidence is older than `MaxEvidenceAge` |

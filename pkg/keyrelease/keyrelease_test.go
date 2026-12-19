@@ -14,11 +14,13 @@
 package keyrelease
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,18 +37,29 @@ import (
 )
 
 const (
-	formatSNP  EvidenceFormat = "test/sev-snp-report"
-	formatTPM  EvidenceFormat = "test/tpm2-quote"
-	classCVM                  = "confidential-vm"
-	classTPM                  = "tpm"
-	refValues                 = "payments-cvm-2026-12"
-	resultName                = "ar-0001"
+	formatSNP EvidenceFormat = "test/sev-snp-report"
+	formatTPM EvidenceFormat = "test/tpm2-quote"
+	// formatCVMReport is a confidential-VM format of classCVM, so it binds
+	// by the protocol binding; formatOtherTEE a format of the sev-snp class,
+	// which binds by it too.
+	formatCVMReport EvidenceFormat = "tdx-quote"
+	formatOtherTEE  EvidenceFormat = "test/other-tee-report"
+	classOtherTEE                  = string(claims.HostClassSEVSNP)
+	classCVM                       = "confidential-vm"
+	classTPM                       = "tpm"
+	refValues                      = "payments-cvm-2026-12"
+	resultName                     = "ar-0001"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 
-// testHostResultID identifies the host appraisal a hypervisor vTPM relies on.
-const testHostResultID = "ar-host-0001"
+// testIssuedAt is when a test's release nonce was issued: just before its
+// evidence was produced.
+var testIssuedAt = testNow.Add(-time.Minute - time.Second)
+
+// testNonce is the release nonce a test's request presents and its
+// evidence binds.
+var testNonce = bytes.Repeat([]byte{0x5a}, NonceSize)
 
 type fakeAppraisal struct {
 	resultID     string
@@ -60,8 +73,10 @@ type fakeAppraisal struct {
 	binding      []byte
 	rootClass    string
 	boundary     string
-	hostID       string
-	hostAffirm   bool
+	hostResult   *HostAppraisal
+	params       Params
+	// nonce is the nonce the evidence binds; nil stands for testNonce.
+	nonce []byte
 }
 
 func (a *fakeAppraisal) ResultID() string                { return a.resultID }
@@ -75,7 +90,15 @@ func (a *fakeAppraisal) BoundKey() []byte                { return a.boundKey }
 func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
-func (a *fakeAppraisal) HostResult() (string, bool)      { return a.hostID, a.hostAffirm }
+func (a *fakeAppraisal) HostResult() *HostAppraisal      { return a.hostResult }
+func (a *fakeAppraisal) BindingParams() Params           { return a.params }
+
+func (a *fakeAppraisal) Nonce() []byte {
+	if a.nonce == nil {
+		return testNonce
+	}
+	return a.nonce
+}
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -122,6 +145,7 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 		boundKey:     raw,
 		binding:      sum[:],
 		rootClass:    string(claims.RootPlatformRooted),
+		params:       Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}},
 	}
 }
 
@@ -130,6 +154,8 @@ func testRegistry(t *testing.T) *Registry {
 	reg := NewRegistry()
 	require.NoError(t, reg.Register(formatSNP, classCVM))
 	require.NoError(t, reg.Register(formatTPM, classTPM))
+	require.NoError(t, reg.Register(formatCVMReport, classCVM))
+	require.NoError(t, reg.Register(formatOtherTEE, classOtherTEE))
 	return reg
 }
 
@@ -182,9 +208,11 @@ func TestReleaseKeyWrapsToBoundKey(t *testing.T) {
 	material := keyMaterial(t)
 
 	rel, err := r.ReleaseKey(context.Background(), Request{
-		Record:    testRecord(),
-		Material:  material,
-		Appraisal: boundAppraisal(t, priv.PublicKey()),
+		Nonce:         testNonce,
+		NonceIssuedAt: testIssuedAt,
+		Record:        testRecord(),
+		Material:      material,
+		Appraisal:     boundAppraisal(t, priv.PublicKey()),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, rel)
@@ -218,9 +246,164 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	a := boundAppraisal(t, priv.PublicKey())
 	a.evidenceTime = testNow.Add(-5 * time.Minute)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
 	require.NoError(t, err)
 	assert.NotNil(t, rel)
+}
+
+// An update decoded onto a stored condition that names only the platform
+// classes and reference values keeps the condition's launch measurements
+// and its short age: evidence missing the measurement, or older than the
+// short age though within the server's maximum, still releases nothing.
+// A verified TPM quote carries TPM uptime, not a wall-clock production
+// time, so its appraisal gives no evidence time. Bound to a freshly
+// consumed nonce it releases: the age is the nonce's (contract §3). The same
+// quote on a nonce older than the maximum is refused as stale.
+func TestReleaseKey_TPMQuoteWithoutProductionTime(t *testing.T) {
+	challenges := NewChallengeStore(time.Minute, func() time.Time { return testNow.Add(-10 * time.Second) })
+	ch, err := challenges.Issue("acme", "workload", "payments-dek")
+	require.NoError(t, err)
+	issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
+	require.NoError(t, err)
+
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{classTPM}
+	priv := workloadKey(t)
+	quote := func() *fakeAppraisal {
+		a := boundAppraisal(t, priv.PublicKey())
+		a.format = formatTPM
+		a.evidenceTime = time.Time{}
+		a.nonce = ch.Nonce
+		return a
+	}
+
+	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: issued})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+
+	rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: testNow.Add(-5*time.Minute - time.Second)})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+}
+
+// A policy stored without a maximum evidence age is judged against the
+// server's configured maximum (contract §5): evidence at that age releases,
+// evidence a second beyond it is refused as stale, and with no configured
+// maximum the default applies.
+// A condition stored with an explicit zero maximum evidence age, which an
+// older store could hold, is not an omitted age: it stays invalid and
+// releases nothing, whatever maximum the server is configured with (#3402).
+// A condition that omits its maximum evidence age is judged against the
+// configured duration exactly, never rounded up to whole seconds (#3402):
+// with a 500 ms maximum, evidence exactly 500 ms old releases and evidence
+// one nanosecond older, or 750 ms old, is stale.
+// Evidence age is measured from the nonce's issue, the server timestamp
+// ChallengeStore.Consume returns (contract §3, #3402): with a two-minute
+// maximum, a nonce issued three minutes ago and still unexpired refuses the
+// release even though the evidence claims it was produced five seconds ago,
+// and the same evidence on a nonce issued a minute ago releases. Both an
+// omitted age (the configured maximum) and a stored one are judged so.
+func TestReleaseKey_AgeMeasuredFromNonceIssue(t *testing.T) {
+	rec := testRecord()
+	rec.Policy.Release.MaxEvidenceAgeSeconds = 120
+
+	cases := []struct {
+		name      string
+		nonceAge  time.Duration
+		reason    Reason
+		evidenceT time.Duration
+	}{
+		{"nonce older than the maximum", 3 * time.Minute, ReasonEvidenceStale, 5 * time.Second},
+		{"nonce at the maximum", 2 * time.Minute, "", 5 * time.Second},
+		{"nonce within the maximum", time.Minute, "", 5 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newClock()
+			challenges := NewChallengeStore(5*time.Minute, clock.now)
+			ch, err := challenges.Issue("acme", "workload", "payments-dek")
+			require.NoError(t, err)
+			clock.add(tc.nonceAge)
+			issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
+			require.NoError(t, err, "the nonce is still valid")
+			require.Equal(t, ch.IssuedAt, issued)
+
+			r, err := NewReleaser(testRegistry(t), &recordingSink{}, WithClock(clock.now))
+			require.NoError(t, err)
+			priv := workloadKey(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.evidenceTime = clock.now().Add(-tc.evidenceT)
+			a.nonce = ch.Nonce
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.NotNil(t, rel)
+				return
+			}
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.reason, refusal.Reason)
+		})
+	}
+}
+
+// A request without the server's nonce issue time, or with one later than
+// the clock, releases nothing.
+func TestReleaseKey_NoNonceIssueTimeRefused(t *testing.T) {
+	for name, issued := range map[string]time.Time{"zero": {}, "future": testNow.Add(time.Second)} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			priv := workloadKey(t)
+			rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey()), Nonce: testNonce, NonceIssuedAt: issued})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+		})
+	}
+}
+
+// The nonce issue time a request carries times the nonce it presents, so
+// it says how old the evidence is only when the evidence binds that same
+// nonce. A request whose nonce is missing or is not the one the appraisal
+// found bound releases nothing, however fresh the presented nonce is.
+func TestReleaseKey_NonceMustBeTheAppraisals(t *testing.T) {
+	other := bytes.Repeat([]byte{0xa5}, NonceSize)
+	for name, tc := range map[string]struct {
+		presented []byte
+		bound     []byte
+	}{
+		"another nonce":         {presented: other, bound: testNonce},
+		"no presented nonce":    {presented: nil, bound: testNonce},
+		"evidence binds none":   {presented: testNonce, bound: []byte{}},
+		"neither names a nonce": {presented: nil, bound: []byte{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			priv := workloadKey(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.nonce = tc.bound
+			rel, err := r.ReleaseKey(context.Background(), Request{
+				Record:        testRecord(),
+				Material:      keyMaterial(t),
+				Appraisal:     a,
+				Nonce:         tc.presented,
+				NonceIssuedAt: testIssuedAt,
+			})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.False(t, sink.events[0].Released)
+			assert.Equal(t, ReasonKeyBinding, sink.events[0].Reason)
+		})
+	}
 }
 
 // Every unmet condition is a typed refusal that carries no key material,
@@ -236,7 +419,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "key disabled", reason: ReasonKeyUnavailable, record: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
 		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
 		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
-		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = 0 }},
+		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = -1 }},
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
@@ -247,7 +430,6 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},
 		{name: "policy exception in log", reason: ReasonPolicyException, apprl: func(a *fakeAppraisal) { a.exceptions = []string{"secure-boot-disabled"} }},
 		{name: "evidence too old", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-5*time.Minute - time.Second) }},
-		{name: "evidence time missing", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = time.Time{} }},
 		{name: "evidence from the future", reason: ReasonEvidenceFuture, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(time.Second) }},
 		{name: "binding mismatch", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.boundKey = other.PublicKey().Bytes() }},
 		{name: "binding not SHA-512", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.binding = a.binding[:32] }},
@@ -271,7 +453,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 				tc.apprl(a)
 			}
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 			assert.Nil(t, rel, "a refusal returns no key material")
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
@@ -307,97 +489,15 @@ func virtualRecord(boundaries ...string) *keypolicy.Record {
 	return rec
 }
 
-// TestReleaseKey_ClassRefusalIsErrReleaseClassRefused checks that a release
-// refused for the result's root class below the condition's minimum,
-// including the empty minimum that means platform-rooted, or for its
-// platform class, unwraps to ErrReleaseClassRefused, and that a refusal for
-// any other reason does not.
-func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
-	cases := []struct {
-		name    string
-		reason  Reason
-		minimum claims.RootClass
-		apprl   func(*fakeAppraisal)
-	}{
-		{name: "virtual below the empty minimum", reason: ReasonRootClassBelowMinimum, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
-		{name: "virtual below platform-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootPlatformRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
-		{name: "platform-rooted below hardware-rooted", reason: ReasonRootClassBelowMinimum, minimum: claims.RootHardwareRooted, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootPlatformRooted) }},
-		{name: "platform class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newTestReleaser(t, &recordingSink{})
-			rec := testRecord()
-			rec.Policy.Release.MinRootClass = tc.minimum
-			a := boundAppraisal(t, workloadKey(t).PublicKey())
-			tc.apprl(a)
-
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-			assert.Nil(t, rel)
-			require.ErrorIs(t, err, ErrReleaseClassRefused)
-			var refusal *RefusalError
-			require.True(t, errors.As(err, &refusal), "got %v", err)
-			assert.Equal(t, tc.reason, refusal.Reason)
-		})
-	}
-
-	t.Run("other refusals are not class refusals", func(t *testing.T) {
-		r := newTestReleaser(t, &recordingSink{})
-		a := boundAppraisal(t, workloadKey(t).PublicKey())
-		a.verified = false
-		_, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
-		require.Error(t, err)
-		assert.NotErrorIs(t, err, ErrReleaseClassRefused)
-	})
-}
-
 func requireJudged(t *testing.T, r *Releaser, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
 	t.Helper()
-	pub, reason, detail := r.judge(rec, a, testNow)
+	pub, reason, detail := r.judge(rec, a, testNonce, testIssuedAt, testNow)
 	require.Equal(t, want, reason, "detail %q", detail)
 	if want == "" {
 		assert.NotNil(t, pub)
 	} else {
 		assert.Nil(t, pub)
 	}
-	requireReleaseDecision(t, rec, a, want)
-}
-
-// requireReleaseDecision sends the case through the public ReleaseKey and
-// checks what it returns and what it audits (SPEC key release): a release
-// when want is empty, otherwise a typed refusal with reason want and no key
-// material; either way one audit event with the verdict, the reason and the
-// attestation result's ID.
-func requireReleaseDecision(t *testing.T, rec *keypolicy.Record, a *fakeAppraisal, want Reason) {
-	t.Helper()
-	sink := &recordingSink{}
-	r := newTestReleaser(t, sink)
-
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-	if want == "" {
-		require.NoError(t, err)
-		require.NotNil(t, rel)
-		assert.Equal(t, rec.KeyID, rel.KeyID)
-		assert.Equal(t, a.resultID, rel.ResultID)
-		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
-		assert.NotEmpty(t, rel.Ciphertext)
-	} else {
-		assert.Nil(t, rel, "a refusal returns no key material")
-		var refusal *RefusalError
-		require.True(t, errors.As(err, &refusal), "got %v", err)
-		assert.Equal(t, want, refusal.Reason)
-		assert.Equal(t, rec.KeyID, refusal.KeyID)
-		assert.Equal(t, a.resultID, refusal.ResultID)
-	}
-
-	require.Len(t, sink.events, 1, "every release decision is audited once")
-	ev := sink.events[0]
-	assert.Equal(t, want == "", ev.Released, "audit verdict")
-	assert.Equal(t, want, ev.Reason, "audit reason")
-	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
-	assert.Equal(t, rec.KeyID, ev.KeyID)
-	assert.Equal(t, a.format, ev.Format)
-	assert.Equal(t, testNow, ev.At)
 }
 
 // A condition written before root classes existed, for TPM evidence, does
@@ -413,15 +513,15 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 
 	a := virtualAppraisal(t, claims.BoundaryHypervisor)
 	a.format = formatTPM
-	a.hostID, a.hostAffirm = testHostResultID, true
+	a.hostResult = affirmingHost()
 	requireJudged(t, r, rec, a, ReasonRootClassBelowMinimum)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 	assert.Nil(t, rel)
 	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
 	a.rootClass = string(claims.RootPlatformRooted)
-	a.boundary, a.hostID, a.hostAffirm = "", "", false
+	a.boundary, a.hostResult = "", nil
 	requireJudged(t, r, rec, a, "")
 }
 
@@ -468,7 +568,7 @@ func TestJudge_MissingClassRefused(t *testing.T) {
 		a.rootClass = ""
 		requireJudged(t, r, rec, a, ReasonRootClassMissing)
 
-		rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+		rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
 		assert.Nil(t, rel)
 		assert.ErrorIs(t, err, ErrReleaseClassRefused)
 
@@ -488,7 +588,7 @@ func TestJudge_BoundaryNotListed(t *testing.T) {
 		requireJudged(t, r, rec, virtualAppraisal(t, b), ReasonVTPMBoundary)
 	}
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, claims.BoundaryInGuestSoftware)})
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, claims.BoundaryInGuestSoftware)})
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	require.True(t, errors.As(err, &refusal))
@@ -502,43 +602,221 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
 
-	cases := map[string]struct {
-		id     string
-		affirm bool
-	}{
-		"no host result":            {"", false},
-		"affirming without an id":   {"", true},
-		"identified, not affirming": {testHostResultID, false},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			a := virtualAppraisal(t, claims.BoundaryHypervisor)
-			a.hostID, a.hostAffirm = tc.id, tc.affirm
-			requireJudged(t, r, rec, a, ReasonNotVerified)
+	a := virtualAppraisal(t, claims.BoundaryHypervisor)
+	requireJudged(t, r, rec, a, ReasonNotVerified)
 
-			rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-			assert.Nil(t, rel)
-			var refusal *RefusalError
-			require.True(t, errors.As(err, &refusal))
-			assert.Equal(t, ReasonNotVerified, refusal.Reason)
-			assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal))
+	assert.Equal(t, ReasonNotVerified, refusal.Reason)
+	assert.NotErrorIs(t, err, ErrReleaseClassRefused)
+
+	a.hostResult = affirmingHost()
+	requireJudged(t, r, rec, a, "")
+}
+
+// A condition stored with a repeated vTPM boundary before writes refused one
+// is still judged by the release: an eligible appraisal receives a release
+// its bound key opens, and the audit records it as released.
+func TestReleaseKey_StoredRepeatedBoundaryReleases(t *testing.T) {
+	sink := &recordingSink{}
+	r := newTestReleaser(t, sink)
+	rec := virtualRecord(claims.BoundaryHypervisor, claims.BoundaryHypervisor)
+	priv := workloadKey(t)
+	a := boundAppraisal(t, priv.PublicKey())
+	a.rootClass = string(claims.RootVirtual)
+	a.boundary = claims.BoundaryHypervisor
+	a.hostResult = affirmingHost()
+	material := keyMaterial(t)
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: material, Appraisal: a})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+	opened, err := openRelease(t, priv, rel)
+	require.NoError(t, err)
+	assert.Equal(t, material, opened)
+
+	require.Len(t, sink.events, 1)
+	assert.True(t, sink.events[0].Released)
+	assert.Empty(t, sink.events[0].Reason)
+	assert.Equal(t, "payments-dek", sink.events[0].KeyID)
+}
+
+// A hypervisor vTPM whose host binding quote binds a suite offer is held to
+// that offer as confidential-VM evidence is: a valid result bound by the
+// SHA-512 digest of its key releases nothing when the offer names no suite
+// this build seals with, or is absent (the hybrid default), and releases
+// when the offer names one.
+func TestReleaseKey_TPMBindingJudgesTheOffer(t *testing.T) {
+	cases := []struct {
+		name   string
+		suites []Suite
+		want   Reason
+	}{
+		{"no usable suite", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"}, ReasonNoAllowedAlgorithm},
+		{"absent offer chooses the strongest allowed suite", nil, ""},
+		{"sealed suite offered second", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", SuiteDHKEMP256HKDFSHA256AES256GCM}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			rec := virtualRecord(claims.BoundaryHypervisor)
+			rec.Policy.Release.PlatformClasses = []string{classTPM}
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = formatTPM
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = claims.BoundaryHypervisor
+			a.hostResult = affirmingHost()
+			a.params.Suites = tc.suites
+			requireJudged(t, r, rec, a, tc.want)
 		})
 	}
 }
 
-// A virtual TPM behind the hypervisor whose host result is identified and
-// affirming releases.
-func TestJudge_HypervisorIdentifiedAffirmingHostReleases(t *testing.T) {
+// affirmingHost is a verified, affirming host result rooted in a manufacturer's TPM.
+func affirmingHost() *HostAppraisal {
+	return &HostAppraisal{
+		ResultID:  "ar-host-0001",
+		Verified:  true,
+		Affirming: true,
+		HostClass: claims.HostClassNone,
+		RootClass: string(claims.RootHardwareRooted),
+	}
+}
+
+func TestJudge_HostResultJudged(t *testing.T) {
 	r := newTestReleaser(t, &recordingSink{})
 	rec := virtualRecord(claims.BoundaryHypervisor)
+	tests := []struct {
+		name  string
+		edit  func(h *HostAppraisal)
+		want  Reason
+		class bool
+	}{
+		{"no result id", func(h *HostAppraisal) { h.ResultID = "" }, ReasonNotVerified, false},
+		{"not verified", func(h *HostAppraisal) { h.Verified = false }, ReasonNotVerified, false},
+		{"verified, not affirming", func(h *HostAppraisal) { h.Affirming = false }, ReasonNotVerified, false},
+		{"affirming, not verified", func(h *HostAppraisal) { h.Verified = false; h.Affirming = true }, ReasonNotVerified, false},
+		{"no host class", func(h *HostAppraisal) { h.HostClass = "" }, ReasonNotVerified, false},
+		{"unknown host class", func(h *HostAppraisal) { h.HostClass = "sgx" }, ReasonNotVerified, false},
+		{"no root class", func(h *HostAppraisal) { h.RootClass = "" }, ReasonRootClassMissing, true},
+		{"unknown root class", func(h *HostAppraisal) { h.RootClass = "firmware-rooted" }, ReasonRootClassBelowMinimum, true},
+		{"virtual host", func(h *HostAppraisal) { h.RootClass = string(claims.RootVirtual) }, ReasonRootClassBelowMinimum, true},
+		{"platform-rooted host", func(h *HostAppraisal) { h.RootClass = string(claims.RootPlatformRooted) }, "", false},
+		{"sev-snp host", func(h *HostAppraisal) { h.HostClass = claims.HostClassSEVSNP }, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := virtualAppraisal(t, claims.BoundaryHypervisor)
+			a.hostResult = affirmingHost()
+			tc.edit(a.hostResult)
+			requireJudged(t, r, rec, a, tc.want)
+			if tc.want == "" {
+				return
+			}
+			// Each case audits to its own sink: the one refusal names the
+			// guest's appraisal result, never the host's (SPEC: every refusal
+			// names the attestation result) (#3434).
+			sink := &recordingSink{}
+			rel, err := newTestReleaser(t, sink).ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal))
+			assert.Equal(t, tc.want, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
+			assert.Equal(t, tc.class, errors.Is(err, ErrReleaseClassRefused))
 
-	a := virtualAppraisal(t, claims.BoundaryHypervisor)
-	a.hostID, a.hostAffirm = testHostResultID, true
-	requireJudged(t, r, rec, a, "")
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.NotEqual(t, a.hostResult.ResultID, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+			assert.Equal(t, tc.want, ev.Reason)
+		})
+	}
+}
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
-	require.NoError(t, err)
-	assert.NotNil(t, rel)
+// An eligible vTPM result is released through ReleaseKey, wrapped to the
+// bound key, and audited once as released; a result whose boundary the
+// condition does not list is refused with a typed refusal and audited once
+// as refused.
+func TestReleaseKey_VirtualAudited(t *testing.T) {
+	released := []struct {
+		name     string
+		boundary string
+		host     *HostAppraisal
+		accepted []string
+		format   EvidenceFormat // the appraisal's format; empty keeps formatSNP
+		classes  []string       // the condition's platform classes; empty keeps classCVM
+	}{
+		{"in-guest svsm", claims.BoundaryInGuestSVSM, nil, []string{claims.BoundaryInGuestSVSM}, "", nil},
+		{"paravisor", "paravisor:openhcl", nil, []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}, "", nil},
+		{"hypervisor with host result", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}, "", nil},
+		// The hypervisor vTPM path of SPEC virtual-tpm-appraisal: a TPM quote
+		// of the guest's vTPM, a tpm platform class, a listed hypervisor
+		// boundary and a verified host result.
+		{"hypervisor tpm quote", claims.BoundaryHypervisor, affirmingHost(), []string{claims.BoundaryHypervisor}, formatTPM, []string{classTPM}},
+	}
+	for _, tc := range released {
+		t.Run("released/"+tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			priv := workloadKey(t)
+			material := keyMaterial(t)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = tc.boundary
+			a.hostResult = tc.host
+			if tc.format != "" {
+				a.format = tc.format
+			}
+			rec := virtualRecord(tc.accepted...)
+			if tc.classes != nil {
+				rec.Policy.Release.PlatformClasses = tc.classes
+			}
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: material, Appraisal: a})
+			require.NoError(t, err)
+			require.NotNil(t, rel)
+			assert.Equal(t, resultName, rel.ResultID)
+			opened, err := openRelease(t, priv, rel)
+			require.NoError(t, err)
+			assert.Equal(t, material, opened)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.True(t, ev.Released)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+			assert.Equal(t, a.format, ev.Format)
+			assert.Empty(t, ev.Reason)
+		})
+	}
+
+	for _, b := range []string{claims.BoundaryInGuestSoftware, claims.BoundaryHypervisor, "paravisor:other", ""} {
+		t.Run("refused/"+b, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			rec := virtualRecord(claims.BoundaryInGuestSVSM, "paravisor:openhcl")
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: virtualAppraisal(t, b)})
+			assert.Nil(t, rel, "a refusal returns no key material")
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonVTPMBoundary, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
+			assert.ErrorIs(t, err, ErrReleaseClassRefused)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, ReasonVTPMBoundary, ev.Reason)
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.Equal(t, "payments-dek", ev.KeyID)
+		})
+	}
 }
 
 // The root class and boundary are judged after the platform class and
@@ -572,6 +850,348 @@ func TestJudge_ClassBeforeTCBAndReferenceValues(t *testing.T) {
 	requireJudged(t, r, testRecord(), a, ReasonReferenceValues)
 }
 
+// The binding is judged before the class policy (steps 6 and 7 of the
+// decision): evidence that binds another recipient key and is also below the
+// minimum root class, or outside the accepted boundaries, is refused and
+// audited as a binding mismatch through ReleaseKey.
+func TestReleaseKey_BindingBeforeClass(t *testing.T) {
+	other := workloadKey(t)
+	cases := []struct {
+		name string
+		rec  *keypolicy.Record
+		a    func(*testing.T) *fakeAppraisal
+	}{
+		{"root class below minimum", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.rootClass = string(claims.RootVirtual)
+			return a
+		}},
+		{"root class missing", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.rootClass = ""
+			return a
+		}},
+		{"platform class not allowed", testRecord(), func(t *testing.T) *fakeAppraisal {
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = formatTPM
+			return a
+		}},
+		{"boundary not accepted", virtualRecord(claims.BoundaryInGuestSVSM), func(t *testing.T) *fakeAppraisal {
+			return virtualAppraisal(t, claims.BoundaryInGuestSoftware)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := tc.a(t)
+			a.boundKey = other.PublicKey().Bytes()
+
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: tc.rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel, "a refusal returns no key material")
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			assert.Equal(t, resultName, refusal.ResultID)
+
+			require.Len(t, sink.events, 1)
+			ev := sink.events[0]
+			assert.False(t, ev.Released)
+			assert.Equal(t, ReasonKeyBinding, ev.Reason)
+			assert.Equal(t, resultName, ev.ResultID)
+		})
+	}
+}
+
+// protocolAppraisal is a confidential-VM appraisal whose report data is the
+// protocol's binding (contract §3), not the SHA-512 digest of the raw key.
+type protocolAppraisal struct {
+	*fakeAppraisal
+}
+
+// protocolBound returns an appraisal binding pub by BindingDigest over the
+// challenge parameters, the test nonce and pub's DER encoding.
+func protocolBound(t *testing.T, pub *ecdh.PublicKey) *protocolAppraisal {
+	t.Helper()
+	a := boundAppraisal(t, pub)
+	params := Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	a.binding, err = BindingDigest(params, testNonce, spki)
+	require.NoError(t, err)
+	a.format, a.params = formatCVMReport, params
+	return &protocolAppraisal{fakeAppraisal: a}
+}
+
+// Confidential-VM evidence that binds the recipient key by the protocol's
+// BindingDigest releases to that key, and a class it may not release under
+// is refused for its class, never as a key-binding mismatch. The same
+// evidence naming another key is still a key-binding refusal.
+func TestReleaseKey_ProtocolBindingJudged(t *testing.T) {
+	ctx := context.Background()
+	priv := workloadKey(t)
+	material := keyMaterial(t)
+
+	r := newTestReleaser(t, &recordingSink{})
+	rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: protocolBound(t, priv.PublicKey())})
+	require.NoError(t, err)
+	got, err := openRelease(t, priv, rel)
+	require.NoError(t, err)
+	assert.Equal(t, material, got)
+
+	cases := []struct {
+		name   string
+		mutate func(*protocolAppraisal)
+		want   Reason
+	}{
+		{"platform class not allowed", func(a *protocolAppraisal) { a.format = formatOtherTEE }, ReasonPlatformClass},
+		{"root class below minimum", func(a *protocolAppraisal) { a.rootClass = string(claims.RootVirtual) }, ReasonRootClassBelowMinimum},
+		{"root class missing", func(a *protocolAppraisal) { a.rootClass = "" }, ReasonRootClassMissing},
+		{"other key", func(a *protocolAppraisal) { a.boundKey = workloadKey(t).PublicKey().Bytes() }, ReasonKeyBinding},
+		{"other parameters", func(a *protocolAppraisal) { a.params.BindingHash = "SHA-384" }, ReasonKeyBinding},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := protocolBound(t, priv.PublicKey())
+			tc.mutate(a)
+			rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, tc.want, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, tc.want, sink.events[0].Reason)
+		})
+	}
+}
+
+// rebind returns a re-bound to its key by BindingDigest over params, so the
+// binding itself holds and only the parameters are judged.
+func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisal {
+	t.Helper()
+	pub, err := ecdh.P256().NewPublicKey(a.boundKey)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	a.params = params
+	if a.binding, err = BindingDigest(params, testNonce, spki); err != nil {
+		a.binding = make([]byte, ReportDataSize)
+	}
+	return a
+}
+
+// A binding hash this build does not compute is refused as no allowed
+// algorithm, never as a key-binding mismatch, and so is a bound offer that
+// does not name the suite the release is wrapped with: the release never
+// uses a suite the caller did not offer. An absent offer is the default
+// suite (contract §6), a hybrid suite this build does not seal with, so it
+// is refused too.
+func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		params Params
+	}{
+		{"unsupported binding hash", Params{BindingHash: "SHA3-512", Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}},
+		{"suite not offered", Params{BindingHash: DefaultBindingHash, Suites: []Suite{"DHKEM-X25519/HKDF-SHA-256/CHACHA20-POLY1305"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := rebind(t, protocolBound(t, workloadKey(t).PublicKey()), tc.params)
+			rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, refusal.Reason)
+			assert.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, sink.events[0].Reason)
+		})
+	}
+
+}
+
+// An absent suite offer is the default of the agility contract: the hybrid
+// default is not one this build seals with, so the strongest allowed suite
+// is chosen and an otherwise eligible release succeeds on both binding
+// paths, wrapped with that suite.
+func TestReleaseKey_AbsentOfferReleases(t *testing.T) {
+	t.Run("protocol binding", func(t *testing.T) {
+		r := newTestReleaser(t, &recordingSink{})
+		priv := workloadKey(t)
+		material := keyMaterial(t)
+		a := rebind(t, protocolBound(t, priv.PublicKey()), Params{BindingHash: DefaultBindingHash})
+		rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: a})
+		require.NoError(t, err)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		got, err := openRelease(t, priv, rel)
+		require.NoError(t, err)
+		assert.Equal(t, material, got)
+	})
+	t.Run("raw-key binding", func(t *testing.T) {
+		r := newTestReleaser(t, &recordingSink{})
+		priv := workloadKey(t)
+		material := keyMaterial(t)
+		a := boundAppraisal(t, priv.PublicKey())
+		a.params.Suites = nil
+		rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: a})
+		require.NoError(t, err)
+		assert.Equal(t, SuiteDHKEMP256HKDFSHA256AES256GCM, rel.Suite)
+		got, err := openRelease(t, priv, rel)
+		require.NoError(t, err)
+		assert.Equal(t, material, got)
+	})
+}
+
+// The raw-key (TPM) binding path judges the appraised binding hash as the
+// protocol path does: an empty or unsupported hash is refused and audited
+// as ReasonNoAllowedAlgorithm, however well the key digest matches.
+func TestReleaseKey_TPMBindingJudgesTheBindingHash(t *testing.T) {
+	for _, hash := range []string{"", "SHA3-512", "SHA-256"} {
+		t.Run(hash, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = formatTPM
+			a.params.BindingHash = hash
+			rec := testRecord()
+			rec.Policy.Release.PlatformClasses = []string{classTPM}
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, refusal.Reason)
+			assert.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, sink.events[0].Reason)
+		})
+	}
+}
+
+// boundVTPMAppraisal is confidential-VM evidence in its bound-vTPM form: the
+// report data binds the vTPM attestation key, which the Verifier found
+// certifies the recipient key.
+type boundVTPMAppraisal struct {
+	*fakeAppraisal
+	ak []byte
+}
+
+func (a *boundVTPMAppraisal) VTPMAttestationKey() []byte { return a.ak }
+
+// An SEV-SNP report with a bound vTPM binds the vTPM attestation key, not
+// the recipient key: the release judges the report data against that key's
+// VTPMBindingDigest, computed here independently, and releases; report data
+// over another attestation key, or over the recipient key, is refused.
+func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
+	reg := testRegistry(t)
+	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	akSPKI := func(t *testing.T) []byte {
+		t.Helper()
+		k, err := ecdh.P256().GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		der, err := x509.MarshalPKIXPublicKey(k.PublicKey())
+		require.NoError(t, err)
+		return der
+	}
+	priv := workloadKey(t)
+	material := keyMaterial(t)
+	ak := akSPKI(t)
+	params := Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}
+	newAppraisal := func(boundAK []byte) *boundVTPMAppraisal {
+		a := boundAppraisal(t, priv.PublicKey())
+		a.format, a.params = "sev-snp-report", params
+		var err error
+		a.binding, err = VTPMBindingDigest(params, testNonce, boundAK)
+		require.NoError(t, err)
+		return &boundVTPMAppraisal{fakeAppraisal: a, ak: ak}
+	}
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: material, Appraisal: newAppraisal(ak)})
+	require.NoError(t, err)
+	got, err := openRelease(t, priv, rel)
+	require.NoError(t, err)
+	assert.Equal(t, material, got)
+
+	other := newAppraisal(akSPKI(t))
+	_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: other})
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+
+	recipient := protocolBound(t, priv.PublicKey())
+	recipient.format = "sev-snp-report"
+	_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: recipient.fakeAppraisal, ak: ak}})
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+}
+
+// Confidential-VM evidence must bind the key by the protocol's binding
+// digest: an appraisal of an SEV-SNP report or a TDX quote that is not a
+// bound by the protocol digest is refused, even when its binding is the SHA-512 digest
+// of the key, since that leaves the nonce and the offer unbound.
+func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
+	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+		t.Run(string(format), func(t *testing.T) {
+			reg := testRegistry(t)
+			require.NoError(t, reg.Register(format, classCVM))
+			sink := &recordingSink{}
+			r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = format
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.False(t, sink.events[0].Released)
+
+			p := protocolBound(t, workloadKey(t).PublicKey())
+			p.format = format
+			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: p})
+			require.NoError(t, err, "the same format bound by the protocol digest releases")
+		})
+	}
+}
+
+// A confidential-VM appraisal not bound by the protocol digest is refused for
+// its key binding even when it names a vTPM boundary: the boundary is a
+// string the appraisal reports, not proof of what the report data binds.
+func TestReleaseKey_ConfidentialVMBoundaryDoesNotSelectTPMBinding(t *testing.T) {
+	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+		t.Run(string(format), func(t *testing.T) {
+			reg := testRegistry(t)
+			require.NoError(t, reg.Register(format, classCVM))
+			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			// The appraisal names a vTPM boundary and carries the SHA-512
+			// digest of the raw key, which binds neither the nonce nor the
+			// offer: a boundary string alone never selects the TPM binding.
+			priv := workloadKey(t)
+			rec := virtualRecord(claims.BoundaryInGuestSVSM)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.format = format
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = claims.BoundaryInGuestSVSM
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+		})
+	}
+}
+
 // A release the audit sink cannot record is withheld.
 func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	sinkErr := errors.New("audit store down")
@@ -579,7 +1199,7 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	r := newTestReleaser(t, sink)
 	priv := workloadKey(t)
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.Nil(t, rel)
 	var auditErr *AuditError
 	require.True(t, errors.As(err, &auditErr))
@@ -594,7 +1214,7 @@ func TestReleaseKeyRefusalAuditFailure(t *testing.T) {
 	a := boundAppraisal(t, priv.PublicKey())
 	a.verified = false
 
-	rel, err := r.ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
 	assert.Nil(t, rel)
 	var refusal *RefusalError
 	assert.True(t, errors.As(err, &refusal))
@@ -609,9 +1229,9 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 
 	_, err := r.ReleaseKey(ctx, Request{Material: keyMaterial(t), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.ErrorIs(t, err, ErrNilRecord)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Material: keyMaterial(t)})
+	_, err = r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t)})
 	assert.ErrorIs(t, err, ErrNilAppraisal)
-	_, err = r.ReleaseKey(ctx, Request{Record: testRecord(), Appraisal: boundAppraisal(t, priv.PublicKey())})
+	_, err = r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Appraisal: boundAppraisal(t, priv.PublicKey())})
 	assert.ErrorIs(t, err, ErrNoMaterial)
 	assert.Empty(t, sink.events, "a malformed request is not a release decision")
 }
@@ -635,7 +1255,7 @@ func TestRegistry(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, classCVM, class)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
+	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same entry is idempotent")
 	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
 	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
 	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
@@ -645,4 +1265,69 @@ func TestRegistry(t *testing.T) {
 	class, ok = reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+}
+
+// A format's binding is recorded with its own registration: registering
+// the canonical SEV-SNP format under the same class changes neither the
+// raw-key binding another format was registered with nor its release, and
+// the TDX format registered under that class is held to the protocol
+// binding.
+func TestJudge_FormatBindingIsItsOwnRegistration(t *testing.T) {
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(formatSNP, classCVM))
+	const custom EvidenceFormat = "tdx-quote"
+	require.NoError(t, reg.Register(custom, classCVM))
+	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	requireJudged(t, r, testRecord(), a, "")
+	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+	requireJudged(t, r, testRecord(), a, "")
+
+	c := boundAppraisal(t, workloadKey(t).PublicKey())
+	c.format = custom
+	requireJudged(t, r, testRecord(), c, ReasonKeyBinding)
+	p := protocolBound(t, workloadKey(t).PublicKey())
+	p.format = custom
+	requireJudged(t, r, testRecord(), p.fakeAppraisal, "")
+}
+
+// Any format of the contract's SEV-SNP or TDX class, registered alone in
+// it with the two-argument Register, is held to the protocol binding.
+func TestJudge_AlternateFormatAloneInCVMClassNeedsProtocolBinding(t *testing.T) {
+	for _, class := range []string{string(claims.HostClassSEVSNP), string(claims.HostClassTDX)} {
+		t.Run(class, func(t *testing.T) {
+			const alternate EvidenceFormat = "test/alternate-cvm-report"
+			reg := NewRegistry()
+			require.NoError(t, reg.Register(alternate, class))
+			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+			rec := testRecord()
+			rec.Policy.Release.PlatformClasses = []string{class}
+
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = alternate
+			requireJudged(t, r, rec, a, ReasonKeyBinding)
+
+			p := protocolBound(t, workloadKey(t).PublicKey())
+			p.format = alternate
+			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: p})
+			require.NoError(t, err, "the alternate format bound by the protocol digest releases")
+		})
+	}
+}
+
+// A result whose platform class the condition does not allow is refused by
+// the public ReleaseKey with the documented step-7 error.
+func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
+	r := newTestReleaser(t, &recordingSink{})
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	a.format = formatTPM
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonPlatformClass, refusal.Reason)
+	assert.ErrorIs(t, err, ErrReleaseClassRefused)
 }

@@ -49,24 +49,31 @@ const (
 
 var krNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
+// krNonce is the release nonce the node presents and its evidence binds.
+var krNonce = bytes.Repeat([]byte{0x3c}, keyrelease.NonceSize)
+
 // krAppraisal is a Verifier result the test controls.
 type krAppraisal struct {
 	verified bool
 	pub      []byte
 }
 
-func (a *krAppraisal) ResultID() string                                      { return "ar-luks-0001" }
-func (a *krAppraisal) Format() keyrelease.EvidenceFormat                     { return krFormat }
-func (a *krAppraisal) Verified() bool                                        { return a.verified }
-func (a *krAppraisal) ReferenceValues() string                               { return krRefValues }
-func (a *krAppraisal) Measurements() map[string][]byte                       { return map[string][]byte{"launch": {0xaa}} }
-func (a *krAppraisal) PolicyExceptions() []string                            { return nil }
-func (a *krAppraisal) EvidenceTime() time.Time                               { return krNow.Add(-time.Minute) }
-func (a *krAppraisal) BoundKey() []byte                                      { return a.pub }
-func (a *krAppraisal) KeyBinding() []byte                                    { s := sha512.Sum512(a.pub); return s[:] }
-func (a *krAppraisal) RootClass() string                                     { return string(claims.RootPlatformRooted) }
-func (a *krAppraisal) VTPMBoundary() string                                  { return "" }
-func (a *krAppraisal) HostResult() (string, bool)                            { return "", false }
+func (a *krAppraisal) ResultID() string                      { return "ar-luks-0001" }
+func (a *krAppraisal) Format() keyrelease.EvidenceFormat     { return krFormat }
+func (a *krAppraisal) Verified() bool                        { return a.verified }
+func (a *krAppraisal) ReferenceValues() string               { return krRefValues }
+func (a *krAppraisal) Measurements() map[string][]byte       { return map[string][]byte{"launch": {0xaa}} }
+func (a *krAppraisal) PolicyExceptions() []string            { return nil }
+func (a *krAppraisal) EvidenceTime() time.Time               { return krNow.Add(-time.Minute) }
+func (a *krAppraisal) BoundKey() []byte                      { return a.pub }
+func (a *krAppraisal) KeyBinding() []byte                    { s := sha512.Sum512(a.pub); return s[:] }
+func (a *krAppraisal) RootClass() string                     { return string(claims.RootPlatformRooted) }
+func (a *krAppraisal) VTPMBoundary() string                  { return "" }
+func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal { return nil }
+func (a *krAppraisal) Nonce() []byte                         { return krNonce }
+func (a *krAppraisal) BindingParams() keyrelease.Params {
+	return keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash, Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
+}
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
 type krSink struct{}
@@ -124,7 +131,7 @@ func (s *krService) releaseFor(a keyrelease.Appraisal) ReleaseFunc {
 		if req.ReleasePolicy != krPolicy {
 			return nil, fmt.Errorf("key %q is not under policy %q", req.KeyID, req.ReleasePolicy)
 		}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Nonce: krNonce, NonceIssuedAt: krNow.Add(-2 * time.Minute), Record: krRecord(req.KeyID), Material: bytes.Clone(m), Appraisal: a})
 	}
 }
 
