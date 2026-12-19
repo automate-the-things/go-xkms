@@ -225,7 +225,10 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 	if cn == "" {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
-	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	var keyStoreErr error
@@ -259,7 +262,10 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
-	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	var keyStoreErr error
@@ -740,7 +746,10 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 		if attrs != nil {
 			lockedCN = attrs.CN
 		}
-		lockedCtx, unlock := ca.issueLocks.lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
+		lockedCtx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
+		if err != nil {
+			return ctx, nil, func() {}, err
+		}
 		attrs, attrsErr = ca.resolveIssuedKeyAttributes(lockedCtx, serial)
 		if attrsErr != nil || attrs == nil || attrs.CN == lockedCN {
 			return lockedCtx, attrs, unlock, attrsErr
