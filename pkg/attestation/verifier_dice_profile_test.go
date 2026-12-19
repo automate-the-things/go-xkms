@@ -64,6 +64,13 @@ func tfwStatementOther(t *testing.T) map[int64][]byte {
 }
 
 // tfwStatementReference is the image's reference CoSWID payload tag.
+// tfwStatementModelReference is tfwStatementReference for the model the
+// statement's device reports, oemid 29377 and hwmodel 000C04.
+func tfwStatementModelReference(t *testing.T) dice.LayerReference {
+	t.Helper()
+	return dice.LayerReference{OEMID: dice.OEMID{PEN: 29377}, HWModel: []byte{0x00, 0x0C, 0x04}, Tag: tfwStatementReference(t)}
+}
+
 func tfwStatementReference(t *testing.T) refvalue.SoftwareTag {
 	t.Helper()
 	tag, err := refvalue.SoftwareTagFromCoSWID(mustCBOR(t, map[int64]any{
@@ -133,7 +140,7 @@ func signStatement(t *testing.T, stmt *AttestationStatement, key *ecdsa.PrivateK
 // its challenge and the image's reference.
 func tfwOptions(t *testing.T, nonce []byte) *VerifyOptions {
 	t.Helper()
-	return &VerifyOptions{ExpectedNonce: nonce, DICELayerReferences: []refvalue.SoftwareTag{tfwStatementReference(t)}}
+	return &VerifyOptions{ExpectedNonce: nonce, DICELayerReferences: []dice.LayerReference{tfwStatementModelReference(t)}}
 }
 
 // An anchored DICE statement naming the trusted-firmware profile is read by
@@ -304,7 +311,7 @@ func TestVerifyDefaultFreshnessReadsTheTrustedFirmwareChallenge(t *testing.T) {
 	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
 	opts := DefaultVerifyOptions()
 	opts.ExpectedNonce = nonce
-	opts.DICELayerReferences = []refvalue.SoftwareTag{tfwStatementReference(t)}
+	opts.DICELayerReferences = []dice.LayerReference{tfwStatementModelReference(t)}
 
 	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
 	require.NoError(t, err)

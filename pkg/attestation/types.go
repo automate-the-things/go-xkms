@@ -34,7 +34,6 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -188,18 +187,21 @@ type VerifyOptions struct {
 	// Useful for testing and auditing
 	CurrentTime *int64
 
-	// DICELayerReferences are, for FormatDICE, the reference CoSWIDs a
+	// DICELayerReferences are, for FormatDICE, the references of the model
+	// (oemid, hwmodel) the caller registered the device as, which a
 	// trusted-firmware claims set (eat_profile
 	// dice.OIDEATProfileTrustedFirmware) is appraised against with
-	// dice.AppraiseLayers. A trusted-firmware set is always appraised: with
-	// no reference for its image, Verify fails with
-	// dice.ErrLayerReferenceNotFound. It is read by dice.Verify, so it also
-	// requires ExpectedNonce, whatever CheckFreshness says, and refuses a
-	// software root of trust, and the statement's attested key must be the
-	// leaf's key (ErrKeyNotBound). References set, or a trusted-firmware
-	// set carried, by a chain that verifies to no trust anchor are refused
-	// with dice.ErrClaimsSetV2Unanchored.
-	DICELayerReferences []refvalue.SoftwareTag
+	// dice.AppraiseModelLayers. The caller selects them from its own record
+	// of the device, never from the device's claims. A trusted-firmware set
+	// is always appraised: with no reference, or none for its model and
+	// image, Verify fails with dice.ErrLayerReferenceNotFound. It is read by
+	// dice.Verify, so it also requires ExpectedNonce, whatever
+	// CheckFreshness says, and refuses a software root of trust, and the
+	// statement's attested key must be the leaf's key (ErrKeyNotBound).
+	// References set, or a trusted-firmware set carried, by a chain that
+	// verifies to no trust anchor are refused with
+	// dice.ErrClaimsSetV2Unanchored.
+	DICELayerReferences []dice.LayerReference
 }
 
 // Result represents the outcome of an attestation verification.

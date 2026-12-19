@@ -82,16 +82,21 @@ func rawUccsChain(t *testing.T, uccs []byte, options ...chainOption) *testChain 
 }
 
 // tfwImageReference is the image's reference for the conforming set.
-func tfwImageReference(t *testing.T) []refvalue.SoftwareTag {
+func tfwImageReference(t *testing.T) []LayerReference {
 	t.Helper()
-	return []refvalue.SoftwareTag{tfwReference(t, tfwTagID, tfwLayers())}
+	return []LayerReference{tfwModelReference(tfwReference(t, tfwTagID, tfwLayers()))}
 }
 
-func TestEATProfileReview_VerifyRequiresAReference(t *testing.T) {
+// Verify with no layer references returns the set for the caller's
+// appraisal, and that appraisal refuses a set with no reference for its
+// model and image.
+func TestEATProfileReview_AppraisalRequiresAReference(t *testing.T) {
 	t.Run("a conforming set with no reference configured", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		_, err := Verify(chain.certs(), v2Options(chain))
-		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		evidence, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+		assert.ErrorIs(t, AppraiseModelLayers(evidence.ClaimsTrustedFirmware, nil), ErrLayerReferenceNotFound)
 	})
 
 	t.Run("a missing measurement with no reference configured", func(t *testing.T) {
@@ -102,8 +107,9 @@ func TestEATProfileReview_VerifyRequiresAReference(t *testing.T) {
 			tfwLayer("app", 1, make([]byte, 32)),
 		}))
 		chain := v2Chain(t, other)
-		_, err := Verify(chain.certs(), v2Options(chain))
-		assert.Error(t, err)
+		evidence, err := Verify(chain.certs(), v2Options(chain))
+		require.NoError(t, err)
+		assert.Error(t, AppraiseModelLayers(evidence.ClaimsTrustedFirmware, tfwImageReference(t)))
 	})
 
 	t.Run("parsing alone stays available without a reference", func(t *testing.T) {
@@ -116,13 +122,14 @@ func TestEATProfileReview_VerifyRequiresAReference(t *testing.T) {
 func TestEATProfileReview_TaggedProfileThroughASignedLeaf(t *testing.T) {
 	tagged := append([]byte{0xD8, 0x6F}, tfwProfileClaim...)
 
-	t.Run("tag 111 on eat_profile is read", func(t *testing.T) {
+	// One encoding per OID (RFC 9711 §7.2.1): the profile is sent without
+	// RFC 9090's tag 111, so the tagged form is refused.
+	t.Run("tag 111 on eat_profile is refused", func(t *testing.T) {
 		chain := rawUccsChain(t, rawClaimsSet(t, nil, tfwCanonicalClaims(t, tagged)...))
 		options := v2Options(chain)
 		options.LayerReferences = tfwImageReference(t)
-		evidence, err := Verify(chain.certs(), options)
-		require.NoError(t, err)
-		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+		_, err := Verify(chain.certs(), options)
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
 	})
 
 	t.Run("the untagged form through the same raw path", func(t *testing.T) {
@@ -243,15 +250,13 @@ func TestEATProfileReview_SelfDescribedClaimKeyRefused(t *testing.T) {
 	})
 }
 
-// VerifyClaimsSetTrustedFirmware holds a parsed set to the encoding it was
-// read from: a set whose map is not in core deterministic order is refused
-// there too, not only through Verify (#3268).
+// A trusted-firmware set whose map is not in core deterministic order is
+// refused where it is parsed, so no reader of the set, Verify or
+// VerifyClaimsSetTrustedFirmware, sees it (#3268).
 func TestEATProfileReview_ParsedSetEncodingIsDeterministic(t *testing.T) {
 	claims := tfwCanonicalClaims(t, tfwProfileClaim)
 	claims[0], claims[5] = claims[5], claims[0]
-	parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
-	require.NoError(t, err)
-	_, err = VerifyClaimsSetTrustedFirmware(parsed, nil)
+	_, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
 	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
 
 	t.Run("the canonical encoding", func(t *testing.T) {
@@ -262,15 +267,13 @@ func TestEATProfileReview_ParsedSetEncodingIsDeterministic(t *testing.T) {
 	})
 }
 
-// A copy of a parsed set is held to the encoding the set was read from.
+// A copy of a parsed set reads as the set does.
 func TestEATProfileReview_CopiedSetEncodingIsDeterministic(t *testing.T) {
-	claims := tfwCanonicalClaims(t, tfwProfileClaim)
-	claims[0], claims[5] = claims[5], claims[0]
-	parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, claims...))
+	parsed, err := ParseClaimsSet(rawClaimsSet(t, nil, tfwCanonicalClaims(t, tfwProfileClaim)...))
 	require.NoError(t, err)
 	copied := *parsed
 	_, err = VerifyClaimsSetTrustedFirmware(&copied, nil)
-	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+	require.NoError(t, err)
 }
 
 // intArray is data as a CBOR array of unsigned integers, which a typed
@@ -288,14 +291,14 @@ func TestEATProfileReview_ByteStringsAreByteStrings(t *testing.T) {
 		files := []any{
 			map[int64]any{7: []any{1, intArray(tfwLayerDigest(0x11))}, 24: "boot"},
 		}
-		_, err := ParseLayerEvidence(measurementsClaim(t, tfwProfileCoswid(files)))
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, measurementsClaim(t, tfwProfileCoswid(files)))
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 	})
 
 	t.Run("the embedded CoSWID as an integer array", func(t *testing.T) {
 		coswid := coreCBOR(t, tfwProfileCoswid(tfwLayers()))
 		claim := coreCBOR(t, []any{[]any{258, intArray(coswid)}})
-		_, err := ParseLayerEvidence(claim)
+		_, err := ParseLayerEvidence(ProfileTrustedFirmware2, claim)
 		assert.ErrorIs(t, err, ErrMeasurementsShape)
 	})
 }
