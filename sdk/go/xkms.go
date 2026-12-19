@@ -416,6 +416,13 @@ type (
 	IsRevokedRequest          = transport.IsRevokedRequest
 	IsRevokedResponse         = transport.IsRevokedResponse
 
+	// Offline root (SPEC row ca-continuity)
+	OfflineSigningRequest          = transport.OfflineSigningRequest
+	OfflineSigningRequestsRequest  = transport.OfflineSigningRequestsRequest
+	OfflineSigningRequestsResponse = transport.OfflineSigningRequestsResponse
+	ImportIssuedCARequest          = transport.ImportIssuedCARequest
+	ImportIssuedCAResponse         = transport.ImportIssuedCAResponse
+
 	// TCG CA Operations
 	IssueEKCertificateRequest        = transport.IssueEKCertificateRequest
 	IssueEKCertificateResponse       = transport.IssueEKCertificateResponse

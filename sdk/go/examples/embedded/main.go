@@ -289,6 +289,14 @@ func (m *MockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, &mockUnsupportedError{capability: "CRL generation"}
 }
 
+func (m *MockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *MockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *MockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, &mockUnsupportedError{capability: "revocation check"}
 }

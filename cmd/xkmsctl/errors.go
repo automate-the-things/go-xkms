@@ -509,6 +509,18 @@ var (
 	// ErrGenerateCRLFailed is the sentinel error "failed to generate CRL".
 	ErrGenerateCRLFailed = errors.New("failed to generate CRL")
 
+	// ErrOfflineSigningRequestsFailed is the sentinel error "failed to list
+	// the offline root's signing requests".
+	ErrOfflineSigningRequestsFailed = errors.New("failed to list the offline root's signing requests")
+
+	// ErrReadIssuedCAFileFailed is the sentinel error "failed to read issued
+	// CA certificate file".
+	ErrReadIssuedCAFileFailed = errors.New("failed to read issued CA certificate file")
+
+	// ErrImportIssuedCAFailed is the sentinel error "failed to import issued
+	// CA certificate".
+	ErrImportIssuedCAFailed = errors.New("failed to import issued CA certificate")
+
 	// ErrGenerateFROSTKeyFailed is the sentinel error "failed to generate FROST key".
 	ErrGenerateFROSTKeyFailed = errors.New("failed to generate FROST key")
 
