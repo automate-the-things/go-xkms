@@ -225,9 +225,8 @@ func TestDeleteKey_InstancesOverOneStoreSerialize(t *testing.T) {
 // TestListKeys_RemnantsAreNotKeys (round 2): what an interrupted delete
 // leaves of a key whose material is gone -- its delete-intent marker, or a
 // record an older version left without its key blob -- is no key: ListKeys
-// omits it, so nothing that enumerates keys can restore it, and
-// ListDeletionRemnants lists it under its tenant for the delete that
-// finishes it.
+// omits it, so nothing that enumerates keys can restore it, and the
+// listing finishes the delete it was left by.
 func TestListKeys_RemnantsAreNotKeys(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
