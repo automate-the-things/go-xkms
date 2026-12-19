@@ -193,14 +193,16 @@ type Stores struct {
 	AttestationAppraiser *appraisal.Appraiser
 
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
-	// feature Build left off, and one *FeatureBuildError per service Wire
-	// could not build an appraiser for.
+	// feature Build left off. Build publishes it and nothing changes it
+	// afterwards: a host may read it while services are wired.
 	Disabled []error
 
-	// logger reports what Wire leaves off; wireMu serialises Wire's
-	// additions to Disabled.
-	logger *slog.Logger
-	wireMu sync.Mutex
+	// logger reports what Wire leaves off; wireFailures holds one
+	// *FeatureBuildError per service Wire could not build an appraiser
+	// for, guarded by wireMu.
+	logger       *slog.Logger
+	wireMu       sync.Mutex
+	wireFailures []error
 }
 
 // Databases returns the go-qrdb databases that the DAO-backed features d
@@ -443,7 +445,7 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 // serves: it reads svc's trust-root store only. When it cannot be built
 // the service is left without an appraiser (its "not configured" error)
 // rather than one that judges by another service's store, and the cause is
-// recorded in Disabled and logged.
+// recorded apart from Disabled, which Build published, and logged.
 func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
 	if st.buildAppraiser == nil {
 		return nil
@@ -453,11 +455,10 @@ func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
 	appraiser, err := st.buildAppraiser(svc, served)
 	if err != nil {
 		// The service answers appraisals "not configured": the cause is
-		// recorded with the features Build left off and logged, as a
-		// feature that fails to build is.
+		// recorded and logged, as a feature that fails to build is.
 		buildErr := &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 		st.wireMu.Lock()
-		st.Disabled = append(st.Disabled, buildErr)
+		st.wireFailures = append(st.wireFailures, buildErr)
 		st.wireMu.Unlock()
 		orDefault(st.logger).Error("xkms feature failed to build for a wired service; it stays off", "feature", FeatureAttestationAppraisal, "error", buildErr.Error())
 		return nil

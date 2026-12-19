@@ -195,8 +195,8 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 
 // TestStores_WireSecondServiceReportsAppraiserBuildFailure: when the
 // appraiser of a second wired service cannot be built (its appraisal or
-// result DAO does not reopen), the cause is recorded in Disabled, not
-// dropped.
+// result DAO does not reopen), the cause is recorded, not dropped, and
+// Disabled, which Build published, is not written while a host reads it.
 func TestStores_WireSecondServiceReportsAppraiserBuildFailure(t *testing.T) {
 	ctx := context.Background()
 	first := hostdeps.NewService(t)
@@ -211,14 +211,21 @@ func TestStores_WireSecondServiceReportsAppraiserBuildFailure(t *testing.T) {
 		return nil, daoFailed
 	}
 	second := hostdeps.NewService(t)
+	read := make(chan int)
+	go func() { read <- len(st.Disabled) }()
 	st.Wire(second)
+	require.Equal(t, before, <-read)
 
 	require.Nil(t, second.AttestationAppraiser())
-	require.Len(t, st.Disabled, before+1, "the second service's appraiser failure was discarded")
+	require.Len(t, st.Disabled, before, "Wire changed the diagnostics Build published")
+	st.wireMu.Lock()
+	failures := append([]error(nil), st.wireFailures...)
+	st.wireMu.Unlock()
+	require.Len(t, failures, 1, "the second service's appraiser failure was discarded")
 	var buildErr *FeatureBuildError
-	require.ErrorAs(t, st.Disabled[before], &buildErr)
+	require.ErrorAs(t, failures[0], &buildErr)
 	require.Equal(t, FeatureAttestationAppraisal, buildErr.Feature)
-	require.ErrorIs(t, st.Disabled[before], daoFailed)
+	require.ErrorIs(t, failures[0], daoFailed)
 }
 
 // An appraiser built with no service and no composed store has no store to
