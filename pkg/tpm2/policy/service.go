@@ -703,10 +703,10 @@ func (s *Service) PolicyIndex(scope, name string) (pkgtpm2.PolicyIndexInfo, erro
 }
 
 // Approvals implements pkgtpm2.PolicyBindingResolver: the current approval
-// of every branch of the named policy, index-aligned with its branches, or
-// ErrPolicyRevoked when none is approved. A revoked branch's entry is nil,
-// so an object never authorizes through it while the other branches keep
-// their positions. A key used through its outer password branch never asks
+// of every approved branch of the named policy, in branch order and each
+// with its Position, or ErrPolicyRevoked when none is approved. A revoked
+// branch has no entry, so an object never authorizes through it, and no
+// entry is nil. A key used through its outer password branch never asks
 // for them.
 func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, error) {
 	if err := checkPolicyName(name); err != nil {
@@ -724,14 +724,16 @@ func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, erro
 	if !p.approved() {
 		return nil, ErrPolicyRevoked
 	}
-	approvals := make([]*pkgtpm2.PolicyApproval, len(p.Branches))
+	approvals := make([]*pkgtpm2.PolicyApproval, 0, len(p.Branches))
 	for i := range p.Branches {
 		if !p.approvedAt(i) {
 			continue
 		}
-		if approvals[i], err = policyApproval(sc, p, i); err != nil {
+		approval, err := policyApproval(sc, p, i)
+		if err != nil {
 			return nil, err
 		}
+		approvals = append(approvals, approval)
 	}
 	return approvals, nil
 }
@@ -761,6 +763,7 @@ func policyApproval(scope *Scope, p *Policy, i int) (*pkgtpm2.PolicyApproval, er
 		AuthorityPublic: tpm2.BytesAs2B[tpm2.TPMTPublic](authority.Public),
 		Signature:       *signature,
 		Index:           tpm2.TPMHandle(p.Index),
+		Position:        i,
 	}, nil
 }
 

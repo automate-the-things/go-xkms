@@ -300,11 +300,10 @@ func TestStaticPolicyResolver(t *testing.T) {
 	positioned := recordApproval(recordAuthority(1))
 	positioned.Position = 1
 	partial := recordBinding(t, positioned)
-	partial.Policy = "partial"
 	require.Equal(t, [][]byte{{}}, partial.Approvals[:1], "the record keeps branch 0's position empty")
 	r, err = NewStaticPolicyResolver(marshalRecord(t, partial))
 	require.NoError(t, err)
-	approvals, err = r.Approvals(recordScope, "partial")
+	approvals, err = r.Approvals(recordScope, recordPolicy)
 	require.NoError(t, err)
 	require.Len(t, approvals, 1)
 	assert.NotNil(t, approvals[0])
