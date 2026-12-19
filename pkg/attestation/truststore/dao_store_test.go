@@ -188,24 +188,6 @@ func TestDAOStore_SetPurpose_Quarantine(t *testing.T) {
 	assert.Equal(t, PurposeSynced, meta.Purpose)
 }
 
-// withdrawAfterGetDAO runs withdraw once, right after the first Get
-// returns, so another server's withdrawal lands deterministically between
-// the seeding Get and its write.
-type withdrawAfterGetDAO struct {
-	qrdbsdk.GenericDAO[*TrustCertEntity]
-	withdraw func()
-	done     bool
-}
-
-func (w *withdrawAfterGetDAO) Get(ctx context.Context, id uint64) (*TrustCertEntity, error) {
-	e, err := w.GenericDAO.Get(ctx, id)
-	if !w.done {
-		w.done = true
-		w.withdraw()
-	}
-	return e, err
-}
-
 func TestDAOStore_SetPurpose_Errors(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()

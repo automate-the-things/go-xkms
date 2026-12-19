@@ -21,6 +21,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -112,57 +113,74 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		return RootListPosition{}, err
 	}
 	defer unlock()
-	current, err := s.rootList(ctx, purpose)
-	if err != nil {
-		return RootListPosition{}, err
-	}
-	if s.listRead != nil {
-		s.listRead()
-	}
-	if current != nil && verified.list.Sequence <= current.Sequence {
-		return RootListPosition{}, &DetailError{Err: ErrRootListStale, Detail: fmt.Sprintf(": %s list %d offered, %d held", purpose, verified.list.Sequence, current.Sequence)}
-	}
-
-	// The roots this list replaces: the held list's, or the purpose's
-	// individually added roots when no list was held before.
-	// A record is named by its stored fingerprint, so a record whose
-	// certificate no longer parses is withdrawn as well.
-	var previous []string
-	var withdrawn []string
-	if current != nil {
-		// Every held root must be named: a root that no longer parses
-		// would otherwise drop out of the withdrawals, so the
-		// replacement is refused instead.
-		for i, root := range current.Roots {
-			cert, parseErr := parsePEMBytes([]byte(root))
-			if parseErr != nil {
-				return RootListPosition{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", purpose, current.Sequence, i, parseErr)}
-			}
-			previous = append(previous, Fingerprint(cert))
-		}
-		withdrawn = current.Withdrawn
-	} else {
-		previous, err = s.storedFingerprints(ctx, purpose)
+	// A swap that lost to a writer outside the guard re-reads the held
+	// list and is judged against it.
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		current, err := s.rootList(ctx, purpose)
 		if err != nil {
 			return RootListPosition{}, err
 		}
-	}
-	next := &TrustRootListEntity{
-		Purpose:   string(purpose),
-		Authority: verified.position.Authority,
-		Sequence:  verified.list.Sequence,
-		Digest:    verified.position.Digest,
-		IssuedAt:  verified.position.IssuedAt,
-		AppliedAt: time.Now().UTC(),
-		Roots:     newRoots,
-		Withdrawn: mergeWithdrawn(withdrawn, previous, carried),
-	}
-	next.SetEntityID(s.rootListID(purpose))
+		if s.listRead != nil {
+			s.listRead()
+		}
+		if current != nil && verified.list.Sequence <= current.Sequence {
+			return RootListPosition{}, &DetailError{Err: ErrRootListStale, Detail: fmt.Sprintf(": %s list %d offered, %d held", purpose, verified.list.Sequence, current.Sequence)}
+		}
 
-	if err := saveGuarded(ctx, s, s.lists, next); err != nil {
-		return RootListPosition{}, err
+		// The roots this list replaces: the held list's, or the purpose's
+		// individually added roots when no list was held before.
+		// A record is named by its stored fingerprint, so a record whose
+		// certificate no longer parses is withdrawn as well.
+		var previous []string
+		var withdrawn []string
+		if current != nil {
+			// Every held root must be named: a root that no longer parses
+			// would otherwise drop out of the withdrawals, so the
+			// replacement is refused instead.
+			for i, root := range current.Roots {
+				cert, parseErr := parsePEMBytes([]byte(root))
+				if parseErr != nil {
+					return RootListPosition{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("%s list %d root %d: %w", purpose, current.Sequence, i, parseErr)}
+				}
+				previous = append(previous, Fingerprint(cert))
+			}
+			withdrawn = current.Withdrawn
+		} else {
+			previous, err = s.storedFingerprints(ctx, purpose)
+			if err != nil {
+				return RootListPosition{}, err
+			}
+		}
+		next := &TrustRootListEntity{
+			Purpose:   string(purpose),
+			Authority: verified.position.Authority,
+			Sequence:  verified.list.Sequence,
+			Digest:    verified.position.Digest,
+			IssuedAt:  verified.position.IssuedAt,
+			AppliedAt: time.Now().UTC(),
+			Roots:     newRoots,
+			Withdrawn: mergeWithdrawn(withdrawn, previous, carried),
+		}
+		next.SetEntityID(s.rootListID(purpose))
+
+		var judged kvstore.Guard
+		if current == nil {
+			judged, err = expectAbsent(s.lists, next)
+		} else {
+			judged, err = expectStored(s.lists, current)
+		}
+		if err != nil {
+			return RootListPosition{}, err
+		}
+		applied, err := saveGuarded(ctx, s, s.lists, []kvstore.Guard{judged}, next)
+		if err != nil {
+			return RootListPosition{}, err
+		}
+		if applied {
+			return next.position(), nil
+		}
 	}
-	return next.position(), nil
+	return RootListPosition{}, ErrStoreConflict
 }
 
 // mergeWithdrawn returns the withdrawn fingerprints after a list carrying

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,8 +55,11 @@ func TestLockWrites_DelayedWriteAfterTakeoverCommitsNothing(t *testing.T) {
 	// storage ignores the guard.
 	restored := *tombstone
 	restored.Removed = false
-	err = saveGuarded(context.WithoutCancel(guarded), store, store.dao, &restored)
+	judged, err := expectStored(store.dao, tombstone)
+	require.NoError(t, err)
+	applied, err := saveGuarded(context.WithoutCancel(guarded), store, store.dao, []kvstore.Guard{judged}, &restored)
 	require.ErrorIs(t, err, ErrStoreConflict)
+	require.False(t, applied)
 
 	record, err := store.dao.Get(ctx, store.computeID(fp))
 	require.NoError(t, err)

@@ -105,4 +105,3 @@ func TestDAOStore_ConfigSeed_LegacyRecordIsSeeded(t *testing.T) {
 	require.False(t, stored.Removed)
 	require.Equal(t, string(PurposeIDevIDIssuer), stored.Purpose)
 }
-

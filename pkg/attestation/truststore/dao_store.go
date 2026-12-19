@@ -60,6 +60,9 @@ type DAOStore struct {
 	// (saveGuarded).
 	batch    kvstore.MultiGuardedBatchKVStore
 	guardKey string
+	// revisionID names the store revision record every guarded batch
+	// rewrites (saveGuarded, storeRevision).
+	revisionID uint64
 
 	// Test hooks, nil outside tests: ownershipChecked runs after an
 	// import, a removal or a reclassification has read the list records it
@@ -121,6 +124,7 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 		guardIDGen: guardIDGen,
 		batch:      batch,
 		guardKey:   guardKey,
+		revisionID: guardIDGen.NextID(&writeGuardEntity{Name: revisionName}),
 	}, nil
 }
 
@@ -203,24 +207,39 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		s.ownershipChecked()
 	}
 
-	existing, err := s.dao.Get(ctx, entity.EntityID())
-	switch {
-	case qrdbsdk.IsDAONotFound(err):
-		return saveGuarded(ctx, s, s.dao, entity)
-	case err != nil:
-		return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-	case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
-		return ErrCertificateExists
+	// A write that lost to a writer outside the guard re-reads the record
+	// and is judged again.
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		existing, err := s.dao.Get(ctx, entity.EntityID())
+		write := entity
+		var judged kvstore.Guard
+		switch {
+		case qrdbsdk.IsDAONotFound(err):
+			judged, err = expectAbsent(s.dao, entity)
+		case err != nil:
+			return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+		case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
+			return ErrCertificateExists
+		default:
+			// An operator adding back a removed root restores it, and an
+			// import into an unmanaged purpose replaces a record a list
+			// superseded. A removed config root stays a config root:
+			// removing it again leaves a tombstone. The write swaps
+			// against the record judged.
+			next := *entity
+			next.ConfigSeeded = existing.ConfigSeeded
+			write = &next
+			judged, err = expectStored(s.dao, existing)
+		}
+		if err != nil {
+			return err
+		}
+		applied, err := saveGuarded(ctx, s, s.dao, []kvstore.Guard{judged}, write)
+		if err != nil || applied {
+			return err
+		}
 	}
-
-	// An operator adding back a removed root restores it, and an
-	// import into an unmanaged purpose replaces a record a list
-	// superseded. A removed config root stays a config root: removing
-	// it again leaves a tombstone. The write swaps against the record
-	// judged.
-	next := *entity
-	next.ConfigSeeded = existing.ConfigSeeded
-	return saveGuarded(ctx, s, s.dao, &next)
+	return ErrStoreConflict
 }
 
 // newTrustCertEntity builds the stored record of cert (its ID unset).
@@ -274,38 +293,49 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 		return err
 	}
 	defer unlock()
-	// A root a held list carries is held by the list: seeding it would
-	// grant the certificate a second purpose, so it is left to the list.
-	_, listed, err := s.listedRoots(ctx)
-	if err != nil {
-		return err
-	}
-	carried := make(map[string]struct{}, len(listed))
-	for _, root := range listed {
-		carried[root.Fingerprint] = struct{}{}
-	}
-	// Every write of the seed commits in one guarded batch: a seed that
-	// fails, or runs past its lease, publishes nothing.
-	var writes []*TrustCertEntity
-	seen := make(map[string]struct{}, len(roots))
-	for _, root := range roots {
-		fingerprint := Fingerprint(root.Cert)
-		if _, held := carried[fingerprint]; held {
-			continue
-		}
-		if _, dup := seen[fingerprint]; dup {
-			continue
-		}
-		seen[fingerprint] = struct{}{}
-		write, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
-		if err != nil && !errors.Is(err, ErrCertificateExists) {
+	// Every write of the seed commits in one guarded batch, against the
+	// records judged: a seed that fails, or runs past its lease, publishes
+	// nothing, and a seed that lost to a writer outside the guard is
+	// judged again.
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		// A root a held list carries is held by the list: seeding it
+		// would grant the certificate a second purpose, so it is left to
+		// the list.
+		_, listed, err := s.listedRoots(ctx)
+		if err != nil {
 			return err
 		}
-		if write != nil {
-			writes = append(writes, write)
+		carried := make(map[string]struct{}, len(listed))
+		for _, root := range listed {
+			carried[root.Fingerprint] = struct{}{}
+		}
+		var writes []*TrustCertEntity
+		var judged []kvstore.Guard
+		seen := make(map[string]struct{}, len(roots))
+		for _, root := range roots {
+			fingerprint := Fingerprint(root.Cert)
+			if _, held := carried[fingerprint]; held {
+				continue
+			}
+			if _, dup := seen[fingerprint]; dup {
+				continue
+			}
+			seen[fingerprint] = struct{}{}
+			write, guard, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
+			if err != nil && !errors.Is(err, ErrCertificateExists) {
+				return err
+			}
+			if write != nil {
+				writes = append(writes, write)
+				judged = append(judged, guard)
+			}
+		}
+		applied, err := saveGuarded(ctx, s, s.dao, judged, writes...)
+		if err != nil || applied {
+			return err
 		}
 	}
-	return saveGuarded(ctx, s, s.dao, writes...)
+	return ErrConfigSeedConflict
 }
 
 // seedConfigRoot judges one config root against its stored record and
@@ -314,7 +344,7 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 // (ErrCertificateExists). A root already marked, or a removed config root
 // whose tombstone refuses the seed, returns no record and
 // ErrCertificateExists. It writes nothing: SeedConfig commits the records.
-func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, error) {
+func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, kvstore.Guard, error) {
 	entity := newTrustCertEntity(cert, purpose, SourceConfig)
 	entity.ConfigSeeded = true
 	entity.SetEntityID(s.computeID(entity.Fingerprint))
@@ -322,17 +352,25 @@ func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, p
 	existing, err := s.dao.Get(ctx, entity.EntityID())
 	switch {
 	case qrdbsdk.IsDAONotFound(err):
-		return entity, nil
+		judged, err := expectAbsent(s.dao, entity)
+		if err != nil {
+			return nil, kvstore.Guard{}, err
+		}
+		return entity, judged, nil
 	case err != nil:
-		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", entity.Fingerprint, err)}
+		return nil, kvstore.Guard{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", entity.Fingerprint, err)}
 	case isTombstone(existing) || existing.ConfigSeeded:
-		return nil, ErrCertificateExists
+		return nil, kvstore.Guard{}, ErrCertificateExists
 	}
 	// A live root keeps its record; it is recorded as a config root, so
 	// removing it leaves a tombstone.
+	judged, err := expectStored(s.dao, existing)
+	if err != nil {
+		return nil, kvstore.Guard{}, err
+	}
 	marked := *existing
 	marked.ConfigSeeded = true
-	return &marked, ErrCertificateExists
+	return &marked, judged, ErrCertificateExists
 }
 
 // ImportPEM adds every certificate of a PEM bundle with opts (see Add),
@@ -341,12 +379,19 @@ func (s *DAOStore) ImportPEM(ctx context.Context, pemData []byte, opts *AddCerti
 	return importPEM(daoImporter{ctx: ctx, store: s}, pemData, opts)
 }
 
-// ErrConfigSeedConflict is kept for callers that match it: the config seed
-// commits its writes in one guarded batch and no longer returns it.
+// maxConfigSeedAttempts bounds the retries of a guarded write whose judged
+// record changed: each loss means another writer changed the record, so a
+// run of losses this long is reported, never retried forever.
+const maxConfigSeedAttempts = 16
+
+// ErrConfigSeedConflict reports that the config seed lost every one of its
+// bounded attempts to writers outside the guard.
 var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compare-and-swap")
 
-// ErrStoreConflict reports a guarded write the storage refused because the
-// writer's write guard had passed to another writer; nothing was written.
+// ErrStoreConflict reports an import or purpose change that lost every
+// compare-and-swap to concurrent writers, or a guarded write the storage
+// refused because the writer's write guard had passed to another writer;
+// nothing was written.
 var ErrStoreConflict = errors.New("truststore: write lost every compare-and-swap")
 
 // daoImporter adapts DAOStore.Add to the context-free certificateImporter
@@ -436,40 +481,52 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		s.ownershipChecked()
 	}
 	id := s.computeID(fingerprint)
-	entity, err := s.dao.Get(ctx, id)
-	if err != nil && !qrdbsdk.IsDAONotFound(err) {
-		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-	}
-	if err != nil || isTombstone(entity) {
-		for _, root := range listed {
-			if root.Fingerprint == fingerprint {
-				list := managed[CertPurpose(root.Purpose)]
-				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+	// A swap that lost to a writer outside the guard re-reads the record
+	// and is judged again.
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		entity, err := s.dao.Get(ctx, id)
+		if err != nil && !qrdbsdk.IsDAONotFound(err) {
+			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+		}
+		if err != nil || isTombstone(entity) {
+			for _, root := range listed {
+				if root.Fingerprint == fingerprint {
+					list := managed[CertPurpose(root.Purpose)]
+					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+				}
+			}
+			return nil, ErrCertificateNotFound
+		}
+		if err := refuseSuperseded(managed, entity); err != nil {
+			return nil, err
+		}
+		if into == "" && entity.Purpose == string(PurposeSynced) {
+			// A removal leaves a tombstone, and a tombstone does not
+			// withdraw a root a tpm-manufacturer list carries: removing a
+			// quarantined root that list carries would lift its
+			// quarantine and put it back in use for the attestation-key
+			// judgement, so the removal is refused.
+			for _, root := range listed {
+				if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
+					list := managed[CertPurpose(root.Purpose)]
+					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
+				}
 			}
 		}
-		return nil, ErrCertificateNotFound
-	}
-	if err := refuseSuperseded(managed, entity); err != nil {
-		return nil, err
-	}
-	if into == "" && entity.Purpose == string(PurposeSynced) {
-		// A removal leaves a tombstone, and a tombstone does not
-		// withdraw a root a tpm-manufacturer list carries: removing a
-		// quarantined root that list carries would lift its
-		// quarantine and put it back in use for the attestation-key
-		// judgement, so the removal is refused.
-		for _, root := range listed {
-			if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
-				list := managed[CertPurpose(root.Purpose)]
-				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
-			}
+		judged, err := expectStored(s.dao, entity)
+		if err != nil {
+			return nil, err
+		}
+		replacement := next(entity)
+		applied, err := saveGuarded(ctx, s, s.dao, []kvstore.Guard{judged}, replacement)
+		if err != nil {
+			return nil, err
+		}
+		if applied {
+			return replacement, nil
 		}
 	}
-	replacement := next(entity)
-	if err := saveGuarded(ctx, s, s.dao, replacement); err != nil {
-		return nil, err
-	}
-	return replacement, nil
+	return nil, ErrStoreConflict
 }
 
 // Anchors returns the certificates of purpose for use as verification
