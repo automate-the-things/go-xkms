@@ -362,6 +362,10 @@ func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {
 	} {
 		var mismatch *pkgtpm2.PolicyPCRMismatchError
 		require.ErrorAs(t, sign(), &mismatch, name)
+		// branch-1 is revoked and has no approval, so the refusal names
+		// branch-2 as the first approved branch, not as policy branch 0.
+		assert.Equal(t, 0, mismatch.Branch, name)
+		assert.Contains(t, mismatch.Error(), "approved branch 0 of policy", name)
 	}
 	boot(t, f.tpm.Transport(), registeredImage[:])
 	require.NoError(t, f.signOffline("acme", key, record), "the offline record authorizes through branch-2")

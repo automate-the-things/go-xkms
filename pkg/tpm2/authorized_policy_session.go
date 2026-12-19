@@ -278,10 +278,6 @@ func (tpm *TPM2) approvedPolicySession(
 	return nil, noopCloser, &PolicyBranchesRefusedError{Scope: binding.Scope, Policy: binding.Policy, Branches: refusals}
 }
 
-// approvalPositions returns the branch position of each of approvals, which
-// must be non-nil: its Position, or, when every Position is 0 (a resolver
-// that answers one approval per branch), its index. Positions must
-// increase, as the branches they name are in order.
 // isBranchRefusal reports whether err is the TPM refusing one branch --
 // its locality, its PCRs, or its epoch -- rather than a failure the next
 // branch would meet too.
