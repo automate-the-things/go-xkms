@@ -492,6 +492,12 @@ func (removedRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certi
 	return nil, nil
 }
 
+// PlatformRootSnapshot reads the removals as one snapshot, as the
+// appraiser requires of a platform trust-root store.
+func (r removedRoots) PlatformRootSnapshot(context.Context) (truststore.PlatformRootSnapshot, error) {
+	return truststore.PlatformRootSnapshot{Removed: r}, nil
+}
+
 // A vTPM endorsement intermediate the platform trust-root store has
 // withdrawn issues no vTPM EK: no vm result is signed on it.
 func TestAppraise_WithdrawnEndorsementIntermediateRefused(t *testing.T) {
@@ -524,6 +530,10 @@ func (failingRoots) RemovedFingerprints() ([]string, error) { return nil, errors
 
 func (failingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
 	return nil, errors.New("store down")
+}
+
+func (failingRoots) PlatformRootSnapshot(context.Context) (truststore.PlatformRootSnapshot, error) {
+	return truststore.PlatformRootSnapshot{}, errors.New("store down")
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {
