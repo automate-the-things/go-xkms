@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // twoBranchPolicy returns a policy of two branches, approved as approvals
@@ -346,4 +347,37 @@ func TestScopeEntity_EveryReadKeepsTheRecordedRevoke(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rewritten, &got))
 	assert.Equal(t, uint64(4), got.Scope.revokeEpoch)
 	assert.Equal(t, "boot", got.Scope.revokePolicy)
+}
+
+// TestRegistry_AnotherNodeNeverTouchesAPartialApproval proves a policy
+// approved in part is read and written by the node that holds it alone: a
+// node of an earlier release sharing the store in a rolling upgrade, a
+// registry of another node ID here, never reads it, so it never serves or
+// revokes it, and its writes under the same tenant and policy names leave
+// it approved in part.
+func TestRegistry_AnotherNodeNeverTouchesAPartialApproval(t *testing.T) {
+	ctx := context.Background()
+	factory := testutil.NewMemoryDAOFactory()
+	upgraded, err := NewRegistry(factory, 1)
+	require.NoError(t, err)
+	older, err := NewRegistry(factory, 2)
+	require.NoError(t, err)
+	require.NoError(t, upgraded.PutScope(ctx, &Scope{Tenant: "acme", Epoch: 3}))
+	require.NoError(t, upgraded.CreatePolicy(ctx, "acme", twoBranchPolicy(nil, signedApproval())))
+
+	_, err = older.Policy(ctx, "acme", "boot")
+	require.ErrorIs(t, err, ErrPolicyNotFound)
+	listed, err := older.ListPolicies(ctx, "acme")
+	require.NoError(t, err)
+	assert.Empty(t, listed)
+
+	require.NoError(t, older.PutScope(ctx, &Scope{Tenant: "acme", Epoch: 9}))
+	require.NoError(t, older.CreatePolicy(ctx, "acme", twoBranchPolicy(nil, nil)))
+
+	got, err := upgraded.Policy(ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.True(t, got.partial(), "the other node's writes leave the policy approved in part")
+	scope, err := upgraded.Scope(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), scope.Epoch)
 }

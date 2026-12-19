@@ -27,11 +27,14 @@ condition of its own).
    with no pcr condition, and is refused for a policy with one. So a revoked
    password or locality branch of a policy with a pcr condition cannot be
    approved again: bind its objects to a new policy to use that branch.
-   Once a branch of a revoked policy is approved again, no node of a release
-   that approves a policy only as a whole may write to the store: such a node
-   reads the policy as revoked, so its revoke of it reports success and
-   changes nothing, and its next re-approval approves every branch. Upgrade
-   every node before updating a branch of a revoked policy.
+   A policy whose branch was approved again this way is approved in part.
+   Each node reads and writes only the policies of its own TPM, so nodes of
+   an earlier release sharing the store during a rolling upgrade never see
+   it. Never downgrade the node holding it to a release that approves a
+   policy only as a whole: that release reads the policy as revoked, so its
+   revoke of it reports success and changes nothing, and its next
+   re-approval approves every branch. Before such a downgrade, revoke the
+   policy with this release.
 6. A policy can be deleted only when nothing is bound to it;
    `xkmsctl tpm policy objects boot` lists what is.
 
