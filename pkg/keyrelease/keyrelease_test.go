@@ -155,13 +155,15 @@ func newFixture(t *testing.T, opts ...Option) *fixture {
 }
 
 // memRecords is a policy record store with keypolicy.Store's guarded
-// write for the records a test stores first (expected nil). A record the
-// test never stored is taken as stored and left so, so a fixture request
-// passes without seeding.
+// write. A strict store, like keypolicy.Store, swaps no record it does not
+// hold; otherwise a guarded write of a record the test never stored first
+// stores expected, so a fixture request passes without seeding and its
+// use is still stored.
 type memRecords struct {
-	mu   sync.Mutex
-	recs map[string][]byte
-	err  error
+	mu     sync.Mutex
+	recs   map[string][]byte
+	err    error
+	strict bool
 }
 
 func newMemRecords() *memRecords { return &memRecords{recs: map[string][]byte{}} }
@@ -177,14 +179,14 @@ func (m *memRecords) CompareAndPut(_ context.Context, tenant string, expected, n
 	switch {
 	case expected == nil && found:
 		return false, nil
-	case expected != nil && !found:
-		return true, nil
+	case expected != nil && !found && m.strict:
+		return false, nil
 	case expected != nil:
 		want, err := json.Marshal(expected)
 		if err != nil {
 			return false, err
 		}
-		if !bytes.Equal(stored, want) {
+		if found && !bytes.Equal(stored, want) {
 			return false, nil
 		}
 	}
@@ -557,6 +559,8 @@ func TestJudge_ExceptionsRefusedUnlessAllowed(t *testing.T) {
 	_, err = f.r.ReleaseKey(context.Background(), req)
 	assert.ErrorIs(t, err, ErrLaunchMeasurementAbsent, "no exception is proven without a replayed log")
 
+	// A key stored under this policy, not the one released above.
+	f.records.recs = map[string][]byte{}
 	req, a = f.request(t)
 	req.Record.Policy.Release.LaunchMeasurements = nil
 	req.Record.Policy.Release.AllowExceptions = true
@@ -622,35 +626,54 @@ func TestReleaseKey_ErrReleaseNotPermitted(t *testing.T) {
 // A release counts as one use of the key (section 5): MaxUsageCount runs
 // out by releases, and a refused release uses nothing.
 func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {
+	ctx := context.Background()
 	f := newFixture(t)
-	req, _ := f.request(t)
-	rec := req.Record
-	rec.Policy.MaxUsageCount = 2
+	f.records.strict = true
+	// A second releaser, as a second server, shares the record store.
+	other, err := NewReleaser(testRegistry(t), f.nonces, f.records, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	seed, _ := f.request(t)
+	seed.Record.Policy.MaxUsageCount = 2
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
 
 	refused, a := f.request(t)
-	refused.Record = rec
+	refused.Record = f.records.load(t, testTenant, testKeyID)
 	a.exceptions = []string{"secure-boot-disabled"}
-	_, err := f.r.ReleaseKey(context.Background(), refused)
+	_, err = f.r.ReleaseKey(ctx, refused)
 	require.ErrorIs(t, err, ErrPolicyExceptionPresent)
-	assert.Zero(t, rec.Usage.Uses, "a refusal is not a use")
+	assert.Zero(t, f.records.load(t, testTenant, testKeyID).Usage.Uses, "a refusal is not a use")
 
-	for i := range 2 {
+	for i, r := range []*Releaser{f.r, other} {
 		next, _ := f.request(t)
-		next.Record = rec
-		_, err := f.r.ReleaseKey(context.Background(), next)
+		next.Record = f.records.load(t, testTenant, testKeyID)
+		_, err := r.ReleaseKey(ctx, next)
 		require.NoError(t, err, "release %d is within the limit", i+1)
+		assert.Equal(t, uint64(i+1), f.records.load(t, testTenant, testKeyID).Usage.Uses, "release %d is stored", i+1)
 	}
-	assert.Equal(t, uint64(2), rec.Usage.Uses)
-	assert.Equal(t, uint64(2), rec.OperationCounts[keypolicy.OpReleaseKey])
-	assert.Equal(t, testNow.Unix(), rec.LastUsedAt)
-	assert.Zero(t, rec.Usage.Operations, "a release is not an AEAD invocation of the key")
+	stored := f.records.load(t, testTenant, testKeyID)
+	assert.Equal(t, uint64(2), stored.Usage.Uses)
+	assert.Equal(t, uint64(2), stored.OperationCounts[keypolicy.OpReleaseKey])
+	assert.Equal(t, testNow.Unix(), stored.LastUsedAt)
+	assert.Zero(t, stored.Usage.Operations, "a release is not an AEAD invocation of the key")
 
-	last, _ := f.request(t)
-	last.Record = rec
-	rel, err := f.r.ReleaseKey(context.Background(), last)
+	for _, r := range []*Releaser{f.r, other} {
+		last, _ := f.request(t)
+		last.Record = f.records.load(t, testTenant, testKeyID)
+		rel, err := r.ReleaseKey(ctx, last)
+		assert.Nil(t, rel)
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the release past the stored limit is refused")
+	}
+	assert.Equal(t, uint64(2), f.records.load(t, testTenant, testKeyID).Usage.Uses)
+
+	// A strict store, as keypolicy.Store, holds no record never stored: its
+	// use cannot be counted, so nothing is released.
+	f.records.recs = map[string][]byte{}
+	unseeded, _ := f.request(t)
+	rel, err := f.r.ReleaseKey(ctx, unseeded)
 	assert.Nil(t, rel)
-	assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the release past the limit is refused")
-	assert.Equal(t, uint64(2), rec.Usage.Uses)
+	assert.ErrorIs(t, err, ErrReleaseNotPermitted)
 }
 
 // barrierNonces holds each Consume until n calls have arrived, or wait has
@@ -1366,6 +1389,8 @@ type changingSink struct {
 	t       *testing.T
 	records *memRecords
 	err     error
+	// change is the other writer's change; nil tags the key.
+	change func(*keypolicy.Record)
 }
 
 func (s changingSink) RecordRelease(ctx context.Context, ev AuditEvent) error {
@@ -1374,7 +1399,11 @@ func (s changingSink) RecordRelease(ctx context.Context, ev AuditEvent) error {
 	}
 	cur := s.records.load(s.t, ev.Tenant, ev.KeyID)
 	changed := cur.Clone()
-	changed.Tags = map[string]string{"owner": "other"}
+	if s.change != nil {
+		s.change(changed)
+	} else {
+		changed.Tags = map[string]string{"owner": "other"}
+	}
 	swapped, err := s.records.CompareAndPut(ctx, ev.Tenant, cur, changed)
 	require.NoError(s.t, err)
 	require.True(s.t, swapped)
@@ -1404,6 +1433,107 @@ func TestReleaseKeyAuditFailureGivesBackAChangedRecordsUse(t *testing.T) {
 	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
 	assert.Zero(t, got.OperationCounts[keypolicy.OpReleaseKey])
 	assert.Equal(t, "other", got.Tags["owner"], "the other writer's change is kept")
+	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
+}
+
+
+// A usage limit set while a release awaits its audit takes its base from
+// the count that holds the release's use; a failed audit gives back the
+// use and lowers the base with it, so the limit's whole allowance is left.
+func TestReleaseKeyAuditFailureGivesBackUnderALimitSetMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.records.strict = true
+	sinkErr := errors.New("audit store down")
+	limit := func(rec *keypolicy.Record) {
+		// As the key management policy setter limits an unlimited key.
+		rec.Policy.MaxUsageCount, rec.Policy.UsesBase = 1, rec.Usage.Uses
+	}
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records,
+		changingSink{t: t, records: f.records, err: sinkErr, change: limit},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	req, _ := f.request(t)
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	_, err = r.ReleaseKey(ctx, req)
+	require.ErrorIs(t, err, sinkErr)
+	assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
+	assert.Equal(t, uint64(1), got.Policy.MaxUsageCount, "the other writer's limit is kept")
+	assert.Zero(t, got.Policy.UsesBase, "the limit's base no longer counts the given-back use")
+
+	// The one use the limit allows still releases, and only once.
+	for i := range 2 {
+		next, _ := f.request(t)
+		next.Record = f.records.load(t, testTenant, testKeyID)
+		rel, err := f.r.ReleaseKey(ctx, next)
+		if i == 0 {
+			require.NoError(t, err, "the limit's one use releases")
+			continue
+		}
+		assert.Nil(t, rel)
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the limit's one use is spent")
+	}
+}
+
+// cancelingSink cancels the request's context and fails to record a
+// release, as an audit that timed out.
+type cancelingSink struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (s cancelingSink) RecordRelease(_ context.Context, ev AuditEvent) error {
+	if ev.Verdict == VerdictReleased {
+		s.cancel()
+	}
+	return s.err
+}
+
+// ctxRecords is a record store that refuses a call on a done context.
+type ctxRecords struct{ *memRecords }
+
+func (c ctxRecords) CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return c.memRecords.CompareAndPut(ctx, tenant, expected, next)
+}
+
+func (c ctxRecords) Load(ctx context.Context, tenant, backend, keyID string) (*keypolicy.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return c.memRecords.Load(ctx, tenant, backend, keyID)
+}
+
+// A release whose audit fails as its request is cancelled still gives
+// back its use: the give-back does not run on the cancelled context.
+func TestReleaseKeyAuditFailureGivesBackAfterCancel(t *testing.T) {
+	f := newFixture(t)
+	f.records.strict = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sinkErr := context.DeadlineExceeded
+	r, err := NewReleaser(testRegistry(t), f.nonces, ctxRecords{f.records}, cancelingSink{cancel: cancel, err: sinkErr},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	req, _ := f.request(t)
+	req.Record.Policy.MaxUsageCount = 1
+	swapped, err := f.records.CompareAndPut(context.Background(), testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	rel, err := r.ReleaseKey(ctx, req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, sinkErr)
+	assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
 	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
 }
 
