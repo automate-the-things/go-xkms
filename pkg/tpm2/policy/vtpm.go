@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/go-tpm/tpm2"
@@ -179,7 +181,16 @@ func (s *Service) StateKey(tenant string) ([]byte, error) {
 	if _, err := s.EnsureScope(context.Background(), "", nil); err != nil {
 		return nil, err
 	}
-	key, err := s.tpm.UnsealKey(s.stateKeyAttrs(tenant, nil), s.keys)
+	attrs := s.stateKeyAttrs(tenant, nil)
+	if !cache {
+		// A named instance's key unseals only while its object is bound
+		// to the vtpm-state policy: the stored binding alone decides how
+		// UnsealKey authorizes it.
+		if _, err := s.verifyInstanceStateKey(context.Background(), tenant, attrs); err != nil {
+			return nil, err
+		}
+	}
+	key, err := s.tpm.UnsealKey(attrs, s.keys)
 	if err != nil {
 		return nil, &SecretsError{Scope: tenant, Op: "unseal vTPM state key", Err: err}
 	}
@@ -299,8 +310,10 @@ func (s *Service) EnsureInstanceStateKey(ctx context.Context, name string, owner
 	var authPolicy []byte
 	if complete {
 		// The key may encrypt the instance's saved state: it is kept, and
-		// only its assignment is reconciled.
-		authPolicy, err = s.stateKeyAuthPolicy(id, attrs)
+		// only its assignment is reconciled -- once it is proven to be
+		// bound to the vtpm-state policy, since its name was open to any
+		// system-scope caller before it was reserved.
+		authPolicy, err = s.verifyInstanceStateKey(ctx, id, attrs)
 		if err != nil {
 			return err
 		}
@@ -362,9 +375,41 @@ func (s *Service) stateKeyComplete(id string, attrs *types.KeyAttributes) (bool,
 	}
 }
 
-// stateKeyAuthPolicy returns the authPolicy of id's sealed state key, read
-// from its public blob.
-func (s *Service) stateKeyAuthPolicy(id string, attrs *types.KeyAttributes) ([]byte, error) {
+// verifyInstanceStateKey returns the authPolicy of the named instance id's
+// sealed state key once it has proven the key is bound to the system scope's
+// vtpm-state policy: its policy binding names that policy and its NV index,
+// with no password branch, and its public area carries exactly the
+// authPolicy of that index with USERWITHAUTH clear. Anything else is
+// ErrStateKeyPolicyMismatch: the object may have been sealed under another
+// policy by a caller who used the name before it was reserved.
+func (s *Service) verifyInstanceStateKey(ctx context.Context, id string, attrs *types.KeyAttributes) ([]byte, error) {
+	mismatch := func(detail string) error {
+		return &SecretsError{Scope: id, Op: "verify vTPM state key", Err: fmt.Errorf("%w: %s", ErrStateKeyPolicyMismatch, detail)}
+	}
+	system, err := scopeName("")
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.registry.Policy(ctx, system, VTPMStatePolicy)
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "verify vTPM state key", Err: err}
+	}
+	record, err := s.keys.Get(attrs, store.FSEXT_TPM_POLICY)
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "read vTPM state key", Err: err}
+	}
+	binding, err := store.UnmarshalTPMPolicyBinding(record)
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "read vTPM state key", Err: err}
+	}
+	switch {
+	case binding.Policy != VTPMStatePolicy:
+		return nil, mismatch("binding names policy " + strconv.Quote(binding.Policy))
+	case binding.Index != p.Index:
+		return nil, mismatch(fmt.Sprintf("binding names NV index 0x%08x, not 0x%08x", binding.Index, p.Index))
+	case binding.AuthValueBranch:
+		return nil, mismatch("binding has a password branch")
+	}
 	blob, err := s.keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
 	if err != nil {
 		return nil, &SecretsError{Scope: id, Op: "read vTPM state key", Err: err}
@@ -372,6 +417,16 @@ func (s *Service) stateKeyAuthPolicy(id string, attrs *types.KeyAttributes) ([]b
 	public, err := tpm2.Unmarshal[tpm2.TPMTPublic](blob)
 	if err != nil {
 		return nil, &SecretsError{Scope: id, Op: "read vTPM state key", Err: err}
+	}
+	if public.ObjectAttributes.UserWithAuth {
+		return nil, mismatch("the object is usable with its auth value")
+	}
+	want, _, err := pkgtpm2.AuthorizedObjectPolicy(policyHashAlg, tpm2.TPM2BName{Buffer: p.IndexName}, false)
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "verify vTPM state key", Err: err}
+	}
+	if !bytes.Equal(public.AuthPolicy.Buffer, want) {
+		return nil, mismatch("its authPolicy is another policy's")
 	}
 	return public.AuthPolicy.Buffer, nil
 }

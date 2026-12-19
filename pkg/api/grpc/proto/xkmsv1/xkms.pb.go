@@ -2154,9 +2154,19 @@ type SignRequest struct {
 	// key (for example a KMS store it admitted for image signing). The service
 	// refuses to sign unless the backend the request resolves to reports that
 	// store type. Empty skips the check.
-	KeyStore      string `protobuf:"bytes,8,opt,name=key_store,json=keyStore,proto3" json:"key_store,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	KeyStore string `protobuf:"bytes,8,opt,name=key_store,json=keyStore,proto3" json:"key_store,omitempty"`
+	// key_version, when set, names the key version the caller checked. The
+	// service refuses to sign (FailedPrecondition, a version conflict) unless
+	// it is the key's current version. Zero signs with the current version.
+	KeyVersion uint32 `protobuf:"varint,9,opt,name=key_version,json=keyVersion,proto3" json:"key_version,omitempty"`
+	// signature_algorithm, when set, names the signing scheme the caller
+	// checked, as a cryptographic agility signature name ("ECDSA-SHA256",
+	// "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+	// (FailedPrecondition, a version conflict) unless the request selects that
+	// scheme on the current version. Empty skips the check.
+	SignatureAlgorithm string `protobuf:"bytes,10,opt,name=signature_algorithm,json=signatureAlgorithm,proto3" json:"signature_algorithm,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SignRequest) Reset() {
@@ -2241,6 +2251,20 @@ func (x *SignRequest) GetDataIsDigest() bool {
 func (x *SignRequest) GetKeyStore() string {
 	if x != nil {
 		return x.KeyStore
+	}
+	return ""
+}
+
+func (x *SignRequest) GetKeyVersion() uint32 {
+	if x != nil {
+		return x.KeyVersion
+	}
+	return 0
+}
+
+func (x *SignRequest) GetSignatureAlgorithm() string {
+	if x != nil {
+		return x.SignatureAlgorithm
 	}
 	return ""
 }
@@ -30514,7 +30538,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\abackend\x18\x02 \x01(\tR\abackend\"Z\n" +
 	"\x0eGetKeyResponse\x12\"\n" +
 	"\x03key\x18\x01 \x01(\v2\x10.xkms.v1.KeyInfoR\x03key\x12$\n" +
-	"\x0epublic_key_pem\x18\x02 \x01(\tR\fpublicKeyPem\"\xe4\x01\n" +
+	"\x0epublic_key_pem\x18\x02 \x01(\tR\fpublicKeyPem\"\xb6\x02\n" +
 	"\vSignRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x12\n" +
@@ -30524,7 +30548,11 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vsalt_length\x18\x06 \x01(\x05R\n" +
 	"saltLength\x12$\n" +
 	"\x0edata_is_digest\x18\a \x01(\bR\fdataIsDigest\x12\x1b\n" +
-	"\tkey_store\x18\b \x01(\tR\bkeyStore\"M\n" +
+	"\tkey_store\x18\b \x01(\tR\bkeyStore\x12\x1f\n" +
+	"\vkey_version\x18\t \x01(\rR\n" +
+	"keyVersion\x12/\n" +
+	"\x13signature_algorithm\x18\n" +
+	" \x01(\tR\x12signatureAlgorithm\"M\n" +
 	"\fSignResponse\x12\x1c\n" +
 	"\tsignature\x18\x01 \x01(\fR\tsignature\x12\x1f\n" +
 	"\vkey_version\x18\x02 \x01(\rR\n" +
