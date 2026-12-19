@@ -52,9 +52,8 @@ func newSharedTrustStores(t *testing.T) (*DAOStore, *DAOStore) {
 
 // A list replaces the roots of its own purpose only: a root held one by one
 // as user-ca and also carried by the TPM list keeps both grants. Its
-// quarantine by fingerprint is refused (docs/SPEC.md trust-root-list-sync):
-// it would withdraw the TPM list's grant too. Its removal withdraws the
-// user-ca grant only: the TPM list keeps granting it.
+// removal withdraws the user-ca grant only: the TPM list keeps granting it
+// (docs/SPEC.md trust-root-list-sync).
 func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
@@ -82,8 +81,8 @@ func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testi
 
 // A list of one purpose speaks for that purpose only (docs/SPEC.md
 // trust-root-list-sync): an image-signer list that carries a TPM root
-// imported one by one leaves the operator free to remove the TPM grant
-// (a quarantine is refused while any list carries the root), and the image-signer list keeps granting image signing.
+// imported one by one leaves the operator free to remove the TPM grant,
+// and the image-signer list keeps granting image signing.
 func TestRootList_OtherPurposeListLeavesIndependentGrantRemovable(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
@@ -168,7 +167,7 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 			auth := newTestListAuthority(t, "authority")
 			root := generateTestCert(t, "AK root")
 			// The quarantine and the removal are made before the list is
-			// applied: either is refused for a root a list carries.
+			// applied: the list then carries a root already withdrawn.
 			held := PurposeUserCA
 			if quarantine {
 				held = PurposeSynced
@@ -623,16 +622,14 @@ func TestApplyRootList_CompetingReplacementsOfAHeldList(t *testing.T) {
 	pos, err := store.ApplyRootList(ctx, a, mine)
 	require.NoError(t, err)
 	require.ErrorIs(t, <-competing, ErrRootListStale)
-	winner := 0
-	results := []struct{ pos RootListPosition }{{pos: pos}}
 
 	held, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, results[winner].pos, held)
+	assert.Equal(t, pos, held)
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
-	assert.Equal(t, []string{Fingerprint(roots[winner])}, fingerprints(anchors))
+	assert.Equal(t, []string{Fingerprint(roots[0])}, fingerprints(anchors))
 	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, []RootListPosition{held}, snap.Positions)
