@@ -690,7 +690,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate store indexes a certificate under its CertificateKey:
 	// the common name, or the SPKI thumbprint of one without.
 	name := certstore.CertificateKey(cert)
-	ctx, attrs, unlock, attrsErr, err := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
+	ctx, rec, unlock, recErr, err := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
 	if err != nil {
 		// No lock is held: nothing may be read for or deleted by the
 		// cleanup, which stays pending for a retry.
@@ -709,32 +709,29 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	}
 
 	switch {
-	case attrsErr != nil:
-		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: attrsErr})
-	case attrs == nil:
+	case recErr != nil:
+		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: recErr})
+	case rec == nil:
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	case rec.CallerManaged:
+		// A bound CSR's key is the caller's: the revoked certificate
+		// stops being a user of it, and the key stays.
+		slog.Info("ca: revoke delete-keys: the certificate certifies a caller-managed key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+		}
+	case ca.keyStore == nil:
+		cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
 	default:
-		callerManaged, err := ca.issuedKeyCallerManaged(ctx, cert.SerialNumber)
-		switch {
-		case err != nil:
+		attrs, err := rec.keyAttributes()
+		if err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
-		case callerManaged:
-			// A bound CSR's key is the caller's: the revoked certificate
-			// stops being a user of it, and the key stays.
-			slog.Info("ca: revoke delete-keys: the certificate certifies a caller-managed key; keeping it",
-				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-			if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-				cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
-			}
-		case ca.keyStore == nil:
-			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		default:
-			if err := ca.deleteRevokedKey(ctx, cert, attrs, stored); err != nil {
-				cleanupErrs = append(cleanupErrs, err)
-			} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-				cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
-			}
+		} else if err := ca.deleteRevokedKey(ctx, cert, attrs, stored); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
+		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
 		}
 	}
 
@@ -768,27 +765,29 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 // the name until it is written, so it is read again once the locks are
 // held; when it then names a key whose lock is not held, the locks are
 // released and taken again with that key's, keeping the fixed lock order.
-// It returns the locked context, the record's attributes (nil when there is
-// none), the release function, the error reading the record and, last, the
-// error taking the locks, when none is held and the release function does
-// nothing.
-func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *types.KeyAttributes, func(), error, error) {
+// It returns the locked context, the record (nil when there is none), the
+// release function, the error reading the record and, last, the error
+// taking the locks, when none is held and the release function does
+// nothing. The record is returned whole, so whether its key is
+// caller-managed and which key it names come from one read: a record
+// removed since by another cleanup is never read as a CA-held key.
+func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *persistedIssuedKey, func(), error, error) {
 	// The read before the locks only picks the key lock to take first; its
 	// error is not reported, since the read under the locks decides.
-	attrs, _ := ca.resolveIssuedKeyAttributes(ctx, serial)
+	rec, _ := ca.readIssuedKeyRecord(ctx, serial)
 	for {
 		lockedCN := ""
-		if attrs != nil {
-			lockedCN = attrs.CN
+		if rec != nil {
+			lockedCN = rec.CN
 		}
 		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
 		if err != nil {
 			return ctx, nil, func() {}, nil, err
 		}
-		var attrsErr error
-		attrs, attrsErr = ca.resolveIssuedKeyAttributes(lockedCtx, serial)
-		if attrsErr != nil || attrs == nil || attrs.CN == lockedCN {
-			return lockedCtx, attrs, unlock, attrsErr, nil
+		var recErr error
+		rec, recErr = ca.readIssuedKeyRecord(lockedCtx, serial)
+		if recErr != nil || rec == nil || rec.CN == lockedCN {
+			return lockedCtx, rec, unlock, recErr, nil
 		}
 		unlock()
 	}
@@ -1396,16 +1395,6 @@ func (ca *CA) readIssuedKeyRecord(ctx context.Context, serial *big.Int) (*persis
 		return nil, &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
 	}
 	return &rec, nil
-}
-
-// issuedKeyCallerManaged reports whether serial's issued-key record marks
-// its key caller-managed.
-func (ca *CA) issuedKeyCallerManaged(ctx context.Context, serial *big.Int) (bool, error) {
-	rec, err := ca.readIssuedKeyRecord(ctx, serial)
-	if err != nil || rec == nil {
-		return false, err
-	}
-	return rec.CallerManaged, nil
 }
 
 // keyAttributes rebuilds the KeyAttributes the record was written from.
