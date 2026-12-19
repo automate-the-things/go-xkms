@@ -15,6 +15,7 @@ package cryptoagility
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -29,7 +30,29 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 		t.Fatal("no uses")
 	}
 	for _, u := range uses {
+		parsed, err := ParseUse(string(u))
+		if err != nil || parsed != u {
+			t.Errorf("ParseUse(%q) = %q, %v", u, parsed, err)
+		}
+		if err := (&Policy{Uses: []UsePolicy{{Use: u, MinStrength: 128}}}).Validate(); err != nil {
+			t.Errorf("%s: a policy naming the use: %v", u, err)
+		}
 		defaults := u.Defaults()
+		switch u.DefaultSource() {
+		case DefaultFromFormat:
+			if len(defaults) != 0 {
+				t.Errorf("%s: format default with names %v", u, defaults)
+			}
+			if _, err := Choose(u, NewSet()); !errors.Is(err, ErrFormatDefault) {
+				t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
+			}
+			continue
+		case DefaultFromKey:
+			if len(defaults) != 0 || len(u.Kinds()) == 0 {
+				t.Errorf("%s: key default with names %v, kinds %v", u, defaults, u.Kinds())
+			}
+			continue
+		}
 		if len(defaults) == 0 {
 			t.Errorf("%s: no default", u)
 			continue
@@ -61,39 +84,61 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 		if err != nil || got != defaults[0] {
 			t.Errorf("%s: Choose = %q, %v; want the default %q", u, got, err, defaults[0])
 		}
-		parsed, err := ParseUse(string(u))
-		if err != nil || parsed != u {
-			t.Errorf("ParseUse(%q) = %q, %v", u, parsed, err)
-		}
 	}
 }
 
 // TestUseDefaults_Contract pins the defaults of contract §3.
 func TestUseDefaults_Contract(t *testing.T) {
-	for _, tc := range []struct {
-		use  Use
-		want []Name
-	}{
-		{UseKeyReleaseWrap, []Name{"DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"}},
-		{UseEvidenceBindingDigest, []Name{Name(types.HashSHA512)}},
-		{UseMeasurementLogDigest, []Name{Name(types.HashSHA384)}},
-		{UseImageLayerKeyWrap, []Name{Name(types.WrapAES256KWP)}},
-		{UseSignedDocument, []Name{Name(types.SigECDSAWithSHA384)}},
-		{UseUnitCertificateKey, []Name{Name(types.AlgorithmECDSA)}},
-		{UseUnitCertificateCurve, []Name{Name(types.CurveP256)}},
-		{UseServiceAccountToken, []Name{Name(types.SigECDSAWithSHA256)}},
-		{UseStoredSecret, []Name{Name(types.AEADAES256GCM)}},
-		{UseKeyServiceWrap, []Name{Name(types.WrapAES256KWP), Name(types.WrapRSAOAEPSHA256)}},
-	} {
-		got := tc.use.Defaults()
-		if len(got) != len(tc.want) {
-			t.Errorf("%s: defaults %v, want %v", tc.use, got, tc.want)
+	// The rows of docs/crypto-agility/engineering.md §3, in order, one
+	// entry per parameter, written out here and not taken from Uses, so a
+	// use missing from the table fails.
+	type row struct {
+		use    string
+		source DefaultSource
+		names  []Name
+		format string
+	}
+	contract := []row{
+		{"key-release-wrap", DefaultFromName, []Name{"DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"}, ""},
+		{"evidence-binding-digest", DefaultFromName, []Name{"SHA-512"}, ""},
+		{"measurement-log-digest", DefaultFromName, []Name{"SHA-384"}, ""},
+		{"image-layer-key-wrap", DefaultFromName, []Name{"AES_256_KWP"}, ""},
+		{"state-data-key", DefaultFromName, []Name{"AES-256-GCM"}, ""},
+		{"image-layer-cipher", DefaultFromFormat, nil, "AES_256_CTR_HMAC_SHA256"},
+		{"signed-document", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"unit-certificate-key", DefaultFromName, []Name{"ECDSA"}, ""},
+		{"unit-certificate-curve", DefaultFromName, []Name{"P-256"}, ""},
+		{"certificate-issuer-signature", DefaultFromKey, nil, ""},
+		{"service-account-token", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
+		{"transparency-log-signature", DefaultFromKey, nil, ""},
+		{"luks2-cipher", DefaultFromFormat, nil, "aes-xts-plain64"},
+		{"luks2-key-size", DefaultFromFormat, nil, ""},
+		{"luks2-kdf", DefaultFromFormat, nil, ""},
+		{"luks2-integrity", DefaultFromFormat, nil, "none"},
+		{"stored-secret", DefaultFromName, []Name{"AES-256-GCM"}, ""},
+		{"key-service-wrap", DefaultFromName, []Name{"AES_256_KWP", "RSAES_OAEP_SHA_256"}, ""},
+	}
+	uses := Uses()
+	if len(uses) != len(contract) {
+		t.Errorf("Uses() has %d uses, the contract %d: %v", len(uses), len(contract), uses)
+	}
+	for i, c := range contract {
+		u, err := ParseUse(c.use)
+		if err != nil {
+			t.Errorf("contract use %q: %v", c.use, err)
 			continue
 		}
-		for i := range got {
-			if got[i] != tc.want[i] {
-				t.Errorf("%s: defaults %v, want %v", tc.use, got, tc.want)
-			}
+		if i < len(uses) && uses[i] != u {
+			t.Errorf("Uses()[%d] = %s, want %s", i, uses[i], u)
+		}
+		if u.DefaultSource() != c.source {
+			t.Errorf("%s: source %s, want %s", u, u.DefaultSource(), c.source)
+		}
+		if !slices.Equal(u.Defaults(), c.names) {
+			t.Errorf("%s: defaults %v, want %v", u, u.Defaults(), c.names)
+		}
+		if u.FormatDefault() != c.format {
+			t.Errorf("%s: format default %q, want %q", u, u.FormatDefault(), c.format)
 		}
 	}
 }
@@ -122,6 +167,9 @@ func TestUseKindOf(t *testing.T) {
 		{UseSignedDocument, Name(types.SigEd25519), KindSignature, nil},
 		{UseUnitCertificateCurve, Name(types.CurveEd25519), KindCurve, nil},
 		{UseStoredSecret, Name(types.HashSHA256), 0, ErrUnknownAlgorithm},
+		{UseTransparencyLogSignature, Name(types.QuantumAlgorithmMLDSA65), KindSignature, nil},
+		{UseImageLayerCipher, Name(types.AEADAES256GCM), KindAEAD, nil},
+		{UseLUKS2Cipher, Name(types.AEADAES256GCM), 0, ErrUnknownAlgorithm},
 		{Use("no-such-use"), Name(types.HashSHA256), 0, ErrUnknownUse},
 	} {
 		got, err := tc.use.KindOf(tc.name)
@@ -133,6 +181,25 @@ func TestUseKindOf(t *testing.T) {
 		}
 		if err != nil || got != tc.want {
 			t.Errorf("%s.KindOf(%q) = %v, %v; want %v", tc.use, tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// TestKeyDerivedDefault: a use whose default is the key's algorithm takes
+// the key's own name when Allowed runs under the key.
+func TestKeyDerivedDefault(t *testing.T) {
+	supported := NewSet()
+	for _, id := range Identifiers() {
+		supported[id.Name] = struct{}{}
+	}
+	for _, u := range []Use{UseTransparencyLogSignature, UseCertificateIssuerSignature} {
+		key := &Key{Names: NewSet(Name(types.SigEd25519)), Algorithm: Name(types.AlgorithmEd25519)}
+		allowed, err := Allowed(u, supported, nil, nil, key)
+		if err != nil {
+			t.Fatalf("%s: Allowed: %v", u, err)
+		}
+		if got, err := Choose(u, allowed); err != nil || got != Name(types.SigEd25519) {
+			t.Errorf("%s: Choose = %q, %v; want the key's %q", u, got, err, types.SigEd25519)
 		}
 	}
 }

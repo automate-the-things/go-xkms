@@ -28,8 +28,9 @@ import (
 //
 // A name that leaves a size open is given the strength of the smallest
 // size go-xkms accepts for it: RSA at a 2048-bit modulus (112), ECDSA keys
-// on P-224 (112), AES keys and AES_KWP at 128 bits. The key's own
-// algorithm bounds a call with a key (the key filter of Allowed). An ECDSA
+// on P-224 (112), AES keys and AES_KWP at 128 bits. A call with a key is
+// bounded by the key's own strength (Key.Strength in Allowed): a name's
+// rating is never taken for the key's. An ECDSA
 // signature name is rated at the curve its hash pairs with (FIPS 186-5:
 // SHA-256 with P-256, SHA-384 with P-384, SHA-512 with P-521). A hash is
 // rated by its collision resistance.
