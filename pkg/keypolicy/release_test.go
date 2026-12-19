@@ -391,14 +391,115 @@ func TestReleaseCondition_UnknownNamesRefused(t *testing.T) {
 
 func TestReleaseCondition_RepeatedBoundaryRefused(t *testing.T) {
 	for _, b := range []string{claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM, "paravisor:openhcl"} {
-		c := validCondition()
-		c.MinRootClass = claims.RootVirtual
-		c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware, b}
-		requireInvalidCondition(t, c)
+		t.Run(b, func(t *testing.T) {
+			ctx := context.Background()
+			s, raw := newTestStore(t)
+			c := validCondition()
+			c.MinRootClass = claims.RootVirtual
+			c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware, b}
 
-		c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware}
-		require.NoError(t, c.Validate())
+			rec := Implicit("k", "software")
+			rec.Policy = &Policy{Version: 1, Release: c}
+			requireInvalidWrite(t, s.Put(ctx, "acme", rec))
+			swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
+			requireInvalidWrite(t, err)
+			assert.False(t, swapped)
+			count, err := raw.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a refused write stores nothing")
+
+			c.VTPMBoundaries = []string{b, claims.BoundaryInGuestSoftware}
+			require.NoError(t, s.Put(ctx, "acme", rec))
+		})
 	}
+}
+
+
+// A condition stored with a repeated vTPM boundary before writes refused one
+// still validates, so the release still judges it, and a write that leaves
+// it as it was (a usage count) still lands.
+func TestReleaseCondition_StoredRepeatedBoundaryStillReleases(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+	c := validCondition()
+	c.MinRootClass = claims.RootVirtual
+	c.VTPMBoundaries = []string{claims.BoundaryHypervisor, claims.BoundaryHypervisor}
+	require.NoError(t, c.Validate(), "the release judges a stored repeat as before")
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, Release: c}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	next := stored.Clone()
+	next.Usage.Uses++
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, next)
+	require.NoError(t, err)
+	assert.True(t, swapped)
+	require.NoError(t, s.Put(ctx, "acme", next), "a Put that keeps the stored condition lands")
+}
+
+// A condition that names a member twice is refused, whatever case either
+// name is in and whichever value is null: a null after an explicit minimum
+// root class never keeps the lower stored one.
+func TestReleaseCondition_RepeatedMemberRefused(t *testing.T) {
+	stored := validCondition()
+	for _, body := range []string{
+		`{"min_root_class":"hardware-rooted","MIN_ROOT_CLASS":null}`,
+		`{"MIN_ROOT_CLASS":null,"min_root_class":"hardware-rooted"}`,
+		`{"min_root_class":"hardware-rooted","min_root_class":null}`,
+		`{"min_root_class":"hardware-rooted","min_root_class":"platform-rooted"}`,
+		`{"launch_measurements":[],"Launch_Measurements":null}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			update := *stored
+			assert.Error(t, json.Unmarshal([]byte(body), &update))
+			assert.Equal(t, *stored, update, "a refused update leaves the condition as it was")
+		})
+	}
+	update := *stored
+	require.NoError(t, json.Unmarshal([]byte(`{"min_root_class":"hardware-rooted"}`), &update))
+	assert.Equal(t, claims.RootHardwareRooted, update.EffectiveMinRootClass())
+}
+
+// TestStoreCountsUsesUnderAStoredInvalidCondition: a record stored before
+// Put refused invalid release conditions still has its uses counted, so its
+// usage-count limit still refuses the use past it.
+func TestStoreCountsUsesUnderAStoredInvalidCondition(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+	now := time.Unix(1_700_000_000, 0)
+
+	bad := validCondition()
+	bad.MinRootClass = claims.RootVirtual // a virtual minimum with no boundary
+	require.Error(t, bad.Validate())
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 1, Release: bad}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Save(ctx, &Entity{Name: name, Record: *rec}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, stored.Check("", OpSign, 0, now), "the first use is within the limit")
+	next := stored.Clone()
+	next.Use(OpSign, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, next)
+	require.NoError(t, err, "a usage count write is not judged on the stored condition")
+	require.True(t, swapped)
+
+	got, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), got.Usage.Uses, "the use is counted")
+	var denied *PolicyDeniedError
+	assert.True(t, errors.As(got.Check("", OpSign, 0, now), &denied), "the use past the limit is refused")
+	assert.Equal(t, bad, got.Policy.Release, "the stored condition is left as it was")
 }
 
 // A condition an earlier version stored reads back through the Store: it
