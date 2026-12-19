@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -58,9 +59,8 @@ const harnessLabel = "xkms-kubernetes-harness"
 // it to the run's compose namespace, go-xkms-<run id> (go-xkms-ci-<run>-... on
 // CI). Every container name starts with it, so the CI stale-stack reaper
 // (scripts/reap-stale-ci-stacks.sh, prefix go-xkms-ci-) recovers one a dead
-// job left, and every container carries it in harnessRunLabel, so
-// test/scripts/clean-test-containers.sh removes the run's containers, running
-// or not, when the test process could not (a timeout or a cancellation).
+// job left (a timeout or a cancellation the test process could not clean up
+// after), and every container carries it in harnessRunLabel.
 const RunEnv = "XKMS_K8S_RUN"
 
 // harnessRunLabel labels every container with the run that owns it (RunEnv).
@@ -155,6 +155,9 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Released after the harness's containers are gone: cleanups run last
+	// registered first, and h.Stop's is registered below.
+	t.Cleanup(func() { releasePorts(ports) })
 	idBytes := make([]byte, 4)
 	if _, err := rand.Read(idBytes); err != nil {
 		return nil, err
@@ -442,21 +445,64 @@ func peerContainer(ctx context.Context) (string, error) {
 }
 
 // freePorts returns n distinct loopback ports that were free a moment ago.
+// freePorts returns n distinct loopback ports that were free a moment ago and
+// that no other live harness of this process holds. The containers bind them
+// only later, after the probe listener is closed, so without the reservation
+// two harnesses started in parallel could be handed the same port.
+// portsMu guards reservedPorts, the loopback ports the live harnesses of this
+// process were handed (freePorts) and have not released (releasePorts).
+var (
+	portsMu       sync.Mutex
+	reservedPorts = map[int]bool{}
+)
+
+// maxPortProbes bounds how many ports one freePorts call probes.
+const maxPortProbes = 1000
+
+// probePort returns a loopback port the kernel reports free now. A variable,
+// so a test can hand out a port twice as the kernel may.
+var probePort = func() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// releasePorts returns ports from freePorts for another harness to use.
+func releasePorts(ports []int) {
+	portsMu.Lock()
+	defer portsMu.Unlock()
+	for _, p := range ports {
+		delete(reservedPorts, p)
+	}
+}
+
 func freePorts(n int) ([]int, error) {
-	var ls []net.Listener
-	defer func() {
-		for _, l := range ls {
-			_ = l.Close()
-		}
-	}()
+	portsMu.Lock()
+	defer portsMu.Unlock()
 	ports := make([]int, 0, n)
-	for range n {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	unreserve := func() {
+		for _, p := range ports {
+			delete(reservedPorts, p)
+		}
+	}
+	for tries := 0; len(ports) < n; tries++ {
+		if tries >= maxPortProbes {
+			unreserve()
+			return nil, fmt.Errorf("no %d free loopback ports outside the %d reserved after %d probes", n, len(reservedPorts), tries)
+		}
+		p, err := probePort()
 		if err != nil {
+			unreserve()
 			return nil, err
 		}
-		ls = append(ls, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
+		if reservedPorts[p] {
+			continue
+		}
+		reservedPorts[p] = true
+		ports = append(ports, p)
 	}
 	return ports, nil
 }
