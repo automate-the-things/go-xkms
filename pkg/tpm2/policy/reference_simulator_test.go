@@ -283,7 +283,9 @@ func TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName(t *testing.T)
 // restores a revoked branch without signed reference values: neither a pcr
 // branch nor a branch without a pcr condition, such as a password recovery
 // branch, is re-approved by an update with no CoRIM, and a refused update
-// leaves the revoked branch revoked.
+// leaves the revoked branch revoked. The signed update of the pcr branch
+// restores the recovery branch with it, so a revoke never disables a
+// recovery branch for good.
 func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
@@ -292,15 +294,18 @@ func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 
-	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", signedReference(t, signer, registeredImage[:]))
-	require.NoError(t, err)
-	require.Error(t, f.sign("acme", key), "recovery stays revoked after the pcr update")
-
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", nil)
 	require.Error(t, err, "a pcr branch needs signed reference values")
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "recovery", nil)
 	require.Error(t, err, "a revoked recovery branch is not restored without signed reference values")
 	require.Error(t, f.sign("acme", key), "recovery stays revoked")
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	require.Len(t, updated.Approvals, 2)
+	assert.NotNil(t, updated.Approvals[0], "the named branch is re-signed")
+	assert.NotNil(t, updated.Approvals[1], "the recovery branch is restored with it")
+	require.NoError(t, f.sign("acme", key), "the recovery branch authorizes with its password again")
 }
 
 // TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy proves no
