@@ -114,7 +114,18 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 			// ends, so none of them commits after another writer may take
 			// the guard over.
 			leaseEnd := mine.Expires.Add(-writeGuardMargin)
-			guarded, cancel := context.WithDeadline(context.WithValue(ctx, guardLeaseKey{}, leaseEnd), leaseEnd)
+			fenced, err := s.holdFence(ctx, holder)
+			if err != nil {
+				releaseCtx, done := context.WithTimeout(context.Background(), writeGuardRelease)
+				_, _ = s.guard.DeleteIfMatch(releaseCtx, mine)
+				done()
+				return nil, nil, err
+			}
+			// Every write the holder makes commits only while the guard
+			// record is still the holder's (saveGuarded): a write the
+			// deadline does not stop in time is refused by the storage once
+			// another writer has taken the guard over.
+			guarded, cancel := context.WithDeadline(fenced, leaseEnd)
 			release := func() {
 				cancel()
 				releaseCtx, done := context.WithTimeout(context.Background(), writeGuardRelease)
@@ -136,16 +147,3 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 	}
 }
 
-// guardLeaseKey is the context key of the time a holder's guarded writes
-// must stop by (lockWrites).
-type guardLeaseKey struct{}
-
-// guardLeaseEnd returns the time the guarded writes of ctx must stop by:
-// the holder's lease less writeGuardMargin. A context that holds no guard
-// has no time left.
-func guardLeaseEnd(ctx context.Context) time.Time {
-	if end, ok := ctx.Value(guardLeaseKey{}).(time.Time); ok {
-		return end
-	}
-	return time.Time{}
-}
