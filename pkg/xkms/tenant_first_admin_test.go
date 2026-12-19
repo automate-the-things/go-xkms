@@ -13,7 +13,10 @@
 package xkms
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -51,7 +54,12 @@ func TestCreateTenantWithAdmin_BindsTheFirstAdmin(t *testing.T) {
 	u, thumbprint, ok := admins.Admin("tenant-c", "alice")
 	require.True(t, ok, "the first admin is created in the new tenant")
 	assert.Equal(t, []string{qrdbsdk.SystemRoleID("tenant-c", qrdbsdk.PermissionRoleAdmin)}, u.RoleIDs)
-	assert.Equal(t, testutil.FirstAdminKeyFingerprint(), thumbprint)
+	block, _ := pem.Decode([]byte(testutil.FirstAdminCertPEM()))
+	require.NotNil(t, block)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(cert), thumbprint,
+		"the hex key fingerprint is bound as go-qrdb's SPKI thumbprint of the same key")
 }
 
 // TestCreateTenantWithAdmin_RefusesWithoutAdmin checks a create naming no
@@ -65,6 +73,9 @@ func TestCreateTenantWithAdmin_RefusesWithoutAdmin(t *testing.T) {
 		"no username":    {TenantFirstAdmin{KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
 		"no fingerprint": {TenantFirstAdmin{Username: "alice"}, "key fingerprint"},
 		"blank username": {TenantFirstAdmin{Username: "  ", KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
+		"fingerprint not hex": {TenantFirstAdmin{Username: "alice", KeyFingerprint: strings.Repeat("z", 64)}, firstAdminFingerprintForm},
+		"fingerprint too short": {TenantFirstAdmin{Username: "alice", KeyFingerprint: testutil.FirstAdminKeyFingerprint()[:62]}, firstAdminFingerprintForm},
+		"fingerprint base64url": {TenantFirstAdmin{Username: "alice", KeyFingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, firstAdminFingerprintForm},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, admins := newFirstAdminTestService(t)

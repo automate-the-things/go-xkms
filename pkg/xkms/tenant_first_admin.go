@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -39,7 +40,8 @@ type TenantFirstAdmin struct {
 }
 
 // FirstAdminRequiredError refuses a tenant create that names no first admin,
-// or names one without the field Missing.
+// names one without the field Missing, or names a key fingerprint that is not
+// 64 hex characters (Missing then says the form it must take).
 type FirstAdminRequiredError struct {
 	TenantID string
 	Missing  string
@@ -60,7 +62,23 @@ func (a TenantFirstAdmin) validate(tenantID string) error {
 	if strings.TrimSpace(a.KeyFingerprint) == "" {
 		return &FirstAdminRequiredError{TenantID: tenantID, Missing: "key fingerprint"}
 	}
+	if sum, err := hex.DecodeString(a.KeyFingerprint); err != nil || len(sum) != sha256.Size {
+		return &FirstAdminRequiredError{TenantID: tenantID, Missing: firstAdminFingerprintForm}
+	}
 	return nil
+}
+
+// firstAdminFingerprintForm is FirstAdminRequiredError.Missing for a key
+// fingerprint that is not the hex SHA-256 of a SubjectPublicKeyInfo.
+const firstAdminFingerprintForm = "key fingerprint as 64 hex characters (the SHA-256 of its SubjectPublicKeyInfo)"
+
+// thumbprint returns the key fingerprint in the form go-qrdb binds an mTLS
+// identity under: the same SHA-256 of the SubjectPublicKeyInfo, base64url
+// with no padding (qrdbsdk.ComputeSPKIThumbprint). Call it only after
+// validate has passed.
+func (a TenantFirstAdmin) thumbprint() string {
+	sum, _ := hex.DecodeString(a.KeyFingerprint)
+	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
 // KeyFingerprint returns the TenantFirstAdmin.KeyFingerprint of a public key
@@ -142,7 +160,7 @@ func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdmi
 		if err != nil {
 			return &ErrUserOperation{Operation: "create first admin", Err: err}
 		}
-		if _, err := s.users.AddCertBinding(ctx, u.ID, admin.KeyFingerprint, 0); err != nil {
+		if _, err := s.users.AddCertBinding(ctx, u.ID, admin.thumbprint(), 0); err != nil {
 			s.rollbackCreatedUser(ctx, u.ID)
 			return &ErrUserOperation{Operation: "bind first admin key", Err: err}
 		}
@@ -165,7 +183,7 @@ func bindFirstAdminOnNode(ctx context.Context, users FirstAdminUserService, tena
 	if err != nil {
 		return &ErrUserOperation{Operation: "create first admin", Err: err}
 	}
-	if _, err := users.AddCertBinding(ctx, u.ID, admin.KeyFingerprint, 0); err != nil {
+	if _, err := users.AddCertBinding(ctx, u.ID, admin.thumbprint(), 0); err != nil {
 		if delErr := users.DeleteUser(ctx, u.ID); delErr != nil {
 			log.Printf("xkms: rollback of first admin %d of tenant %q failed: %v", u.ID, tenantID, delErr)
 		}
