@@ -145,6 +145,13 @@ var platformScopeRPCs = map[string]platformScopeRPC{
 		return rpcErr(s.GeneratePIVCSR(ctx, &pb.GeneratePIVCSRRequest{Backend: "software", Slot: "9a", Subject: "server"}))
 	},
 
+	// The credential strategy is platform-global (#3387); the fixture wires no
+	// credential service, so a tenant is refused before the service's
+	// absence is reported.
+	"GetCredentialStrategy": func(ctx context.Context, s *Service) error {
+		return rpcErr(s.GetCredentialStrategy(ctx, &pb.GetCredentialStrategyRequest{}))
+	},
+
 	"GetTenantTPMMode": func(ctx context.Context, s *Service) error {
 		return rpcErr(s.GetTenantTPMMode(ctx, &pb.TenantTPMModeRequest{TenantId: "tenant-b"}))
 	},
