@@ -25,6 +25,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -568,6 +570,34 @@ func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {
 	assert.Nil(t, rel)
 	assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the release past the limit is refused")
 	assert.Equal(t, uint64(2), rec.Usage.Uses)
+}
+
+// A release whose decision passes but whose wrapping fails (here the
+// result identifier is too long for the HPKE info) is withheld and audited
+// once, with the error verdict; it is not a use of the key. A failure the
+// audit sink cannot record reports both.
+func TestReleaseKey_WrapFailureIsAudited(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	a.resultID = strings.Repeat("r", math.MaxUint16+1)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel, "the release is withheld")
+	assert.ErrorIs(t, err, ErrInvalidInfo)
+	var refusal *RefusalError
+	assert.False(t, errors.As(err, &refusal), "a wrapping failure is not a refusal")
+	require.Len(t, f.sink.events, 1, "the failed release is audited once")
+	assert.Equal(t, verdictError, f.sink.events[0].Verdict)
+	assert.Equal(t, req.Record.KeyID, f.sink.events[0].KeyID)
+	assert.Zero(t, req.Record.Usage.Uses, "a withheld release is not a use")
+
+	again, a := f.request(t)
+	a.resultID = strings.Repeat("r", math.MaxUint16+1)
+	f.sink.err = errors.New("audit store down")
+	rel, err = f.r.ReleaseKey(context.Background(), again)
+	assert.Nil(t, rel)
+	assert.ErrorIs(t, err, ErrInvalidInfo)
+	var auditErr *AuditError
+	assert.True(t, errors.As(err, &auditErr), "an unrecorded failure reports both")
 }
 
 func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
