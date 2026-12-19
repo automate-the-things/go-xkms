@@ -613,12 +613,13 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	return t.service.IssueEKCertificate(ctx, req)
 }
 
-// IssueAKCertificate issues an Attestation Key certificate.
-func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-	return t.service.IssueAKCertificate(ctx, req)
+// IssueAKCertificate is disabled by owner ruling 2026 (#3013): the standalone
+// AK certificate command issues without TPM-residency proof. It answers
+// transport.ErrMethodNotFound at this boundary, whatever servicer is attached,
+// so an injected XKMSServicer that still implements the method is never
+// reached (#3140).
+func (t *Transport) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	return nil, transport.ErrMethodNotFound
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID.

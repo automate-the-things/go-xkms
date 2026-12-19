@@ -172,11 +172,24 @@ func TestProtoGolden_ServedByXkmsd(t *testing.T) {
 	require.Equal(t, codes.Unimplemented, probeMethod(t, conn, unknown),
 		"a method the golden does not list must be answered Unimplemented, or the probe below proves nothing")
 
-	var missing []string
+	// The xkms.v1 contract still declares the RPCs the server disables (owner
+	// ruling 2026, #3140): no listener registers them, so each is answered
+	// Unimplemented, exactly as the unknown method above.
+	disabled := make(map[string]bool)
+	disabled[xkmsv1.KeystoreService_IssueAKCertificate_FullMethodName] = true
+	var missing, served []string
 	for _, m := range methods {
-		if code := probeMethod(t, conn, m); code == codes.Unimplemented {
+		code := probeMethod(t, conn, m)
+		if disabled[m.fullMethod] {
+			if code != codes.Unimplemented {
+				served = append(served, m.line+" ("+code.String()+")")
+			}
+			continue
+		}
+		if code == codes.Unimplemented {
 			missing = append(missing, m.line)
 		}
 	}
 	require.Empty(t, missing, "rpcs listed in %s that xkmsd does not serve", protoGolden)
+	require.Empty(t, served, "disabled rpcs xkmsd resolves instead of answering Unimplemented")
 }
