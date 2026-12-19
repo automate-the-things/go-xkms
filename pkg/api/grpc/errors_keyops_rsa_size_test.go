@@ -15,11 +15,13 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -41,8 +43,16 @@ func TestMapKeyOpError_RSAWrappingKeySizeIsInvalidArgument(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := status.Code(mapKeyOpError(context.Background(), nil, tt.err)); got != codes.InvalidArgument {
+			mapped := mapKeyOpError(context.Background(), nil, tt.err)
+			if got := status.Code(mapped); got != codes.InvalidArgument {
 				t.Errorf("code = %v, want %v", got, codes.InvalidArgument)
+			}
+			// The refusal keeps its type across the wire, so a client (the
+			// PKCS#11 module) reports it as a size refusal.
+			st, _ := status.FromError(mapped)
+			var sizeErr *types.RSAKeySizeError
+			if !errors.As(pbconv.RSAKeySizeFromStatus(status.ErrorProto(st.Proto())), &sizeErr) {
+				t.Errorf("status %v does not carry the RSA key size refusal", mapped)
 			}
 		})
 	}
