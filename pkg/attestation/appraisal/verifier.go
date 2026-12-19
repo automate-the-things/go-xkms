@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
@@ -1480,7 +1481,7 @@ func init() {
 // newer list may restore a root an older one withdrew, so a position read
 // apart from the withdrawals could report a list the verdict was not
 // judged by. The store is read once, as one snapshot
-// (truststore.ReadPlatformRootSnapshot, or a store's own
+// (the trust-root store's own reader through rootsnapshot, or a store's own
 // platformRootSnapshotter). A store that only answers its quarantine and
 // removals apart is refused: a root that moves between the two on every
 // read is missed by every pair of reads, so no number of reads judges it.
@@ -1489,12 +1490,12 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 		return nil, nil, nil
 	}
 	var (
-		snap truststore.PlatformRootSnapshot
+		snap rootsnapshot.Snapshot[truststore.RootListPosition]
 		err  error
 	)
 	switch roots := a.platformRoots.(type) {
 	case *truststore.DAOStore:
-		snap, err = truststore.ReadPlatformRootSnapshot(ctx, roots)
+		snap, err = rootsnapshot.Read[truststore.RootListPosition](ctx, roots)
 	case platformRootSnapshotter:
 		snap, err = roots.PlatformRootSnapshot(ctx)
 	default:
@@ -1511,9 +1512,9 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 
 // platformRootSnapshotter is a platform trust-root store that reads its
 // quarantined roots, withdrawals and list positions together
-// (as truststore.ReadPlatformRootSnapshot reads a DAOStore).
+// (as rootsnapshot.Read reads a DAOStore).
 type platformRootSnapshotter interface {
-	PlatformRootSnapshot(ctx context.Context) (truststore.PlatformRootSnapshot, error)
+	PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error)
 }
 
 // errPlatformRootsNoSnapshot is the cause of the StoreError an appraisal

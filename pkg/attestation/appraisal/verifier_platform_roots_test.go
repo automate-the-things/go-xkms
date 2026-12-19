@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -53,16 +54,16 @@ func (p *platformRoots) RemovedFingerprints() ([]string, error) {
 
 // PlatformRootSnapshot reads the quarantine and the removals together, as
 // the appraiser requires of a platform store.
-func (p *platformRoots) PlatformRootSnapshot(context.Context) (truststore.PlatformRootSnapshot, error) {
+func (p *platformRoots) PlatformRootSnapshot(context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
 	certs, err := p.CertificatesByPurpose(truststore.PurposeSynced)
 	if err != nil {
-		return truststore.PlatformRootSnapshot{}, err
+		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
 	}
 	removed, err := p.RemovedFingerprints()
 	if err != nil {
-		return truststore.PlatformRootSnapshot{}, err
+		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
 	}
-	snap := truststore.PlatformRootSnapshot{Removed: removed}
+	snap := rootsnapshot.Snapshot[truststore.RootListPosition]{Removed: removed}
 	for _, cert := range certs {
 		snap.Quarantined = append(snap.Quarantined, truststore.Fingerprint(cert))
 	}
@@ -291,13 +292,13 @@ func (p *positionedRoots) RootListPositions() ([]truststore.RootListPosition, er
 }
 
 // PlatformRootSnapshot reads the withdrawals and the positions together.
-func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (truststore.PlatformRootSnapshot, error) {
+func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
 	snap, err := p.platformRoots.PlatformRootSnapshot(ctx)
 	if err != nil {
-		return truststore.PlatformRootSnapshot{}, err
+		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
 	}
 	if p.positionsErr != nil {
-		return truststore.PlatformRootSnapshot{}, p.positionsErr
+		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, p.positionsErr
 	}
 	snap.Positions = p.positions
 	return snap, nil
