@@ -174,7 +174,7 @@ declares the scope of every name it knows; xkms declares only the names it owns
 
 The `credentials` pairs are go-qrdb's self-scoped declarations, so the
 permission gate passes a tenant-scoped identity whose role holds them (a
-tenant's Admin does); the platform-only refusal of Submit and List is the
+tenant's Admin does); the platform-only refusal of Submit, Strategy and List is the
 service's, past the gate (`TestCredentialPermissions_DeclaredSelfScoped`,
 `TestCredentialRoutes_WireAnswersWithPinnedAuthorizer`,
 `pkg/api/rest/credentials_scope_authz_test.go`).
