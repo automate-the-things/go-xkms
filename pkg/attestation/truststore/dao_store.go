@@ -64,6 +64,9 @@ type DAOStore struct {
 	ownershipChecked func()
 	listRead         func()
 	snapshotRead     func()
+	// certificatesRead runs after CertificatesByPurpose has read the
+	// quarantined certificates and before it reads the withdrawals.
+	certificatesRead func()
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -703,20 +706,65 @@ func (s *DAOStore) storedByPurpose(ctx context.Context, purpose CertPurpose) ([]
 // the platform trust-root snapshot applies (platformWithdrawals).
 func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error) {
 	ctx := context.Background()
-	certs, err := s.GetByPurpose(ctx, purpose)
-	if err != nil || purpose != PurposeSynced {
-		return certs, err
+	if purpose != PurposeSynced {
+		return s.GetByPurpose(ctx, purpose)
+	}
+	// The certificates and the quarantined fingerprints are separate
+	// reads: a quarantine or a restore between them leaves a quarantined
+	// fingerprint without a certificate read for it, and the reads are
+	// made again. Only a record whose certificate does not parse fails
+	// the read as such.
+	var missing string
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		kept, unseen, err := s.quarantinedCertificates(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if unseen == "" {
+			return kept, nil
+		}
+		missing = unseen
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("quarantined root %s: no certificate read for it", missing)}
+}
+
+
+// quarantinedCertificates reads the certificates of the quarantined roots
+// once. It returns a quarantined fingerprint no certificate was read for,
+// or "" when every one was read; a quarantined root whose stored
+// certificate does not parse fails the read, rather than leave a caller
+// trusting the root.
+func (s *DAOStore) quarantinedCertificates(ctx context.Context) ([]*x509.Certificate, string, error) {
+	certs, err := s.GetByPurpose(ctx, PurposeSynced)
+	if err != nil {
+		return nil, "", err
 	}
 	// A root quarantined one by one stays quarantined beside a held
 	// quarantine list, so its record's certificate is named too.
-	stored, err := s.storedByPurpose(ctx, PurposeSynced)
+	unparsed := make(map[string]struct{})
+	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if entity.Purpose != string(PurposeSynced) {
+				continue
+			}
+			cert, parseErr := parsePEMBytes([]byte(entity.PEM))
+			if parseErr != nil {
+				unparsed[entity.Fingerprint] = struct{}{}
+				continue
+			}
+			certs = append(certs, cert)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	certs = append(certs, stored...)
+	if s.certificatesRead != nil {
+		s.certificatesRead()
+	}
 	_, quarantined, _, err := s.platformWithdrawals(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	withdrawn := make(map[string]struct{}, len(quarantined))
 	for _, fingerprint := range quarantined {
@@ -734,15 +782,16 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 			named[fingerprint] = struct{}{}
 		}
 	}
-	// A quarantined root whose stored certificate no longer parses cannot
-	// be returned as a certificate: the read fails rather than leave a
-	// caller trusting the root.
 	for _, fingerprint := range quarantined {
-		if _, ok := named[fingerprint]; !ok {
-			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("quarantined root %s: stored certificate does not parse", fingerprint)}
+		if _, ok := named[fingerprint]; ok {
+			continue
 		}
+		if _, bad := unparsed[fingerprint]; bad {
+			return nil, "", &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("quarantined root %s: stored certificate does not parse", fingerprint)}
+		}
+		return nil, fingerprint, nil
 	}
-	return kept, nil
+	return kept, "", nil
 }
 
 // RemovedFingerprints returns the fingerprints of the roots removed from
