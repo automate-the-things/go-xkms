@@ -446,6 +446,26 @@ func TestCryptoPolicyCache_ClearDuringLoadIsNotUndone(t *testing.T) {
 	require.True(t, ok, "a load no write overtook is cached")
 }
 
+
+// TestCryptoPolicyCache_OvertakenOnEveryAttemptIsNotServed holds that a load
+// a write overtook on every attempt fails with a retryable conflict instead
+// of serving the policies the write replaced.
+func TestCryptoPolicyCache_OvertakenOnEveryAttemptIsNotServed(t *testing.T) {
+	var c cryptoPolicyCache
+	reads := 0
+	op, tn, err := c.load("acme", func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+		reads++
+		c.clear() // a write lands during every read
+		return &cryptoagility.Policy{}, &cryptoagility.Policy{}, nil
+	})
+	require.ErrorIs(t, err, policystore.ErrRevisionConflict)
+	assert.Nil(t, op)
+	assert.Nil(t, tn)
+	assert.Equal(t, cryptoPolicyLoadAttempts+1, reads)
+	_, _, ok := c.get("acme", time.Now())
+	assert.False(t, ok)
+}
+
 // --- key-service-wrap: WrapKeyByID, UnwrapKeyByID, WrapKey and UnwrapKey ---
 
 // peWrapFixture generates a KEK and an exportable target and wraps the
