@@ -68,24 +68,14 @@ func TestModule_MCPToolPermissions(t *testing.T) {
 	assert.True(t, sawIdentityGated, "expected at least one identity-gated tool in the fixture")
 }
 
-// TestModule_PublicGRPCMethods pins the exact set of KeystoreService RPCs
-// admitted into qrdb's unified-server gRPC interceptor without
-// authentication. xkms.proto leaves Health and Algorithms unannotated with
-// (qrdb.v1.permission), so a regression that drops an entry here silently
-// DEFAULT-DENYs that RPC instead of failing a test — the doc comment on
-// PublicGRPCMethods spells out exactly this failure mode.
+// TestModule_PublicGRPCMethods pins that no KeystoreService RPC is admitted
+// into qrdb's unified-server gRPC interceptor without authentication: every
+// RPC carries a (qrdb.v1.permission) option instead.
 func TestModule_PublicGRPCMethods(t *testing.T) {
 	m, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	got := m.PublicGRPCMethods()
-	want := []string{
-		"/xkms.v1.KeystoreService/Health",
-		"/xkms.v1.KeystoreService/Algorithms",
-		"/xkms.v1.KeystoreService/BeginAuthentication",
-		"/xkms.v1.KeystoreService/FinishAuthentication",
-	}
-	assert.Equal(t, want, got)
+	assert.Empty(t, m.PublicGRPCMethods(), "the keystore plane admits no unauthenticated RPC")
 }
 
 // TestModule_WithSessionOptionsAndPIVLogin_Plumbed proves WithSessionOptions

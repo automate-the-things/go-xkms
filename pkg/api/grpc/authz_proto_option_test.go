@@ -42,6 +42,11 @@ func goldenProtoPermissions(t *testing.T) map[string]string {
 	for method, perm := range goldenRPCPermissions {
 		expanded[method] = perm
 	}
+	for method, perm := range interceptorOnlyRPCs {
+		_, dup := goldenRPCPermissions[method]
+		require.False(t, dup, "%s is both handler-gated and interceptor-only", method)
+		expanded[method] = perm
+	}
 	return expanded
 }
 
@@ -116,47 +121,17 @@ func TestRPCPermissions_ProtoOptionMatchesGoldenTable(t *testing.T) {
 	}
 }
 
-// TestRPCPermissions_UnannotatedRPCsAreTheUngatedOnes pins the complement: the
-// RPCs WITHOUT the proto option are exactly the RPCs without an in-handler
-// authorization gate. On the unified server an unannotated RPC is DEFAULT-DENY
-// until deliberately annotated, so this list is the explicit register of that
-// exposure — an RPC cannot silently join it.
-func TestRPCPermissions_UnannotatedRPCsAreTheUngatedOnes(t *testing.T) {
-	// The ungated surface: health/discovery, secure-ECDH session RPCs, the
-	// WebAuthn ceremony (which authenticates by ceremony, not by RBAC
-	// permission), and enrollment-invitation redemption (which
-	// authenticates by the single-use invitation token, not by RBAC
-	// permission — there is no credential yet to hold one; go-xkms#1294
-	// part B). The key-version RPCs left it when they were implemented.
-	wantUnannotated := map[string]struct{}{
-		"Health":                   {},
-		"Algorithms":               {},
-		"DeriveKeyECDHSecure":      {},
-		"GenerateEphemeralECDH":    {},
-		"UseResidentKey":           {},
-		"DestroyResidentKey":       {},
-		"BeginRegistration":        {},
-		"FinishRegistration":       {},
-		"BeginAuthentication":      {},
-		"FinishAuthentication":     {},
-		"GetInvite":                {},
-		"BeginInviteRegistration":  {},
-		"FinishInviteRegistration": {},
-		"ActivateInvitePIV":        {},
-	}
-
+// TestRPCPermissions_NoRPCIsUnannotated pins the complement: every
+// KeystoreService RPC carries the proto option. go-qrdb refuses to start a
+// module that leaves an RPC unannotated and outside PublicGRPCMethods, and
+// the keystore module lists no public RPC, so an RPC cannot join the
+// ungated surface at all.
+func TestRPCPermissions_NoRPCIsUnannotated(t *testing.T) {
 	methods := keystoreMethodDescriptors(t)
 	for i := 0; i < methods.Len(); i++ {
 		m := methods.Get(i)
-		name := string(m.Name())
 		_, hasOption := methodPermissionOption(t, m)
-		_, expectedUngated := wantUnannotated[name]
-		if expectedUngated {
-			assert.False(t, hasOption,
-				"method %q is registered as ungated but carries option (qrdb.v1.permission); update the register", name)
-		} else {
-			assert.True(t, hasOption,
-				"method %q lost its option (qrdb.v1.permission) annotation (it would be DEFAULT-DENY on the unified server)", name)
-		}
+		assert.True(t, hasOption,
+			"method %q has no option (qrdb.v1.permission); xkmsd would refuse to start", m.Name())
 	}
 }

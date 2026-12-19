@@ -585,8 +585,8 @@ type KeystoreServiceClient interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(ctx context.Context, in *GeneratePIVCSRRequest, opts ...grpc.CallOption) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(ctx context.Context, in *AlgorithmsRequest, opts ...grpc.CallOption) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*CreateTenantResponse, error)
@@ -795,9 +795,9 @@ type KeystoreServiceClient interface {
 	BeginAuthentication(ctx context.Context, in *BeginAuthenticationRequest, opts ...grpc.CallOption) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(ctx context.Context, in *FinishAuthenticationRequest, opts ...grpc.CallOption) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call.
 	GetInvite(ctx context.Context, in *GetInviteRequest, opts ...grpc.CallOption) (*GetInviteResponse, error)
 	BeginInviteRegistration(ctx context.Context, in *BeginInviteRegistrationRequest, opts ...grpc.CallOption) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, in *FinishInviteRegistrationRequest, opts ...grpc.CallOption) (*FinishInviteRegistrationResponse, error)
@@ -3525,8 +3525,8 @@ type KeystoreServiceServer interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(context.Context, *GeneratePIVCSRRequest) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(context.Context, *AlgorithmsRequest) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(context.Context, *CreateTenantRequest) (*CreateTenantResponse, error)
@@ -3735,9 +3735,9 @@ type KeystoreServiceServer interface {
 	BeginAuthentication(context.Context, *BeginAuthenticationRequest) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(context.Context, *FinishAuthenticationRequest) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call.
 	GetInvite(context.Context, *GetInviteRequest) (*GetInviteResponse, error)
 	BeginInviteRegistration(context.Context, *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(context.Context, *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)

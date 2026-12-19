@@ -14,7 +14,9 @@ import "qrdb/v1/permission.proto";
 // KeystoreService provides key management and cryptographic operations
 service KeystoreService {
   // Health returns the health status of the service
-  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc Health(HealthRequest) returns (HealthResponse) {
+    option (qrdb.v1.permission) = "keys:get";
+  }
 
   // ListBackends returns all available backend providers
   rpc ListBackends(ListBackendsRequest) returns (ListBackendsResponse) {
@@ -361,17 +363,25 @@ service KeystoreService {
   // DeriveKeyECDHSecure performs ECDH key agreement with configurable security modes
   // Supports EXPORT (returns key bytes), HSM_RESIDENT (keeps key in HSM),
   // HSM_KDF (runs KDF in HSM), and TPM_WRAPPED (seals key in TPM)
-  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse);
+  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse) {
+    option (qrdb.v1.permission) = "keys:derive";
+  }
 
   // UseResidentKey performs a cryptographic operation using an HSM/TPM-resident key
-  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse);
+  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:derive";
+  }
 
   // DestroyResidentKey destroys an HSM/TPM-resident derived key
-  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse);
+  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:delete";
+  }
 
   // GenerateEphemeralECDH generates an ephemeral ECDH key pair inside the TPM
   // and derives a shared secret with the peer's static public key
-  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse);
+  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse) {
+    option (qrdb.v1.permission) = "keys:derive";
+  }
 
   // SaveCert stores a certificate
   rpc SaveCert(SaveCertRequest) returns (SaveCertResponse) {
@@ -721,9 +731,11 @@ service KeystoreService {
 
 
   // Algorithms reports the cryptographic algorithms this build supports and
-  // which backends provide each one. Public discovery: it reflects compiled-in
-  // capability only and reads no state.
-  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse);
+  // which backends provide each one. It reflects compiled-in capability only
+  // and reads no state.
+  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse) {
+    option (qrdb.v1.permission) = "keys:list";
+  }
 
   // ==================== Tenant Operations ====================
 
@@ -1225,24 +1237,40 @@ service KeystoreService {
   // JSON-marshaled WebAuthn options plus an opaque session ID; the client
   // drives an authenticator and echoes the session ID back to
   // FinishRegistration together with the attestation JSON.
-  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse);
-  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse);
+  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:create";
+  }
+  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:create";
+  }
 
   // FIDO2/WebAuthn authentication (login) ceremony. BeginAuthentication returns
   // the JSON-marshaled WebAuthn assertion options plus an opaque session ID; the
   // client drives an authenticator and echoes the session ID back to
   // FinishAuthentication together with the assertion JSON.
-  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse);
-  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse);
+  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:verify";
+  }
+  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:verify";
+  }
 
   // Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-  // provisioned with zero credentials enrolls its first one. Deliberately
-  // ungated, for the same reason the ceremony RPCs above are: there is no
-  // credential yet to authenticate a request with.
-  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse);
-  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse);
-  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse);
-  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse);
+  // provisioned with zero credentials enrolls its first one. Every
+  // KeystoreService RPC carries a permission, these included: the unified
+  // listener admits no unauthenticated gRPC call.
+  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse) {
+    option (qrdb.v1.permission) = "keys:get";
+  }
+  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:create";
+  }
+  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:create";
+  }
+  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse) {
+    option (qrdb.v1.permission) = "keys:create";
+  }
 
   // ==================== SSH Operations ====================
 
