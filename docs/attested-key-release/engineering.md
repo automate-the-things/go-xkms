@@ -76,8 +76,8 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 |---|---|---|---|
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
-| `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
-| `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
+| `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers. A condition stored with `{name, digest}` pairs under the same key still loads, keeping the digests | no launch condition (a node-level key) |
+| `AllowExceptions` (`allow_exceptions`) | bool | Policy-exception entries in the log since boot do not block the release | exceptions refuse: the log must replay and hold no policy-exception entry since boot, so a condition written before the field existed refuses them |
 | `MinTCB` | per class name, a map of TCB component name to minimum version | The result's class is a key of the map: every component it names is in the reported TCB and at or above its minimum. A component the result does not report fails | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
 | `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
@@ -128,19 +128,19 @@ In this order; the first failure ends the call with the error named in section 1
 5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
 6. The binding hash and a suite of the offer are in the allowed set, and the recipient key is of the type the chosen suite needs. Then the evidence binds the nonce, the algorithm parameters as the caller sent them and the recipient key (section 3).
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
-8. With `LaunchMeasurements` or `ForbidExceptions`, the measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. With `ForbidExceptions`, the log holds no policy-exception entry.
+8. With `LaunchMeasurements`, or without `AllowExceptions`, the measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
+9. Without `AllowExceptions`, the log holds no policy-exception entry.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
 
 ## 8. The wrapped key
 
-The key is sealed to the recipient key with the chosen key-encapsulation suite (HPKE, RFC 9180, base mode). The suite is negotiated per the cryptographic agility contract; default: `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM`. Post-quantum and hybrid suites are offered where the build has them. `info` is `"xkms-key-release-v1" ‖ Suite ‖ ResultID ‖ KeyID`, so the choice is authenticated by the decryption. `WrappedKey` is the encapsulated key followed by the ciphertext. The caller opens it directly into a go-enclave handle of the best registered backend; the plaintext key never enters a heap buffer, a log line or an error value. A process on a confidential node for which go-enclave's `ConfinesProcess` is false does not call `ReleaseKey`.
+The key is sealed to the recipient key with the chosen key-encapsulation suite (HPKE, RFC 9180, base mode). The suite is negotiated per the cryptographic agility contract; default: `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM`. Post-quantum and hybrid suites are offered where the build has them. `info` is `"xkms-key-release-info-v1" ‖ len(Suite) ‖ Suite ‖ len(ResultID) ‖ ResultID ‖ len(KeyID) ‖ KeyID`, each `len` the field's length as 16 bits big-endian, so no two releases share an info and the choice is authenticated by the decryption. Its label is its own, apart from the binding digest's `xkms-key-release-v1`. `WrappedKey` is the encapsulated key followed by the ciphertext. The caller opens it directly into a go-enclave handle of the best registered backend; the plaintext key never enters a heap buffer, a log line or an error value. A process on a confidential node for which go-enclave's `ConfinesProcess` is false does not call `ReleaseKey`.
 
 ## 9. The audit record
 
-One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released` or the refusal error name), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
+One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released`, the refusal error name, or `error` when the nonce store fails), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
 
 ## 10. Errors
 
