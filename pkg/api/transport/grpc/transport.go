@@ -86,6 +86,23 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 	}, nil
 }
 
+// NewWithClient returns a connected Transport whose RPCs go through client
+// instead of a dialed connection: the MCP transport passes a
+// KeystoreServiceClient built on a connection whose RPCs are go-qrdb's
+// derived MCP tools, and so reuses this transport's request and response
+// conversion. Conn returns nil and Close closes nothing: the caller owns
+// whatever client is built on.
+func NewWithClient(cfg *transport.Config, client pb.KeystoreServiceClient) *Transport {
+	if cfg == nil {
+		cfg = transport.DefaultConfig()
+	}
+	return &Transport{
+		config:    cfg,
+		client:    client,
+		connected: client != nil,
+	}
+}
+
 // transportCredentialsOption builds the grpc.DialOption carrying this
 // transport's configured transport credentials (TLS, possibly mTLS, or
 // insecure). It is used both for the primary connection and, via credsOpt, to
