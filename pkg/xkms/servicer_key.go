@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -79,6 +80,9 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 
 	attrs, err := buildKeyAttributes(req, backendName, b.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitKeyCreation(ctx, b, attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
@@ -958,6 +962,9 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if req == nil {
 		return nil, ErrNilConfig
 	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
 
 	backendName := req.Backend
 	if backendName == "" {
@@ -1018,6 +1025,9 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 
 	if req == nil {
 		return nil, ErrNilConfig
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
 	}
 
 	backendName := req.Backend
@@ -1118,6 +1128,15 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
 	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
+	// The name the policy judged must be the mechanism the key runs: a
+	// size-named wrap is refused under a key of another size before the
+	// target is exported or a use counted.
+	if err := s.precheckWrapKeySize(ctx, req); err != nil {
+		return nil, err
+	}
 	keyMaterial, err := s.wrapTargetKeyMaterial(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1150,6 +1169,9 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	wrappingVersion, err := wrappingKey.current()
 	if err != nil {
 		return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
+	}
+	if err := checkWrapKeySize(req.Algorithm, wrappingVersion.attrs); err != nil {
+		return nil, err
 	}
 
 	wrapped, err := wrapKeyMaterial(ctx, wrappingBackend, wrappingVersion.attrs, req.Algorithm, wrapParams{
@@ -1305,6 +1327,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")
 	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
 
 	unwrappingBackend, err := s.resolveTenantBackend(req.UnwrappingKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
@@ -1340,6 +1365,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err != nil {
 		return nil, roleLookupError("unwrapping key", req.UnwrappingKeyID, err)
 	}
+	if err := checkWrapKeySize(req.Algorithm, unwrappingKey.representative()); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, unwrappingKey, keypolicy.OpUnwrapKey); err != nil {
 		return nil, err
 	}
@@ -1350,6 +1378,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
 	if err != nil {
 		return nil, err
+	}
+	for _, v := range versions {
+		if err := checkWrapKeySize(req.Algorithm, v.attrs); err != nil {
+			return nil, err
+		}
 	}
 
 	params := wrapParams{

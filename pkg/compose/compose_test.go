@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -162,6 +163,27 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 	assert.NotNil(t, st.KeyVersions, "key versions persist through DAOs, not storage")
 	assert.NotNil(t, st.KeyPolicies, "key policies persist through DAOs, not storage")
 	assert.NotNil(t, st.SSH, "SSH records persist through DAOs, not storage")
+}
+
+// TestWire_CryptoPolicyBuildFailureRefuses: a crypto-policy store that was
+// configured but failed to build leaves the service refusing policy reads
+// (and so every governed key verb) with ErrNotConfigured, while a feature
+// left off for a missing dependency limits nothing.
+func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
+	failed := hostdeps.NewService(t)
+	st := &Stores{Disabled: []error{&FeatureBuildError{Feature: FeatureCryptoPolicies, Err: errStorageDown}}}
+	st.Wire(failed)
+	_, _, err := failed.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorIs(t, err, errStorageDown)
+
+	storeless := hostdeps.NewService(t)
+	st = &Stores{Disabled: []error{&FeatureDisabledError{Feature: FeatureCryptoPolicies, Missing: "DAO factory"}}}
+	st.Wire(storeless)
+	op, tn, err := storeless.CryptoPolicies(context.Background())
+	require.NoError(t, err)
+	assert.Nil(t, op)
+	assert.Nil(t, tn)
 }
 
 // TestBuildCA_ReloadsPersistedRoot proves a second CA over the same DAO
@@ -336,7 +358,7 @@ func TestBuilders_RejectNilDependencies(t *testing.T) {
 // feature's other dependency — the CA's for a CA configuration, the TPM policy
 // registry's for a TPM2 backend.
 func TestDatabases_FollowTheSuppliedDependencies(t *testing.T) {
-	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
+	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	assert.Equal(t, always, Databases(Deps{}))
 	assert.Equal(t, append(always, certstore.DatabaseName), Databases(Deps{CA: hostdeps.NewCAConfig("Root")}))
 	assert.Equal(t, append(always, tpmpolicy.DatabaseName, tpmstore.DatabaseName), Databases(Deps{TPMBackend: &tpm2backend.Backend{}}))

@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -331,6 +333,15 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
+	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
+	if err != nil {
+		return nil, err
+	}
+	if judged.hash != "" {
+		chosen := *req
+		chosen.Hash = judged.hash
+		req = &chosen
+	}
 	// The version and scheme the caller checked are checked before the use
 	// is counted, again under the record's lock after admission resolves k
 	// to the version it charges (a rotation in between refuses the request
@@ -344,9 +355,15 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	// can hold a key of another family or curve than the attributes it
 	// listed, and a refusal after the charge would spend a use (a
 	// MaxUsageCount's last) on a request that signs nothing.
-	var signer crypto.Signer
-	var signerVersion uint32
-	if req.SignatureAlgorithm != "" {
+	// A call the policy governs signs with the signer the policy judged
+	// (permitSignature), so a backend that resolves another key for a
+	// later Signer call cannot sign outside the approved scheme.
+	signer, signerVersion := judged.signer, judged.version
+	if signer != nil && req.SignatureAlgorithm != "" {
+		if err := checkPinnedKey(req, signer); err != nil {
+			return nil, err
+		}
+	} else if req.SignatureAlgorithm != "" {
 		cur, err := k.current()
 		if err != nil {
 			return nil, err
@@ -817,8 +834,17 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	}
 
 	var first *transport.VerifyResponse
+	judged := signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}
 	for _, v := range versions {
-		result, err := verifyWith(ctx, k.backend, v.attrs, req)
+		// Each version is judged by the public key it verifies with.
+		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.permitVerifyKey(ctx, v.attrs, pubKey, judged); err != nil {
+			return nil, err
+		}
+		result, err := verifyWith(k.backend, v.attrs, pubKey, req)
 		if err != nil {
 			return nil, err
 		}
@@ -833,21 +859,22 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	return first, nil
 }
 
-// verifyWith verifies req's signature with the key attrs describes in b. See
-// Verify.
-func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	// Get the key and extract public key
+// verificationKey returns the public key of the key attrs describes in b.
+func verificationKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
 	privKey, err := b.GetKey(ctx, attrs)
 	if err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "failed to get key", Err: err}
 	}
-
 	keySigner, ok := privKey.(crypto.Signer)
 	if !ok {
 		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "key does not implement crypto.Signer"}
 	}
-	pubKey := keySigner.Public()
+	return keySigner.Public(), nil
+}
 
+// verifyWith verifies req's signature with pubKey, the public key of the key
+// attrs describes in b. See Verify.
+func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
 		return nil, err
@@ -932,12 +959,45 @@ func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req 
 		valid := ecdsa.VerifyASN1(pub, digest, req.Signature)
 		return &transport.VerifyResponse{Valid: valid}, nil
 
+	case mldsaPublicKey:
+		// An ML-DSA signer (pkg/keyprovider/quantum) signs the digest Sign
+		// built as its message, with no context; verification takes the
+		// same message.
+		mpk, keyErr := pub.MLDSA()
+		if keyErr != nil {
+			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: keyErr}
+		}
+		valid := mldsa.Verify(mpk, digest, req.Signature, nil) == nil
+		return &transport.VerifyResponse{Valid: valid}, nil
+
 	default:
+		// An opaque public key, such as a PKCS#11 token's ML-DSA object
+		// handle, is checked by the backend that holds it, against the same
+		// version's key.
+		if v, ok := b.KeyProvider().(backendVerifier); ok {
+			if verifyErr := v.Verify(attrs, digest, req.Signature); verifyErr != nil {
+				return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
+			}
+			return &transport.VerifyResponse{Valid: true}, nil
+		}
 		return nil, &ErrOperationWrap{
 			Sentinel: ErrVerificationFailed,
 			Detail:   fmt.Sprintf("unsupported public key type %T", pubKey),
 		}
 	}
+}
+
+// backendVerifier is a backend that checks a signature with the key attrs
+// describes itself, as a PKCS#11 token does for a key whose public half it
+// does not export.
+type backendVerifier interface {
+	Verify(attrs *types.KeyAttributes, digest, signature []byte) error
+}
+
+// mldsaPublicKey is an ML-DSA public key a backend's signer returns
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
 }
 
 // Encrypt encrypts plaintext using the specified key.
@@ -984,6 +1044,9 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		if nonAEADMode(req.Mode) {
 			mode = meterCheck
 		}
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
+		return nil, err
 	}
 	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
@@ -1180,6 +1243,9 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
 		return nil, err
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {

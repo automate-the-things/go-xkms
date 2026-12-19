@@ -1,0 +1,729 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/x509"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// Crypto-agility enforcement in the key verbs (#3211 slice 4, contract
+// §4-§6). Each verb names the algorithm of its call and asks the operator
+// and tenant policies of its use before the key is used or a use is
+// counted:
+//
+//	Sign, GenerateKey (signing keys)      signed-document   new use
+//	Verify                                signed-document   verification
+//	Encrypt, GenerateKey (secret keys)    stored-secret     new use
+//	Decrypt                               stored-secret     verification
+//	WrapKey, WrapKeyByID                  key-service-wrap  new use
+//	UnwrapKey, UnwrapKeyByID              key-service-wrap  verification
+//
+// A name outside a policy is refused with ErrNoAllowedAlgorithm; a retired
+// name verifies until its VerifyUntil, then fails with ErrAlgorithmRetired.
+
+// cryptoPolicyCacheTTL bounds how long a tenant's policies are served from
+// memory. CryptoPolicySet drops the cache of its own process at once; the
+// TTL bounds how stale another process's write can be.
+const cryptoPolicyCacheTTL = 30 * time.Second
+
+// cryptoPolicyNow is the clock grace periods are judged by.
+var cryptoPolicyNow = time.Now
+
+// cryptoPolicyCache holds each tenant's operator and tenant policies, so a
+// key verb does not read the policy store.
+type cryptoPolicyCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedCryptoPolicies
+	// gen counts invalidations: a load publishes only if no clear ran
+	// since it began, so a fill that read the store before a write cannot
+	// reinstall the policies the write replaced.
+	gen uint64
+}
+
+type cachedCryptoPolicies struct {
+	operator, tenant *cryptoagility.Policy
+	loaded           time.Time
+}
+
+func (c *cryptoPolicyCache) get(tenant string, now time.Time) (cachedCryptoPolicies, uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[tenant]
+	if !ok || now.Sub(e.loaded) >= cryptoPolicyCacheTTL {
+		return cachedCryptoPolicies{}, c.gen, false
+	}
+	return e, c.gen, true
+}
+
+// put publishes a load begun at generation gen; false, publishing nothing,
+// when the cache was cleared since.
+func (c *cryptoPolicyCache) put(tenant string, gen uint64, e cachedCryptoPolicies) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return false
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]cachedCryptoPolicies)
+	}
+	c.entries[tenant] = e
+	return true
+}
+
+func (c *cryptoPolicyCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.entries = nil
+}
+
+// enforcedCryptoPolicies returns the operator and tenant policies of the
+// caller's tenant from the cache, loading them when the cache has none.
+// With no policy store wired both are nil and limit nothing; a store that
+// was configured but failed to build (SetCryptoPolicyStoreFailed) refuses.
+func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
+	if fault := s.cryptoPolicyFault.Load(); fault != nil {
+		return nil, nil, *fault
+	}
+	if s.cryptoPolicies.load() == nil {
+		return nil, nil, nil
+	}
+	name, err := policyTenant(ctx, "read crypto policies", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+		return s.CryptoPolicies(ctx)
+	})
+}
+
+// load returns tenant's policies from the cache, filling it through read
+// when it has none. A load that a policy write overtook is read again, so
+// what is served and cached is never older than the last write's clear.
+func (c *cryptoPolicyCache) load(name string, read func() (*cryptoagility.Policy, *cryptoagility.Policy, error)) (operator, tenant *cryptoagility.Policy, err error) {
+	for attempt := 0; ; attempt++ {
+		now := time.Now()
+		e, gen, ok := c.get(name, now)
+		if ok {
+			return e.operator, e.tenant, nil
+		}
+		operator, tenant, err = read()
+		if err != nil {
+			return nil, nil, err
+		}
+		if c.put(name, gen, cachedCryptoPolicies{operator: operator, tenant: tenant, loaded: now}) {
+			return operator, tenant, nil
+		}
+		// A load a write overtook is never served: the write may have
+		// narrowed what it read.
+		if attempt >= cryptoPolicyLoadAttempts {
+			return nil, nil, fmt.Errorf("%w: crypto policies changed during every read; retry", policystore.ErrRevisionConflict)
+		}
+	}
+}
+
+// cryptoPolicyLoadAttempts bounds the reloads of a policy load overtaken by
+// writes; past it the call fails with a retryable conflict.
+const cryptoPolicyLoadAttempts = 3
+
+// permitAlgorithm refuses a name the caller's policies keep out of new
+// use.
+func (s *XKMSService) permitAlgorithm(ctx context.Context, use cryptoagility.Use, name cryptoagility.Name) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	return policyRefusal(cryptoagility.Permit(use, name, operator, tenant))
+}
+
+// permitVerifyAlgorithm refuses a name the caller's policies no longer let
+// verify: outside the policy, or retired past its grace period.
+func (s *XKMSService) permitVerifyAlgorithm(ctx context.Context, use cryptoagility.Use, name cryptoagility.Name) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	return policyRefusal(cryptoagility.PermitVerify(use, name, operator, tenant, cryptoPolicyNow()))
+}
+
+// gcpKMSSignatureTemplate returns the signature schemes of the template
+// GCP KMS creates a key attrs describes from: a Cloud KMS key version signs
+// with the single algorithm it was created as, RSA_SIGN_PKCS1_<size>_SHA256
+// for an RSA key and EC_SIGN_P256_SHA256 or EC_SIGN_P384_SHA384 for an EC
+// key, so it never signs PSS or with another hash. A key the backend has no
+// template for signs with nothing. ok is false for a key that is not RSA or
+// ECDSA. It follows rsaSignAlgorithms and ecSignAlgorithms in
+// pkg/backend/gcpkms.
+func gcpKMSSignatureTemplate(attrs *types.KeyAttributes) (algorithms []x509.SignatureAlgorithm, ok bool) {
+	if attrs == nil || attrs.IsSymmetric() {
+		return nil, false
+	}
+	switch attrs.KeyAlgorithm {
+	case x509.RSA:
+		size := types.RSAKeySize2048
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
+			size = attrs.RSAAttributes.KeySize
+		}
+		switch size {
+		case types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096:
+			return []x509.SignatureAlgorithm{x509.SHA256WithRSA}, true
+		}
+		return []x509.SignatureAlgorithm{}, true
+	case x509.ECDSA:
+		curve := "P-256"
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
+			curve = attrs.ECCAttributes.Curve.Params().Name
+		}
+		switch curve {
+		case "P-256":
+			return []x509.SignatureAlgorithm{x509.ECDSAWithSHA256}, true
+		case "P-384":
+			return []x509.SignatureAlgorithm{x509.ECDSAWithSHA384}, true
+		}
+		return []x509.SignatureAlgorithm{}, true
+	}
+	return nil, false
+}
+
+// permitKeyCreation refuses a key no name of which the caller's policies
+// let into new use for the key's use. A GCP KMS backend creates the key
+// from a fixed template, so only the schemes of that template are its names
+// (gcpKMSSignatureTemplate).
+func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	if _, limited := gcpKMSSignatureTemplate(attrs); limited && backendType(b) == types.BackendTypeGCPKMS {
+		// GCP KMS creates an RSA or ECDSA key as an ASYMMETRIC_SIGN key
+		// whatever purpose the request names: judge it as the signing key
+		// it is, so the purpose exempts nothing.
+		signing := *attrs
+		signing.KeyType = types.KeyTypeSigning
+		attrs = &signing
+	}
+	use, names, ok := keyCreationNames(attrs)
+	if !ok {
+		return nil
+	}
+	if use == cryptoagility.UseSignedDocument && b != nil {
+		if kp := b.KeyProvider(); kp != nil {
+			switch kp.Type() {
+			case types.BackendTypeGCPKMS:
+				if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
+					names = templateSignatureNames(attrs, algorithms)
+				}
+			case types.BackendTypeAzureKV:
+				// Azure Key Vault signs an ECDSA key only under the
+				// hash its curve names (ES256, ES384, ES512).
+				if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
+					names = []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}
+				}
+			}
+		}
+	}
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	if err := policyRefusal(cryptoagility.PermitAny(use, names, operator, tenant)); err != nil {
+		return err
+	}
+	return ecdsaCurveRefusal(use, attrs, operator, tenant)
+}
+
+
+// backendType is the type of a backend's key provider; empty when it has
+// none.
+func backendType(b Backend) types.BackendType {
+	if b == nil {
+		return ""
+	}
+	if kp := b.KeyProvider(); kp != nil {
+		return kp.Type()
+	}
+	return ""
+}
+
+// policyRefusal carries a cryptoagility refusal as a validation error, so
+// every transport answers it as a bad argument and errors.Is still finds
+// ErrNoAllowedAlgorithm or ErrAlgorithmRetired.
+func policyRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ErrValidation{Sentinel: err, Detail: err.Error()}
+}
+
+// keyCreationNames returns the use a new key serves and the names it can
+// be used with: an asymmetric signing key serves signed-document under its
+// signature names, a symmetric AEAD key serves stored-secret under its
+// AEAD. Other keys are not checked at creation.
+func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoagility.Name, bool) {
+	if attrs == nil {
+		return "", nil, false
+	}
+	if attrs.IsSymmetric() {
+		name, ok := aeadName(attrs.SymmetricAlgorithm)
+		if !ok {
+			return "", nil, false
+		}
+		return cryptoagility.UseStoredSecret, []cryptoagility.Name{name}, true
+	}
+	// A purpose exempts only a key that can serve it: an Ed25519 key
+	// signs and does nothing else, whatever purpose the request names.
+	switch attrs.KeyType {
+	case types.KeyTypeEncryption, types.KeyTypeEncapsulation, types.KeyTypeStorage:
+		if attrs.KeyAlgorithm != x509.Ed25519 {
+			return "", nil, false
+		}
+	}
+	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
+		name := cryptoagility.Name(q.Algorithm)
+		if _, err := cryptoagility.UseSignedDocument.KindOf(name); err != nil {
+			return "", nil, false
+		}
+		return cryptoagility.UseSignedDocument, []cryptoagility.Name{name}, true
+	}
+	var names []cryptoagility.Name
+	switch attrs.KeyAlgorithm {
+	case x509.Ed25519:
+		names = []cryptoagility.Name{cryptoagility.Name(types.SigEd25519)}
+	case x509.ECDSA, x509.RSA:
+		for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+			names = append(names, signatureName(attrs, h, false))
+			if attrs.KeyAlgorithm == x509.RSA {
+				names = append(names, signatureName(attrs, h, true))
+			}
+		}
+	default:
+		return "", nil, false
+	}
+	return cryptoagility.UseSignedDocument, names, true
+}
+
+// x509SignatureSchemes is the hash and padding of each x509 signature
+// algorithm a key-generation template can name.
+var x509SignatureSchemes = map[x509.SignatureAlgorithm]struct {
+	hash crypto.Hash
+	pss  bool
+}{
+	x509.SHA256WithRSA:    {crypto.SHA256, false},
+	x509.SHA384WithRSA:    {crypto.SHA384, false},
+	x509.SHA512WithRSA:    {crypto.SHA512, false},
+	x509.SHA256WithRSAPSS: {crypto.SHA256, true},
+	x509.SHA384WithRSAPSS: {crypto.SHA384, true},
+	x509.SHA512WithRSAPSS: {crypto.SHA512, true},
+	x509.ECDSAWithSHA256:  {crypto.SHA256, false},
+	x509.ECDSAWithSHA384:  {crypto.SHA384, false},
+	x509.ECDSAWithSHA512:  {crypto.SHA512, false},
+	x509.PureEd25519:      {0, false},
+}
+
+// templateSignatureNames names the schemes a generation template fixes for
+// a new key. A scheme the policy cannot name is left out, so a template of
+// none the policy can judge creates a key outside every policy that lists
+// the use.
+func templateSignatureNames(attrs *types.KeyAttributes, algorithms []x509.SignatureAlgorithm) []cryptoagility.Name {
+	var names []cryptoagility.Name
+	for _, a := range algorithms {
+		scheme, known := x509SignatureSchemes[a]
+		if !known {
+			continue
+		}
+		if name := signatureName(attrs, scheme.hash, scheme.pss); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// aeadName returns the contract name of a symmetric key's AEAD.
+func aeadName(alg types.SymmetricAlgorithm) (cryptoagility.Name, bool) {
+	name, ok := symmetricAEADNames[alg]
+	return cryptoagility.Name(name), ok
+}
+
+var symmetricAEADNames = map[types.SymmetricAlgorithm]types.AEADAlgorithm{
+	types.SymmetricAES128GCM:         types.AEADAES128GCM,
+	types.SymmetricAES192GCM:         types.AEADAES192GCM,
+	types.SymmetricAES256GCM:         types.AEADAES256GCM,
+	types.SymmetricChaCha20Poly1305:  types.AEADChaCha20Poly1305,
+	types.SymmetricXChaCha20Poly1305: types.AEADXChaCha20Poly1305,
+}
+
+// signatureName returns the contract name of a signature by a key under a
+// hash, PSS padding for RSA; empty when the key or hash has none.
+func signatureName(attrs *types.KeyAttributes, h crypto.Hash, pss bool) cryptoagility.Name {
+	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
+		return cryptoagility.Name(q.Algorithm)
+	}
+	var name types.SignatureAlgorithmName
+	switch attrs.KeyAlgorithm {
+	case x509.Ed25519:
+		name = types.SigEd25519
+	case x509.ECDSA:
+		name = ecdsaSignatureNames[h]
+	case x509.RSA:
+		if pss {
+			name = rsaPSSSignatureNames[h]
+		} else {
+			name = rsaSignatureNames[h]
+		}
+	}
+	return cryptoagility.Name(name)
+}
+
+// ecdsaCurveHash is the hash an ECDSA key's curve names (P-384 SHA-384,
+// P-521 SHA-512); a curve that is not known names the weakest, SHA-256.
+func ecdsaCurveHash(attrs *types.KeyAttributes) crypto.Hash {
+	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
+		switch attrs.ECCAttributes.Curve.Params().BitSize {
+		case 384:
+			return crypto.SHA384
+		case 521:
+			return crypto.SHA512
+		}
+	}
+	return crypto.SHA256
+}
+
+// ecdsaCurveRefusal refuses an ECDSA key whose curve is weaker than a
+// minimum strength a policy sets for the use. A signature is named by the
+// hash it is made with; its strength is bounded by the key's curve, which
+// is rated as the signature its curve names.
+func ecdsaCurveRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) error {
+	if attrs == nil || attrs.KeyAlgorithm != x509.ECDSA || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
+		return nil
+	}
+	rated := cryptoagility.Name(ecdsaSignatureNames[ecdsaCurveHash(attrs)])
+	bits := 0
+	if kind, err := use.KindOf(rated); err == nil {
+		bits, _ = cryptoagility.Strength(kind, rated)
+	}
+	for _, p := range []*cryptoagility.Policy{operator, tenant} {
+		if p == nil {
+			continue
+		}
+		for _, up := range p.Uses {
+			if up.Use == use && up.MinStrength > 0 && bits < up.MinStrength {
+				return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s: the key's curve rates at %d bits, below the policy's minimum of %d", use, bits, up.MinStrength)}
+			}
+		}
+	}
+	return nil
+}
+
+// chooseSignatureHash picks the hash of a sign request that names none
+// (contract §4): the name Choose takes from the key's signatures the
+// policies allow, so an omitted hash is not refused while the policies
+// allow the key another. ok is false when the policies allow none.
+func chooseSignatureHash(attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
+	byName := make(map[cryptoagility.Name]crypto.Hash)
+	var names []cryptoagility.Name
+	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		if name := signatureName(attrs, h, pss); name != "" {
+			byName[name] = h
+			names = append(names, name)
+		}
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, cryptoagility.NewSet(names...), operator, tenant, nil)
+	if err != nil {
+		return 0, false
+	}
+	name, err := cryptoagility.Choose(cryptoagility.UseSignedDocument, allowed)
+	if err != nil {
+		return 0, false
+	}
+	h, ok := byName[name]
+	return h, ok
+}
+
+var (
+	ecdsaSignatureNames = map[crypto.Hash]types.SignatureAlgorithmName{
+		crypto.SHA256: types.SigECDSAWithSHA256,
+		crypto.SHA384: types.SigECDSAWithSHA384,
+		crypto.SHA512: types.SigECDSAWithSHA512,
+	}
+	rsaSignatureNames = map[crypto.Hash]types.SignatureAlgorithmName{
+		crypto.SHA256: types.SigSHA256WithRSA,
+		crypto.SHA384: types.SigSHA384WithRSA,
+		crypto.SHA512: types.SigSHA512WithRSA,
+	}
+	rsaPSSSignatureNames = map[crypto.Hash]types.SignatureAlgorithmName{
+		crypto.SHA256: types.SigSHA256WithRSAPSS,
+		crypto.SHA384: types.SigSHA384WithRSAPSS,
+		crypto.SHA512: types.SigSHA512WithRSAPSS,
+	}
+)
+
+// requestSignatureName names the signature a sign or verify request asks
+// of a key, as signWith resolves it: the request's hash (SHA-256 when
+// empty), PSS padding, and for an ECDSA digest under "NONE" the hash its
+// length names. Ed25519ph and Ed25519ctx (variant) are not pure Ed25519
+// and have no contract name, as selectedSignScheme treats them. ok is
+// false when the request names no scheme.
+func requestSignatureName(attrs *types.KeyAttributes, hash, padding string, data []byte, variant bool) (cryptoagility.Name, bool) {
+	if attrs.KeyAlgorithm == x509.Ed25519 {
+		if variant {
+			return "", false
+		}
+		return signatureName(attrs, 0, false), true
+	}
+	if attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "" {
+		return signatureName(attrs, 0, false), true
+	}
+	pss, err := parseSignaturePadding(padding, attrs.KeyAlgorithm)
+	if err != nil {
+		return "", false
+	}
+	h, err := ResolveHash(hash)
+	if err != nil {
+		return "", false
+	}
+	if h == 0 && attrs.KeyAlgorithm == x509.ECDSA {
+		inferred, ok := ecdsaDigestHashes[len(data)]
+		if !ok {
+			return "", false
+		}
+		h = inferred
+	}
+	name := signatureName(attrs, h, pss)
+	return name, name != ""
+}
+
+// signatureRequest is what a sign or verify request names of its scheme.
+type signatureRequest struct {
+	hash, padding string
+	data          []byte
+	// variant is an Ed25519ph or Ed25519ctx request.
+	variant bool
+}
+
+// judgedSigner is the signer a governed sign request was judged on and the
+// key version it holds. Sign signs with it, so the key that signs is the
+// key the policy judged; a rotation between the check and the signature
+// is refused (checkSignerVersion).
+type judgedSigner struct {
+	signer  crypto.Signer
+	version uint32
+	// hash is the hash the policies chose for a request that named none;
+	// empty when the request named one.
+	hash string
+}
+
+// permitSignature checks a sign request against the signed-document
+// policies before the key is used. A request that
+// names no scheme the policy can judge is checked as the empty name:
+// outside every policy that lists the use, so a governed call is refused
+// before admission rather than run unjudged. A permitted, governed sign
+// request returns the signer it judged (nil when no policy governs the
+// call, or for a key the signer's public key cannot name).
+func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest) (judgedSigner, error) {
+	if k.representative() == nil {
+		return judgedSigner{}, nil
+	}
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return judgedSigner{}, err
+	}
+	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+		return judgedSigner{}, nil
+	}
+	// A signature is made by the current version: judge that one.
+	cur, err := k.current()
+	if err != nil {
+		return judgedSigner{}, err
+	}
+	version := cur.number
+	attrs, signer, err := signerAttributes(ctx, k.backend, cur.attrs)
+	if err != nil {
+		return judgedSigner{}, err
+	}
+	var chosen string
+	if r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
+		// An omitted hash takes the policies' choice for the key, not a
+		// fixed default the policies may exclude.
+		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
+			if h, ok := chooseSignatureHash(attrs, pss, operator, tenant); ok {
+				chosen = h.String()
+				r.hash = chosen
+			}
+		}
+	}
+	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+		return judgedSigner{}, err
+	}
+	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, name); err != nil {
+		return judgedSigner{}, err
+	}
+	if signer == nil {
+		version = 0
+	}
+	return judgedSigner{signer: signer, version: version, hash: chosen}, nil
+}
+
+// permitVerifyKey checks a verify request against the signed-document
+// policies for the key version attrs describes, named from pub, the public
+// key that version verifies with, so the key judged is the key that
+// verifies. A request that names no scheme the policy can judge is checked
+// as the empty name, as permitSignature does.
+func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey, r signatureRequest) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+		return nil
+	}
+	if q := attrs.QuantumAttributes; q == nil || q.Algorithm == "" {
+		if attrs, err = publicKeyAttributes(attrs, pub); err != nil {
+			return err
+		}
+	}
+	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+		return err
+	}
+	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
+	return s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
+}
+
+// signerAttributes returns the attributes of the key the backend's signer
+// actually holds, and that signer: a classical signer whose family differs
+// from the listed one is refused, and an ECDSA signer's curve, which rates
+// its curve (ecdsaCurveRefusal), is taken from its public key, not from the
+// listing. A quantum key is named by its listed parameter set and returns
+// no signer.
+func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*types.KeyAttributes, crypto.Signer, error) {
+	if attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "" {
+		return attrs, nil, nil
+	}
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil {
+		return nil, nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
+	}
+	resolved, err := publicKeyAttributes(attrs, signer.Public())
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, signer, nil
+}
+
+// publicKeyAttributes returns attrs as pub, the key's actual public key,
+// describes it: a classical key whose family differs from the listed one
+// is refused, and an ECDSA key's curve is taken from pub.
+func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*types.KeyAttributes, error) {
+	var family x509.PublicKeyAlgorithm
+	resolved := *attrs
+	switch pub := pub.(type) {
+	case *ecdsa.PublicKey:
+		family = x509.ECDSA
+		resolved.ECCAttributes = &types.ECCAttributes{Curve: pub.Curve}
+	case ed25519.PublicKey:
+		family = x509.Ed25519
+	case *rsa.PublicKey:
+		family = x509.RSA
+	default:
+		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key holds a %T, which names no scheme the policy can judge", pub)}
+	}
+	if family != attrs.KeyAlgorithm {
+		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key is listed as %s, it holds %s", attrs.KeyAlgorithm, family)}
+	}
+	return &resolved, nil
+}
+
+// storedSecretName names the AEAD an encrypt or decrypt request runs: the
+// key's AEAD in its default mode, nothing (outside every stored-secret
+// policy) in an unauthenticated mode or with a key that has no AEAD.
+func storedSecretName(k *versionedKey, mode string) cryptoagility.Name {
+	if !aeadKey(k) || nonAEADMode(mode) {
+		return ""
+	}
+	name, _ := aeadName(k.representative().SymmetricAlgorithm)
+	return name
+}
+
+// wrapNamedAESBits is the AES key size a size-named key wrap names.
+var wrapNamedAESBits = map[types.KeyWrapAlgorithm]int{
+	types.WrapAES128KWP: 128,
+	types.WrapAES256KWP: 256,
+}
+
+// aesKeyBits is the size of an AES key by its symmetric algorithm.
+var aesKeyBits = map[types.SymmetricAlgorithm]int{
+	types.SymmetricAES128GCM: 128,
+	types.SymmetricAES192GCM: 192,
+	types.SymmetricAES256GCM: 256,
+}
+
+// checkWrapKeySize refuses a size-named AES key wrap (AES_128_KWP,
+// AES_256_KWP) by a key that is not an AES key of that size. The wrap
+// implementation runs every AES-KWP name as generic AES-KWP over the key it
+// is given, so without this a policy allowing only AES_256_KWP would admit
+// a wrap under a 128-bit key. It runs before the target is exported or a
+// use counted. A key whose size is not known is refused.
+func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
+	if types.WrapAESGCM.Equals(algorithm) {
+		// AES_GCM runs the wrapping key's own symmetric encrypter: a key
+		// whose cipher is not AES-GCM would wrap under another AEAD while
+		// the result names AES_GCM.
+		if attrs != nil && attrs.IsSymmetric() && aesKeyBits[attrs.SymmetricAlgorithm] != 0 {
+			return nil
+		}
+		return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs an AES-GCM wrapping key", algorithm)}
+	}
+	want, named := wrapNamedAESBits[types.KeyWrapAlgorithm(algorithm)]
+	if !named {
+		return nil
+	}
+	got := 0
+	if attrs != nil && attrs.IsSymmetric() {
+		got = aesKeyBits[attrs.SymmetricAlgorithm]
+	}
+	if got == want {
+		return nil
+	}
+	if got == 0 {
+		return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs a %d-bit AES key; the wrapping key is not an AES key of known size", algorithm, want)}
+	}
+	return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs a %d-bit AES key; the wrapping key is %d-bit", algorithm, want, got)}
+}
+
+// precheckWrapKeySize runs checkWrapKeySize on a WrapKeyByID request's
+// wrapping key before the target is exported. A wrapping key that does not
+// resolve is left to the lookup that follows the export, which reports it
+// in its usual order; the check runs again on the version that wraps.
+func (s *XKMSService) precheckWrapKeySize(ctx context.Context, req *transport.WrapKeyByIDRequest) error {
+	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named && !types.WrapAESGCM.Equals(req.Algorithm) {
+		return nil
+	}
+	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil
+	}
+	k, err := s.resolveKey(ctx, b, req.WrappingKeyBackend, req.WrappingKeyID)
+	if err != nil {
+		return nil
+	}
+	return checkWrapKeySize(req.Algorithm, k.representative())
+}
