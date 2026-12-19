@@ -42,6 +42,7 @@ type purgeFaultStorage struct {
 	storage.Backend
 	failPrefix string
 	guarded    bool
+	failReads  bool
 	armed      atomic.Bool
 }
 
@@ -51,9 +52,17 @@ func (s *purgeFaultStorage) fails(key string) bool {
 	return s.armed.Load() && strings.HasPrefix(key, s.failPrefix)
 }
 
+// Get fails reads of the faulted paths while armed when failReads is set.
+func (s *purgeFaultStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.failReads && s.fails(key) {
+		return nil, errInjectedPurgeFault
+	}
+	return s.Backend.Get(ctx, key)
+}
+
 // Delete rejects the faulted paths while armed and delegates everything else.
 func (s *purgeFaultStorage) Delete(ctx context.Context, key string) error {
-	if s.fails(key) {
+	if !s.failReads && s.fails(key) {
 		return errInjectedPurgeFault
 	}
 	return s.Backend.Delete(ctx, key)
@@ -65,7 +74,7 @@ func (s *purgeFaultStorage) CompareAndDelete(ctx context.Context, key string, ex
 	if !s.guarded {
 		return false, storage.ErrCompareAndDeleteUnsupported
 	}
-	if s.fails(key) {
+	if !s.failReads && s.fails(key) {
 		return false, errInjectedPurgeFault
 	}
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
@@ -147,9 +156,30 @@ func interruptedPurge(t *testing.T, svc *XKMSService, faults *purgeFaultStorage,
 	faults.armed.Store(false)
 	assert.True(t, policyFound(t, svc, "acme", cn),
 		"the policy record stays while the backend delete is unfinished")
-	assert.True(t, tenantSeesKey(t, svc, "acme", cn),
-		"what is left of the key stays listed under its tenant for the next tick")
-	return storedPathsOf(t, inner, cn)
+	left := storedPathsOf(t, inner, cn)
+	if hasPathUnder(left, "keys/") {
+		assert.True(t, tenantSeesKey(t, svc, "acme", cn),
+			"a key whose material is left stays listed under its tenant for the next tick")
+	} else {
+		assert.False(t, tenantSeesKey(t, svc, "acme", cn),
+			"a key whose material is gone is not listed as a key")
+		assert.True(t, tenantRemnantListed(t, svc, "acme", cn),
+			"what is left of a key whose material is gone is listed as a deletion remnant under its tenant")
+	}
+	return left
+}
+
+// tenantRemnantListed reports whether the tenant's backend lists a deletion
+// remnant of the key cn.
+func tenantRemnantListed(t *testing.T, svc *XKMSService, tenantID, cn string) bool {
+	t.Helper()
+	b, err := svc.resolveTenantBackend("software", tenantID)
+	require.NoError(t, err)
+	lister, ok := b.KeyProvider().(deletionRemnantLister)
+	require.True(t, ok, "the software backend lists deletion remnants")
+	remnants, err := lister.ListDeletionRemnants(context.Background())
+	require.NoError(t, err)
+	return len(versionsIn(remnants, cn, recordTenant(tenantID))) > 0
 }
 
 // requirePurgeFinished runs the next purge tick and checks that it removed
@@ -222,5 +252,91 @@ func TestPurgeDueKeys_MarkerLeftAfterBlobRemovalIsFinishedNextTick(t *testing.T)
 		require.False(t, hasPathUnder(left, "meta/"), "the metadata record is gone: %v", left)
 		require.True(t, hasPathUnder(left, "deleting/"), "the delete-intent marker is left: %v", left)
 		requirePurgeFinished(t, svc, inner, "marker-fails")
+	})
+}
+
+// TestPurgeDueKeys_MarkerOnlyKeyCannotBeCancelled (round 2): a purge that
+// removed the key material and stopped at its delete-intent marker leaves a
+// cleanup record, not a key. Cancelling the deletion is refused as for a key
+// that is gone -- nothing is restored whose material is destroyed -- and the
+// next tick removes the marker and then the policy record.
+func TestPurgeDueKeys_MarkerOnlyKeyCannotBeCancelled(t *testing.T) {
+	guardModes(t, func(t *testing.T, guarded bool) {
+		svc, faults, inner := purgeFaultService(t, "deleting/", guarded)
+		left := interruptedPurge(t, svc, faults, inner, "marker-only")
+		require.False(t, hasPathUnder(left, "keys/"), "the key material is gone: %v", left)
+		require.False(t, hasPathUnder(left, "meta/"), "the record is gone: %v", left)
+		require.True(t, hasPathUnder(left, "deleting/"), "the marker is left: %v", left)
+
+		_, err := svc.CancelKeyDeletionFor(identityCtx("acme"), "software", "marker-only")
+		require.ErrorIs(t, err, ErrKeyNotFound, "a key whose material is destroyed is not restored")
+		assert.True(t, policyFound(t, svc, "acme", "marker-only"),
+			"the refused cancellation leaves the scheduled deletion in place")
+
+		requirePurgeFinished(t, svc, inner, "marker-only")
+	})
+}
+
+// TestPurgeDueKeys_UnreadableRecordKeepsPolicy (round 2): a purge whose read
+// of the key's record -- or, for a key reduced to its marker, of the marker
+// -- fails reports the failure and keeps the policy record and whatever is
+// left of the key; a failed read is never taken for a record that is absent,
+// which would list the key under no tenant and drop its policy with the
+// material still stored. The next tick, with the store readable, finishes.
+func TestPurgeDueKeys_UnreadableRecordKeepsPolicy(t *testing.T) {
+	t.Run("record", func(t *testing.T) {
+		guardModes(t, func(t *testing.T, guarded bool) {
+			svc, faults, inner := purgeFaultService(t, "meta/", guarded)
+			faults.failReads = true
+			left := interruptedPurge(t, svc, faults, inner, "record-unreadable")
+			require.True(t, hasPathUnder(left, "keys/"), "the key material is kept: %v", left)
+			require.True(t, hasPathUnder(left, "meta/"), "the record is kept: %v", left)
+			requirePurgeFinished(t, svc, inner, "record-unreadable")
+		})
+	})
+	t.Run("marker", func(t *testing.T) {
+		guardModes(t, func(t *testing.T, guarded bool) {
+			svc, faults, inner := purgeFaultService(t, "deleting/", guarded)
+			left := interruptedPurge(t, svc, faults, inner, "marker-unreadable")
+			require.True(t, hasPathUnder(left, "deleting/"), "the marker is left: %v", left)
+
+			faults.failReads = true
+			faults.armed.Store(true)
+			require.Error(t, purgeTick(svc), "an unreadable marker is reported")
+			faults.armed.Store(false)
+			assert.True(t, policyFound(t, svc, "acme", "marker-unreadable"),
+				"the policy record stays while the marker cannot be read")
+			assert.True(t, hasPathUnder(storedPathsOf(t, inner, "marker-unreadable"), "deleting/"))
+
+			requirePurgeFinished(t, svc, inner, "marker-unreadable")
+		})
+	})
+}
+
+// TestPurgeDueKeys_LegacyRecordOnlyOrphanIsPurged (round 2): an older
+// version's delete removed the key blob before the record and could stop in
+// between, leaving a metadata record with no key blob and no marker. Such a
+// key no longer resolves as a key, so the scheduled purge reaches the record
+// through the backend's deletion remnants, removes it, and only then drops
+// the policy record.
+func TestPurgeDueKeys_LegacyRecordOnlyOrphanIsPurged(t *testing.T) {
+	guardModes(t, func(t *testing.T, guarded bool) {
+		svc, _, inner := purgeFaultService(t, "none/", guarded)
+		storeExportableRSAKey(t, svc, "acme", "legacy-orphan")
+		require.NoError(t, svc.DeleteKey(identityCtx("acme"), "software", "legacy-orphan"))
+
+		// What the older delete left: the record alone.
+		for _, p := range storedPathsOf(t, inner, "legacy-orphan") {
+			if strings.HasPrefix(p, "keys/") {
+				require.NoError(t, inner.Delete(context.Background(), p))
+			}
+		}
+		left := storedPathsOf(t, inner, "legacy-orphan")
+		require.True(t, hasPathUnder(left, "meta/"), "the record is left: %v", left)
+		require.False(t, hasPathUnder(left, "keys/"), "the key blob is gone: %v", left)
+		require.False(t, tenantSeesKey(t, svc, "acme", "legacy-orphan"), "the orphan is not listed as a key")
+		require.True(t, tenantRemnantListed(t, svc, "acme", "legacy-orphan"))
+
+		requirePurgeFinished(t, svc, inner, "legacy-orphan")
 	})
 }
