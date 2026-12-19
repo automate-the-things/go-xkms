@@ -115,22 +115,22 @@ func TestDeviceSharePolicy_SetFetchVerify(t *testing.T) {
 	assert.Equal(t, second.Statement, got.Statement, "served as the exact bytes signed")
 
 	pub := policyKeyOf(t, svc, reader)
-	st, err := devicereg.VerifyPolicy(pub, asSigned(got), "tenant-1", 1)
+	st, err := devicereg.VerifyPolicy(pub, asSigned(got), "tenant-1", 1, nil)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), st.Serial)
 	assert.Equal(t, []string{"c"}, st.Policy.Applications)
 	assert.Equal(t, devicereg.PolicyAlgorithmEd25519, st.Algorithm)
 
-	firstSt, err := devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 0)
+	firstSt, err := devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "b"}, firstSt.Policy.Applications)
-	_, err = devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 2)
+	_, err = devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 2, nil)
 	assert.ErrorIs(t, err, devicereg.ErrPolicyRollback, "a lower serial fails")
 
 	changed := asSigned(got)
 	changed.Statement = append([]byte(nil), got.Statement...)
 	changed.Statement[len(changed.Statement)-2] ^= 0x01
-	_, err = devicereg.VerifyPolicy(pub, changed, "tenant-1", 0)
+	_, err = devicereg.VerifyPolicy(pub, changed, "tenant-1", 0, nil)
 	assert.Error(t, err, "a changed byte fails")
 }
 
@@ -166,12 +166,12 @@ func TestDeviceSharePolicy_TenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 	otherPub := policyKeyOf(t, svc, other)
 	assert.NotEqual(t, policyKeyOf(t, svc, ctx), otherPub, "the key is per tenant")
-	_, err = devicereg.VerifyPolicy(otherPub, asSigned(signed), "tenant-1", 0)
+	_, err = devicereg.VerifyPolicy(otherPub, asSigned(signed), "tenant-1", 0, nil)
 	assert.ErrorIs(t, err, devicereg.ErrPolicySignature, "another tenant's key fails")
 
 	got, err := svc.FetchDeviceSharePolicy(other)
 	require.NoError(t, err)
-	st, err := devicereg.VerifyPolicy(otherPub, asSigned(got), "tenant-2", 0)
+	st, err := devicereg.VerifyPolicy(otherPub, asSigned(got), "tenant-2", 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"z"}, st.Policy.Applications)
 }
