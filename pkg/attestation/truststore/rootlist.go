@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/internal/trustrootlist"
 )
 
 // RootListPayloadType is the DSSE payload type of a signed trust-root list
@@ -57,7 +59,8 @@ var (
 	// errRootListManaged is returned for a removal or reclassification of
 	// a root a held signed list carries, or of a root of a purpose a list
 	// replaced: only a newer signed list changes those roots.
-	errRootListManaged = errors.New("truststore: trust root is managed by a signed trust-root list")
+	// The transports classify it as a failed precondition.
+	errRootListManaged = trustrootlist.ErrManaged
 )
 
 // RootListAuthority is the configured issuer of one purpose's root lists:

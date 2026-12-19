@@ -133,7 +133,7 @@ each pair of reads. A root is withdrawn when:
   current `tpm-manufacturer` list does not carry it.
 
 A quarantine of a root a held list of any purpose carries is refused
-(an internal refusal, `errRootListManaged`): the list's grant would keep the root anchoring. So is
+(a failed precondition, `errRootListManaged`): the list's grant would keep the root anchoring. So is
 the removal of a quarantined root the `tpm-manufacturer` list carries: its
 tombstone would not withdraw a root that list carries, so the removal would
 lift the quarantine. The
