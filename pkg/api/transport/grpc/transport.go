@@ -379,13 +379,13 @@ func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transpo
 
 	return &transport.GetKeyResponse{
 		KeyInfo: transport.KeyInfo{
-			KeyID:      resp.Key.KeyId,
-			KeyType:    resp.Key.KeyType,
-			Algorithm:  resp.Key.Algorithm,
-			Backend:    resp.Key.Backend,
-			KeyVersion: resp.Key.KeyVersion,
+			KeyID:      resp.GetKey().GetKeyId(),
+			KeyType:    resp.GetKey().GetKeyType(),
+			Algorithm:  resp.GetKey().GetAlgorithm(),
+			Backend:    resp.GetKey().GetBackend(),
+			KeyVersion: resp.GetKey().GetKeyVersion(),
 		},
-		PublicKeyPEM: resp.PublicKeyPem,
+		PublicKeyPEM: resp.GetPublicKeyPem(),
 	}, nil
 }
 
