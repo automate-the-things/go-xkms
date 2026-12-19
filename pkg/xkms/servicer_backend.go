@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -98,11 +99,32 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 // (crypto-agility contract §1). An authenticated caller also gets the set
 // its tenant may use (§4): the supported names filtered by the operator
 // policy and its tenant's; an anonymous caller gets none.
+//
+// Discovery never fails: when the caller's set cannot be computed (the
+// policy store cannot be read, or a stored policy leaves a use nothing
+// allowed) the caller gets the public answer without an allowed set, as an
+// anonymous caller does, and the cause is logged on the server, never
+// returned. The set is informative only: every use is still checked against
+// both policies when it happens (cryptoagility.Allowed), so the missing set
+// admits nothing.
 func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
 	resp := DiscoverAlgorithms()
 	if auth.GetIdentity(ctx) == nil {
 		return resp, nil
 	}
+	allowed, err := s.callerAllowedAlgorithms(ctx, resp)
+	if err != nil {
+		slog.Warn("algorithm discovery: the caller's allowed set could not be computed; serving the public answer",
+			slog.Any("error", err))
+		return resp, nil
+	}
+	resp.Allowed = allowed
+	return resp, nil
+}
+
+// callerAllowedAlgorithms is the set the caller's tenant may use: the
+// supported names of resp filtered by the operator policy and the tenant's.
+func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transport.AlgorithmsResponse) (*types.AllowedAlgorithms, error) {
 	tenant, err := policyTenant(ctx, "discover algorithms", "")
 	if err != nil {
 		return nil, err
@@ -111,9 +133,5 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 	if err != nil {
 		return nil, err
 	}
-	resp.Allowed, err = allowedAlgorithms(resp, tenant, operator, tenantPolicy)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return allowedAlgorithms(resp, tenant, operator, tenantPolicy)
 }

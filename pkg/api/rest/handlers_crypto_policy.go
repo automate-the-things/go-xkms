@@ -46,10 +46,19 @@ func (h *CryptoPolicyHandlers) GetHandler(w http.ResponseWriter, r *http.Request
 	respondClassified(w, resp, err, http.StatusOK, cryptoPolicyClassOf)
 }
 
-// SetHandler handles PUT /crypto-policy.
+// SetHandler handles PUT /crypto-policy. The body is bounded by the route's
+// BodyLimitMiddleware (DefaultMaxBodyBytes) and decoded strictly, as the CLI
+// decodes a policy file: a field the API does not name, or data after the
+// request object, is refused 400 rather than silently dropped.
 func (h *CryptoPolicyHandlers) SetHandler(w http.ResponseWriter, r *http.Request) {
 	var req transport.CryptoPolicySetRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	if dec.More() {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}

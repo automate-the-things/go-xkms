@@ -113,3 +113,26 @@ func TestAlgorithms_AnonymousGetsNoTenantSet(t *testing.T) {
 	assert.Contains(t, stored.Allowed, string(types.AEADAES256GCM), "a use without policy allows every supported name")
 	assert.Equal(t, string(types.AEADAES256GCM), stored.Default)
 }
+
+
+// TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery
+// does not fail for an authenticated caller whose policies cannot be read:
+// it gets the public lists without an allowed set, as an anonymous caller
+// does, and no store error text.
+func TestAlgorithms_PolicyReadFailureServesThePublicAnswer(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		digestPolicy(types.HashSHA384, types.HashSHA512))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(tenantCtx("tenant-a"))
+	cancel()
+	_, _, readErr := svc.CryptoPolicies(ctx)
+	require.Error(t, readErr, "the policy read must fail for this test to drive the fallback")
+
+	got, err := svc.Algorithms(ctx)
+	require.NoError(t, err, "discovery does not fail on a policy read error")
+	require.NotNil(t, got)
+	assert.Nil(t, got.Allowed, "no allowed set when it cannot be computed")
+	assert.Equal(t, DiscoverAlgorithms().Hashes, got.Hashes, "the public lists are served")
+}

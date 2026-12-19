@@ -128,7 +128,9 @@ func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.Crypto
 }
 
 // strengthToProto narrows a strength in bits to the proto's int32,
-// saturating at its bounds. The service refuses any strength out of range.
+// saturating at its bounds. The service refuses (cryptoagility
+// Policy.Validate) a strength below zero or above int32 on every transport,
+// so no stored strength saturates.
 func strengthToProto(bits int) int32 {
 	switch {
 	case bits > math.MaxInt32:

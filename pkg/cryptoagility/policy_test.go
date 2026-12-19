@@ -230,6 +230,8 @@ func TestPolicyValidate(t *testing.T) {
 			Retired: []Retirement{{Name: "aes-256-gcm"}}}}}, ErrUnknownAlgorithm},
 		{"use twice", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret}, {Use: UseStoredSecret}}}, ErrInvalidPolicy},
 		{"negative strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: -1}}}, ErrInvalidPolicy},
+		{"strength above the wire's range", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: maxMinStrength + 1}}}, ErrInvalidPolicy},
+		{"largest strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: maxMinStrength}}}, nil},
 		{"unknown class", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, RequiredClass: Class(9)}}}, ErrInvalidPolicy},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {

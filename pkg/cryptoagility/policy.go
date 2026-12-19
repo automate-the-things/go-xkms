@@ -16,13 +16,19 @@ package cryptoagility
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
 
 // ErrInvalidPolicy is returned for a policy whose shape is wrong: a use
-// listed twice, a negative strength or an unknown class.
+// listed twice, a strength out of range or an unknown class.
 var ErrInvalidPolicy = errors.New("cryptoagility: invalid policy")
+
+// maxMinStrength is the largest minimum strength a policy may hold: the
+// largest the gRPC wire's int32 field carries, so a stored strength makes
+// the round trip on every transport unchanged.
+const maxMinStrength = math.MaxInt32
 
 // Policy is an operator or tenant policy of contract §4: per use, the
 // names allowed, the minimum strength, the class required and the names
@@ -74,6 +80,9 @@ func (p *Policy) Validate() error {
 		seen[up.Use] = true
 		if up.MinStrength < 0 {
 			return fmt.Errorf("%w: use %s: negative minimum strength", ErrInvalidPolicy, up.Use)
+		}
+		if up.MinStrength > maxMinStrength {
+			return fmt.Errorf("%w: use %s: minimum strength above %d bits", ErrInvalidPolicy, up.Use, maxMinStrength)
 		}
 		if up.RequiredClass < ClassNone || up.RequiredClass > ClassHybrid {
 			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.RequiredClass)
