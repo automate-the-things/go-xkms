@@ -1537,7 +1537,6 @@ func TestReleaseKeyAuditFailureGivesBackAfterCancel(t *testing.T) {
 	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
 }
 
-
 // outageRecords is a record store whose next fails calls fail, as a store
 // in a short outage.
 type outageRecords struct {
