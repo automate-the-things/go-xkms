@@ -125,7 +125,7 @@ In this order; the first failure ends the call with the error named in section 1
 2. The key has a release condition.
 3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now. The evidence is older than the condition's `MaxEvidenceAge` when the time since the nonce's issue exceeds it.
 4. The envelope's format is a release-target class.
-5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
+5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure. The Appraiser's launch-log check fails when the measurement log does not replay to the register values in the evidence, and is absent when a launch register the Appraiser is configured with is not quoted or not recorded in the log; either is refused here with `ErrEvidenceRefused`, before steps 8 and 9.
 6. The binding hash and a suite of the offer are in the allowed set, and the recipient key is of the type the chosen suite needs. Then the evidence binds the nonce, the algorithm parameters as the caller sent them and the recipient key (section 3).
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
 8. With `LaunchMeasurements`, or without `AllowExceptions`, the measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
@@ -153,7 +153,7 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
 | `ErrEvidenceStale` | Step 3: more than `MaxEvidenceAge` has passed since the nonce was issued |
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
-| `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent, including a `hypervisor` vTPM result without an identified, affirming host result |
+| `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent, including a measurement log that does not replay to the register values in the evidence or omits a configured launch register, and a `hypervisor` vTPM result without an identified, affirming host result |
 | `ErrCollateralUnavailable` (existing) | Step 5: vendor collateral is missing or expired |
 | `ErrNoAllowedAlgorithm` (existing) | Step 6: no offered suite, or the binding hash, is in the allowed set, or the recipient key is not of the type the suite needs |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
