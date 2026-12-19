@@ -17,8 +17,12 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -31,10 +35,13 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // This file is the attestation Verifier of RFC 9334 (handbook doc 00 §R:
@@ -208,6 +215,12 @@ type AppraiseQuoteRequest struct {
 	// any intermediates after it.
 	AKCertificatePEM []byte `json:"ak_certificate_pem"`
 
+	// EKCertificatePEM is the endorsement key certificate of the TPM the
+	// attestation key is in, leaf first, with any intermediates after it.
+	// Optional. The appraisal ties it to the attestation key certificate
+	// and reads the result's root class from the two certificates only.
+	EKCertificatePEM []byte `json:"ek_certificate_pem,omitempty"`
+
 	// Quote is the marshaled TPMS_ATTEST.
 	Quote []byte `json:"quote"`
 
@@ -256,6 +269,8 @@ func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 		EventLog:        req.EventLog,
 		PCRBank:         req.PCRBank,
 		LaunchLog:       req.LaunchLog,
+		// The submitter chose which registers its log records.
+		launchPCRsFromLog: true,
 	}
 	// An out-of-bounds PCR set is refused by appraiseQuote; it derives no
 	// launch registers, so its size never drives the work done here.
@@ -290,6 +305,30 @@ type AppraisalCheck struct {
 
 // AttestationResult is the Verifier's attestation result for one appraisal.
 type AttestationResult struct {
+	// ID identifies the result: every appraisal has its own, and the
+	// Appraiser keeps the result under it when it has a results store
+	// (Results.Get). An audit record or a key release names it.
+	ID string `json:"id,omitempty"`
+
+	// FormatVersion is the version of this result's stored form,
+	// ResultFormatVersion when it was written, so a kept result is read by
+	// later code.
+	FormatVersion int `json:"format_version,omitempty"`
+
+	// PlatformClass is the platform class of the evidence appraised, as
+	// the Verifier judged it (PlatformClassTPM for a TPM quote); a caller
+	// never states its own class.
+	PlatformClass string `json:"platform_class,omitempty"`
+
+	// RootClass is what the attestation key is rooted in, read from the
+	// certificates only (Appraiser.AppraiseQuote): virtual for an EK or AK
+	// certificate with the virtual TPM policy, hardware-rooted for an EK
+	// that chains to a TPM manufacturer's ek-root, platform-rooted for one
+	// under the endorsement intermediate. Empty when no EK certificate is
+	// tied to a verified attestation key: such a result releases nothing
+	// that needs a class.
+	RootClass claims.RootClass `json:"root_class,omitempty"`
+
 	// Verified is true only when every check that ran passed and none was
 	// absent.
 	Verified bool `json:"verified"`
@@ -335,6 +374,95 @@ type AttestationResult struct {
 	// issued for this appraisal (one compact JWS per layer), when the
 	// Appraiser has a ResultIssuer.
 	Results []string `json:"results,omitempty"`
+
+	// LaunchEntries are the launches of the measurement log a verified
+	// quote proves: set only when the launch log replays to every quoted
+	// launch register (the launch-log check passed), and only for entries
+	// of those registers in the quoted bank. A log that does not replay
+	// yields none.
+	LaunchEntries []LaunchEntry `json:"launch_entries,omitempty"`
+
+	// PolicyExceptions are the launches among LaunchEntries the launch
+	// policy admitted only by an exception (an allow-unsigned grant). Like
+	// LaunchEntries they come only from a log that replays.
+	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+}
+
+// ResultFormatVersion is the AttestationResult format this code writes.
+const ResultFormatVersion = 1
+
+// PlatformClassTPM is the platform class of a TPM quote appraisal.
+const PlatformClassTPM = "tpm"
+
+// PolicyExceptionAllowUnsigned is the policy exception of a launch an
+// allow-unsigned grant admitted.
+const PolicyExceptionAllowUnsigned = "allow-unsigned"
+
+// LaunchEntry is one measured launch a replayed measurement log records.
+// It carries only what the launch register measures: the image reference
+// the launch asked for and the entry's place in the log are not measured,
+// so a result never states them as proven.
+type LaunchEntry struct {
+	// ImageDigest is the content digest that was launched.
+	ImageDigest string `json:"image_digest"`
+	// ConfigDigest is the digest of the launch configuration.
+	ConfigDigest string `json:"config_digest"`
+	// PolicyDigest is the digest of the launch policy the launch ran under.
+	PolicyDigest string `json:"policy_digest"`
+	// TrustLabel is the operator-assigned workload identity.
+	TrustLabel string `json:"trust_label,omitempty"`
+	// AllowUnsigned names the allow-unsigned grant that admitted an
+	// unsigned image; empty for a signed launch.
+	AllowUnsigned string `json:"allow_unsigned,omitempty"`
+	// PCR and Bank name the register the launch was extended into.
+	PCR  int    `json:"pcr"`
+	Bank string `json:"bank"`
+}
+
+// PolicyException is a launch the launch policy admitted only by an
+// exception.
+type PolicyException struct {
+	// Kind is the exception: PolicyExceptionAllowUnsigned.
+	Kind string `json:"kind"`
+	// Grant names the grant that made the exception.
+	Grant string `json:"grant"`
+	// ImageDigest is the content digest that was launched.
+	ImageDigest string `json:"image_digest"`
+}
+
+// provenLaunches returns the launch entries and policy exceptions of ev's
+// launch log on its launch registers in the quoted bank. Call it only once
+// the log replayed to every one of those registers.
+func provenLaunches(ev *HostEvidence) ([]LaunchEntry, []PolicyException) {
+	var entries []LaunchEntry
+	var exceptions []PolicyException
+	for i := range ev.LaunchLog {
+		e := &ev.LaunchLog[i]
+		if e.Kind != MeasurementLogLaunch || e.Bank != ev.PCRBank ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }) {
+			continue
+		}
+		entries = append(entries, LaunchEntry{
+			ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
+			PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel, AllowUnsigned: e.AllowUnsigned,
+			PCR: e.PCR, Bank: e.Bank,
+		})
+		if e.AllowUnsigned != "" {
+			exceptions = append(exceptions, PolicyException{
+				Kind: PolicyExceptionAllowUnsigned, Grant: e.AllowUnsigned, ImageDigest: e.ImageDigest,
+			})
+		}
+	}
+	return entries, exceptions
+}
+
+// newResultID returns a fresh result identifier: 128 random bits in hex.
+func newResultID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("attestation result: identifier: %w", err)
+	}
+	return hex.EncodeToString(id[:]), nil
 }
 
 // ResultIssuer signs the per-layer attestation results of an appraisal
@@ -365,6 +493,49 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
+	// launchRegisters are the registers a container runtime extends at
+	// launch; a quote appraisal with a launch log replays every one of
+	// them, whatever registers the submitted log records. Empty proves no
+	// launch from a submitted log.
+	launchRegisters []uint32
+	// endorsementIntermediate is the issuer of platform and virtual TPM EK
+	// certificates; nil classes no EK as platform-rooted.
+	endorsementIntermediate *x509.Certificate
+	// tenantEndorsementIntermediates resolves the TPM endorsement
+	// intermediates of a tenant's own CA hierarchy; an EK issued under one
+	// is platform-rooted. Nil resolves none.
+	tenantEndorsementIntermediates TenantEndorsementIntermediates
+}
+
+// TenantEndorsementIntermediates returns the active and the revoked TPM
+// endorsement intermediates a tenant's own CA hierarchy issues EK
+// certificates under (ACME endorse-01 through a tenant tpm-endorsement CA):
+// an EK under either is the platform's, never a TPM manufacturer's.
+type TenantEndorsementIntermediates func(ctx context.Context, tenant string) (active, revoked []*x509.Certificate, err error)
+
+// WithTenantEndorsementIntermediates sets the source of each tenant's own
+// TPM endorsement intermediates. A quote whose tied EK certificate chains to
+// an active one is platform-rooted, and to a revoked one has no class, even when the tenant also endorses that
+// issuer, or a CA above it, as an ek-root: a platform-issued EK never
+// satisfies a hardware-only policy. A source error fails the appraisal.
+func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) Option {
+	return func(a *Appraiser) {
+		a.tenantEndorsementIntermediates = source
+	}
+}
+
+// WithLaunchRegisters names the registers a container runtime extends at
+// launch. AppraiseQuote replays a submitted launch log to each of them: one
+// the log records nothing for, or the quote does not cover, leaves the
+// appraisal absent, so an omitted register never yields launches stated as
+// proven. Without it a submitted log is still replayed but proves no
+// launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+func WithLaunchRegisters(indices ...uint32) Option {
+	return func(a *Appraiser) {
+		registers := slices.Clone(indices)
+		slices.Sort(registers)
+		a.launchRegisters = slices.Compact(registers)
+	}
 }
 
 // WithResultIssuer makes the Appraiser issue signed per-layer attestation
@@ -386,6 +557,18 @@ type Option func(*Appraiser)
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
+	}
+}
+
+// WithEndorsementIntermediate sets the endorsement intermediate, the CA
+// that issues the EK certificates of platform (firmware) and virtual TPMs.
+// A quote whose tied EK certificate chains to it, without the virtual TPM
+// policy, is platform-rooted. Without it, or while the platform trust-root
+// store (WithPlatformRoots) holds it in quarantine or has removed it, no EK
+// is platform-rooted.
+func WithEndorsementIntermediate(cert *x509.Certificate) Option {
+	return func(a *Appraiser) {
+		a.endorsementIntermediate = cert
 	}
 }
 
@@ -785,38 +968,118 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // evidence that fails appraisal is a successful call whose result says
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, _, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
-	if err != nil || a.issuer == nil {
-		return result, err
+	// The empty tenant is the system tenant: the evidence and both result
+	// records use the one system scope.
+	tenant = scope.TenantName(tenant)
+	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, a.withLaunchRegisters(req.launchEvidence()))
+	if err != nil {
+		return nil, err
 	}
-	// A result the Verifier cannot sign is not handed out unsigned.
-	if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
-		return nil, fmt.Errorf("attestation result: %w", err)
+	if err := a.finish(ctx, tenant, result, latest); err != nil {
+		return nil, err
 	}
 	return result, nil
+}
+
+// finish signs result when the Appraiser has a result issuer, keeps it by
+// its identifier and records it as the latest of its attestation key, in
+// that order. Every appraisal verb ends here: a result the Verifier cannot
+// sign is neither handed out nor stored, and Latest never names a result
+// Get cannot return.
+func (a *Appraiser) finish(ctx context.Context, tenant string, result *AttestationResult, latest *latestRecord) error {
+	if a.issuer != nil {
+		var err error
+		if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
+			return fmt.Errorf("attestation result: %w", err)
+		}
+	}
+	if err := a.keep(ctx, tenant, result); err != nil {
+		return err
+	}
+	return a.recordLatest(ctx, tenant, result, latest)
+}
+
+// keep stores result under its identifier when the Appraiser has a results
+// store. A result that cannot be kept is not handed out: a decision could
+// not name it.
+func (a *Appraiser) keep(ctx context.Context, tenant string, result *AttestationResult) error {
+	if a.results == nil {
+		return nil
+	}
+	if err := a.results.Keep(ctx, tenant, result); err != nil {
+		return fmt.Errorf("attestation result: keep: %w", err)
+	}
+	return nil
+}
+
+// latestRecord is what the results store needs to record a result as the
+// latest of its attestation key: the subject of the verified leaf's DER and
+// the quote's clock.
+type latestRecord struct {
+	subject string
+	clock   QuoteClock
+}
+
+// recordLatest records result as the latest of its attestation key, when
+// the appraisal verified a quote and the Appraiser has a results store. It
+// runs after the result is final and kept; a result that cannot be
+// recorded fails the appraisal.
+func (a *Appraiser) recordLatest(ctx context.Context, tenant string, result *AttestationResult, latest *latestRecord) error {
+	if a.results == nil || latest == nil {
+		return nil
+	}
+	return a.results.recordSubject(ctx, tenant, latest.subject, result, latest.clock)
+}
+
+// Results returns the store the Appraiser records and keeps results in;
+// nil when it has none.
+func (a *Appraiser) Results() *Results {
+	return a.results
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
 // divergent, which a host appraiser reports in detail. launchPCRs are quoted
 // registers extended at container launch: the event-log replay leaves them
 // to the baseline.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, error) {
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
-		return nil, nil, nil, ErrNilRequest
+		return nil, nil, nil, nil, ErrNilRequest
 	}
 	var launchPCRs []uint32
 	if host != nil {
 		launchPCRs = host.LaunchPCRs
 	}
+	// A reference-values name that can never name a record is refused
+	// before any result exists: the result, kept by its identifier, would
+	// otherwise carry the caller's name at request size.
+	if req.ReferenceValues != "" {
+		if err := ValidateName(req.ReferenceValues); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	now := a.now()
-	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
-
-	akKey, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
+	id, err := newResultID()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	result := &AttestationResult{
+		ID: id, FormatVersion: ResultFormatVersion, PlatformClass: PlatformClassTPM,
+		AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues,
+	}
+
+	akKey, akLeaf, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
 	result.TrustAnchor = anchor
+	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
+		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		result.RootClass = rootClass
+	}
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
@@ -825,7 +1088,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
 		finishVerdict(result)
-		return result, nil, nil, nil
+		return result, nil, nil, nil, nil
 	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
@@ -853,7 +1116,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, baseline)
 
@@ -872,23 +1135,34 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			launchDivergences = failure.PCRs
 		} else {
 			launchCheck.Reason = launchLogScope(host, quote.Selected)
+			// Only a log that replays to the registers a verified quote
+			// vouches for proves its launches, and only when every logged
+			// launch register the quote selects is replayed: a partial
+			// replay leaves the launches unset.
+			if host.launchPCRsFromLog {
+				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
+			} else if launchLogFullyReplayed(host, quote.Selected) {
+				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+			}
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
 
 	finishVerdict(result)
 	// Only a quote that verified carries a clock the results store can
-	// order by; a result that cannot be recorded fails the appraisal.
-	if a.results != nil && quote != nil {
-		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, QuoteClock{
+	// order by. The caller records it as the latest only after the result
+	// is final and kept by its identifier (recordLatest).
+	var latest *latestRecord
+	if quote != nil {
+		// The result is recorded under the leaf the verification used, never
+		// under whatever block the caller put first.
+		latest = &latestRecord{subject: derSubject(akLeaf.Raw), clock: QuoteClock{
 			ResetCount:   quote.Clock.ResetCount,
 			RestartCount: quote.Clock.RestartCount,
 			Clock:        quote.Clock.Clock,
-		}); err != nil {
-			return nil, nil, nil, err
-		}
+		}}
 	}
-	return result, divergences, launchDivergences, nil
+	return result, divergences, launchDivergences, latest, nil
 }
 
 // invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
@@ -923,20 +1197,20 @@ func finishVerdict(result *AttestationResult) {
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, AppraisalCheck, string, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
-		return nil, AppraisalCheck{}, "", err
+		return nil, nil, AppraisalCheck{}, "", err
 	}
 	if len(roots) == 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
 	withdrawn, positions, err := a.withdrawnPlatformRoots()
 	if err != nil {
-		return nil, AppraisalCheck{}, "", err
+		return nil, nil, AppraisalCheck{}, "", err
 	}
 	result.TrustRootLists = positions
 	pool := x509.NewCertPool()
@@ -961,19 +1235,236 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		anchored++
 	}
 	if anchored == 0 && skipped > 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), "", nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
-		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
+		return nil, nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
+	// A withdrawn certificate establishes nothing as a supplied
+	// intermediate either: a path through it is no path, whichever
+	// still-endorsed root it ends at.
+	extra = withoutWithdrawn(extra, withdrawn)
 	key, root, err := akchain.Verify(leaf, extra, akchain.Options{Roots: pool, Now: now})
 	if err != nil {
-		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
+		return nil, nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
 	// The anchor is the root of the path that admitted the key, so the
 	// reported basis names the endorsement the verification itself used.
-	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
+	return key, leaf, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
+}
+
+// rootClass reads the root class of the verified attestation key ak from
+// certificates only: ak itself and the EK certificate chain ekPEM, which
+// counts only when ak names it. The virtual TPM policy is read first: a
+// certificate that carries it is a virtual TPM's whatever it chains to.
+// An EK under the endorsement intermediate or one of the tenant's own
+// endorsement intermediates is platform-rooted, read before any ek-root;
+// one under a tenant's ek-root (a TPM manufacturer's CA) hardware-rooted. Anything else,
+// and an AK with no EK tied to it, has no class.
+func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certificate, ekPEM []byte, now time.Time) (claims.RootClass, error) {
+	if evidence.HasVirtualTPMPolicy(ak) {
+		return claims.RootVirtual, nil
+	}
+	if len(ekPEM) == 0 {
+		return "", nil
+	}
+	ek, chain, err := evidence.ParseEKCertificateChain(ekPEM)
+	if err != nil || !akNamesEK(ak, ek) {
+		return "", nil
+	}
+	if evidence.HasVirtualTPMPolicy(ek) {
+		return claims.RootVirtual, nil
+	}
+	// The platform trust-root store is authoritative over the endorsement
+	// intermediate as over the ek-roots: one it holds in quarantine or has
+	// removed establishes nothing.
+	withdrawn, _, err := a.withdrawnPlatformRoots()
+	if err != nil {
+		return "", err
+	}
+	// Nor does one establish anything as a supplied intermediate: a path
+	// through a withdrawn certificate is no path, whichever root it ends at.
+	chain = withoutWithdrawn(chain, withdrawn)
+	// The platform's issuers are read before any manufacturer root: the
+	// CA's endorsement intermediate and the tenant's own, so an EK the
+	// platform issued is platform-rooted even when the tenant endorses its
+	// issuer as an ek-root.
+	issuers := make([]*x509.Certificate, 0, 1)
+	if a.endorsementIntermediate != nil {
+		issuers = append(issuers, a.endorsementIntermediate)
+	}
+	if a.tenantEndorsementIntermediates != nil {
+		own, revoked, err := a.tenantEndorsementIntermediates(ctx, tenant)
+		if err != nil {
+			return "", fmt.Errorf("resolve the tenant's endorsement intermediates: %w", err)
+		}
+		// An EK a revoked tenant intermediate issued is the platform's,
+		// not a manufacturer's, and the revoked issuer grants it nothing:
+		// it has no class, whatever root the tenant endorses above it.
+		if revoked = withoutNil(revoked); len(revoked) > 0 {
+			pool := x509.NewCertPool()
+			for _, issuer := range revoked {
+				pool.AddCert(issuer)
+			}
+			if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+				return "", nil
+			}
+		}
+		issuers = append(issuers, withoutNil(own)...)
+	}
+	if issuers = withoutWithdrawn(issuers, withdrawn); len(issuers) > 0 {
+		pool := x509.NewCertPool()
+		for _, issuer := range issuers {
+			pool.AddCert(issuer)
+		}
+		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+			return claims.RootPlatformRooted, nil
+		}
+	}
+	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
+	if err != nil {
+		return "", err
+	}
+	if len(roots) == 0 {
+		return "", nil
+	}
+	pool := x509.NewCertPool()
+	for _, root := range roots {
+		cert, err := parseCertificatePEM(root.CertificatePEM)
+		if err != nil {
+			continue
+		}
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
+			continue
+		}
+		pool.AddCert(cert)
+	}
+	if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
+		return claims.RootHardwareRooted, nil
+	}
+	return "", nil
+}
+
+// withoutNil returns the certificates of certs that are not nil.
+func withoutNil(certs []*x509.Certificate) []*x509.Certificate {
+	kept := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		if cert != nil {
+			kept = append(kept, cert)
+		}
+	}
+	return kept
+}
+
+// withoutWithdrawn returns the certificates of chain whose fingerprints
+// withdrawn does not hold. A nil entry is no certificate and is dropped.
+func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) []*x509.Certificate {
+	kept := make([]*x509.Certificate, 0, len(chain))
+	for _, cert := range chain {
+		if cert == nil {
+			continue
+		}
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; !isWithdrawn {
+			kept = append(kept, cert)
+		}
+	}
+	return kept
+}
+
+var (
+	// oidSubjectAltName is the subjectAltName extension (RFC 5280).
+	oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+	// oidPermanentIdentifier is id-on-permanentIdentifier (RFC 4043).
+	oidPermanentIdentifier = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 8, 3}
+	// oidTCGOnEKPermIDSha256 is tcg-on-ekPermIdSha256: a permanent
+	// identifier under this assigner is the SHA-256 of an EK certificate.
+	oidTCGOnEKPermIDSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
+)
+
+// akNamesEK reports whether the AK certificate ak names the EK certificate
+// ek: its one permanentIdentifier is the hex SHA-256 of ek's DER (TCG
+// permanent identifier of the EK certificate).
+func akNamesEK(ak, ek *x509.Certificate) bool {
+	id, ok := permanentIdentifier(ak)
+	if !ok {
+		return false
+	}
+	want := sha256.Sum256(ek.Raw)
+	return subtle.ConstantTimeCompare([]byte(id), []byte(hex.EncodeToString(want[:]))) == 1
+}
+
+// permanentIdentifier returns the value of the one permanentIdentifier
+// otherName in cert's subjectAltName whose assigner is
+// tcg-on-ekPermIdSha256; ok is false when there is none, more than one, or
+// the extension does not parse.
+func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
+	for _, ext := range cert.Extensions {
+		if !ext.Id.Equal(oidSubjectAltName) {
+			continue
+		}
+		var names asn1.RawValue
+		if rest, err := asn1.Unmarshal(ext.Value, &names); err != nil || len(rest) > 0 {
+			return "", false
+		}
+		for in := names.Bytes; len(in) > 0; {
+			var name asn1.RawValue
+			rest, err := asn1.Unmarshal(in, &name)
+			if err != nil {
+				return "", false
+			}
+			in = rest
+			// otherName is GeneralName CHOICE [0].
+			if name.Class != asn1.ClassContextSpecific || name.Tag != 0 {
+				continue
+			}
+			var typeID asn1.ObjectIdentifier
+			value, err := asn1.Unmarshal(name.Bytes, &typeID)
+			if err != nil {
+				return "", false
+			}
+			if !typeID.Equal(oidPermanentIdentifier) {
+				continue
+			}
+			var wrapped asn1.RawValue
+			if _, err := asn1.Unmarshal(value, &wrapped); err != nil {
+				return "", false
+			}
+			var permanent struct {
+				IdentifierValue string                `asn1:"optional,utf8"`
+				Assigner        asn1.ObjectIdentifier `asn1:"optional"`
+			}
+			if _, err := asn1.Unmarshal(wrapped.Bytes, &permanent); err != nil {
+				return "", false
+			}
+			// Only the tcg-on-ekPermIdSha256 assigner makes the value an EK
+			// certificate digest; an identifier under any other assigner, or
+			// none, names something else.
+			if !permanent.Assigner.Equal(oidTCGOnEKPermIDSha256) {
+				continue
+			}
+			if permanent.IdentifierValue == "" || id != "" {
+				return "", false
+			}
+			id = permanent.IdentifierValue
+		}
+	}
+	return id, id != ""
+}
+
+// The withdrawals reach an appraisal built on this Appraiser's anchors (the
+// vTPM appraisal) through the internal withdrawals package, never through
+// an exported method: the SDK aliases Appraiser, and the SPEC names no
+// public operation that enumerates the withdrawn fingerprints.
+func init() {
+	withdrawals.Register(func(appraiser any) (map[string]struct{}, error) {
+		a, ok := appraiser.(*Appraiser)
+		if !ok || a == nil {
+			return nil, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
+		}
+		withdrawn, _, err := a.withdrawnPlatformRoots()
+		return withdrawn, err
+	})
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
@@ -1373,6 +1864,37 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 		scope += "; logged registers outside the bank are unproven"
 	}
 	return scope
+}
+
+// launchLogFullyReplayed reports whether every register of the quote's
+// verified selection that holds a launch of ev's log in ev.PCRBank is among
+// the registers ev replays (ev.LaunchPCRs).
+func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
+	for i := range ev.LaunchLog {
+		e := &ev.LaunchLog[i]
+		if e.Kind != MeasurementLogLaunch || e.Bank != ev.PCRBank || !slices.Contains(selected, e.PCR) {
+			continue
+		}
+		if !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }) {
+			return false
+		}
+	}
+	return true
+}
+
+// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
+// read off its log, so the replay judges each configured register whether
+// or not the submitted log records it. Without configured registers ev
+// keeps only what its log names, and proves no launch.
+func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
+	if ev == nil || len(a.launchRegisters) == 0 {
+		return ev
+	}
+	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
+	slices.Sort(registers)
+	ev.LaunchPCRs = slices.Compact(registers)
+	ev.launchPCRsFromLog = false
+	return ev
 }
 
 // pcrList renders PCR indices as a comma-separated list.
