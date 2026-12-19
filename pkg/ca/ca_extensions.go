@@ -743,7 +743,9 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 // It returns the locked context, the record's attributes (nil when there is
 // none), the release function and the error reading the record.
 func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *types.KeyAttributes, func(), error) {
-	attrs, attrsErr := ca.resolveIssuedKeyAttributes(ctx, serial)
+	// The read before the locks only picks the key lock to take first; its
+	// error is not reported, since the read under the locks decides.
+	attrs, _ := ca.resolveIssuedKeyAttributes(ctx, serial)
 	for {
 		lockedCN := ""
 		if attrs != nil {
@@ -753,6 +755,7 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 		if err != nil {
 			return ctx, nil, func() {}, err
 		}
+		var attrsErr error
 		attrs, attrsErr = ca.resolveIssuedKeyAttributes(lockedCtx, serial)
 		if attrsErr != nil || attrs == nil || attrs.CN == lockedCN {
 			return lockedCtx, attrs, unlock, attrsErr
