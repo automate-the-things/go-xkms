@@ -69,7 +69,7 @@ func TestAttestationConfigVerifiers_AppraisesOverPersistedStore(t *testing.T) {
 		t.Fatalf("write root: %v", err)
 	}
 
-	store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := compose.BuildTrustRootStore(testutil.NewGuardedMemoryDAOFactory(t))
 	if err != nil {
 		t.Fatalf("BuildTrustRootStore: %v", err)
 	}

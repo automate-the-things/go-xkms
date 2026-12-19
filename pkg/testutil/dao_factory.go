@@ -14,9 +14,13 @@
 package testutil
 
 import (
+	"testing"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
 
 // NewMemoryDAOFactory returns a DAO factory over a fresh in-process go-qrdb
@@ -25,4 +29,20 @@ import (
 // rely on, so tests exercise the production persistence path in memory.
 func NewMemoryDAOFactory() *qrdbsdk.DAOFactory {
 	return dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+}
+
+// NewGuardedMemoryDAOFactory returns a DAO factory over a fresh in-memory
+// store that also applies guarded multi-key batches, as the production
+// stores do. A store whose writes commit in one guarded batch (the
+// trust-root store) needs it: the store of NewMemoryDAOFactory applies no
+// such batch.
+func NewGuardedMemoryDAOFactory(t testing.TB) *qrdbsdk.DAOFactory {
+	t.Helper()
+	backend := storage.NewMemory()
+	t.Cleanup(func() { _ = backend.Close() })
+	kv, err := kvadapter.New(backend)
+	if err != nil {
+		t.Fatalf("guarded memory store: %v", err)
+	}
+	return dao.NewStoreFactory(kv)
 }

@@ -61,7 +61,7 @@ func TestVerifier_VerifyImage_PersistedTrustRootStore(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	f.pushAttestation(t, f.validAttestation(t))
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Add(t.Context(), f.pki.certificate,
@@ -85,7 +85,7 @@ func TestVerifier_VerifyImage_PersistedTrustRootStoreOtherPurpose(t *testing.T) 
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	f.pushAttestation(t, f.validAttestation(t))
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Add(t.Context(), f.pki.certificate,
