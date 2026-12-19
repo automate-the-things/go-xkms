@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -114,26 +115,38 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 	if err != nil {
 		return nil, nil, err
 	}
-	// A load that a policy write overtook is read again, so what is
-	// served and cached is never older than the last write's clear.
+	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+		return s.CryptoPolicies(ctx)
+	})
+}
+
+// load returns tenant's policies from the cache, filling it through read
+// when it has none. A load that a policy write overtook is read again, so
+// what is served and cached is never older than the last write's clear.
+func (c *cryptoPolicyCache) load(name string, read func() (*cryptoagility.Policy, *cryptoagility.Policy, error)) (operator, tenant *cryptoagility.Policy, err error) {
 	for attempt := 0; ; attempt++ {
 		now := time.Now()
-		e, gen, ok := s.cryptoPolicyCache.get(name, now)
+		e, gen, ok := c.get(name, now)
 		if ok {
 			return e.operator, e.tenant, nil
 		}
-		operator, tenant, err = s.CryptoPolicies(ctx)
+		operator, tenant, err = read()
 		if err != nil {
 			return nil, nil, err
 		}
-		if s.cryptoPolicyCache.put(name, gen, cachedCryptoPolicies{operator: operator, tenant: tenant, loaded: now}) || attempt >= cryptoPolicyLoadAttempts {
+		if c.put(name, gen, cachedCryptoPolicies{operator: operator, tenant: tenant, loaded: now}) {
 			return operator, tenant, nil
+		}
+		// A load a write overtook is never served: the write may have
+		// narrowed what it read.
+		if attempt >= cryptoPolicyLoadAttempts {
+			return nil, nil, fmt.Errorf("%w: crypto policies changed during every read; retry", policystore.ErrRevisionConflict)
 		}
 	}
 }
 
 // cryptoPolicyLoadAttempts bounds the reloads of a policy load overtaken by
-// writes; the last load is served uncached.
+// writes; past it the call fails with a retryable conflict.
 const cryptoPolicyLoadAttempts = 3
 
 // permitAlgorithm refuses a name the caller's policies keep out of new
