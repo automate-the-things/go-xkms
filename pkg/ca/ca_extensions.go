@@ -758,6 +758,19 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 	}
 }
 
+// storeCertificateLocked publishes cert in the certificate store under the
+// issuance lock of the name it is stored under, so a revocation of an older
+// certificate with that name never runs between the publication and its own
+// cleanup.
+func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate) error {
+	_, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return ca.certStore.StoreCertificate(cert)
+}
+
 // storedCertificate returns the certificate the certificate store holds
 // under name (a certstore.CertificateKey), or nil when it holds none (or
 // there is no certificate store).
