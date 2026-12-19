@@ -304,12 +304,11 @@ func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	require.Error(t, f.sign("acme", key), "recovery stays revoked")
 }
 
-// TestService_ReapproveRestoresARevokedRecoveryBranch proves revoking a
-// mixed policy does not disable its password recovery branch for good:
-// ReapprovePolicy re-approves the branches without a pcr condition, the pcr
-// branch stays revoked until a signed update names it, and a policy of pcr
-// branches alone is still refused.
-func TestService_ReapproveRestoresARevokedRecoveryBranch(t *testing.T) {
+// TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy proves no
+// unsigned call restores a revoked branch of a policy with a pcr condition:
+// ReapprovePolicy refuses the policy, its password recovery branch
+// included, and a policy of pcr branches alone.
+func TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
 	f.createComposite("acme", "boot", named(pcrBranch(), "current"), named(authValueBranch(), "recovery"))
@@ -318,12 +317,17 @@ func TestService_ReapproveRestoresARevokedRecoveryBranch(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, f.sign("acme", key), "the revoked policy authorizes nothing")
 
-	restored, err := f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	// No unsigned call restores a branch of a policy with a pcr condition,
+	// its recovery branch included.
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	var branchErr *InvalidBranchError
+	require.ErrorAs(t, err, &branchErr)
+	assert.Equal(t, "current", branchErr.Branch)
+	require.ErrorIs(t, err, ErrPCRConditionNeedsReference)
+	stored, err := f.svc.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
-	require.Len(t, restored.Approvals, 2)
-	assert.Nil(t, restored.Approvals[0], "the pcr branch stays revoked")
-	assert.NotNil(t, restored.Approvals[1], "the recovery branch is re-approved")
-	require.NoError(t, f.sign("acme", key), "the recovery branch authorizes the key again")
+	assert.False(t, stored.approved(), "every branch stays revoked")
+	require.Error(t, f.sign("acme", key), "the recovery branch stays revoked")
 
 	f.createComposite("acme", "measured", named(pcrBranch(), "current"), named(pcrBranch(), "next"))
 	_, err = f.svc.RevokePolicy(f.ctx, "acme", "measured")
