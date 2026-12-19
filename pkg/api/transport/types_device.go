@@ -92,3 +92,46 @@ type DeviceRecord struct {
 type SyncDevicesResponse struct {
 	Devices []DeviceRecord `json:"devices"`
 }
+
+// DeviceSharePolicy is a tenant's device-share policy (SPEC row
+// device-policy-document): what a host allows a phone that shares one of the
+// tenant's paired devices.
+type DeviceSharePolicy struct {
+	// AllowUnverifiedPhone allows a phone whose attestation cannot be
+	// verified to pair.
+	AllowUnverifiedPhone bool `json:"allow_unverified_phone"`
+	// Applications are the application identifiers accepted.
+	Applications []string `json:"applications"`
+	// PinnedDigests are the pinned application signing digests accepted,
+	// lowercase hex SHA-256.
+	PinnedDigests []string `json:"pinned_digests"`
+	// AllowUnpinnedSignatures accepts an application signature whose digest
+	// is not pinned.
+	AllowUnpinnedSignatures bool `json:"allow_unpinned_signatures"`
+	// AllowSecretExport allows a secret to be exported to a phone.
+	AllowSecretExport bool `json:"allow_secret_export"`
+}
+
+// SetDeviceSharePolicyRequest replaces the caller's tenant's device-share
+// policy (gated on device:share).
+type SetDeviceSharePolicyRequest struct {
+	Policy DeviceSharePolicy `json:"policy"`
+}
+
+// SignedDeviceSharePolicy is a tenant's current device-share policy as
+// served: Statement is the exact bytes signed, a JSON object of the tenant,
+// the serial, the issue time, the algorithm's name and the policy, and
+// Signature is the signature over them under the tenant's policy key.
+type SignedDeviceSharePolicy struct {
+	Statement []byte `json:"statement"`
+	Signature []byte `json:"signature"`
+}
+
+// DeviceSharePolicyKeyResponse is the public key a host pins to verify the
+// caller's tenant's device-share policy.
+type DeviceSharePolicyKeyResponse struct {
+	// Algorithm is the signature algorithm's crypto-agility name.
+	Algorithm string `json:"algorithm"`
+	// PublicKey is the public key, SPKI DER.
+	PublicKey []byte `json:"public_key"`
+}

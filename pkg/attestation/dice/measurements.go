@@ -93,22 +93,6 @@ type hashEntry struct {
 	Value     []byte
 }
 
-// decodeHashEntry reads raw, what's hash-entry, and refuses a digest that is
-// not a byte string: an array of integers decodes to the same bytes, and is
-// another encoding of the entry, which the shape does not have.
-func decodeHashEntry(raw cbor.RawMessage, what string) (hashEntry, error) {
-	var hash hashEntry
-	if err := measurementsDecMode.Unmarshal(raw, &hash); err != nil {
-		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
-	}
-	var fields []cbor.RawMessage
-	err := measurementsDecMode.Unmarshal(raw, &fields)
-	if err != nil || len(fields) != 2 || len(fields[1]) == 0 || fields[1][0]>>cborMajorTypeShift != cborMajorTypeByteString {
-		return hashEntry{}, measurementsShapeError(what+"'s digest is not a byte string", err)
-	}
-	return hash, nil
-}
-
 // measurementsDecMode refuses what the shape's encoding never contains: a key
 // twice, an indefinite length, a tag, invalid UTF-8.
 var measurementsDecMode = mustMeasurementsDecMode(cbor.DecOptions{
@@ -171,15 +155,16 @@ func measurementsCoSWID(measurements []byte) (map[int64]cbor.RawMessage, error) 
 	if len(entries) != 1 {
 		return nil, measurementsShapeError("the claim holds "+strconv.Itoa(len(entries))+" entries, not one", nil)
 	}
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(entries[0], &pair); err != nil || len(pair) != 2 {
+		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
+	}
+	if !isByteString(pair[1]) {
+		return nil, measurementsShapeError("the entry's payload is not a byte string", nil)
+	}
 	var format measurementsFormat
 	if err := measurementsDecMode.Unmarshal(entries[0], &format); err != nil {
 		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
-	}
-	// An array of integers decodes to the same bytes as the byte string, and
-	// is another encoding of the entry, which the shape does not have.
-	var pair []cbor.RawMessage
-	if err := measurementsDecMode.Unmarshal(entries[0], &pair); err != nil || len(pair) != 2 || len(pair[1]) == 0 || pair[1][0]>>cborMajorTypeShift != cborMajorTypeByteString {
-		return nil, measurementsShapeError("the payload is not a byte string", err)
 	}
 	if format.ContentType != coapContentFormatCoSWID {
 		return nil, measurementsShapeError("the content-type is "+strconv.FormatUint(format.ContentType, 10)+", not CoSWID's 258", nil)
@@ -209,6 +194,30 @@ func deterministic(data []byte, what string) error {
 		return measurementsShapeError(what+" is not in core deterministic encoding", nil)
 	}
 	return nil
+}
+
+// isByteString reports whether raw is a CBOR byte string (major type 2). The
+// typed decoder also fills a []byte from an array of integers, which is not
+// the byte string the shape names.
+func isByteString(raw cbor.RawMessage) bool {
+	return len(raw) > 0 && raw[0]>>cborMajorTypeShift == cborMajorTypeByteString
+}
+
+// decodeHashEntry reads a hash-entry, [algorithm, digest], whose digest is a
+// byte string and nothing the decoder would turn into one.
+func decodeHashEntry(raw cbor.RawMessage, what string) (hashEntry, error) {
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(raw, &pair); err != nil || len(pair) != 2 {
+		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
+	}
+	if !isByteString(pair[1]) {
+		return hashEntry{}, measurementsShapeError(what+"'s digest is not a byte string", nil)
+	}
+	var hash hashEntry
+	if err := measurementsDecMode.Unmarshal(raw, &hash); err != nil {
+		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
+	}
+	return hash, nil
 }
 
 // onlyFields refuses a map holding a key outside keys.

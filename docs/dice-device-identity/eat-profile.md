@@ -369,11 +369,12 @@ the bound model's `LayerReference`s, each carrying the (`oemid`, `hwmodel`)
 it is authorized for: the caller selects them from the registered device, a
 set naming more than one model is refused (`ErrMalformedLayerReference`), and
 the evidence must name their model. `AppraiseLayers` is steps 2 to 4;
-`Verify` runs both when the caller sets `VerifyOptions.LayerReferences` to
-the bound model's references, and refuses a mismatch; a caller may instead
-run `AppraiseModelLayers` on the parsed layers `Verify` returns in
-`Evidence.ClaimsTrustedFirmware` (`TestEATProfile_ReferenceScopedToModel`,
-`TestEATProfile_DeviceDoesNotSelectItsModel`). The SDK exposes the same path:
+`Verify` runs both over `VerifyOptions.LayerReferences`, the bound model's
+references, and refuses a mismatch; with no references it refuses a
+trusted-firmware set (`ErrLayerReferenceNotFound`), never returning it
+unappraised (`TestEATProfile_ReferenceScopedToModel`,
+`TestEATProfile_DeviceDoesNotSelectItsModel`,
+`TestEATProfileReview_AppraisalRequiresAReference`). The SDK exposes the same path:
 `DICEVerifyOptions.LayerReferences` of `DICELayerReference` (with
 `DICEOEMID` and `DICESoftwareTagFromCoSWID`), and `DICEAppraiseModelLayers`
 (`sdk/go`, `TestDICEVerifyAppraisesModelLayersThroughTheSDK`). The option was
