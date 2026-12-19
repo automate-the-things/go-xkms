@@ -269,12 +269,11 @@ func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payloa
 	// differ by format -- an AIK chain and a TPM2_Certify over qualifying data,
 	// a provisioning record and a DICE nonce echoed in a certificate extension
 	// -- so the whole check is dispatched rather than assumed to be one of them.
+	//
+	// The formats are entries of the attestation format registry: the
+	// verifier's own when it carries one (the server's), else this package's.
 	format := AttestationFormat(attestObj.Format)
-	verifyEvidence, supported := evidenceVerifiers[format]
-	if !supported {
-		return nil, ErrInvalidAttestationFormat
-	}
-	verified, err := verifyEvidence(ctx, attestObj, verifier, expectedKeyAuth)
+	verified, err := verifyRegistered(ctx, formatsOf(verifier), attestObj, payload, verifier, expectedKeyAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -334,14 +333,10 @@ func EncodeAttestationRequest(obj *AttestationObject) ([]byte, error) {
 // re-fetched later from a device that has moved on.
 type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error)
 
-// evidenceVerifiers dispatches an attestation object to its format's evidence
-// check. It is also the single source of truth for which formats this server
-// can verify, so ValidateAttestationFormat cannot drift away from what Verify
-// is actually able to dispatch.
-var evidenceVerifiers = map[AttestationFormat]evidenceVerifier{
-	FormatTPM:  verifyTPMAttestation,
-	FormatDICE: verifyDICEAttestation,
-}
+// evidenceVerifiers is this package's formats by name, read from their
+// registry entries (Formats). ValidateAttestationFormat reports from it, so it
+// cannot drift away from what Verify is able to dispatch.
+var evidenceVerifiers = entriesByFormat(Formats())
 
 // verifyTPMAttestation applies the server's policy to a "tpm" attestation
 // object, anchors its AIK chain, and verifies the certification

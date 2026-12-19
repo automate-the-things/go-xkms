@@ -35,8 +35,14 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
+
+// EvidenceFormat names an evidence format the Verifier appraises, for
+// example a TPM quote or a confidential VM attestation report. It is a name
+// in the shared attestation format registry.
+type EvidenceFormat = format.Name
 
 // Suite names an HPKE cipher suite a release is wrapped with.
 type Suite string
@@ -129,7 +135,7 @@ type Release struct {
 
 // Releaser decides releases.
 type Releaser struct {
-	registry *Registry
+	registry *format.Registry
 	audit    AuditSink
 	now      func() time.Time
 }
@@ -146,9 +152,10 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// NewReleaser returns a Releaser judging formats by registry and recording
-// every decision to audit.
-func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
+// NewReleaser returns a Releaser judging formats by the platform class their
+// entry in registry, the shared attestation format registry, names, and
+// recording every decision to audit.
+func NewReleaser(registry *format.Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
 	if registry == nil {
 		return nil, ErrNilRegistry
 	}
@@ -225,9 +232,13 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !a.Verified() {
 		return nil, ReasonNotVerified, ""
 	}
-	class, ok := r.registry.Class(a.Format())
-	if !ok {
+	entry, err := r.registry.Lookup(a.Format())
+	if err != nil {
 		return nil, ReasonUnknownFormat, string(a.Format())
+	}
+	class := entry.Class
+	if !entry.Release {
+		return nil, ReasonClassUnsupported, class
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class

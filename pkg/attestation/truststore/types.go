@@ -51,6 +51,11 @@ const (
 	// on them.
 	PurposeVMVendor CertPurpose = "vm-vendor"
 
+	// PurposeHardwareRoot identifies the roots that vouch for a device's
+	// hardware identity in endorse-01 evidence: the root a secure element's
+	// factory certificate chains to.
+	PurposeHardwareRoot CertPurpose = "hardware-root"
+
 	// PurposeSynced identifies certificates received from a paired device
 	// through sync (remote.syncTrustStore, "xkey device sync", CA sync).
 	//
@@ -74,6 +79,7 @@ var validPurposes = map[CertPurpose]bool{
 	PurposeIDevIDIssuer:    true,
 	PurposeImageSigner:     true,
 	PurposeVMVendor:        true,
+	PurposeHardwareRoot:    true,
 	PurposeSynced:          true,
 }
 

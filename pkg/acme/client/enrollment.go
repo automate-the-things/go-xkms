@@ -126,6 +126,12 @@ type EnrollmentConfig struct {
 	// server matches the configuration template by the device's EK and this
 	// MAC. Empty downloads nothing.
 	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
+
+	// Evidence, when set, answers endorse-01 with hardware evidence
+	// (go-xkms#2819): it is called with the challenge's one-time nonce and
+	// returns the evidence format name and the evidence that binds the
+	// nonce. Nil answers endorse-01 without evidence, as before.
+	Evidence EvidenceFunc `yaml:"-" json:"-" mapstructure:"-"`
 }
 
 // Validate validates the enrollment configuration
@@ -845,6 +851,16 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 			"type", endorseChallenge.Type,
 			"token", endorseChallenge.Token,
 			"uri", endorseChallenge.URI)
+
+		// With an evidence source, the answer carries hardware evidence
+		// over the challenge's one-time nonce (go-xkms#2819).
+		if config.Evidence != nil {
+			payload, err := c.endorseEvidencePayload(ctx, authzURL, endorseChallenge.URI, ekIdentifier, config.Evidence)
+			if err != nil {
+				return nil, caerrors.InternalServerError("endorsement failed: %v", err)
+			}
+			endorseChallenge.Payload = payload
+		}
 
 		// Accept the challenge - endorse-01 verification is handled by EAB/server policy
 		// (the verifier returns nil), so no HTTP server setup is needed

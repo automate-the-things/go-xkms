@@ -51,6 +51,11 @@ var NewAttestationAppraiser = appraisal.NewAppraiser
 // and results with.
 var WithAttestationAppraiserClock = appraisal.WithClock
 
+// WithAttestationFormats takes the Appraiser's endorsement kinds from an
+// attestation evidence format registry: the trust-root purposes its entries
+// name, with reference-signer and android-root.
+var WithAttestationFormats = appraisal.WithFormats
+
 // WithAttestationSigningKeySource sets the source of the public keys that
 // verify a repository's signatures; an XKMSService is one.
 var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
@@ -178,6 +183,11 @@ type (
 // AttestationReleaseSigningKeyID is the key ID of a tenant's release signing
 // key.
 const AttestationReleaseSigningKeyID = appraisal.ReleaseSigningKeyID
+
+// AttestationQuoteFormat is the format registry name of the evidence an
+// Appraiser's AppraiseQuote appraises: the TPM quote. With
+// WithAttestationFormats, a quote is refused while the registry lacks it.
+const AttestationQuoteFormat = appraisal.QuoteFormat
 
 // Release signing: XKMSService.SignReleaseCoRIM signs an unsigned CoRIM with
 // a repository's signing key through its backend crypto.Signer.

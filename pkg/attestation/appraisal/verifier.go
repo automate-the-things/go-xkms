@@ -37,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -79,12 +80,34 @@ const (
 	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
-// endorsementKinds is the closed set of kinds.
+// endorsementKinds is the set of kinds an Appraiser without a format
+// registry takes. With one (WithFormats), ak-root and ek-root come from the
+// registry's entries instead, as the trust-root purposes of the formats that
+// name them.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
 	EndorsementAndroidRoot:     true,
 	EndorsementEKRoot:          true,
+}
+
+// fixedEndorsementKinds are the kinds no registered evidence format names:
+// reference-signer anchors reference values, not evidence, and android-root
+// anchors the Android key attestation the Appraiser checks itself. Their
+// stored records keep working whatever the registry holds.
+var fixedEndorsementKinds = []EndorsementKind{EndorsementReferenceSigner, EndorsementAndroidRoot}
+
+// kindsOf returns the endorsement kinds formats' entries name, with the
+// fixed ones.
+func kindsOf(formats *format.Registry) map[EndorsementKind]bool {
+	kinds := make(map[EndorsementKind]bool, len(fixedEndorsementKinds))
+	for _, kind := range fixedEndorsementKinds {
+		kinds[kind] = true
+	}
+	for _, purpose := range formats.RootPurposes() {
+		kinds[EndorsementKind(purpose)] = true
+	}
+	return kinds
 }
 
 // certificateOnlyKinds are the endorsement kinds that anchor a certificate
@@ -493,6 +516,12 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
+	// kinds are the endorsement kinds PutEndorsement takes; nil takes
+	// endorsementKinds.
+	kinds map[EndorsementKind]bool
+	// formats is the attestation format registry (WithFormats); a quote
+	// is appraised only while it holds QuoteFormat. Nil checks nothing.
+	formats *format.Registry
 	// launchRegisters are the registers a container runtime extends at
 	// launch; a quote appraisal with a launch log replays every one of
 	// them, whatever registers the submitted log records. Empty proves no
@@ -505,6 +534,24 @@ type Appraiser struct {
 	// intermediates of a tenant's own CA hierarchy; an EK issued under one
 	// is platform-rooted. Nil resolves none.
 	tenantEndorsementIntermediates TenantEndorsementIntermediates
+}
+
+// QuoteFormat is the registry name of the evidence format AppraiseQuote
+// appraises: the TPM quote.
+const QuoteFormat format.Name = "tpm"
+
+// WithFormats takes the endorsement kinds from the attestation format
+// registry: the trust-root purposes its entries name, with reference-signer
+// and android-root. The registry also decides at appraisal time: a quote is
+// refused by its format's name while the registry lacks QuoteFormat, even
+// against ak-root endorsements stored before it was removed.
+func WithFormats(formats *format.Registry) Option {
+	return func(a *Appraiser) {
+		if formats != nil {
+			a.kinds = kindsOf(formats)
+			a.formats = formats
+		}
+	}
 }
 
 // TenantEndorsementIntermediates returns the active and the revoked TPM
@@ -611,7 +658,11 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	certPEM, keyPEM, err := canonicalEndorsement(req)
+	kinds := a.kinds
+	if kinds == nil {
+		kinds = endorsementKinds
+	}
+	certPEM, keyPEM, err := canonicalEndorsementOf(kinds, req)
 	if err != nil {
 		return nil, err
 	}
@@ -639,8 +690,19 @@ func validateEndorsement(req *PutEndorsementRequest) error {
 // never the caller's bytes. Input with any PEM block beyond the one
 // certificate or key is refused, so no other material is ever stored.
 func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
-	if !endorsementKinds[req.Kind] {
-		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
+	return canonicalEndorsementOf(endorsementKinds, req)
+}
+
+// canonicalEndorsementOf is canonicalEndorsement taking the kinds in kinds.
+// A kind outside them is refused by its name.
+func canonicalEndorsementOf(kinds map[EndorsementKind]bool, req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
+	if !kinds[req.Kind] {
+		names := make([]string, 0, len(kinds))
+		for kind := range kinds {
+			names = append(names, string(kind))
+		}
+		sort.Strings(names)
+		return nil, nil, &EndorsementInvalidError{Reason: fmt.Sprintf("kind %q is not one of %s", string(req.Kind), strings.Join(names, ", "))}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
@@ -1044,6 +1106,14 @@ func (a *Appraiser) Results() *Results {
 func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
 		return nil, nil, nil, nil, ErrNilRequest
+	}
+	// The registry decides what this build appraises: with tpm removed, a
+	// quote is refused by the format's name, whatever ak-root endorsements
+	// were stored while it was registered.
+	if a.formats != nil {
+		if _, err := a.formats.Lookup(QuoteFormat); err != nil {
+			return nil, nil, nil, nil, err
+		}
 	}
 	var launchPCRs []uint32
 	if host != nil {

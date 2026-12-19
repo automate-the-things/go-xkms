@@ -174,6 +174,11 @@ type TenantSettings struct {
 	// AllowEnroll01 indicates whether enroll-01 challenges are allowed for this tenant.
 	AllowEnroll01 bool `json:"allowEnroll01,omitempty" yaml:"allowEnroll01,omitempty"`
 
+	// RequireEndorseEvidence makes endorse-01 refuse an answer that carries
+	// no hardware evidence over the challenge nonce. Off by default: without
+	// it, endorse-01 behaves as before.
+	RequireEndorseEvidence bool `json:"requireEndorseEvidence,omitempty" yaml:"requireEndorseEvidence,omitempty"`
+
 	// ComplianceConfig contains pre-issuance compliance validation settings.
 	// If nil, the global compliance configuration is used (if set).
 	ComplianceConfig *ComplianceConfig `json:"complianceConfig,omitempty" yaml:"complianceConfig,omitempty"`

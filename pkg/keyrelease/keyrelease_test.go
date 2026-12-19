@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -37,10 +38,13 @@ import (
 const (
 	formatSNP  EvidenceFormat = "test/sev-snp-report"
 	formatTPM  EvidenceFormat = "test/tpm2-quote"
+	formatDICE EvidenceFormat = "test/dice"
 	classCVM                  = "confidential-vm"
 	classTPM                  = "tpm"
-	refValues                 = "payments-cvm-2026-12"
-	resultName                = "ar-0001"
+	// classTrustZone is registered but not a release target.
+	classTrustZone = "trustzone"
+	refValues      = "payments-cvm-2026-12"
+	resultName     = "ar-0001"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -125,11 +129,14 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 	}
 }
 
-func testRegistry(t *testing.T) *Registry {
+func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	reg, err := format.NewRegistry(
+		format.Entry{Name: formatSNP, Class: classCVM, Release: true},
+		format.Entry{Name: formatTPM, Class: classTPM, Release: true},
+		format.Entry{Name: formatDICE, Class: classTrustZone},
+	)
+	require.NoError(t, err)
 	return reg
 }
 
@@ -240,6 +247,11 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
+		{name: "class not a release target", reason: ReasonClassUnsupported,
+			record: func(r *keypolicy.Record) {
+				r.Policy.Release.PlatformClasses = append(r.Policy.Release.PlatformClasses, classTrustZone)
+			},
+			apprl: func(a *fakeAppraisal) { a.format = formatDICE }},
 		{name: "root class missing", reason: ReasonRootClassMissing, apprl: func(a *fakeAppraisal) { a.rootClass = "" }},
 		{name: "root class below minimum", reason: ReasonRootClassBelowMinimum, apprl: func(a *fakeAppraisal) { a.rootClass = string(claims.RootVirtual) }},
 		{name: "reference values not named", reason: ReasonReferenceValues, apprl: func(a *fakeAppraisal) { a.refValues = "other-values" }},
@@ -619,30 +631,21 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 func TestNewReleaserRejectsNil(t *testing.T) {
 	_, err := NewReleaser(nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil)
+	_, err = NewReleaser(testRegistry(t), nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
+// Hardware classes are the shared registry of evidence formats: a format
+// registered at run time is judged by the class it was registered under.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
+	reg := testRegistry(t)
+	added := EvidenceFormat("test/new-tee-report")
+	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
-	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
+	require.NoError(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}))
+	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
 }

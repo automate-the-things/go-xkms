@@ -166,6 +166,10 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
+	formats, err := BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
 	resultStore, err := appraisal.NewDAOResultStore(daos)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
@@ -174,7 +178,7 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	opts := []appraisal.Option{appraisal.WithResults(results)}
+	opts := []appraisal.Option{appraisal.WithFormats(formats), appraisal.WithResults(results)}
 	if svc != nil {
 		// The tenant records' TPM endorsement intermediates, read at each
 		// appraisal: xkmsd and Build both compose through here, so an EK

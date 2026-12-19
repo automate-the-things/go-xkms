@@ -146,6 +146,17 @@ func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
 	s.clusterTrustDomain = trustDomain
 }
 
+// SetTenantDAO sets the store of the tenants' local records (settings, CA
+// linkage, status) when the storage factory is not a
+// storage.TenantAwareFactory. xkmsd passes the same store the ACME
+// endorse-01 handler reads RequireEndorseEvidence from, so a setting the
+// admin API writes is the one the handler enforces. A nil dao is ignored.
+func (s *TenantAwareAdminService) SetTenantDAO(dao qrdbsdk.GenericDAO[*entities.Tenant]) {
+	if dao != nil {
+		s.tenantDAO = dao
+	}
+}
+
 // TenantDAOInitError reports a failure to obtain the tenant-aware storage
 // factory's DAO for entities.Tenant while constructing a tenant-aware admin
 // service. Unlike a storage.TenantAwareFactory type assertion failing (which
@@ -515,7 +526,7 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 		}
 		local.Name = qt.Name
 		if req.Settings != nil {
-			local.Settings = tenantSettingsInfoToEntity(req.Settings)
+			local.Settings = mergeTenantSettings(local.Settings, req.Settings)
 		}
 		local.UpdatedAt = time.Now()
 		if err := s.tenantDAO.Save(ctx, local); err != nil {
@@ -1475,6 +1486,7 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 			Manufacturer:       req.DeviceInfo.Manufacturer,
 			Model:              req.DeviceInfo.Model,
 			EKPublicKeyHash:    req.DeviceInfo.EKPublicKeyHash,
+			HardwareID:         req.DeviceInfo.HardwareID,
 			TPMManufacturer:    req.DeviceInfo.TPMManufacturer,
 			TPMFirmwareVersion: req.DeviceInfo.TPMFirmwareVersion,
 			Metadata:           req.DeviceInfo.Metadata,
@@ -2108,6 +2120,7 @@ func eabEntityToInfo(eab *entities.ExternalAccountBinding) *EABInfo {
 			Manufacturer:       eab.DeviceInfo.Manufacturer,
 			Model:              eab.DeviceInfo.Model,
 			EKPublicKeyHash:    eab.DeviceInfo.EKPublicKeyHash,
+			HardwareID:         eab.DeviceInfo.HardwareID,
 			TPMManufacturer:    eab.DeviceInfo.TPMManufacturer,
 			TPMFirmwareVersion: eab.DeviceInfo.TPMFirmwareVersion,
 			Metadata:           eab.DeviceInfo.Metadata,
@@ -2197,6 +2210,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 	if settings == nil {
 		return nil
 	}
+	requireEvidence := settings.RequireEndorseEvidence
 	return &TenantSettingsInfo{
 		MaxCertificates:         settings.MaxCertificates,
 		MaxAccounts:             settings.MaxAccounts,
@@ -2206,6 +2220,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 		RequireEAB:              settings.RequireEAB,
 		AllowEndorse01:          settings.AllowEndorse01,
 		AllowEnroll01:           settings.AllowEnroll01,
+		RequireEndorseEvidence:  &requireEvidence,
 	}
 }
 
@@ -2223,7 +2238,18 @@ func tenantSettingsInfoToEntity(info *TenantSettingsInfo) *entities.TenantSettin
 		RequireEAB:              info.RequireEAB,
 		AllowEndorse01:          info.AllowEndorse01,
 		AllowEnroll01:           info.AllowEnroll01,
+		RequireEndorseEvidence:  info.RequireEndorseEvidence != nil && *info.RequireEndorseEvidence,
 	}
+}
+
+// mergeTenantSettings is the settings an update stores: those of info, with
+// the evidence requirement kept from stored when info leaves it out.
+func mergeTenantSettings(stored *entities.TenantSettings, info *TenantSettingsInfo) *entities.TenantSettings {
+	settings := tenantSettingsInfoToEntity(info)
+	if settings != nil && info.RequireEndorseEvidence == nil && stored != nil {
+		settings.RequireEndorseEvidence = stored.RequireEndorseEvidence
+	}
+	return settings
 }
 
 // Ensure TenantAwareAdminService implements TenantAwareService interface.

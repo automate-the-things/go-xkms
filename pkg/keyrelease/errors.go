@@ -25,13 +25,6 @@ var (
 	// ErrNilAuditSink is returned by NewReleaser without an audit sink.
 	ErrNilAuditSink = errors.New("keyrelease: nil audit sink")
 
-	// ErrInvalidRegistration is returned for a blank format or class.
-	ErrInvalidRegistration = errors.New("keyrelease: evidence format and platform class must be named")
-
-	// ErrFormatConflict is returned when a format is registered under a
-	// second class.
-	ErrFormatConflict = errors.New("keyrelease: evidence format already registered")
-
 	// ErrNilRecord is returned for a request without a key policy record.
 	ErrNilRecord = errors.New("keyrelease: nil key policy record")
 
@@ -58,6 +51,9 @@ const (
 	ReasonNotVerified      Reason = "evidence-not-verified"
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
+	// ReasonClassUnsupported: the format is registered but its class is
+	// not a release target (ErrReleaseClassUnsupported in the contract).
+	ReasonClassUnsupported Reason = "release-class-unsupported"
 
 	ReasonRootClassMissing      Reason = "root-class-missing"
 	ReasonRootClassBelowMinimum Reason = "root-class-below-minimum"
