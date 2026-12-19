@@ -24,6 +24,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A snapshot reads the individual records in pages: a quarantine and a
+// restore written between pages change no list, and the snapshot still
+// reads again and reports both, never the roots as they were before.
+func TestPlatformRootSnapshot_ChangesBetweenPagesAreReadAgain(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	quarantined := generateTestCert(t, "Quarantined between pages")
+	restored := generateTestCert(t, "Restored between pages")
+	require.NoError(t, store.Add(ctx, quarantined, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Add(ctx, restored, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Delete(ctx, Fingerprint(restored)))
+
+	pages := 0
+	store.snapshotPage = func() {
+		pages++
+		if pages > 1 {
+			return
+		}
+		_, err := other.SetPurpose(ctx, Fingerprint(quarantined), PurposeSynced)
+		require.NoError(t, err)
+		require.NoError(t, other.Add(ctx, restored, purposeOpts(PurposeTPMManufacturer)))
+	}
+	snap, err := store.platformRootSnapshot(ctx)
+	store.snapshotPage = nil
+	require.NoError(t, err)
+	assert.Contains(t, snap.Quarantined, Fingerprint(quarantined), "a quarantine made between pages was not read")
+	assert.NotContains(t, snap.Removed, Fingerprint(restored), "a restore made between pages was not read")
+}
+
 // A stored quarantine list that does not account for the roots quarantined
 // one by one (a record written by an older build, or one whose withdrawals
 // were lost) never lifts those quarantines: a root held as PurposeSynced

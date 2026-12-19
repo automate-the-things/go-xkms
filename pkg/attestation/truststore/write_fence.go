@@ -131,9 +131,9 @@ func (s *DAOStore) holdFence(ctx context.Context, holder string) (context.Contex
 
 // saveGuarded saves entities through d in one batch that commits only
 // while the write guard ctx holds is still the holder's and every judged
-// guard holds; the same batch advances the store revision, so a reader
-// that saw the revision unchanged across a read saw no write land within
-// it (platformWithdrawals). applied=false with a nil error reports that a
+// guard holds; a batch of root records advances the store revision in the
+// same batch, so a reader that saw the revision unchanged across a read saw
+// no root record change within it (platformWithdrawals). applied=false with a nil error reports that a
 // judged record changed since it was read: nothing was written, and the
 // caller reads again. A batch the write guard refused returns
 // ErrStoreConflict: nothing is written once another writer has taken the
@@ -157,10 +157,14 @@ func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.G
 			return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
 		}
 	}
-	revision := &writeGuardEntity{ID: s.revisionID, Name: revisionName, Holder: hex.EncodeToString(nonce[:])}
-	if err := qrdbsdk.RegisterDAOSave(uow, s.guard, revision); err != nil {
-		uow.Rollback()
-		return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
+	// A batch of root records advances the revision; a list's change is
+	// read from the list itself (platformWithdrawals).
+	if _, records := any(entities[0]).(*TrustCertEntity); records {
+		revision := &writeGuardEntity{ID: s.revisionID, Name: revisionName, Holder: hex.EncodeToString(nonce[:])}
+		if err := qrdbsdk.RegisterDAOSave(uow, s.guard, revision); err != nil {
+			uow.Rollback()
+			return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
+		}
 	}
 	err := uow.Commit(ctx)
 	switch {
@@ -180,12 +184,12 @@ func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.G
 	return false, nil
 }
 
-// revisionName names the store revision record: every guarded batch
-// rewrites it (saveGuarded).
+// revisionName names the store revision record: every guarded batch of
+// root records rewrites it (saveGuarded).
 const revisionName = "trust-root-revision"
 
 // storeRevision returns the store revision: it changes with every guarded
-// write. A store no guarded write has reached has the empty revision.
+// write of root records. A store no guarded write has reached has the empty revision.
 func (s *DAOStore) storeRevision(ctx context.Context) (string, error) {
 	revision, err := s.guard.Get(ctx, s.revisionID)
 	switch {

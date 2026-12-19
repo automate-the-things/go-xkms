@@ -60,8 +60,8 @@ type DAOStore struct {
 	// (saveGuarded).
 	batch    kvstore.MultiGuardedBatchKVStore
 	guardKey string
-	// revisionID names the store revision record every guarded batch
-	// rewrites (saveGuarded, storeRevision).
+	// revisionID names the store revision record every guarded batch of
+	// root records rewrites (saveGuarded, storeRevision).
 	revisionID uint64
 
 	// Test hooks, nil outside tests: ownershipChecked runs after an
@@ -70,10 +70,12 @@ type DAOStore struct {
 	// has read the held list and the purpose's records and before it
 	// writes. Both run while the write guard is held. snapshotRead runs
 	// after a snapshot has read the lists and before it reads the
-	// individual records.
+	// individual records; snapshotPage runs after the snapshot has read
+	// each page of individual records.
 	ownershipChecked func()
 	listRead         func()
 	snapshotRead     func()
+	snapshotPage     func()
 	// certificatesRead runs after CertificatesByPurpose has read the
 	// quarantined certificates and before it reads the withdrawals.
 	certificatesRead func()
@@ -913,6 +915,13 @@ func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEnt
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
+		// Every guarded write of root records advances the store revision
+		// in its own batch: a revision unchanged across the read means no
+		// root record changed between the record pages.
+		before, err := s.storeRevision(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		lists, quarantined, removed, err := s.platformWithdrawalsOnce(ctx)
 		if err != nil {
 			return nil, nil, nil, err
@@ -921,9 +930,13 @@ func (s *DAOStore) platformWithdrawals(ctx context.Context) ([]*TrustRootListEnt
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		revision, err := s.storeRevision(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		// Only the lists the judgement reads must hold still: a list of
 		// another purpose neither withdraws nor restores a root for it.
-		if sameLists(judgedLists(lists), judgedLists(after)) {
+		if revision == before && sameLists(judgedLists(lists), judgedLists(after)) {
 			return judgedLists(lists), quarantined, removed, nil
 		}
 	}
@@ -1040,6 +1053,9 @@ func (s *DAOStore) platformWithdrawalsOnce(ctx context.Context) ([]*TrustRootLis
 			if entity.Purpose == string(PurposeSynced) {
 				add(&quarantined, seenQuarantined, entity.Fingerprint)
 			}
+		}
+		if s.snapshotPage != nil {
+			s.snapshotPage()
 		}
 		return nil
 	})
