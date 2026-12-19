@@ -217,7 +217,9 @@ func SetupHTTP01Challenge(config *Config, logger *slog.Logger, token, keyAuth st
 //
 // The webroot solver owns the token files it creates within this process:
 // it records the identity of each file it creates and removes it only while
-// the token's name still holds that file. It gives no guarantee against other
+// the token's name still holds that file. A failed write leaves nothing for
+// the caller to clean up: a rollback that could not finish is retried by
+// this process. It gives no guarantee against other
 // processes: a webroot shared with other writers (another ACME client, or
 // anything else that creates, renames or removes entries in its
 // .well-known/acme-challenge directory) is unsupported.
@@ -252,7 +254,13 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	if err := tf.create(keyAuth, logger); err != nil {
 		if tf.pending {
 			// The rollback could not finish: the file is this setup's, so
-			// it stays registered for cleanup to retry.
+			// it stays registered for a retry. The public write returns
+			// no registration for its caller to clean up, so it is done
+			// with it now: a later setup of the pair, or a cleanup in its
+			// webroot, retries the removal (see retryPending).
+			if !managed {
+				tf.cleaned = true
+			}
 			return tf, err
 		}
 		tf.release()
@@ -262,16 +270,17 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 }
 
 // retryPendingHTTP01TokenFiles starts, off the caller's path, a retry of
-// every pending removal other than skip whose owner is done with it (see
-// retryPending). Each retry runs in its own goroutine and acts only on its
+// every pending removal in webroot other than skip whose owner is done with
+// it (see retryPending); a fault in one webroot never starts work in
+// another. Each retry runs in its own goroutine and acts only on its
 // own registration's file (see removeOwned); one whose setup, removal or
 // retry is running is skipped, so a stalled filesystem holds at most one
 // goroutine per registration, and never the caller.
-func retryPendingHTTP01TokenFiles(skip *http01TokenFile, logger *slog.Logger) {
+func retryPendingHTTP01TokenFiles(webroot string, skip *http01TokenFile, logger *slog.Logger) {
 	createdHTTP01TokenFiles.Lock()
 	var regs []*http01TokenFile
 	for _, tf := range createdHTTP01TokenFiles.files {
-		if tf.pending && tf != skip {
+		if tf.pending && tf != skip && tf.key.webroot == webroot {
 			regs = append(regs, tf)
 		}
 	}
@@ -288,18 +297,19 @@ func retryPendingHTTP01TokenFiles(skip *http01TokenFile, logger *slog.Logger) {
 // reserveHTTP01TokenFile registers a new registration for key and returns
 // it with its mutex held. An existing registration of key is retried if its
 // removal is pending; one that is live refuses the reservation. Once
-// maxPendingHTTP01TokenFiles removals are pending, a new reservation is
-// refused, so every file created keeps its registration until it is
-// removed; the refusal starts a retry of the pending removals, so a later
-// setup succeeds once storage recovers.
+// maxPendingHTTP01TokenFiles removals are pending in key's webroot, a new
+// reservation in that webroot is refused, so every file created keeps its
+// registration until it is removed; the refusal starts a retry of that
+// webroot's pending removals, so a later setup succeeds once its storage
+// recovers. Other webroots are not affected.
 func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	for {
 		createdHTTP01TokenFiles.Lock()
 		old, ok := createdHTTP01TokenFiles.files[key]
 		if !ok {
-			if createdHTTP01TokenFiles.pending >= maxPendingHTTP01TokenFiles {
+			if createdHTTP01TokenFiles.pending[key.webroot] >= maxPendingHTTP01TokenFiles {
 				createdHTTP01TokenFiles.Unlock()
-				retryPendingHTTP01TokenFiles(nil, logger)
+				retryPendingHTTP01TokenFiles(key.webroot, nil, logger)
 				return nil, caerrors.StorageFailureError("http-01 challenge token %q not set up under %s: too many token file removals pending (retry started)", key.token, key.webroot)
 			}
 			tf := &http01TokenFile{key: key, managed: managed}
@@ -336,7 +346,8 @@ type http01TokenFile struct {
 	// file is the token file created, held open until removal where
 	// http01HoldTokenFile is set: while it is open its inode stays
 	// allocated, so no file created at the token's name meanwhile can reuse
-	// it and pass the identity check. Elsewhere it is closed once written.
+	// it and pass the identity check. Elsewhere it is swapped, once written, for a
+	// read-only handle held until removal (see http01HoldTokenFile).
 	file *os.File
 	// info identifies the file created; nil until the stat of file has
 	// succeeded, which removal retries.
@@ -422,15 +433,16 @@ func absHTTP01Webroot(webroot string) (string, error) {
 
 // createdHTTP01TokenFiles holds the registrations of the token files
 // writeHTTP01TokenFile reserved or created and cleanup has not yet released.
-// pending counts the registrations whose removal is pending.
+// pending counts, per webroot key, the registrations whose removal is
+// pending.
 var createdHTTP01TokenFiles = struct {
 	sync.Mutex
 	files   map[http01TokenKey]*http01TokenFile
-	pending int
-}{files: map[http01TokenKey]*http01TokenFile{}}
+	pending map[string]int
+}{files: map[http01TokenKey]*http01TokenFile{}, pending: map[string]int{}}
 
-// maxPendingHTTP01TokenFiles bounds the pending removals kept for a retry:
-// at the bound new setups are refused (see reserveHTTP01TokenFile). Each
+// maxPendingHTTP01TokenFiles bounds the pending removals kept for a retry in
+// one webroot: at the bound new setups in that webroot are refused (see reserveHTTP01TokenFile). Each
 // keeps the challenge directory (and, where held, the token file) open, so
 // removals that keep failing must not accumulate without bound and exhaust
 // the process's file handles; tests lower it.
@@ -452,12 +464,14 @@ var (
 	http01RemoveTokenFile = func(dir *os.Root, name string) error { return dir.Remove(name) }
 )
 
-// http01HoldTokenFile reports whether the token file stays open until its
-// removal. Not on Windows: there a handle opened for writing refuses a web
-// server that opens the file for reading with read sharing only, and, as Go
-// opens files without delete sharing, it refuses the removal too. NTFS file
-// IDs carry a sequence number, so a file ID is not reused at once and the
-// identity check holds without the handle. Tests switch it off.
+// http01HoldTokenFile reports whether the token file's write handle stays
+// open until its removal. Not on Windows: there a handle opened for writing
+// refuses a web server that opens the file for reading with read sharing
+// only. There the write handle is swapped, once written, for a read-only
+// handle, which such a web server's open accepts; it is held until the
+// removal's identity check, so the file ID cannot be reused meanwhile, and
+// closed just before the removal, which (as Go opens files without delete
+// sharing) it would refuse. Tests switch it off.
 var http01HoldTokenFile = runtime.GOOS != "windows"
 
 // create writes keyAuth to <webroot>/.well-known/acme-challenge/<token>.
@@ -515,10 +529,23 @@ func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
 		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
 	}
 	if !http01HoldTokenFile {
+		// The write handle is swapped for a read-only one, held until
+		// removal, so the file's identity stays pinned (see
+		// http01HoldTokenFile).
 		tf.file = nil
 		if err := f.Close(); err != nil {
 			return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
 		}
+		rf, err := dir.Open(token)
+		if err != nil {
+			return tf.rollback(logger, caerrors.StorageFailureError("failed to reopen token file %s: %v", tf.path, err))
+		}
+		rinfo, err := rf.Stat()
+		if err != nil || !os.SameFile(tf.info, rinfo) {
+			_ = rf.Close()
+			return tf.rollback(logger, caerrors.StorageFailureError("failed to reopen token file %s: the name no longer holds the file created", tf.path))
+		}
+		tf.file = rf
 	}
 
 	logger.Info("HTTP-01 challenge token file written",
@@ -548,12 +575,6 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 		}
 		tf.info = info
 	}
-	if !http01HoldTokenFile && tf.file != nil {
-		// A failed setup reaches here with the write handle still open;
-		// where it is not held (Windows) it would refuse the removal.
-		_ = tf.file.Close()
-		tf.file = nil
-	}
 	cur, err := tf.dir.Lstat(tf.key.token)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -566,6 +587,13 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 		logger.Warn("HTTP-01 challenge token file replaced after setup; left in place",
 			slog.String("path", tf.path))
 		return nil
+	}
+	if !http01HoldTokenFile && tf.file != nil {
+		// Where the write handle is not held (Windows), the handle open
+		// here refuses the removal: it is closed only now, once it has
+		// pinned the identity through the check above.
+		_ = tf.file.Close()
+		tf.file = nil
 	}
 	if err := http01RemoveTokenFile(tf.dir, tf.key.token); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove token file %s: %w", tf.path, err)
@@ -590,7 +618,8 @@ func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 // A registration whose setup or removal is running is not waited for: it
 // is live, and a stalled filesystem must not block this setup. A pending
 // registration the public write made is retried only once its
-// CleanupHTTP01TokenFile has run: before that it stays reserved, so that
+// CleanupHTTP01TokenFile has run, or once the write has failed (it then
+// returned no registration to clean up): before that it stays reserved, so that
 // cleanup can never find, and remove, a later write's file of the same pair.
 func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 	if !tf.mu.TryLock() {
@@ -640,7 +669,7 @@ func (tf *http01TokenFile) markPending(logger *slog.Logger, err error) {
 	createdHTTP01TokenFiles.Lock()
 	if !tf.pending {
 		tf.pending = true
-		createdHTTP01TokenFiles.pending++
+		createdHTTP01TokenFiles.pending[tf.key.webroot]++
 	}
 	createdHTTP01TokenFiles.Unlock()
 	logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
@@ -661,7 +690,9 @@ func (tf *http01TokenFile) release() {
 	createdHTTP01TokenFiles.Lock()
 	if tf.pending {
 		tf.pending = false
-		createdHTTP01TokenFiles.pending--
+		if createdHTTP01TokenFiles.pending[tf.key.webroot]--; createdHTTP01TokenFiles.pending[tf.key.webroot] == 0 {
+			delete(createdHTTP01TokenFiles.pending, tf.key.webroot)
+		}
 	}
 	if createdHTTP01TokenFiles.files[tf.key] == tf {
 		delete(createdHTTP01TokenFiles.files, tf.key)
@@ -705,7 +736,7 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		return
 	}
 	tf.cleanup(logger)
-	retryPendingHTTP01TokenFiles(tf, logger)
+	retryPendingHTTP01TokenFiles(key.webroot, tf, logger)
 }
 
 // ComputeDNS01Response computes the DNS-01 challenge response value.
