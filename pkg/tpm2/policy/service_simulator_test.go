@@ -281,6 +281,66 @@ func TestService_RetriedCompletedRevokeLeavesTheCounter(t *testing.T) {
 	assert.Equal(t, exported.Approvals, other.Approvals, "the other policy's exported approvals stay current")
 }
 
+// interruptRevoke stores the revoke of tenant's policy name as RevokePolicy
+// does before it moves the counter, and moves the counter when moved is
+// set, without recording it on the scope: a revoke a crash, or a lost
+// increment result, stopped part-way. It returns the counter's value before.
+func interruptRevoke(t *testing.T, f *fixture, tenant, name string, moved bool) uint64 {
+	t.Helper()
+	st, scope, p, unlock, err := f.svc.lockPolicy(f.ctx, tenant, name)
+	require.NoError(t, err)
+	defer unlock()
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	p.revoke()
+	p.revokeEpoch = counter + 1
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, st.name, p))
+	if moved {
+		_, err := st.tpm.TPM.IncrementCounter(tpm2.TPMHandle(scope.Counter), st.secrets.NVWriteAuth)
+		require.NoError(t, err)
+	}
+	return counter
+}
+
+// TestService_RetriedRevokeAfterLostIncrementResignsOthers retries a revoke
+// whose counter moved but whose scope never recorded it: the retry
+// re-signs the other policies at the counter's value.
+func TestService_RetriedRevokeAfterLostIncrementResignsOthers(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	before := interruptRevoke(t, f, "acme", "boot", true)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the retry does not move the counter again")
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	scope, err := f.registry.Scope(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, scope.Epoch)
+}
+
+// TestService_ReopenFinishesRevokeStoppedBeforeTheCounter restarts after a
+// revoke stored its revocation but never moved the counter: reopening the
+// scope moves it and re-signs the other policies, with no second revoke.
+func TestService_ReopenFinishesRevokeStoppedBeforeTheCounter(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	bootKey := f.createKey("acme", "boot-key", "boot", nil)
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	before := interruptRevoke(t, f, "acme", "boot", false)
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the revoke's counter move is finished")
+	require.ErrorIs(t, f.sign("acme", bootKey), ErrPolicyRevoked)
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "a finished revoke is not repeated")
+}
+
 // TestService_RotateAuthority proves a rotation moves every key to a new
 // authority without re-keying, deletes the old authority, and leaves its
 // approvals unable to authorize anything.
