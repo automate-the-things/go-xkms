@@ -50,8 +50,48 @@ const PeerContainerEnv = "XKMS_K8S_PEER_CONTAINER"
 // container. They are copied in before it starts, so they need no mount.
 const configDir = "/etc/xkms-harness"
 
-// harnessLabel labels every container one harness starts.
+// harnessLabel labels every container one harness starts, with the
+// harness's own id.
 const harnessLabel = "xkms-kubernetes-harness"
+
+// RunEnv names the run that owns the harness's containers: the Makefile sets
+// it to the run's compose namespace, go-xkms-<run id> (go-xkms-ci-<run>-... on
+// CI). Every container name starts with it, so the CI stale-stack reaper
+// (scripts/reap-stale-ci-stacks.sh, prefix go-xkms-ci-) recovers one a dead
+// job left, and every container carries it in harnessRunLabel, so
+// test/scripts/clean-test-containers.sh removes the run's containers, running
+// or not, when the test process could not (a timeout or a cancellation).
+const RunEnv = "XKMS_K8S_RUN"
+
+// harnessRunLabel labels every container with the run that owns it (RunEnv).
+const harnessRunLabel = harnessLabel + ".run"
+
+// defaultRun is the run outside make: the Makefile's own default namespace.
+const defaultRun = "go-xkms-local"
+
+// runScope returns the run that owns this test's containers (RunEnv).
+func runScope() (string, error) {
+	run := os.Getenv(RunEnv)
+	if run == "" {
+		return defaultRun, nil
+	}
+	for _, r := range run {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-') {
+			return "", fmt.Errorf("%s=%q: a run is [A-Za-z0-9_.-]", RunEnv, run)
+		}
+	}
+	return run, nil
+}
+
+// containerNames are the etcd and API server containers of harness id in run.
+func containerNames(run, id string) (etcd, api string) {
+	return run + "-k8s-etcd-" + id, run + "-k8s-apiserver-" + id
+}
+
+// ownerLabels are the labels of every container of harness id in run.
+func ownerLabels(run, id string) []string {
+	return []string{"--label", harnessLabel + "=" + id, "--label", harnessRunLabel + "=" + run}
+}
 
 // Config is one API server to start.
 type Config struct {
@@ -103,6 +143,10 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
+	run, err := runScope()
+	if err != nil {
+		return nil, err
+	}
 	peer, err := peerContainer(ctx)
 	if err != nil {
 		return nil, err
@@ -128,11 +172,12 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
+	etcdName, apiName := containerNames(run, id)
 	h := &Harness{
 		cfg:     cfg,
 		id:      id,
-		etcd:    "xkms-k8s-etcd-" + id,
-		api:     "xkms-k8s-apiserver-" + id,
+		etcd:    etcdName,
+		api:     apiName,
 		port:    ports[0],
 		peer:    peer,
 		baseURL: "https://127.0.0.1:" + strconv.Itoa(ports[0]),
@@ -153,7 +198,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
-	etcdArgs := append([]string{"run", "--detach", "--name", h.etcd, "--label", harnessLabel + "=" + id},
+	etcdArgs := append(append([]string{"run", "--detach", "--name", h.etcd}, ownerLabels(run, id)...),
 		h.networkArgs()...)
 	etcdArgs = append(etcdArgs, "--tmpfs", "/var/lib/etcd", "--entrypoint", "/usr/local/bin/etcd", cfg.Minor.EtcdImage,
 		"--name=harness",
@@ -168,7 +213,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		return nil, fmt.Errorf("start etcd: %w", err)
 	}
 
-	apiArgs := append([]string{"create", "--name", h.api, "--label", harnessLabel + "=" + id}, h.networkArgs()...)
+	apiArgs := append(append([]string{"create", "--name", h.api}, ownerLabels(run, id)...), h.networkArgs()...)
 	apiArgs = append(apiArgs, h.mountArgs()...)
 	apiArgs = append(apiArgs, "--entrypoint", "/usr/local/bin/kube-apiserver", cfg.Minor.APIServerImage)
 	apiArgs = append(apiArgs, apiServerFlags(cfg, ports[0], ports[1])...)
