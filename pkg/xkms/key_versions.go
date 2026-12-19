@@ -480,6 +480,18 @@ const claimReleaseTimeout = 30 * time.Second
 // key, in any process, can record a version while when runs, so a decision
 // it makes from the stored records still holds when the version is created.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
+	return s.rotateKeyAmending(ctx, b, backendName, keyID, when, nil)
+}
+
+// rotateAmend changes the version record a rotation commits, once the new
+// version next is in it; an error refuses the rotation.
+type rotateAmend func(rec *keyversion.Record, next uint32) error
+
+// rotateKeyAmending is rotateKey, and applies amend, if not nil, to the
+// record it commits after adding the new version: the change is written in
+// the same guarded write as the version, so either both are committed or
+// neither is, and no other rotation can come between them.
+func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -599,6 +611,16 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
 	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
+	if amend != nil {
+		if err := amend(k.record, next); err != nil {
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+			defer cancel()
+			if derr := b.DeleteKey(dctx, attrs); derr != nil && !errors.Is(derr, backend.ErrKeyNotFound) {
+				err = errors.Join(err, &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: name, Err: derr})
+			}
+			return nil, release(err)
+		}
+	}
 	if err := store.CompareAndPut(ctx, k.tenant, token, read, k.record); err != nil {
 		var conflict *keyversion.VersionConflictError
 		if errors.As(err, &conflict) {
