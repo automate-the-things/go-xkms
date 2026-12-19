@@ -902,6 +902,7 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 	serial := cert.SerialNumber
 	publicKey := spkiFingerprint(cert.RawSubjectPublicKeyInfo)
 	var users []*big.Int
+	pending := map[string]bool{}
 	err := ca.revocationStore.Scan(ctx, issuedKeyPrefix, func(_ string, value []byte) error {
 		var rec persistedIssuedKey
 		if err := json.Unmarshal(value, &rec); err != nil {
@@ -933,14 +934,24 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 		if !ok {
 			return &errs.Message{Msg: "ca: issued key record has an invalid serial"}
 		}
-		if other.Cmp(serial) != 0 {
-			users = append(users, other)
+		if other.Cmp(serial) == 0 {
+			return nil
 		}
+		if rec.Pending {
+			pending[other.String()] = true
+			return nil
+		}
+		users = append(users, other)
 		return nil
 	})
 	if err != nil {
 		return false, &errs.Wrapped{Msg: "ca: list issued keys failed", Err: err}
 	}
+	published, err := ca.storedSerials(pending)
+	if err != nil {
+		return false, err
+	}
+	users = append(users, published...)
 	for _, other := range users {
 		revoked, err := ca.lookupRevocation(ctx, other)
 		if err != nil {
@@ -951,6 +962,26 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 		}
 	}
 	return ca.storedCertificateUsesKey(ctx, cert)
+}
+
+// storedSerials returns the serials of pending that name a certificate in
+// the certificate store: the publication of a pending record that reached
+// the store, though the record was never cleared.
+func (ca *CA) storedSerials(pending map[string]bool) ([]*big.Int, error) {
+	if len(pending) == 0 || ca.certStore == nil {
+		return nil, nil
+	}
+	stored, err := ca.certStore.ListCertificates()
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: certstore list certificates failed", Err: err}
+	}
+	var serials []*big.Int
+	for _, other := range stored {
+		if pending[other.SerialNumber.String()] {
+			serials = append(serials, other.SerialNumber)
+		}
+	}
+	return serials, nil
 }
 
 // storedCertificateUsesKey reports whether the certificate store holds an
@@ -1338,6 +1369,12 @@ type persistedIssuedKey struct {
 	// under the same attributes. A record written without it is taken to
 	// certify every generation.
 	PublicKey string `json:"public_key,omitempty"`
+	// Pending marks a record written before its certificate is stored
+	// under its name; the publication clears it once the certificate is
+	// stored. A pending record counts as a user of the key only while its
+	// certificate is in the certificate store, so a publication that was
+	// interrupted or failed leaves no user of the key behind.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // issuedKeyStorageKey returns the object-store key for a given serial
@@ -1358,7 +1395,7 @@ func issuedKeyStorageKey(serial *big.Int) string {
 // attrs must be non-nil; a nil attrs is a caller error and returns
 // ErrInvalidKeyAttributes rather than silently doing nothing.
 func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
-	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false, nil)
+	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false, false, nil)
 }
 
 // writeIssuedKeyRecord persists the issued-key record of serial for attrs,
@@ -1366,7 +1403,7 @@ func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types
 // keystore key a bound CSR certifies, which revocation never deletes), with
 // the fingerprint of spki, the SubjectPublicKeyInfo the certificate
 // certifies, when spki is set.
-func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged bool, spki []byte) error {
+func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged, pending bool, spki []byte) error {
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
@@ -1381,6 +1418,7 @@ func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *
 		KeyType:       attrs.KeyType,
 		KeyAlgorithm:  attrs.KeyAlgorithm,
 		CallerManaged: callerManaged,
+		Pending:       pending,
 	}
 	if spki != nil {
 		rec.PublicKey = spkiFingerprint(spki)
