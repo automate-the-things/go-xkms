@@ -69,18 +69,6 @@ func hashFuncForAlgorithm(algorithm backend.WrappingAlgorithm) (hash.Hash, error
 	}
 }
 
-// WrapRSAOAEP wraps key material using RSA-OAEP encryption. Suitable
-// only for small material (up to RSA key size minus OAEP overhead);
-// for larger material use WrapRSAAES.
-//
-// Parameters:
-//   - keyMaterial: plaintext to wrap. Callers should hold this in a
-//     *secure.Buffer and pass the Bytes() slice, then Destroy their
-//     Buffer after this function returns — the slice is read-only
-//     here.
-//   - publicKey: the RSA public key to encrypt with.
-//   - algorithm: one of the RSAES_OAEP_* values.
-//
 // validateWrappingKeySize refuses an RSA wrapping key whose measured modulus
 // is outside the project's RSA bounds, with types.ValidateRSAKeySize's typed
 // error. A nil or zero modulus measures 0 bits and is refused the same way.
@@ -92,6 +80,17 @@ func validateWrappingKeySize(publicKey *rsa.PublicKey) error {
 	return types.ValidateRSAKeySize(bits)
 }
 
+// WrapRSAOAEP wraps key material using RSA-OAEP encryption. Suitable
+// only for small material (up to RSA key size minus OAEP overhead);
+// for larger material use WrapRSAAES.
+//
+// Parameters:
+//   - keyMaterial: plaintext to wrap. Callers should hold this in a
+//     *secure.Buffer and pass the Bytes() slice, then Destroy their
+//     Buffer after this function returns — the slice is read-only
+//     here.
+//   - publicKey: the RSA public key to encrypt with.
+//   - algorithm: one of the RSAES_OAEP_* values.
 func WrapRSAOAEP(keyMaterial []byte, publicKey *rsa.PublicKey, algorithm backend.WrappingAlgorithm) ([]byte, error) {
 	if len(keyMaterial) == 0 {
 		return nil, &EmptyInputError{Field: "keyMaterial"}
