@@ -246,6 +246,41 @@ func TestService_RevokeAndRestore(t *testing.T) {
 	require.NoError(t, f.sign("acme", otherKey))
 }
 
+// readScopeCounter returns the value of tenant's scope counter.
+func readScopeCounter(t *testing.T, f *fixture, tenant string) uint64 {
+	t.Helper()
+	st, scope, _, unlock, err := f.svc.lockPolicy(f.ctx, tenant, "boot")
+	require.NoError(t, err)
+	defer unlock()
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	return counter
+}
+
+// TestService_RetriedCompletedRevokeLeavesTheCounter proves a retry of a
+// completed revoke leaves the counter alone, so an approval of another
+// policy exported after the revoke stays current.
+// TestService_RetriedRevokeMovesTheCounter proves a retry of an
+// interrupted revoke still moves it.
+func TestService_RetriedCompletedRevokeLeavesTheCounter(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	exported, err := f.svc.Policy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	before := readScopeCounter(t, f, "acme")
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, before, readScopeCounter(t, f, "acme"), "a completed revoke is not repeated")
+	other, err := f.svc.Policy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	assert.Equal(t, exported.Approvals, other.Approvals, "the other policy's exported approvals stay current")
+}
+
 // TestService_RotateAuthority proves a rotation moves every key to a new
 // authority without re-keying, deletes the old authority, and leaves its
 // approvals unable to authorize anything.

@@ -366,6 +366,7 @@ func TestService_RetriedRevokeMovesTheCounter(t *testing.T) {
 	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	stored.revoke()
+	stored.revokeEpoch = readScopeCounter(t, f, "acme") + 1
 	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
 	require.NoError(t, f.signOffline("acme", key, record), "the interrupted revoke left the approval redeemable")
 
