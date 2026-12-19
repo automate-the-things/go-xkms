@@ -337,6 +337,11 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	if err != nil {
 		return nil, err
 	}
+	if judged.hash != "" {
+		chosen := *req
+		chosen.Hash = judged.hash
+		req = &chosen
+	}
 	// The version and scheme the caller checked are checked before the use
 	// is counted, again under the record's lock after admission resolves k
 	// to the version it charges (a rotation in between refuses the request
