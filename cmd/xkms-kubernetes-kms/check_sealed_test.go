@@ -75,7 +75,8 @@ cat "$FAKE_DIR/api"
 
 // fakeEtcdctl lists the keys in $FAKE_DIR/keys (or fails when
 // $FAKE_DIR/list-fails exists), and prints a key's value from
-// $FAKE_DIR/values/<key with / as _>, failing when it has none.
+// $FAKE_DIR/values/<key with / as _>, failing when it has none. It says so
+// when a value is written to a regular file.
 const fakeEtcdctl = `#!/bin/sh
 shift
 key=$1
@@ -86,6 +87,7 @@ case "$*" in
 esac
 f="$FAKE_DIR/values/$(echo "$key" | tr / _)"
 [ -e "$f" ] || { echo "etcdctl: no value" >&2; exit 1; }
+[ -f /dev/stdout ] && echo "etcdctl: value written to a file" >&2
 cat "$f"
 `
 
@@ -187,6 +189,20 @@ func TestCheckSealedScan(t *testing.T) {
 		code, out := runScan(t, script, goodFixture())
 		if code != 0 || !strings.Contains(out, "scan complete: all 2 records sealed by the plugin") {
 			t.Fatalf("exit %d, want 0 and scan complete:\n%s", code, out)
+		}
+	})
+
+	// A record the migration did not seal is a Secret in plain form: the scan
+	// holds each value in memory and never writes one to a file.
+	t.Run("values never on disk", func(t *testing.T) {
+		fx := goodFixture()
+		fx.values["/registry/secrets/default/a"] = "k8s\x00\x0aplain secret"
+		code, out := runScan(t, script, fx)
+		if code == 0 || !strings.Contains(out, "not sealed by the plugin: /registry/secrets/default/a") {
+			t.Fatalf("exit %d, want the plain record named:\n%s", code, out)
+		}
+		if strings.Contains(out, "value written to a file") {
+			t.Fatalf("the scan wrote a record's value to a file:\n%s", out)
 		}
 	})
 

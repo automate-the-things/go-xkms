@@ -117,7 +117,7 @@ Each stage changes only the `secrets` entry. Keep every other entry of the confi
    kubectl get secrets --all-namespaces -o json | kubectl replace -f -
    ```
 
-4. Verify the records in etcd: the Secrets stored in etcd must be exactly the Secrets the API serves, and every record must start with `k8s:enc:kms:v2:xkms:`. A record with that prefix was sealed by the plugin, and it reads as long as the plugin keeps every key it sealed under (see [Retire an old version or key](#retire-an-old-version-or-key)). Matching counts prove nothing: a listing of another etcd, or of another prefix, can hold as many records. The scan compares the names, stops on any command that fails (a listing it cannot write or read back included), checks that it read every record, and names each record that is not sealed by the plugin. Save it as `check-sealed.sh` and run it as `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate against the etcd the API servers' `--etcd-servers` name, and `kubectl` as a cluster administrator of the same API servers. It assumes the API servers' default `--etcd-prefix` of `/registry`:
+4. Verify the records in etcd: the Secrets stored in etcd must be exactly the Secrets the API serves, and every record must start with `k8s:enc:kms:v2:xkms:`. A record with that prefix was sealed by the plugin, and it reads as long as the plugin keeps every key it sealed under (see [Retire an old version or key](#retire-an-old-version-or-key)). Matching counts prove nothing: a listing of another etcd, or of another prefix, can hold as many records. The scan compares the names, stops on any command that fails (a listing it cannot write or read back included), checks that it read every record, and names each record that is not sealed by the plugin. It holds each record's value in memory only, never in a file: a record that is not sealed is a Secret in plain form, and a copy on disk can outlive the scan. Save it as `check-sealed.sh` and run it as `sh check-sealed.sh`, with `etcdctl` set up with the API server's etcd client certificate against the etcd the API servers' `--etcd-servers` name, and `kubectl` as a cluster administrator of the same API servers. It assumes the API servers' default `--etcd-prefix` of `/registry`:
 
    ```sh
    #!/bin/sh
@@ -143,9 +143,11 @@ Each stage changes only the `secrets` entry. Keep every other entry of the confi
    seen=0
    while read -r key; do
      seen=$((seen + 1))
-     etcdctl get "$key" --print-value-only > "$scan/value" || fail "cannot read $key"
-     start=$(head -c ${#prefix} "$scan/value") || fail "cannot read the value of $key"
-     [ "$start" = "$prefix" ] || { echo "not sealed by the plugin: $key"; bad=1; }
+     value=$(etcdctl get "$key" --print-value-only) || fail "cannot read $key"
+     case $value in
+       "$prefix"*) ;;
+       *) echo "not sealed by the plugin: $key"; bad=1 ;;
+     esac
    done < "$scan/have" || fail "cannot read the etcd list"
    [ "$seen" -eq "$total" ] || fail "checked $seen of $total records"
    [ "$bad" -eq 0 ] || fail "records not sealed by the plugin"
