@@ -402,7 +402,7 @@ range splits where its owner changes.
 | -32040 | -32040 | shared | Message too large (transport) | `pkg/pairingproto/protocol.go` |
 | -32041 | -32043 | phone | `local.verifyUser` refusals; the phone also answers BiometricNotEnrolled, BiometricLockout and PairingRequired with them | `pkg/pairingproto/verify_user.go` |
 | -32044 | -32045 | shared | Password vault: not initialized, credential rejected (desktop vault; the phone reuses them) | `pkg/pairingproto/protocol.go` |
-| -32046 | -32053 | desktop | Password vault: credential, factor, passkey and relying-party refusals | `pkg/pairingproto/protocol.go` |
+| -32046 | -32053 | shared | Password vault: credential, factor, passkey and relying-party refusals (the desktop vault and the phone's embedded vault) | `pkg/pairingproto/protocol.go` |
 | -32054 | -32054 | shared | Password vault locked (desktop vault; the phone reuses it for PasswordStoreLocked) | `pkg/pairingproto/protocol.go` |
 | -32055 | -32065 | phone | Phone-only (#2406): key store, session, rate limit, export, device attestation, PIN | `pkg/pairingproto/protocol.go` |
 
