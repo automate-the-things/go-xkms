@@ -725,7 +725,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		attrs, err := rec.keyAttributes()
 		if err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
-		} else if err := ca.deleteRevokedKey(ctx, cert, attrs, stored); err != nil {
+		} else if err := ca.deleteRevokedKey(ctx, cert, attrs); err != nil {
 			cleanupErrs = append(cleanupErrs, err)
 		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
@@ -821,28 +821,27 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 }
 
 // deleteRevokedKey deletes the key stored under attrs unless another
-// certificate holds the revoked one's name (stored, a replacement issued
-// since, whatever key it certifies) or uses the key: any other unrevoked certificate the issued-key records name with the
-// same key. A key generated since under the same attributes was issued a
+// certificate uses the key: any other unrevoked certificate the issued-key
+// records or the certificate store name with the same key. A replacement
+// under the revoked certificate's name that certifies another key is no
+// user of this one. A key generated since under the same attributes was issued a
 // certificate of its own, which those records name, so it is kept too.
 //
 // The key stored under attrs is deleted only while it is provably the key
 // the revoked certificate certifies: its public key is read and compared
 // with the certificate's. A key replaced under the same attributes since
-// (rotated before any certificate for the new key exists) is another key
-// and is kept, and so is a key that cannot be opened to read its public
+// (rotated before any certificate for the new key exists), or a key of a
+// backend with versions whose current version is not the one the
+// certificate certifies, cannot be shown to be the certificate's: it is
+// kept and reported (ErrKeyCertMismatch), and the record that names it
+// stays. So is a key that cannot be opened to read its public
 // key (a password-protected one, whose password the issued-key record does
 // not keep): cleanup never deletes a key it cannot show is the revoked
 // certificate's. Such a key is reported (ErrKeyRetrievalFailed) and the
 // record that names it stays. A key already gone,
 // or confirmed destroyed by its backend, is not an error; any other failure
 // to read the key is returned, and the key is kept.
-func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
-	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) {
-		slog.Info("ca: revoke delete-keys: a replacement certificate holds the name; keeping the key",
-			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-		return nil
-	}
+func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
 	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, cert)
 	if err != nil {
 		return err
@@ -877,9 +876,12 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
 	}
 	if !samePublicKey(signer.Public(), cert.PublicKey) {
+		// The key, or the version a backend resolves, is not the one the
+		// certificate certifies; nothing shows the certificate's key is
+		// gone, so the cleanup is not done and the record stays.
 		slog.Info("ca: revoke delete-keys: the stored key is not the certificate's key; keeping it",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
-		return nil
+		return &errs.Detail{Err: ErrKeyCertMismatch, Detail: fmt.Sprintf("the key stored for serial %s is not the key the certificate certifies; it is kept", cert.SerialNumber.Text(10))}
 	}
 	if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
 		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {

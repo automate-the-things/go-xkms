@@ -114,6 +114,6 @@ func TestDeleteRevokedKey_VaultNotFoundIsNoProof(t *testing.T) {
 
 	vault := *attrs
 	vault.StoreType = types.StoreVault
-	require.Error(t, ca.deleteRevokedKey(ctx, cert, &vault, nil), "a missing Vault metadata record does not finish the cleanup")
-	require.NoError(t, ca.deleteRevokedKey(ctx, cert, attrs, nil), "a software key not found is gone")
+	require.Error(t, ca.deleteRevokedKey(ctx, cert, &vault), "a missing Vault metadata record does not finish the cleanup")
+	require.NoError(t, ca.deleteRevokedKey(ctx, cert, attrs), "a software key not found is gone")
 }

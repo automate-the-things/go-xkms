@@ -19,11 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRevokeCert_ReplacementWithOtherKeyKeepsOldKey: while a newer
-// certificate holds the revoked certificate's name, the cleanup deletes no
-// key, even when the replacement certifies a different key and the revoked
-// certificate's key is still stored.
-func TestRevokeCert_ReplacementWithOtherKeyKeepsOldKey(t *testing.T) {
+// TestRevokeCert_ReplacementWithOtherKeyDeletesOldKey: a certificate
+// reissued under the same name with a new key is no user of the old key, so
+// revoking the old certificate with DeleteKeys deletes the old key and its
+// record, and leaves the replacement and its key intact.
+func TestRevokeCert_ReplacementWithOtherKeyDeletesOldKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	const cn = "replacement-other-key.example.com"
@@ -32,9 +32,12 @@ func TestRevokeCert_ReplacementWithOtherKeyKeepsOldKey(t *testing.T) {
 	certB := issueWithKeyAttrs(t, ca, cn, sharedKeyAttrs("replacement-new-key.example.com"))
 	require.False(t, samePublicKey(certA.PublicKey, certB.PublicKey), "the replacement certifies another key")
 
-	require.NoError(t, ca.RevokeCert(ctx, certA, RevokeOptions{Reason: ReasonSuperseded, DeleteKeys: true}))
+	require.NoError(t, ca.RevokeCert(ctx, certA, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
 
 	_, err := ca.keyStore.Signer(ctx, sharedKeyAttrs("replacement-old-key.example.com"))
-	require.NoError(t, err, "the revoked certificate's key is kept while a newer certificate holds the name")
+	require.Error(t, err, "the revoked certificate's key is deleted when no live certificate uses it")
+	rec, err := ca.readIssuedKeyRecord(ctx, certA.SerialNumber)
+	require.NoError(t, err)
+	require.Nil(t, rec, "the revoked certificate's record is removed")
 	requireReplacementIntact(t, ca, certB, sharedKeyAttrs("replacement-new-key.example.com"))
 }
