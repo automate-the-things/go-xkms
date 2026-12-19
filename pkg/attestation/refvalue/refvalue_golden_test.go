@@ -16,6 +16,7 @@ package refvalue
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"errors"
 	"flag"
@@ -24,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/veraison/go-cose"
+	"github.com/veraison/swid"
 )
 
 // updateRefValueGolden regenerates the reference-value golden fixture. The
@@ -87,6 +89,41 @@ func TestRefValueGolden_VerifiesTheGoldenCoRIM(t *testing.T) {
 		t.Fatalf("VerifySigned golden: %v", err)
 	}
 	checkManifest(t, m)
+	checkGoldenDigests(t, m)
+}
+
+// checkGoldenDigests checks the PCR digests the committed CoRIM carries, as
+// decoded and as appraisal consumes them: PCR 0 under SHA-256 and SHA-384,
+// PCR 7 under SHA-256, each algorithm and value.
+func checkGoldenDigests(t *testing.T, m *Manifest) {
+	t.Helper()
+	ms := m.ReferenceValues[0].Measurements
+	m0, m7 := ms[0], ms[1]
+	if m0.Key.Kind != KeyKindUint || m0.Key.Uint != 0 || len(m0.Digests) != 2 ||
+		m0.Digests[0].Algorithm != swid.Sha256 || !bytes.Equal(m0.Digests[0].Value, pcr0SHA256[:]) ||
+		m0.Digests[1].Algorithm != swid.Sha384 || !bytes.Equal(m0.Digests[1].Value, pcr0SHA384[:]) {
+		t.Fatalf("pcr0 digests = %+v", m0)
+	}
+	if m7.Key.Kind != KeyKindUint || m7.Key.Uint != 7 || len(m7.Digests) != 1 ||
+		m7.Digests[0].Algorithm != swid.Sha256 || !bytes.Equal(m7.Digests[0].Value, pcr7SHA256[:]) {
+		t.Fatalf("pcr7 digests = %+v", m7)
+	}
+
+	sha256Values, err := m.PCRDigests(crypto.SHA256)
+	if err != nil {
+		t.Fatalf("PCRDigests(SHA256): %v", err)
+	}
+	if len(sha256Values) != 2 || len(sha256Values[0]) != 1 || len(sha256Values[7]) != 1 ||
+		!bytes.Equal(sha256Values[0][0], pcr0SHA256[:]) || !bytes.Equal(sha256Values[7][0], pcr7SHA256[:]) {
+		t.Fatalf("golden sha256 values = %x", sha256Values)
+	}
+	sha384Values, err := m.PCRDigests(crypto.SHA384)
+	if err != nil {
+		t.Fatalf("PCRDigests(SHA384): %v", err)
+	}
+	if len(sha384Values) != 1 || len(sha384Values[0]) != 1 || !bytes.Equal(sha384Values[0][0], pcr0SHA384[:]) {
+		t.Fatalf("golden sha384 values = %x", sha384Values)
+	}
 }
 
 // TestRefValueGolden_RefusesAnAlteredGoldenCoRIM shows the fixture check is

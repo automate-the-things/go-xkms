@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 
@@ -314,9 +315,30 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildDeviceRegistry(d.DAOs)
 		})
 	}
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+	// The platform trust-root store is authoritative over the tenant's
+	// ak-root and ek-root endorsements (SPEC trust-roots): an appraiser
+	// without it would take a withdrawn root as trusted, so a store that
+	// did not open keeps the appraisal off.
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
+		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "platform trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer)
+			extra := []appraisal.Option{appraisal.WithPlatformRoots(st.TrustRoots)}
+			// The composed CA's TPM endorsement intermediate, as xkmsd
+			// gives its own: an EK issued under it is platform-rooted.
+			// A CA configuration naming an endorsement identity whose
+			// intermediate did not load keeps the appraisal off with its
+			// error: it never runs without that intermediate.
+			intermediate, err := CAEndorsementIntermediate(st.CA, d.CA)
+			if err != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			}
+			if intermediate == nil && d.CA != nil && d.CA.EndorsementIdentity() != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: errEndorsementIntermediateNotLoaded}
+			}
+			if intermediate != nil {
+				extra = append(extra, appraisal.WithEndorsementIntermediate(intermediate))
+			}
+			return BuildAttestationAppraiser(d.DAOs, d.Service, d.ResultIssuer, extra...)
 		})
 	}
 
@@ -456,6 +478,37 @@ func built[T any](b *builder, feature Feature, build func() (T, error)) T {
 	}
 	b.logger.Info("xkms feature on", "feature", feature)
 	return v
+}
+
+// errEndorsementIntermediateNotLoaded is the composed appraisal's error when
+// the CA configuration names a TPM endorsement identity and the CA holds no
+// endorsement intermediate.
+var errEndorsementIntermediateNotLoaded = errors.New("the configured TPM endorsement intermediate did not load")
+
+// endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// CAEndorsementIntermediate is the initialized CA trusted's TPM endorsement
+// intermediate, or nil when there is no CA, it is not yet initialized, or
+// cfg configures no endorsement identity. The attestation appraiser classes
+// an EK issued under it as platform-rooted; both compositions (Build and
+// xkmsd) give it the same way. A configured intermediate the CA did not
+// load is an error, rather than classing no EK as platform-rooted.
+func CAEndorsementIntermediate(trusted ca.TrustedCA, cfg *ca.MultiIdentityCAConfig) (*x509.Certificate, error) {
+	src, ok := trusted.(endorsementIssuerSource)
+	if !ok {
+		return nil, nil
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) && (cfg == nil || cfg.EndorsementIdentity() == nil) {
+		return nil, nil
+	}
+	return cert, err
 }
 
 // TPM2Backend returns svc's TPM2 key backend -- the key provider of the
