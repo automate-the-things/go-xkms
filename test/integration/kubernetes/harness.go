@@ -444,7 +444,6 @@ func peerContainer(ctx context.Context) (string, error) {
 	return host, nil
 }
 
-// freePorts returns n distinct loopback ports that were free a moment ago.
 // freePorts returns n distinct loopback ports that were free a moment ago and
 // that no other live harness of this process holds. The containers bind them
 // only later, after the probe listener is closed, so without the reservation
@@ -459,15 +458,60 @@ var (
 // maxPortProbes bounds how many ports one freePorts call probes.
 const maxPortProbes = 1000
 
-// probePort returns a loopback port the kernel reports free now. A variable,
-// so a test can hand out a port twice as the kernel may.
-var probePort = func() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+// lowestPort is the first port probePort draws from, above the well-known
+// ports and those most services listen on.
+const lowestPort = 10000
+
+// ephemeralRangeFile names the range the kernel draws a port from for a socket
+// that does not choose one (connect, or bind to port 0).
+const ephemeralRangeFile = "/proc/sys/net/ipv4/ip_local_port_range"
+
+// ephemeralLow returns the first port of the kernel's ephemeral range, or
+// 32768, at or below the first port of the common defaults, where the kernel
+// does not publish it.
+func ephemeralLow() (int, error) {
+	b, err := os.ReadFile(ephemeralRangeFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return 32768, nil
+	}
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return 0, fmt.Errorf("%s holds %q, want two ports", ephemeralRangeFile, b)
+	}
+	return strconv.Atoi(f[0])
+}
+
+// probePort returns a loopback port the kernel reports free now, drawn from
+// below the ephemeral range: the containers bind it only after the probe
+// listener closes, and in that time the kernel hands an ephemeral port to any
+// socket that asks for one (a plugin connection, an image pull), never a port
+// outside the range. A variable, so a test can hand out a port twice as the
+// kernel may.
+var probePort = func() (int, error) {
+	lo, err := ephemeralLow()
+	if err != nil {
+		return 0, err
+	}
+	if lo <= lowestPort {
+		return 0, fmt.Errorf("the ephemeral port range starts at %d, at or below %d: no port outside it to probe", lo, lowestPort)
+	}
+	for range maxPortProbes {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(lo-lowestPort)))
+		if err != nil {
+			return 0, err
+		}
+		p := lowestPort + int(n.Int64())
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p)))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		return p, nil
+	}
+	return 0, fmt.Errorf("no free loopback port between %d and %d after %d probes", lowestPort, lo, maxPortProbes)
 }
 
 // releasePorts returns ports from freePorts for another harness to use.

@@ -191,3 +191,24 @@ func TestFreePorts_ParallelHarnessesNeverShare(t *testing.T) {
 		t.Errorf("third harness got %v, want the released %v", third, first)
 	}
 }
+
+
+// TestProbePort_OutsideEphemeralRange holds that a probed port lies below the
+// kernel's ephemeral range: between the probe and the containers' bind, the
+// kernel hands ephemeral ports to other sockets of the namespace (a plugin
+// connection, an image pull), so a port inside the range could be taken.
+func TestProbePort_OutsideEphemeralRange(t *testing.T) {
+	lo, err := ephemeralLow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		p, err := probePort()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p < lowestPort || p >= lo {
+			t.Fatalf("probePort returned %d, want a port in [%d, %d), below the ephemeral range", p, lowestPort, lo)
+		}
+	}
+}
