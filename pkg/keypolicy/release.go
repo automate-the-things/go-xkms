@@ -146,12 +146,10 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 			enc[i+len(key)-1] = '0'
 		}
 	}
-	if c.legacyLaunch == nil {
+	if !c.legacyLaunchUnchanged() {
+		// A list read in the current form, or changed since it was read
+		// in the old one, is written in the current form.
 		return enc, nil
-	}
-	read, _, err := decodeLaunchMeasurements(c.legacyLaunch)
-	if err != nil || !slices.EqualFunc(read, c.LaunchMeasurements, bytes.Equal) {
-		return enc, nil //nolint:nilerr // a changed list is written in the current form
 	}
 	current, err := json.Marshal(c.LaunchMeasurements)
 	if err != nil {
@@ -159,6 +157,17 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 	}
 	key := `"launch_measurements":`
 	return bytes.Replace(enc, []byte(key+string(current)), []byte(key+string(c.legacyLaunch)), 1), nil
+}
+
+// legacyLaunchUnchanged reports whether the condition was read with launch
+// measurements in the old form and still holds the digests that form
+// decodes to, so MarshalJSON writes the stored form back.
+func (c ReleaseCondition) legacyLaunchUnchanged() bool {
+	if c.legacyLaunch == nil {
+		return false
+	}
+	read, _, err := decodeLaunchMeasurements(c.legacyLaunch)
+	return err == nil && slices.EqualFunc(read, c.LaunchMeasurements, bytes.Equal)
 }
 
 // decodeLaunchMeasurements decodes a launch_measurements array and reports

@@ -109,3 +109,29 @@ func TestReleaseCondition_AbsentExceptionsFieldRefuses(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(enc), `"allow_exceptions":true`)
 }
+
+// A condition read with launch measurements in the old form is written back
+// in that form while its digests stay; a changed list, or a stored old form
+// that no longer decodes, is written in the current form.
+func TestReleaseCondition_ChangedLegacyLaunchWritesCurrentForm(t *testing.T) {
+	stored := `{"platform_classes":["tpm"],"reference_values":["golden"],` +
+		`"launch_measurements":[{"name":"kernel","digest":"AQID"}],"max_evidence_age_seconds":60}`
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(stored), &c))
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.Equal(t, stored, string(out), "an unchanged list keeps the stored form")
+
+	changed := c
+	changed.LaunchMeasurements = [][]byte{{4, 5, 6}}
+	out, err = json.Marshal(&changed)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"launch_measurements":["BAUG"]`)
+	assert.NotContains(t, string(out), `"name"`)
+
+	undecodable := c
+	undecodable.legacyLaunch = json.RawMessage(`[7]`)
+	out, err = json.Marshal(&undecodable)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"launch_measurements":["AQID"]`)
+}
