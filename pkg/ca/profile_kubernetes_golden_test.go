@@ -116,10 +116,11 @@ func kubernetesGoldenSpec(t *testing.T, c *CA, cluster *kubeClusterCA, profile P
 		PublicKey: &key.PublicKey,
 		Profile:   profile,
 		Request: &CertificateRequest{
-			TenantID:   kubernetesProfileGoldenTenant,
-			Signer:     cluster.key,
-			IssuerCert: cluster.cert,
-			issuingCA:  c,
+			TenantID:      kubernetesProfileGoldenTenant,
+			issuingTenant: kubernetesProfileGoldenTenant,
+			issuingSigner: cluster.key,
+			issuingCert:   cluster.cert,
+			issuingCA:     c,
 		},
 	}
 	switch profile.Name() {

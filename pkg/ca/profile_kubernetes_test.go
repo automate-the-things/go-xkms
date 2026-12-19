@@ -372,8 +372,8 @@ func TestKubernetesClient_ApplyRefusesForeignTenant(t *testing.T) {
 		raw     []byte
 		request *CertificateRequest
 	}{
-		"foreign OU[0]": {other, &CertificateRequest{TenantID: testTenant}},
-		"no tenant":     {own, &CertificateRequest{}},
+		"foreign OU[0]": {other, &CertificateRequest{issuingTenant: testTenant}},
+		"no tenant":     {own, &CertificateRequest{TenantID: testTenant}},
 		"no request":    {own, nil},
 	}
 	for name, tc := range cases {
@@ -388,7 +388,7 @@ func TestKubernetesClient_ApplyRefusesForeignTenant(t *testing.T) {
 	c := setupTestCA(t)
 	k := kubeCluster(t, c, testTenant)
 	template := &x509.Certificate{RawSubject: own, PublicKey: key.Public()}
-	if err := NewKubernetesClientProfile().Apply(template, &CertificateRequest{TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, issuingCA: c}); err != nil {
+	if err := NewKubernetesClientProfile().Apply(template, &CertificateRequest{issuingTenant: testTenant, issuingSigner: k.key, issuingCert: k.cert, issuingCA: c}); err != nil {
 		t.Fatalf("own tenant refused: %v", err)
 	}
 }
@@ -867,5 +867,133 @@ func TestKubernetesClient_ReservedLifetime(t *testing.T) {
 				t.Fatalf("%v: %v", kubernetesReservedMaxLifetime, err)
 			}
 		})
+	}
+}
+
+// TestKubernetesProfiles_KeypairPathChecksTheKeyThatSigns proves the issuer
+// check reads the key and certificate that actually sign: a keypair request
+// naming a cluster CA's key and certificate on the request itself is signed
+// by the CA's own key, which never issues a Kubernetes certificate.
+func TestKubernetesProfiles_KeypairPathChecksTheKeyThatSigns(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	issued, err := c.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
+		TenantID:   testTenant,
+		Subject:    Subject{CommonName: "kube-apiserver"},
+		SANS:       &SubjectAlternativeNames{DNS: []string{"kubernetes.default.svc"}},
+		Signer:     k.key,
+		IssuerCert: k.cert,
+	}, ProfileNameKubernetesServing)
+	if !errors.Is(err, ErrKubernetesIssuer) {
+		t.Fatalf("err = %v, want ErrKubernetesIssuer", err)
+	}
+	if issued != nil {
+		t.Fatal("the CA's own key issued a Kubernetes certificate")
+	}
+}
+
+// TestKubernetesCA_IssuesOnlyTheKubernetesProfiles proves a Kubernetes CA's
+// role binds outside the Kubernetes profiles too: under any other profile,
+// the default one included, it issues nothing, so a front-proxy CA cannot
+// issue a client certificate free of the reserved-identity permission and
+// its lifetime bound.
+func TestKubernetesCA_IssuesOnlyTheKubernetesProfiles(t *testing.T) {
+	c := setupTestCA(t)
+	key := newECKey(t, elliptic.P256())
+	csr := kubeCSR(t, key, pkix.Name{CommonName: "admin", Organization: []string{"system:masters"}}, nil, nil, nil)
+	for _, role := range []kubernetesCARole{kubernetesRoleCluster, kubernetesRoleFrontProxy, kubernetesRoleServing} {
+		issuer := kubeRoleCA(t, c, testTenant, role)
+		for _, profile := range []string{"", ProfileNameIPsecVTEP} {
+			t.Run(role.String()+" "+profile, func(t *testing.T) {
+				opts := &SignOptions{TenantID: testTenant, Signer: issuer.key, IssuerCert: issuer.cert, Profile: profile}
+				if profile != "" {
+					opts.SANS = &SubjectAlternativeNames{IPs: []string{"10.9.0.1"}}
+				}
+				_, err := c.SignCSR(context.Background(), csr, opts)
+				if !errors.Is(err, ErrKubernetesIssuer) {
+					t.Fatalf("err = %v, want ErrKubernetesIssuer", err)
+				}
+			})
+		}
+	}
+}
+
+// TestKubernetesClient_SameUserInTwoTenantsKeepsBoth proves two tenants'
+// certificates for one Kubernetes user do not replace each other in the
+// CA's store, which is keyed by common name: a Kubernetes user is scoped
+// to its cluster, so neither is stored by name, and each stays revocable
+// by serial on its own.
+func TestKubernetesClient_SameUserInTwoTenantsKeepsBoth(t *testing.T) {
+	c := setupTestCA(t)
+	const otherTenant = "tenant-other"
+	issue := func(tenant string) *x509.Certificate {
+		t.Helper()
+		k := kubeCluster(t, c, tenant)
+		subject, err := KubernetesClientSubject("alice", []string{"dev"}, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := c.SignCSR(context.Background(), kubeCSR(t, newECKey(t, elliptic.P256()), pkix.Name{}, nil, nil, nil), &SignOptions{
+			TenantID: tenant, Signer: k.key, IssuerCert: k.cert,
+			Profile: ProfileNameKubernetesClient, RawSubject: subject,
+		})
+		if err != nil {
+			t.Fatalf("sign for %s: %v", tenant, err)
+		}
+		return cert
+	}
+	first, second := issue(testTenant), issue(otherTenant)
+	if stored, err := c.certStore.GetCertificate("alice"); err == nil {
+		t.Fatalf("a Kubernetes user is stored by name (serial %v), so one tenant's certificate replaces another's", stored.SerialNumber)
+	}
+	for cert, tenant := range map[*x509.Certificate]string{first: testTenant, second: otherTenant} {
+		got, err := c.CertificateTenant(context.Background(), cert.SerialNumber)
+		if err != nil || got != tenant {
+			t.Errorf("tenant of %v = %q, %v; want %q", cert.SerialNumber, got, err, tenant)
+		}
+	}
+	if err := c.RevokeCert(context.Background(), first, RevokeOptions{}); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if revoked, err := c.IsRevoked(first.SerialNumber); err != nil || !revoked {
+		t.Errorf("first revoked = %v, %v", revoked, err)
+	}
+	if revoked, err := c.IsRevoked(second.SerialNumber); err != nil || revoked {
+		t.Errorf("second revoked = %v, %v", revoked, err)
+	}
+}
+
+// TestKubernetesClient_CSRWithAnyAlternativeNameIsRefused proves a CSR
+// whose subject alternative name extension carries only a name type the
+// parser does not surface (a registeredID) is refused like any other.
+func TestKubernetesClient_CSRWithAnyAlternativeNameIsRefused(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	key := newECKey(t, elliptic.P256())
+	oid, err := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 3, 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encoded asn1.RawValue
+	if _, err := asn1.Unmarshal(oid, &encoded); err != nil {
+		t.Fatal(err)
+	}
+	san, err := asn1.Marshal([]asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 8, Bytes: encoded.Bytes}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		ExtraExtensions: []pkix.Extension{{Id: oidSubjectAltNameExt, Value: san}},
+	}, key)
+	if err != nil {
+		t.Fatalf("create csr: %v", err)
+	}
+	_, err = c.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &SignOptions{
+		TenantID: testTenant, Signer: k.key, IssuerCert: k.cert,
+		Profile:    ProfileNameKubernetesClient,
+		RawSubject: kubeClientSubject(t, "alice", []string{"dev"}),
+	})
+	if !errors.Is(err, ErrKubernetesCSRNamesIdentity) {
+		t.Fatalf("err = %v, want ErrKubernetesCSRNamesIdentity", err)
 	}
 }

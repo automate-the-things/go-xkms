@@ -15,6 +15,22 @@
 
 package ca
 
+import (
+	"crypto/x509"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+)
+
 // buildTagProfiles returns no profile: the Kubernetes PKI profiles are
 // compiled only under the kubernetes build tag (docs/kubernetes-pki).
 func buildTagProfiles() []ProfileProvider { return nil }
+
+// checkKubernetesCARoleUse refuses every issuance under a Kubernetes CA
+// (hasKubernetesCARole): without the kubernetes build tag no profile checks
+// a Kubernetes CA's role, so none may issue under one.
+func checkKubernetesCARoleUse(_ ProfileProvider, issuer *x509.Certificate) error {
+	if !hasKubernetesCARole(issuer) {
+		return nil
+	}
+	return &errs.Detail{Err: ErrSigningFailed, Detail: "a Kubernetes CA issues only in a build with the kubernetes tag"}
+}
