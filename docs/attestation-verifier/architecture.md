@@ -348,13 +348,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:663`, `:764`, `:846`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:857`) stores a
+  (`pkg/attestation/appraisal/verifier.go:664`, `:765`, `:847`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:858`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1001`,
-  `:1010`, `:1023`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1035`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1002`,
+  `:1011`, `:1024`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1036`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. Every result has its own
@@ -380,7 +380,7 @@ v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:103`).
+  `NewAttestationAppraisalStore`, `:49`, `:104`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
