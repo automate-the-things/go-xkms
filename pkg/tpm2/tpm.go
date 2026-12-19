@@ -438,61 +438,13 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	var err error
 
 	// Use custom transport if provided (for testing)
-	switch {
-	case params.Transport != nil:
+	if params.Transport != nil {
 		params.Logger.Info("Using custom TPM transport")
 		tpmTransport = params.Transport
-	case params.Config.CommandAddress != "":
-		// External TPM over TCP (e.g. swtpm socket). CommandAddress carries the
-		// "host:port" of the TPM command channel; PlatformAddress carries the
-		// control channel (command port+1 by convention). This path is used when
-		// connecting to a software TPM like swtpm in CI or integration tests.
-		platAddr := params.Config.PlatformAddress
-		if platAddr == "" {
-			// Derive platform address from command address by incrementing the port.
-			// swtpm convention: command=2321, platform(ctrl)=2322.
-			if host, port, splitErr := splitHostPort(params.Config.CommandAddress); splitErr == nil {
-				platAddr = fmt.Sprintf("%s:%d", host, port+1)
-			} else {
-				platAddr = params.Config.CommandAddress
-			}
-		}
-		params.Logger.Info(infoOpeningPlatformAddress,
-			slog.String("command", params.Config.CommandAddress),
-			slog.String("platform", platAddr))
-		tcpTransport, tcpErr := tcptpm.Open(tcptpm.Config{
-			CommandAddress:  params.Config.CommandAddress,
-			PlatformAddress: platAddr,
-		})
-		if tcpErr != nil {
-			params.Logger.Error("failed to open TCP TPM", slog.String("error", tcpErr.Error()))
-			return nil, &errs.Wrapped{Msg: fmt.Sprintf("open TCP TPM at %s", params.Config.CommandAddress), Err: tcpErr}
-		}
-		tpmTransport, conn = tcpTransport, tcpTransport
-	case params.Config.UseSimulator:
-		params.Logger.Info(infoOpeningSimulator)
-		sim, err = simulatorOpener()
-		if err != nil {
-			params.Logger.Error("failed to open simulator", slog.String("error", err.Error()))
+	} else {
+		tpmTransport, sim, conn, device, err = openConfiguredTransport(params.Config, params.Logger)
+		if err != nil && !errors.Is(err, ErrInvalidTPMTransport) {
 			return nil, err
-		}
-		tpmTransport = sim.Transport()
-	case params.Config.Device != "":
-		params.Logger.Info(infoOpeningDevice, slog.String("device", params.Config.Device))
-		if strings.HasSuffix(params.Config.Device, ".sock") {
-			udsTransport, udsErr := openUnixSocket(params.Config.Device)
-			if udsErr != nil {
-				params.Logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
-				return nil, udsErr
-			}
-			tpmTransport, conn = udsTransport, udsTransport
-		} else {
-			device, err = tpmdev.Open(params.Config.Device)
-			if err != nil {
-				params.Logger.Error("failed to open device", slog.String("error", err.Error()))
-				return nil, openDeviceError(err)
-			}
-			tpmTransport = transport.FromReadWriter(device)
 		}
 	}
 
@@ -587,42 +539,126 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 // instantiated.
 func (tpm *TPM2) Open() error {
 
-	var t transport.TPM
-
-	switch {
-	case tpm.config.UseSimulator:
-		tpm.logger.Info(infoOpeningSimulator)
-		sim, err := simulatorOpener()
-		if err != nil {
-			tpm.logger.Error("failed to open simulator", slog.String("error", err.Error()))
-			return err
-		}
-		tpm.simulator = sim
-		t = sim.Transport()
-	case tpm.config.Device != "":
-		if strings.HasSuffix(tpm.config.Device, ".sock") {
-			udsTransport, udsErr := openUnixSocket(tpm.config.Device)
-			if udsErr != nil {
-				tpm.logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
-				return udsErr
-			}
-			tpm.conn = udsTransport
-			t = udsTransport
-		} else {
-			f, err := tpmdev.Open(tpm.config.Device)
-			if err != nil {
-				tpm.logger.Error("failed to open device", slog.String("error", err.Error()))
-				return openDeviceError(err)
-			}
-			tpm.device = f
-			t = transport.FromReadWriter(f)
-		}
-	default:
-		return ErrInvalidTPMTransport
+	// The simulator is process-wide: a second one cannot open while this
+	// TPM's is live, so a live one is kept rather than reopened.
+	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && simulatorLive(tpm.simulator) {
+		return nil
 	}
 
+	t, sim, conn, device, err := openConfiguredTransport(tpm.config, tpm.logger)
+	if err != nil {
+		return err
+	}
+
+	// The transport and what states its provenance (the simulator, the
+	// socket connection or the device file) are replaced together: a TPM
+	// reopened on a socket must not keep the device or simulator of the
+	// transport it replaces, nor leave them open. What was read from the
+	// TPM on the replaced transport (its keys, its capabilities) may not
+	// hold for the one on the new transport and is dropped.
+	tpm.releaseReplaced(sim, conn, device)
+	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	tpm.transport = t
+	tpm.dropHierarchyCache()
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
 	return nil
+}
+
+// simulatorClosed reports whether sim says it is closed.
+func simulatorClosed(sim SimulatorInterface) bool {
+	c, ok := sim.(interface{ IsClosed() bool })
+	return ok && c.IsClosed()
+}
+
+// simulatorLive reports whether sim is open; a simulator that cannot say
+// is taken as closed.
+func simulatorLive(sim SimulatorInterface) bool {
+	c, ok := sim.(interface{ IsClosed() bool })
+	return ok && !c.IsClosed()
+}
+
+// openConfiguredTransport opens the transport cfg names, for NewTPM2 and
+// Open alike: a TCP TPM at CommandAddress first, then the simulator, then
+// Device (a Unix socket when it ends in ".sock", else a TPM character
+// device). It returns ErrInvalidTPMTransport when cfg names none, and
+// with the transport the simulator, network connection or device file
+// that holds it.
+func openConfiguredTransport(cfg *Config, logger *slog.Logger) (t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File, err error) {
+	switch {
+	case cfg.CommandAddress != "":
+		// External TPM over TCP (e.g. swtpm socket). CommandAddress carries the
+		// "host:port" of the TPM command channel; PlatformAddress carries the
+		// control channel (command port+1 by convention). This path is used when
+		// connecting to a software TPM like swtpm in CI or integration tests.
+		platAddr := cfg.PlatformAddress
+		if platAddr == "" {
+			// Derive platform address from command address by incrementing the port.
+			// swtpm convention: command=2321, platform(ctrl)=2322.
+			if host, port, splitErr := splitHostPort(cfg.CommandAddress); splitErr == nil {
+				platAddr = fmt.Sprintf("%s:%d", host, port+1)
+			} else {
+				platAddr = cfg.CommandAddress
+			}
+		}
+		logger.Info(infoOpeningPlatformAddress,
+			slog.String("command", cfg.CommandAddress),
+			slog.String("platform", platAddr))
+		tcpTransport, tcpErr := tcptpm.Open(tcptpm.Config{
+			CommandAddress:  cfg.CommandAddress,
+			PlatformAddress: platAddr,
+		})
+		if tcpErr != nil {
+			logger.Error("failed to open TCP TPM", slog.String("error", tcpErr.Error()))
+			return nil, nil, nil, nil, &errs.Wrapped{Msg: fmt.Sprintf("open TCP TPM at %s", cfg.CommandAddress), Err: tcpErr}
+		}
+		return tcpTransport, nil, tcpTransport, nil, nil
+	case cfg.UseSimulator:
+		logger.Info(infoOpeningSimulator)
+		sim, err = simulatorOpener()
+		if err != nil {
+			logger.Error("failed to open simulator", slog.String("error", err.Error()))
+			return nil, nil, nil, nil, err
+		}
+		return sim.Transport(), sim, nil, nil, nil
+	case cfg.Device != "":
+		logger.Info(infoOpeningDevice, slog.String("device", cfg.Device))
+		if strings.HasSuffix(cfg.Device, ".sock") {
+			udsTransport, udsErr := openUnixSocket(cfg.Device)
+			if udsErr != nil {
+				logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
+				return nil, nil, nil, nil, udsErr
+			}
+			return udsTransport, nil, udsTransport, nil, nil
+		}
+		device, err = tpmdev.Open(cfg.Device)
+		if err != nil {
+			logger.Error("failed to open device", slog.String("error", err.Error()))
+			return nil, nil, nil, nil, openDeviceError(err)
+		}
+		return transport.FromReadWriter(device), nil, nil, device, nil
+	}
+	return nil, nil, nil, nil, ErrInvalidTPMTransport
+}
+
+// releaseReplaced closes the simulator, connection and device of the
+// transport Open replaces, other than the ones the new transport uses.
+func (tpm *TPM2) releaseReplaced(sim SimulatorInterface, conn io.Closer, device *os.File) {
+	if tpm.device != nil && tpm.device != device {
+		if err := tpm.device.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced device", slog.String("error", err.Error()))
+		}
+	}
+	if tpm.conn != nil && tpm.conn != conn {
+		if err := tpm.conn.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced TPM connection", slog.String("error", err.Error()))
+		}
+	}
+	if tpm.simulator != nil && tpm.simulator != sim && !simulatorClosed(tpm.simulator) {
+		if err := tpm.simulator.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced simulator", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // OpenUnixSocketTransport opens a connection to a TPM via Unix domain socket.
@@ -1169,19 +1205,6 @@ func (tpm *TPM2) Close() error {
 // Returns the TPM configuration per the platform configuration file
 func (tpm *TPM2) Config() *Config {
 	return tpm.config
-}
-
-// OnDevice reports whether the TPM reaches its TPM through a character
-// device it opened itself from Config.Device: not a Unix socket, a TCP
-// address, the simulator or a transport the caller supplied (a tenant vTPM's
-// connection, whose Config is a copy of the physical TPM's).
-func (tpm *TPM2) OnDevice() bool {
-	return tpm.device != nil && tpm.simulator == nil
-}
-
-// Simulated reports whether the TPM runs on the in-process TPM simulator.
-func (tpm *TPM2) Simulated() bool {
-	return tpm.simulator != nil
 }
 
 // SSRK returns the Storage Root Key configuration from the TPM config.
