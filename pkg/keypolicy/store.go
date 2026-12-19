@@ -135,7 +135,7 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.Validate() == nil {
+	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.validateWrite() == nil {
 		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 			return &StoreError{Op: "put", Key: name, Err: err}
 		}
@@ -216,7 +216,8 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 }
 
 // validRelease refuses next when its release condition does not validate
-// (ReleaseCondition.Validate, the check the releaser applies), so every
+// (validateWrite: ReleaseCondition.Validate, the check the releaser
+// applies, and a vTPM boundary named once), so every
 // write path stores only a condition that can release the key: an omitted
 // or zero evidence age is refused at write, never stored to refuse every
 // release. A condition that does not validate is kept only while it is
@@ -234,7 +235,7 @@ func validRelease(prev, next *Record) error {
 		(next.Status == prev.Status || retiring(next.Status)) {
 		return nil
 	}
-	return next.Policy.Release.Validate()
+	return next.Policy.Release.validateWrite()
 }
 
 // retiring reports whether status leaves a key releasing nothing.

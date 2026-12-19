@@ -80,15 +80,15 @@ type (
 // never written into, and [null] never keeps the entry it would overwrite.
 // A member given as null keeps the field (fieldGiven).
 // A field the condition does not define is refused, whatever decoder calls
-// this, so an unknown restriction is never ignored. A null data leaves c as
-// it was.
+// this, so an unknown restriction is never ignored, and so is a member data
+// names twice (objectMembers). A null data leaves c as it was.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	var given releaseConditionFields
 	if err := decodeStrict(data, &given); err != nil {
 		return err
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
+	keys, err := objectMembers(data)
+	if err != nil {
 		return err
 	}
 	merged := releaseConditionFields(*c)
@@ -109,19 +109,53 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 // condition decoded onto, as the decoder keeps a string it is given null
 // for: an update never lowers a stored minimum root class, drops a list of
 // restrictions or zeroes the age by naming it null.
+// objectMembers returns the members of the JSON object data, or nil for a
+// null data. A member named twice, matching case-insensitively as the
+// decoder does, is refused: the decoder takes the last value given and keeps
+// the field for a null one, so a repeated name could set a field one way and
+// have it judged as given another, and a null after an explicit minimum
+// root class would keep the lower one stored.
+func objectMembers(data []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, fmt.Errorf("release condition is not a JSON object")
+	}
+	members := make(map[string]json.RawMessage)
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := tok.(string)
+		for k := range members {
+			if strings.EqualFold(k, name) {
+				return nil, fmt.Errorf("release condition member %q is given more than once", name)
+			}
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		members[name] = v
+	}
+	return members, nil
+}
+
 func fieldGiven(keys map[string]json.RawMessage, f reflect.StructField) bool {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	given := false
 	for k, v := range keys {
-		if !strings.EqualFold(k, name) {
-			continue
+		if strings.EqualFold(k, name) {
+			return !bytes.Equal(bytes.TrimSpace(v), []byte("null"))
 		}
-		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return false
-		}
-		given = true
 	}
-	return given
+	return false
 }
 
 // UnmarshalJSON replaces m with the launch measurement data gives, refusing
@@ -161,7 +195,7 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 // could not admit any evidence safely: it is nil, names no platform class or
 // reference values, has a non-positive maximum age, carries an unnamed,
 // empty or repeated launch measurement, names an unknown root class or vTPM
-// boundary or repeats one, accepts a virtual result without a boundary, or
+// boundary, accepts a virtual result without a boundary, or
 // names a boundary without accepting a virtual result. A maximum age too
 // large to be a time.Duration is refused too.
 func (c *ReleaseCondition) Validate() error {
@@ -226,17 +260,30 @@ func (c *ReleaseCondition) validRootClass() string {
 	if !virtual && len(c.VTPMBoundaries) > 0 {
 		return "vTPM boundaries named but a virtual root class is not accepted"
 	}
-	seen := make(map[string]struct{}, len(c.VTPMBoundaries))
 	for _, b := range c.VTPMBoundaries {
 		if !claims.ValidVTPMBoundary(b) {
 			return fmt.Sprintf("unknown vTPM boundary %q", b)
 		}
+	}
+	return ""
+}
+
+// validateWrite is Validate with the checks a write adds: a condition
+// written refuses a repeated vTPM boundary. Validate, the check the release
+// applies, does not, so a condition stored with a repeat before writes
+// refused it still releases as it did.
+func (c *ReleaseCondition) validateWrite() error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(c.VTPMBoundaries))
+	for _, b := range c.VTPMBoundaries {
 		if _, dup := seen[b]; dup {
-			return fmt.Sprintf("vTPM boundary %q is repeated", b)
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("vTPM boundary %q is repeated", b)}
 		}
 		seen[b] = struct{}{}
 	}
-	return ""
+	return nil
 }
 
 func validNames(what string, names []string) string {
