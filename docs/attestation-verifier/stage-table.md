@@ -37,7 +37,8 @@ entry with no stage name (`model`) or one longer than 128 bytes, an entry
 that does not carry exactly one measurement (a stage is one event or one
 stage the hardware root vouches for, never both), a position no event log
 can hold (at or past 65536), two entries naming the same register and
-position, in one layer or two, and a table of more than 1024 entries.
+position, in one layer or two, a stage name one layer gives both an entry
+with a register and one without, and a table of more than 1024 entries.
 
 The table must also carry the final PCR values, as every reference document
 does, in at least one bank that holds both the entries' digests and the

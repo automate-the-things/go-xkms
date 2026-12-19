@@ -263,6 +263,7 @@ var (
 	errStageNameLength   = errors.New("a stage table entry's name is too long")
 	errStagePosition     = errors.New("a stage table entry's position is past any event log")
 	errStageDuplicate    = errors.New("two stage table entries name the same event")
+	errStageSource       = errors.New("a stage is both covered by the hardware root and measured in the log")
 	errStageMeasurements = errors.New("a stage table entry does not carry exactly one measurement")
 	errStageCount        = errors.New("the stage table has too many entries")
 )
@@ -295,6 +296,13 @@ const maxUnlistedStages = 256
 // named in at most maxStageName bytes.
 func stageTableFault(manifest *refvalue.Manifest) error {
 	seen := map[[2]uint64]bool{}
+	// keyed is, per layer and stage name, whether an entry of that stage
+	// names a register: one stage is never both vouched for and measured.
+	type layerStage struct {
+		firmware bool
+		name     string
+	}
+	keyed := map[layerStage]bool{}
 	entries := 0
 	for _, rv := range manifest.ReferenceValues {
 		env := rv.Environment
@@ -319,6 +327,11 @@ func stageTableFault(manifest *refvalue.Manifest) error {
 			return fmt.Errorf("%w: stage %q is at position %d, and a log holds at most %d events", errStagePosition, env.Model, position, evidence.MaxEvents)
 		}
 		for _, meas := range rv.Measurements {
+			stage := layerStage{firmware: env.Layer != nil && *env.Layer == stageLayerFirmware, name: env.Model}
+			if register, ok := keyed[stage]; ok && register != (meas.Key.Kind == refvalue.KeyKindUint) {
+				return fmt.Errorf("%w: stage %q", errStageSource, env.Model)
+			}
+			keyed[stage] = meas.Key.Kind == refvalue.KeyKindUint
 			switch meas.Key.Kind {
 			case refvalue.KeyKindNone:
 			case refvalue.KeyKindUint:
