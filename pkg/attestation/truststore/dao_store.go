@@ -437,8 +437,9 @@ func (d daoImporter) AddCertificateWithOptions(cert *x509.Certificate, opts *Add
 // those roots (docs/SPEC.md trust-root-list-sync). A record of another
 // purpose is changed even when a list of another purpose carries the same
 // certificate: that list's grant is left as it is. Its quarantine is
-// refused with errRootListManaged, since the list's grant would keep the
-// root anchoring chains.
+// refused with errRootListManaged only when the tpm-manufacturer list
+// carries it, since that list's grant would keep the root anchoring
+// attestation keys.
 func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose CertPurpose) (*CertMetadata, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -490,9 +491,14 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		// fingerprint the effective root set lists it under, with the
 		// list's purpose: tombstoning a record of another purpose would
 		// report the root removed while the list keeps granting it, so it
-		// is refused too.
+		// is refused too. Only the tpm-manufacturer list's grant is one
+		// a withdrawal of the record could touch (the attestation-key
+		// judgement reads both): a list of another purpose grants its own
+		// purpose only, so the operator still withdraws an independent
+		// grant of the same certificate, and that list's grant stays
+		// (docs/SPEC.md trust-root-list-sync).
 		for _, root := range listed {
-			if root.Fingerprint == fingerprint {
+			if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
 				list := managed[CertPurpose(root.Purpose)]
 				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
 			}
