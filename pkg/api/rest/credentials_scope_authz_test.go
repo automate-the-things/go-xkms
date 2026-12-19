@@ -136,7 +136,6 @@ func TestCredentialRoutes_WireAnswersWithPinnedAuthorizer(t *testing.T) {
 	}
 }
 
-
 // TestCredentialStrategy_TenantRefusedWhenUnwired: with no credential service
 // wired, the strategy route still refuses a tenant Admin as not found -- the
 // tenant refusal precedes the configuration check, so a tenant cannot learn
