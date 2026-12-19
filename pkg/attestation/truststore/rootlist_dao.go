@@ -346,11 +346,11 @@ func listCarried(lists []*TrustRootListEntity, purpose CertPurpose) map[string]s
 	return carried
 }
 
-// refuseSuperseded refuses with ErrRootListManaged a change to a root
+// refuseSuperseded refuses with errRootListManaged a change to a root
 // added one by one to a purpose a held list replaced.
 func refuseSuperseded(managed map[CertPurpose]*TrustRootListEntity, entity *TrustCertEntity) error {
 	if list, replaced := managed[CertPurpose(entity.Purpose)]; replaced {
-		return &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", list.Purpose, list.Sequence)}
+		return &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", list.Purpose, list.Sequence)}
 	}
 	return nil
 }

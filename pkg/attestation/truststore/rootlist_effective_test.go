@@ -67,11 +67,11 @@ func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testin
 	require.NoError(t, err)
 
 	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
-	require.ErrorIs(t, err, ErrRootListManaged, "quarantine of a root the TPM list carries")
+	require.ErrorIs(t, err, errRootListManaged, "quarantine of a root the TPM list carries")
 	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
-	require.ErrorIs(t, store.Delete(ctx, Fingerprint(both)), ErrRootListManaged, "removal of a root the TPM list carries")
+	require.ErrorIs(t, store.Delete(ctx, Fingerprint(both)), errRootListManaged, "removal of a root the TPM list carries")
 
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestRootListImport_ActsOnTheEffectiveSet(t *testing.T) {
 	require.NoError(t, err)
 
 	fresh := generateTestCert(t, "Fresh")
-	require.ErrorIs(t, store.Add(ctx, fresh, purposeOpts(PurposeTPMManufacturer)), ErrRootListManaged)
+	require.ErrorIs(t, store.Add(ctx, fresh, purposeOpts(PurposeTPMManufacturer)), errRootListManaged)
 	require.ErrorIs(t, store.Add(ctx, listed, purposeOpts(PurposeUserCA)), ErrCertificateExists)
 	require.ErrorIs(t, store.Add(ctx, listed, nil), ErrCertificateExists, "an automatically classified import")
 
@@ -398,7 +398,7 @@ func TestRootListImport_SupersededRecordIntoAnotherPurpose(t *testing.T) {
 	_, _, err = store.Get(ctx, Fingerprint(old))
 	require.ErrorIs(t, err, ErrCertificateNotFound)
 
-	require.ErrorIs(t, store.Add(ctx, old, purposeOpts(PurposeTPMManufacturer)), ErrRootListManaged, "the managed purpose takes no import")
+	require.ErrorIs(t, store.Add(ctx, old, purposeOpts(PurposeTPMManufacturer)), errRootListManaged, "the managed purpose takes no import")
 	require.NoError(t, store.Add(ctx, old, purposeOpts(PurposeUserCA)), "the superseded record held off the import")
 	_, meta, err := store.Get(ctx, Fingerprint(old))
 	require.NoError(t, err)
@@ -530,7 +530,7 @@ func TestRootListOwnership_RemovalRacingAFirstList(t *testing.T) {
 	}
 	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, kept))
 	require.NoError(t, err)
-	require.ErrorIs(t, <-removed, ErrRootListManaged)
+	require.ErrorIs(t, <-removed, errRootListManaged)
 
 	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)

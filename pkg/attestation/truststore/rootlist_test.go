@@ -268,12 +268,12 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	// A root held one by one beside a list keeps both grants: see
 	// TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant.
 	for name, fp := range map[string]string{"listed": Fingerprint(listed), "superseded": Fingerprint(superseded)} {
-		require.ErrorIs(t, store.Delete(ctx, fp), ErrRootListManaged, "remove %s", name)
+		require.ErrorIs(t, store.Delete(ctx, fp), errRootListManaged, "remove %s", name)
 		_, err = store.SetPurpose(ctx, fp, PurposeSynced)
-		require.ErrorIs(t, err, ErrRootListManaged, "quarantine %s", name)
+		require.ErrorIs(t, err, errRootListManaged, "quarantine %s", name)
 	}
 	_, err = store.SetPurpose(ctx, Fingerprint(other), PurposeTPMManufacturer)
-	require.ErrorIs(t, err, ErrRootListManaged, "a move into a list-managed purpose")
+	require.ErrorIs(t, err, errRootListManaged, "a move into a list-managed purpose")
 
 	// The refused root still anchors, and nothing was withdrawn.
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)

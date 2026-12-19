@@ -67,7 +67,7 @@ func TestDelete_QuarantinedRootTheTPMListCarriesIsRefused(t *testing.T) {
 	require.Contains(t, snap.Quarantined, Fingerprint(held))
 
 	err = store.Delete(ctx, Fingerprint(held))
-	require.ErrorIs(t, err, ErrRootListManaged)
+	require.ErrorIs(t, err, errRootListManaged)
 
 	snap, err = store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
