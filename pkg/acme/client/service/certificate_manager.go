@@ -206,7 +206,8 @@ func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 		// acts on that registration only, never on another request's (or
 		// the public write's) registration of the same pair. A removal that
 		// cannot finish stays registered as pending: this request's next
-		// cleanup, or a later setup of the same pair, retries it.
+		// cleanup, a later setup of the same pair, or a later request's
+		// cleanup in the webroot retries it.
 		var (
 			mu sync.Mutex
 			tf *http01TokenFile
@@ -227,7 +228,12 @@ func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 		req.ChallengeCleanup = func(string) {
 			mu.Lock()
 			defer mu.Unlock()
+			if tf == nil {
+				return
+			}
+			webroot := tf.key.webroot
 			cleanup()
+			retryPendingInWebroot(webroot, cm.logger)
 		}
 		return
 	}

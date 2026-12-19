@@ -423,6 +423,9 @@ func TestWriteHTTP01TokenFile_RefusesOverlappingSetup(t *testing.T) {
 // cannot be reused by a new file at the token's name; removal leaves that new
 // file in place and then releases the handle.
 func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
+	if !http01HoldTokenFile {
+		t.Skip("the token file is closed once written here; see TestWriteHTTP01TokenFile_ClosedHandleCleanup")
+	}
 	webroot := t.TempDir()
 	const token = "reuse-token"
 	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
