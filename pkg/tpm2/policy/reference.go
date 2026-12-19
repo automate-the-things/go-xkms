@@ -33,9 +33,11 @@ import (
 // Reference. Like ReapprovePolicy, it then moves the scope's counter to its next
 // epoch and re-signs every approved branch of the scope at it, the named
 // branch included; the policy's other branches keep their values, and a
-// branch revoked with the policy stays revoked until an update names it.
-// Every update needs a signed CoRIM: no branch, and so no branch revoked
-// with its policy, is re-approved without one, and a branch with no pcr
+// pcr branch revoked with the policy stays revoked until an update names
+// it. A branch of the policy with no pcr condition, a password or locality
+// recovery branch, is restored with the named branch. Every update needs a
+// signed CoRIM: no branch, and so no branch revoked with its policy, is
+// re-approved without one, and an update naming a branch with no pcr
 // condition is refused with ErrNoPCRCondition.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
@@ -78,9 +80,14 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if err != nil {
 		return nil, err
 	}
-	// Only the named branch is restored: a sibling revoked with the policy
-	// stays revoked until an update names it.
-	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return i == idx })
+	// The named branch is restored with the policy's branches that hold no
+	// pcr condition, its password and locality recovery branches: they hold
+	// no values a CoRIM could change, so no update could ever name them. A
+	// pcr sibling revoked with the policy stays revoked until an update
+	// names it.
+	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool {
+		return i == idx || branchPCRCondition(&p.Branches[i]) == nil
+	})
 }
 
 // ReapprovePolicy re-approves a policy none of whose branches holds a pcr
