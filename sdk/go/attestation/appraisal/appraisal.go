@@ -101,6 +101,8 @@ type (
 	HostAppraisal        = xkmsappraisal.HostAppraisal
 	ContainerEvidence    = xkmsappraisal.ContainerEvidence
 	PCRDivergence        = xkmsappraisal.PCRDivergence
+	StageClaim           = xkmsappraisal.StageClaim
+	StageList            = xkmsappraisal.StageList
 )
 
 const (
@@ -116,6 +118,12 @@ const (
 	AppraisalCheckAndroidKey    = xkmsappraisal.AppraisalCheckAndroidKey
 	AppraisalCheckEKCertificate = xkmsappraisal.AppraisalCheckEKCertificate
 	AppraisalCheckLaunchLog     = xkmsappraisal.AppraisalCheckLaunchLog
+
+	// The classes of a boot-stage claim.
+	StageMeasured = xkmsappraisal.StageMeasured
+	StageEndorsed = xkmsappraisal.StageEndorsed
+	StageAbsent   = xkmsappraisal.StageAbsent
+	StageUnlisted = xkmsappraisal.StageUnlisted
 
 	BaselineSourceSigned = xkmsappraisal.BaselineSourceSigned
 	EvidenceRefusedCode  = xkmsappraisal.EvidenceRefusedCode

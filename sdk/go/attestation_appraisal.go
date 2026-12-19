@@ -212,6 +212,10 @@ type (
 	AttestationAppraisalResult = appraisal.AttestationResult
 	// AttestationAppraisalCheck is one check's outcome in a result.
 	AttestationAppraisalCheck = appraisal.AppraisalCheck
+	// AttestationStageList is a layer's boot stages in a result.
+	AttestationStageList = appraisal.StageList
+	// AttestationStageClaim is one boot stage in a result.
+	AttestationStageClaim = appraisal.StageClaim
 	// AttestationAppraisalOutcome is a check's outcome.
 	AttestationAppraisalOutcome = appraisal.AppraisalOutcome
 	// AttestationHostEvidence is a host's quote, PCRs and AK certificate.
@@ -235,6 +239,18 @@ const (
 	AttestationAppraisalAbsent = appraisal.AppraisalAbsent
 	// AttestationAppraisalSkipped reports optional evidence not sent.
 	AttestationAppraisalSkipped = appraisal.AppraisalSkipped
+)
+
+// Classes an AttestationStageClaim carries.
+const (
+	// AttestationStageMeasured reports a stage found in the event log.
+	AttestationStageMeasured = appraisal.StageMeasured
+	// AttestationStageEndorsed reports a stage covered by the hardware root.
+	AttestationStageEndorsed = appraisal.StageEndorsed
+	// AttestationStageAbsent reports a listed stage not found.
+	AttestationStageAbsent = appraisal.StageAbsent
+	// AttestationStageUnlisted reports an event no stage names.
+	AttestationStageUnlisted = appraisal.StageUnlisted
 )
 
 // Check names an AttestationAppraisalCheck carries.

@@ -714,7 +714,9 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 
 	resp, err := t.client.WrapKeyByID(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A wrapping key refused for its size keeps its type, so the
+		// PKCS#11 module reports CKR_WRAPPING_KEY_SIZE_RANGE.
+		return nil, pbconv.RSAKeySizeFromStatus(err)
 	}
 
 	return &transport.WrapKeyByIDResponse{
@@ -1677,6 +1679,49 @@ func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLReq
 	return &transport.GenerateCRLResponse{
 		CRLPEM: resp.GetCrlPem(),
 	}, nil
+}
+
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	out := &transport.OfflineSigningRequestsResponse{
+		Requests: make([]transport.OfflineSigningRequest, 0, len(resp.GetRequests())),
+		Awaiting: resp.GetAwaiting(),
+	}
+	if out.Awaiting == nil {
+		out.Awaiting = []string{}
+	}
+	for _, r := range resp.GetRequests() {
+		out.Requests = append(out.Requests, transport.OfflineSigningRequest{CommonName: r.GetCommonName(), CSRPEM: r.GetCsrPem()})
+	}
+	return out, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed, gated
+// on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	resp, err := t.client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
+	if err != nil {
+		return nil, err
+	}
+	awaiting := resp.GetAwaiting()
+	if awaiting == nil {
+		awaiting = []string{}
+	}
+	return &transport.ImportIssuedCAResponse{CommonName: resp.GetCommonName(), Awaiting: awaiting}, nil
 }
 
 // IsRevoked checks if a certificate is revoked by serial number.
