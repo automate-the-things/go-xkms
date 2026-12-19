@@ -1192,6 +1192,9 @@ func GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.Privat
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	b, err := BackendFor(attrs)
@@ -1218,6 +1221,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1231,6 +1237,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 // This is the primary method - use SignerByID for string-based lookups.
 func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
@@ -1248,6 +1257,9 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1261,6 +1273,9 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 // This is the primary method - use DeleteKeyByID for string-based lookups.
 func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := validateTenantAccess(attrs); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return err
 	}
 
@@ -1368,6 +1383,9 @@ func TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (tls.Certif
 	if err := validateTenantAccess(attrs); err != nil {
 		return tls.Certificate{}, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1388,6 +1406,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1403,6 +1424,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, _, err := getBackendForKID(kid)
@@ -1420,6 +1444,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1435,6 +1462,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 func DeleteKeyByID(ctx context.Context, kid string) error {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -1803,6 +1833,9 @@ func GenerateKeyWithBackend(ctx context.Context, backendName string, attrs *type
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	if err := validation.ValidateBackendName(backendName); err != nil {
@@ -1892,6 +1925,9 @@ type SignOptions struct {
 func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]byte, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -2125,6 +2161,9 @@ func TLSCertificateByID(ctx context.Context, kid string) (tls.Certificate, error
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return tls.Certificate{}, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
@@ -2244,6 +2283,9 @@ func ImportKey(ctx context.Context, backendName string, attrs *types.KeyAttribut
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 	// Whatever the caller claimed, this is the import path.
 	stampKeyOrigin(attrs, types.KeyOriginImported)
 
@@ -2312,6 +2354,12 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	}
 
 	if err := validateTenantAccess(destAttrs); err != nil {
+		return err
+	}
+	if err := refuseReservedKey(sourceKID); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(destAttrs); err != nil {
 		return err
 	}
 
@@ -2387,6 +2435,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 // GenerateSymmetricKey generates a new symmetric key.
 func GenerateSymmetricKey(ctx context.Context, backendName string, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
