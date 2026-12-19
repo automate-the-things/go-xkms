@@ -240,7 +240,6 @@ func TestDeviceSharePolicy_KeyIsReserved(t *testing.T) {
 	assert.NoError(t, refuseReservedDestination(nil))
 }
 
-
 // TestDeviceSharePolicy_EmbeddedAPIRefusesReservedKey holds that the
 // package-level key access and signing functions an embedded caller uses
 // refuse the policy key by name, as the service does.
