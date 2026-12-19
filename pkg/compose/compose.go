@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"sync/atomic"
@@ -313,16 +314,34 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildDeviceRegistry(d.DAOs)
 		})
 	}
-	// An appraiser that cannot read the platform trust-root store could not
-	// tell a withdrawn root from a current one: without the store composed
-	// above (and none the service serves) every appraisal fails with
-	// appraisal.ErrStoreUnavailable, while endorsement and reference-value
-	// administration is still served (docs/SPEC.md trust-root-list-sync).
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+	// The platform trust-root store is authoritative over the tenant's
+	// ak-root and ek-root endorsements (SPEC trust-roots): an appraiser
+	// without it would take a withdrawn root as trusted, so a store that
+	// did not open keeps the appraisal off. The appraiser reads the store
+	// the service it is wired into serves, resolved on each appraisal, and
+	// the store composed here until then (docs/SPEC.md trust-root-list-sync).
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
+		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "platform trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
+			var extra []appraisal.Option
+			// The composed CA's TPM endorsement intermediate, as xkmsd
+			// gives its own: an EK issued under it is platform-rooted.
+			// A CA configuration naming an endorsement identity whose
+			// intermediate did not load keeps the appraisal off with its
+			// error: it never runs without that intermediate.
+			intermediate, err := CAEndorsementIntermediate(st.CA, d.CA)
+			if err != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			}
+			if intermediate == nil && d.CA != nil && d.CA.EndorsementIdentity() != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: errEndorsementIntermediateNotLoaded}
+			}
+			if intermediate != nil {
+				extra = append(extra, appraisal.WithEndorsementIntermediate(intermediate))
+			}
 			st.appraiserServed = new(atomic.Pointer[xkms.XKMSService])
 			st.buildAppraiser = func(svc *xkms.XKMSService, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
-				return buildAttestationAppraiser(d.DAOs, svc, d.ResultIssuer, st.TrustRoots, served)
+				return buildAttestationAppraiser(d.DAOs, svc, d.ResultIssuer, st.TrustRoots, served, extra...)
 			}
 			return st.buildAppraiser(d.Service, st.appraiserServed)
 		})
@@ -489,6 +508,37 @@ func built[T any](b *builder, feature Feature, build func() (T, error)) T {
 	}
 	b.logger.Info("xkms feature on", "feature", feature)
 	return v
+}
+
+// errEndorsementIntermediateNotLoaded is the composed appraisal's error when
+// the CA configuration names a TPM endorsement identity and the CA holds no
+// endorsement intermediate.
+var errEndorsementIntermediateNotLoaded = errors.New("the configured TPM endorsement intermediate did not load")
+
+// endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// CAEndorsementIntermediate is the initialized CA trusted's TPM endorsement
+// intermediate, or nil when there is no CA, it is not yet initialized, or
+// cfg configures no endorsement identity. The attestation appraiser classes
+// an EK issued under it as platform-rooted; both compositions (Build and
+// xkmsd) give it the same way. A configured intermediate the CA did not
+// load is an error, rather than classing no EK as platform-rooted.
+func CAEndorsementIntermediate(trusted ca.TrustedCA, cfg *ca.MultiIdentityCAConfig) (*x509.Certificate, error) {
+	src, ok := trusted.(endorsementIssuerSource)
+	if !ok {
+		return nil, nil
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) && (cfg == nil || cfg.EndorsementIdentity() == nil) {
+		return nil, nil
+	}
+	return cert, err
 }
 
 // TPM2Backend returns svc's TPM2 key backend -- the key provider of the

@@ -165,15 +165,20 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // trust-root-list-sync). While svc serves no trust-root store, or svc is
 // nil, an appraisal that reads the platform roots fails with
 // appraisal.ErrStoreUnavailable.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
-	return buildAttestationAppraiser(daos, svc, issuer, nil, nil)
+//
+// extra are further appraisal options, applied after these: a host that
+// passes appraisal.WithPlatformRoots this way replaces the served store
+// above with its own, and a root that store has withdrawn anchors nothing
+// the Appraiser judges.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, extra ...appraisal.Option) (*appraisal.Appraiser, error) {
+	return buildAttestationAppraiser(daos, svc, issuer, nil, nil, extra...)
 }
 
 // buildAttestationAppraiser is BuildAttestationAppraiser whose appraiser
 // reads composed while svc serves no trust-root store: Build passes the
 // store it composed, so its appraiser judges by that store before Wire
 // hands it to svc.
-func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
+func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService], extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -191,12 +196,18 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
 	opts = append(opts, appraisal.WithPlatformRoots(appraiserPlatformRoots(svc, composed, served)))
+	opts = append(opts, extra...)
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
