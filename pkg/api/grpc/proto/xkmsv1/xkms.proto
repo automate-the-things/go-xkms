@@ -1564,6 +1564,16 @@ message SignRequest {
   // refuses to sign unless the backend the request resolves to reports that
   // store type. Empty skips the check.
   string key_store = 8;
+  // key_version, when set, names the key version the caller checked. The
+  // service refuses to sign (FailedPrecondition, a version conflict) unless
+  // it is the key's current version. Zero signs with the current version.
+  uint32 key_version = 9;
+  // signature_algorithm, when set, names the signing scheme the caller
+  // checked, as a cryptographic agility signature name ("ECDSA-SHA256",
+  // "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+  // (FailedPrecondition, a version conflict) unless the request selects that
+  // scheme on the current version. Empty skips the check.
+  string signature_algorithm = 10;
 }
 
 // SignResponse contains the signature
