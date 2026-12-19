@@ -230,12 +230,19 @@ func printAppraisalResult(p *Printer, result any) {
 func stageLines(layer string, stages client.AttestationStageList) []string {
 	var lines []string
 	for _, s := range stages {
+		// A claim by register alone (no position) stands for every event of
+		// its kind on that register: it still names the register.
 		var place string
-		if s.Register != nil && s.Position != nil {
+		switch {
+		case s.Register != nil && s.Position != nil:
 			place = fmt.Sprintf("PCR %d event %d", *s.Register, *s.Position)
+		case s.Register != nil:
+			place = fmt.Sprintf("PCR %d", *s.Register)
 		}
 		var line string
 		switch {
+		case s.Stage == "" && s.Register != nil && s.Position == nil:
+			line = fmt.Sprintf("%s events at %s: %s", layer, place, s.Class)
 		case s.Stage == "":
 			line = fmt.Sprintf("%s event at %s: %s", layer, place, s.Class)
 		case s.Report != "":

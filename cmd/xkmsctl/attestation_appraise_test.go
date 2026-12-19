@@ -173,7 +173,8 @@ func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 		"firmware_stages": [
 			{"stage": "boot-rom", "class": "endorsed", "algorithm": "sha256", "digest": "sLCw", "report": "ak-certificate"},
 			{"stage": "trusted-firmware", "class": "measured", "register": 0, "position": 1, "algorithm": "sha256", "digest": "AgIC"},
-			{"class": "unlisted", "register": 0, "position": 2, "algorithm": "sha256", "digest": "Dg4O"}
+			{"class": "unlisted", "register": 0, "position": 2, "algorithm": "sha256", "digest": "Dg4O"},
+			{"class": "unlisted", "register": 7}
 		],
 		"boot_stages": [
 			{"stage": "kernel", "class": "measured", "register": 4, "position": 0, "algorithm": "sha256", "digest": "BAQE"}
@@ -186,6 +187,8 @@ func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 	assert.Contains(t, out, "Firmware stage boot-rom: endorsed by ak-certificate (sha256 b0b0b0)")
 	assert.Contains(t, out, "Firmware stage trusted-firmware: measured at PCR 0 event 1 (sha256 020202)")
 	assert.Contains(t, out, "Firmware event at PCR 0 event 2: unlisted (sha256 0e0e0e)")
+	// A claim by register alone still names its register.
+	assert.Contains(t, out, "Firmware events at PCR 7: unlisted")
 	assert.Contains(t, out, "Boot stage kernel: measured at PCR 4 event 0 (sha256 040404)")
 
 	mock = &mockAppraiseClient{result: &result}
@@ -193,7 +196,7 @@ func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 	assert.Equal(t, -1, code)
 	var got client.AttestationAppraisalResult
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	assert.Len(t, got.FirmwareStages, 3)
+	assert.Len(t, got.FirmwareStages, 4)
 	assert.Len(t, got.BootStages, 1)
 }
 
