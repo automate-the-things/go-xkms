@@ -1783,6 +1783,81 @@ func TestReleaseKeyConcurrentAuditFailuresUnderALimitSetMeanwhile(t *testing.T) 
 	}
 }
 
+
+// firstHeldSink holds the audit of the first release until release is
+// closed, then fails it with err; every later audit records at once.
+type firstHeldSink struct {
+	first   chan struct{} // holds one token, taken by the first release
+	held    chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (s firstHeldSink) RecordRelease(_ context.Context, ev AuditEvent) error {
+	if ev.Verdict != VerdictReleased {
+		return nil
+	}
+	select {
+	case <-s.first:
+	default:
+		return nil
+	}
+	s.held <- struct{}{}
+	<-s.release
+	return s.err
+}
+
+// The audit of a release, and the give-back of its failure, run outside
+// the lock of its key: while one release's audit is held, another release
+// of the same key on the same Releaser is decided and returned, and the
+// held one's failure then gives back only its own use.
+func TestReleaseKeyAuditRunsOutsideTheKeyLock(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.records.strict = true
+	seed, _ := f.request(t)
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	sinkErr := errors.New("audit store down")
+	sink := firstHeldSink{first: make(chan struct{}, 1), held: make(chan struct{}), release: make(chan struct{}), err: sinkErr}
+	sink.first <- struct{}{}
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	req, _ := f.request(t)
+	req.Record = f.records.load(t, testTenant, testKeyID)
+	errs := make(chan error, 1)
+	go func() {
+		_, err := r.ReleaseKey(ctx, req)
+		errs <- err
+	}()
+	<-sink.held // its use is stored, its audit is pending
+
+	done := make(chan error, 1)
+	other, _ := f.request(t)
+	other.Record = f.records.load(t, testTenant, testKeyID)
+	go func() {
+		_, err := r.ReleaseKey(ctx, other)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "the other release is decided while the first audit is held")
+	case <-time.After(10 * time.Second):
+		close(sink.release)
+		t.Fatal("the other release waited on the held audit")
+	}
+	assert.Equal(t, uint64(2), other.Record.Usage.Uses, "the caller's record is the stored one")
+
+	close(sink.release)
+	require.ErrorIs(t, <-errs, sinkErr)
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Equal(t, uint64(1), got.Usage.Uses, "only the failed audit's use is given back")
+	assert.Equal(t, uint64(1), got.OperationCounts[keypolicy.OpReleaseKey])
+}
+
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
 	f := newFixture(t)
 	req, _ := f.request(t)

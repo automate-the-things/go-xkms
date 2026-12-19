@@ -311,8 +311,10 @@ func NewReleaser(registry *Registry, nonces Nonces, records Records, audit Audit
 // decision is recorded to the audit sink once, a nonce store failure or a
 // release that could not be wrapped under the verdict "error", and returns
 // no Release unless it released; a release the sink cannot record is
-// withheld with an *AuditError. A release counts one use on req.Record,
-// which the caller stores.
+// withheld with an *AuditError. A release stores one use of the key in the
+// policy record store, by a guarded write of req.Record, and then counts
+// it on req.Record, so req.Record is the stored record again: the caller
+// does not store it.
 func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error) {
 	switch {
 	case req.Record == nil:
@@ -323,30 +325,60 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		return nil, ErrNoMaterial
 	}
 	// No other release of this key by this Releaser runs in between the
-	// usage limit checked at step 1 and the use counted below; the guarded
-	// write of that use refuses a release whose record another server
-	// changed meanwhile.
+	// usage limit checked at step 1 and the use counted; the guarded write
+	// of that use refuses a release whose record another server changed
+	// meanwhile. The lock is held only that long: the audit and a
+	// give-back run outside it, so a slow audit sink or record store stalls
+	// no other key.
+	unlock := r.lock(req.Tenant, req.Record.KeyID)
+	ev, rel, prior, next, err := r.decide(ctx, req)
+	unlock()
+	if err != nil {
+		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
+			return nil, errors.Join(err, &AuditError{Err: aerr})
+		}
+		return nil, err
+	}
+	if err := r.audit.RecordRelease(ctx, ev); err != nil {
+		// A release that cannot be audited releases nothing, so it gives
+		// back the use it stored.
+		// The give-back runs on a context the request's cancellation does
+		// not reach, so an audit that failed on it still returns the use.
+		aerr := &AuditError{Err: err}
+		gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
+		defer cancel()
+		back := req
+		back.Record = prior
+		if rerr := r.giveBack(gctx, back, next); rerr != nil {
+			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", prior.KeyID, rerr))
+		}
+		return nil, aerr
+	}
+	// The caller's record is now the one stored.
 	defer r.lock(req.Tenant, req.Record.KeyID)()
+	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, ev.At)
+	return rel, nil
+}
 
+// decide takes the decision of section 7 for req, wraps the release and
+// stores its use, under the lock of req's key. It returns the audit event
+// of the call, with its verdict, and on a release the Release, a copy of
+// the record read before (prior) and the record stored with the use
+// (next). A call that releases nothing returns its error.
+func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel *Release, prior, next *keypolicy.Record, err error) {
 	now := r.now()
 	a := req.Appraisal
 	class, _ := r.registry.Class(a.Format())
-	ev := AuditEvent{
+	ev = AuditEvent{
 		RecordVersion: auditRecordVersion,
 		Tenant:        req.Tenant, Caller: req.Caller,
 		KeyID: req.Record.KeyID, KeyVersion: req.KeyVersion,
 		ResultID: a.ResultID(), Format: a.Format(), PlatformClass: class,
 		ReferenceValues: a.ReferenceValues(), At: now,
 	}
-
-	// fail audits a call that releases nothing under verdict and returns
-	// err, joined with the audit sink's failure when it has one.
-	fail := func(verdict string, err error) (*Release, error) {
+	fail := func(verdict string, err error) (AuditEvent, *Release, *keypolicy.Record, *keypolicy.Record, error) {
 		ev.Verdict = verdict
-		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
-			return nil, errors.Join(err, &AuditError{Err: aerr})
-		}
-		return nil, err
+		return ev, nil, nil, nil, err
 	}
 
 	d, err := r.judge(req, now)
@@ -361,7 +393,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 
 	// A decision that passed but could not be wrapped releases nothing,
 	// and is audited as an error.
-	rel, err := seal(d, req.Record.KeyID, ev.ResultID, req.Material)
+	rel, err = seal(d, req.Record.KeyID, ev.ResultID, req.Material)
 	if err != nil {
 		return fail(verdictError, err)
 	}
@@ -369,7 +401,8 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	// with a guarded write of the record the decision read before any key
 	// leaves: a record changed since (a concurrent release that spent the
 	// last use, a disable, a policy change) releases nothing.
-	next := req.Record.Clone()
+	prior = req.Record.Clone()
+	next = req.Record.Clone()
 	next.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	swapped, err := r.records.CompareAndPut(ctx, req.Tenant, req.Record, next)
 	if err != nil {
@@ -383,22 +416,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		return fail(ErrorName(ErrReleaseNotPermitted), refusal)
 	}
 	ev.Verdict = VerdictReleased
-	if err := r.audit.RecordRelease(ctx, ev); err != nil {
-		// A release that cannot be audited releases nothing, so it gives
-		// back the use it stored.
-		// The give-back runs on a context the request's cancellation does
-		// not reach, so an audit that failed on it still returns the use.
-		aerr := &AuditError{Err: err}
-		gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
-		defer cancel()
-		if rerr := r.giveBack(gctx, req, next); rerr != nil {
-			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", req.Record.KeyID, rerr))
-		}
-		return nil, aerr
-	}
-	// The caller's record is now the one stored.
-	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
-	return rel, nil
+	return ev, rel, prior, next, nil
 }
 
 // giveBackTimeout bounds the give-back of a release whose audit failed.
