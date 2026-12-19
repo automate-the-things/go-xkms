@@ -87,16 +87,18 @@ func tfwImageReference(t *testing.T) []LayerReference {
 	return []LayerReference{tfwModelReference(tfwReference(t, tfwTagID, tfwLayers()))}
 }
 
-// Verify with no layer references returns the set for the caller's
-// appraisal, and that appraisal refuses a set with no reference for its
-// model and image.
+// Verify always appraises a trusted-firmware set: with no layer references
+// it refuses the set, and so does the appraisal of a set with no reference
+// for its model and image.
 func TestEATProfileReview_AppraisalRequiresAReference(t *testing.T) {
 	t.Run("a conforming set with no reference configured", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
 		evidence, err := Verify(chain.certs(), v2Options(chain))
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		assert.Nil(t, evidence)
+		claims, err := VerifyClaimsSetTrustedFirmware(&ClaimsSet{Nonce: v2Nonce(), Other: tfwProfileOther(t)}, nil)
 		require.NoError(t, err)
-		require.NotNil(t, evidence.ClaimsTrustedFirmware)
-		assert.ErrorIs(t, AppraiseModelLayers(evidence.ClaimsTrustedFirmware, nil), ErrLayerReferenceNotFound)
+		assert.ErrorIs(t, AppraiseModelLayers(claims, nil), ErrLayerReferenceNotFound)
 	})
 
 	t.Run("a missing measurement with no reference configured", func(t *testing.T) {
@@ -108,8 +110,12 @@ func TestEATProfileReview_AppraisalRequiresAReference(t *testing.T) {
 		}))
 		chain := v2Chain(t, other)
 		evidence, err := Verify(chain.certs(), v2Options(chain))
-		require.NoError(t, err)
-		assert.Error(t, AppraiseModelLayers(evidence.ClaimsTrustedFirmware, tfwImageReference(t)))
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		assert.Nil(t, evidence)
+		opts := v2Options(chain)
+		opts.LayerReferences = tfwImageReference(t)
+		_, err = Verify(chain.certs(), opts)
+		assert.Error(t, err)
 	})
 
 	t.Run("parsing alone stays available without a reference", func(t *testing.T) {
