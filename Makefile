@@ -496,6 +496,18 @@ TEST_FLAGS_NOUI := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,
 BACKEND_TAGS := pkcs8 awskms gcpkms azurekv pkcs11 vault
 COVERAGE_UNIT_TAGS := $(TEST_TAGS) $(BACKEND_TAGS)
 TEST_FLAGS_BACKENDS := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))"
+# Tests built only without the simulator (`//go:build !tpm_simulator`, e.g.
+# pkg/server's platform-store fail-closed test) never build under
+# COVERAGE_UNIT_TAGS, which carry tpm_simulator: coverage-race-rest runs them
+# under -race with the shards' tags less tpm_simulator, as the retired Race
+# Detector job did. The files are read from the tree, so a new one joins by
+# itself; -run selects only their tests, so the rest of each package is not
+# run twice.
+NOSIM_TEST_TAGS := $(filter-out tpm_simulator,$(COVERAGE_UNIT_TAGS))
+TEST_FLAGS_NOSIM := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(NOSIM_TEST_TAGS))"
+NOSIM_TEST_FILES = $(shell grep -rlE --include='*_test.go' '^//go:build .*!tpm_simulator' pkg cmd internal 2>/dev/null)
+NOSIM_TEST_PKGS = $(addprefix ./,$(patsubst %/,%,$(sort $(dir $(NOSIM_TEST_FILES)))))
+NOSIM_TEST_RUN = ^($(subst $(space),|,$(strip $(sort $(patsubst func%,,$(if $(strip $(NOSIM_TEST_FILES)),$(shell grep -hoE '^func Test[A-Za-z0-9_]*' $(NOSIM_TEST_FILES) /dev/null)))))))$$
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
 COVERAGE_THRESHOLD := 80
@@ -932,6 +944,7 @@ test-scripts:
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
 	@bash test/scripts/lint-scope.test.sh
+	@bash scripts/ci/race-shard.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
@@ -975,7 +988,9 @@ GO_TEST_PKGS ?=
 # takes the tags the tests then run with: an untagged go list leaves out a
 # package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
 # kubernetes), so it never reached the test command at all.
-unit_test_list = go list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# The list is captured before it is filtered, so a go list that fails stops
+# the recipe instead of handing a partial list on (no pipefail in sh).
+unit_test_list = { _utl_pkgs=$$($(GO) list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null) || { echo "go list $(1) failed" >&2; exit 1; }; printf "%s\n" "$$_utl_pkgs" | grep -v -E "$(UNIT_TEST_EXCLUDE)"; }
 unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
@@ -992,11 +1007,22 @@ coverage_unit_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(COVERAGE_UNI
 # test/..., scripts/..., examples/..., web, the generated proto packages, the
 # mocks and test helpers, pkg/tpm2): coverage-race-rest runs them under -race
 # without a coverprofile, so the shards and it reach every package the
-# retired Race Detector job ran, each once. $(1) is a directory for the two
-# sorted lists it compares (module.pkgs, shards.pkgs).
-race_rest_pkg_list = go list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" ./... 2>/dev/null | LC_ALL=C sort -u > $(1)/module.pkgs && \
-	$(coverage_unit_pkg_list) | LC_ALL=C sort -u > $(1)/shards.pkgs && \
-	LC_ALL=C comm -23 $(1)/module.pkgs $(1)/shards.pkgs
+# retired Race Detector job ran, each once. $(1) is a directory for the
+# sorted lists it compares (module.pkgs, shards.pkgs, rest.pkgs). Discovery
+# fails closed: a failing go list, an empty module list, or shard and
+# race-rest lists that overlap or do not cover the module stop the recipe.
+race_rest_pkg_list = _rr_mod=$$($(GO) list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" ./...) || { echo "go list ./... failed" >&2; exit 1; }; \
+	printf "%s\n" "$$_rr_mod" | LC_ALL=C sort -u | { grep -v "^$$" || true; } > $(1)/module.pkgs; \
+	if [ ! -s $(1)/module.pkgs ]; then echo "go list ./... listed no packages" >&2; exit 1; fi; \
+	$(coverage_unit_pkg_list) > $(1)/shards.raw || exit 1; \
+	LC_ALL=C sort -u $(1)/shards.raw > $(1)/shards.pkgs; \
+	LC_ALL=C comm -23 $(1)/module.pkgs $(1)/shards.pkgs > $(1)/rest.pkgs; \
+	if [ -n "$$(LC_ALL=C comm -12 $(1)/rest.pkgs $(1)/shards.pkgs)" ] || \
+		! LC_ALL=C sort -u $(1)/rest.pkgs $(1)/shards.pkgs | cmp -s - $(1)/module.pkgs; then \
+		echo "the shard and race-rest lists do not partition go list ./...:" >&2; \
+		LC_ALL=C sort -u $(1)/rest.pkgs $(1)/shards.pkgs | LC_ALL=C comm -3 - $(1)/module.pkgs >&2; exit 1; \
+	fi; \
+	cat $(1)/rest.pkgs
 # backend_stub_pkg_list prints the packages holding a file built only without
 # a backend tag (a //go:build line that negates one of BACKEND_TAGS), read
 # from the tree so a new stub file joins test-backend-stubs by itself. test/
@@ -1197,6 +1223,14 @@ coverage-race-rest: check-insecure-tls
 		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/race-rest.log | head -20; \
 		exit $$EXIT_CODE; \
 	fi'
+	@if [ -z "$(strip $(NOSIM_TEST_FILES))" ]; then \
+		echo "$(CYAN)→ No test file is built only without tpm_simulator$(RESET)"; \
+	else \
+		echo "$(CYAN)$(BOLD)→ Race detector, tests built without tpm_simulator: $(NOSIM_TEST_PKGS)$(RESET)"; \
+		$(GO) test $(TEST_FLAGS_NOSIM) -run '$(NOSIM_TEST_RUN)' $(NOSIM_TEST_PKGS) > $(COVERAGE_SHARD_DIR)/race-nosim.log 2>&1; rc=$$?; \
+		grep -E '^(--- FAIL|FAIL|ok|panic)' $(COVERAGE_SHARD_DIR)/race-nosim.log; \
+		if [ $$rc -ne 0 ]; then echo "$(RED)$(BOLD)✗ Race detector tests without tpm_simulator failed with exit code $$rc$(RESET)"; exit $$rc; fi; \
+	fi
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-race-rest left the tree dirty (#454)"; exit 1; \
 	fi
