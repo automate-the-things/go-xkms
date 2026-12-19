@@ -82,5 +82,9 @@ func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *t
 // AppraiseAttestationQuote appraises a TPM quote and returns the attestation
 // result.
 func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
-	return t.keystore().AppraiseAttestationQuote(ctx, req)
+	res, err := t.keystore().AppraiseAttestationQuote(ctx, req)
+	if err != nil {
+		return nil, evidenceRefusal(err)
+	}
+	return res, nil
 }

@@ -41,7 +41,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -624,23 +623,6 @@ func (e *WrappingPublicKeyError) Error() string {
 func (e *WrappingPublicKeyError) Unwrap() error { return e.Err }
 
 func (e *WrappingPublicKeyError) Is(target error) bool { return target == ErrWrappingPublicKeyNotPEM }
-
-// pkixDERFromPEM is the inverse of pemEncodePKIXPublicKey: the PEM text the
-// handler returns becomes the DER bytes the contract carries, and no key at
-// all stays no key.
-func pkixDERFromPEM(pemText string) ([]byte, error) {
-	if pemText == "" {
-		return nil, nil
-	}
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, &WrappingPublicKeyError{Err: errors.New("no PEM block")}
-	}
-	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-		return nil, &WrappingPublicKeyError{Err: err}
-	}
-	return block.Bytes, nil
-}
 
 // pemEncodePKIXPublicKey renders a DER-encoded PKIX public key as the PEM text
 // the MCP handlers expect, and returns "" for no key at all.
@@ -1396,14 +1378,6 @@ func (t *Transport) GetCredentialStrategy(ctx context.Context) (*transport.Crede
 // (handlers_user.go), the same XKMSService the REST transport dials.
 // WebAuthn/FIDO2 enrollment itself stays off this transport (#193, see the
 // package doc); these eight cover account lifecycle only.
-
-// bindUserCertParams is the wire shape for user.bindCert: username plus the
-// two fields BindUserCert takes as positional arguments.
-type bindUserCertParams struct {
-	Username     string `json:"username"`
-	Thumbprint   string `json:"thumbprint"`
-	NotAfterUnix int64  `json:"not_after_unix"`
-}
 
 // CreateUser creates a new xkms user.
 func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserRequest) (*transport.GetUserResponse, error) {

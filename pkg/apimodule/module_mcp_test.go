@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/derivedmcp"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -73,6 +74,17 @@ func registerAllMCPTools(m *Module, srv *mcpserver.MCPServer) {
 	for _, spec := range xkmsmcp.ModuleMethods() {
 		srv.AddTool(mcpgo.NewTool(spec.Tool, mcpgo.WithString("params_json")), m.mcpToolHandler(spec))
 	}
+}
+
+// registerServedMCPTools registers on srv the tools a go-qrdb v0.59 server
+// serves for the module: the public tools of the real RegisterMCP, and one
+// derived tool per KeystoreService RPC of the real RegisterGRPC
+// (xkms_v1_KeystoreService_<Rpc>, the calls the CLI MCP transport makes).
+// Round-trip tests use it so a client call that names a tool the server
+// does not serve fails to route, as it would against xkmsd.
+func registerServedMCPTools(m *Module, srv *mcpserver.MCPServer) {
+	m.RegisterMCP(srv)
+	derivedmcp.Register(srv, m.RegisterGRPC)
 }
 
 // TestRegisterMCP_RegistersOnlyPublicTools proves RegisterMCP registers
