@@ -35,10 +35,12 @@ func passwordKeyAttrs(t *testing.T, keyCN, password string) *types.KeyAttributes
 	return attrs
 }
 
-// TestRevokeCert_DeletesPasswordProtectedKey: the cleanup decides whether
-// to delete a key without opening it, so a password-protected key, whose
-// password the issued-key record does not keep, is deleted like any other.
-func TestRevokeCert_DeletesPasswordProtectedKey(t *testing.T) {
+// TestRevokeCert_KeepsPasswordProtectedKey: the cleanup deletes a key only
+// once it has read the stored key's public key and matched it to the
+// revoked certificate. A password-protected key, whose password the
+// issued-key record does not keep, cannot be opened to show that, so it is
+// kept; the certificate is still revoked and deleted.
+func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	const cn = "password-key.example.com"
@@ -50,7 +52,10 @@ func TestRevokeCert_DeletesPasswordProtectedKey(t *testing.T) {
 	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
 
 	_, err = ca.keyStore.Signer(ctx, passwordKeyAttrs(t, cn, "key-password"))
-	require.Error(t, err, "the password-protected key is deleted")
+	require.NoError(t, err, "the password-protected key is kept")
 	_, err = ca.certStore.GetCertificate(cn)
 	require.Error(t, err, "the certificate is deleted")
+	revoked, err := ca.IsRevoked(cert.SerialNumber)
+	require.NoError(t, err)
+	require.True(t, revoked, "the certificate is revoked")
 }
