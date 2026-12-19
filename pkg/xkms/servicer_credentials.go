@@ -17,7 +17,10 @@ import (
 	"context"
 	"encoding/base64"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // SubmitCredential submits a credential for manual mode.
@@ -57,11 +60,18 @@ func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.Crede
 // GetCredentialStrategy returns the configured credential strategy.
 // Returns ErrNotConfigured if the credential service is not wired. A ctx
 // with no caller identity is refused with auth.ErrUnauthenticated.
+//
+// The seal and credential strategy is platform-global state, so like
+// SubmitCredential it is platform-scoped (#3387): a tenant-scoped caller is
+// refused with a *TenantBindingError that reads as not-found.
 func (s *XKMSService) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
 	if err := requireIdentity(ctx, "get credential strategy"); err != nil {
 		return nil, err
 	}
 	credentialService := s.credentialService.load()
+	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
+		return nil, refuseTenant(ctx, "get credential strategy", "")
+	}
 	if credentialService == nil {
 		return nil, ErrNotConfigured
 	}

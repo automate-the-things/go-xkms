@@ -223,7 +223,10 @@ func TestBuildServiceConfig_ReturnsNonNil(t *testing.T) {
 	viper.Reset()
 	setDefaults()
 
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
 	if cfg == nil {
 		t.Fatal("buildServiceConfig returned nil")
 	}

@@ -113,17 +113,18 @@ func TestListKeyVersions_NoRecordedSchemeListsNone(t *testing.T) {
 
 func TestSignatureSchemeName(t *testing.T) {
 	for alg, want := range map[x509.SignatureAlgorithm]types.SignatureAlgorithmName{
-		x509.UnknownSignatureAlgorithm: "",
-		x509.SHA256WithRSA:             types.SigSHA256WithRSA,
-		x509.SHA384WithRSA:             types.SigSHA384WithRSA,
-		x509.SHA512WithRSA:             types.SigSHA512WithRSA,
-		x509.SHA256WithRSAPSS:          types.SigSHA256WithRSAPSS,
-		x509.SHA384WithRSAPSS:          types.SigSHA384WithRSAPSS,
-		x509.SHA512WithRSAPSS:          types.SigSHA512WithRSAPSS,
-		x509.ECDSAWithSHA256:           types.SigECDSAWithSHA256,
-		x509.ECDSAWithSHA384:           types.SigECDSAWithSHA384,
-		x509.ECDSAWithSHA512:           types.SigECDSAWithSHA512,
-		x509.PureEd25519:               types.SigEd25519,
+		x509.UnknownSignatureAlgorithm:      "",
+		types.UnsupportedSignatureAlgorithm: types.SigUnsupported,
+		x509.SHA256WithRSA:                  types.SigSHA256WithRSA,
+		x509.SHA384WithRSA:                  types.SigSHA384WithRSA,
+		x509.SHA512WithRSA:                  types.SigSHA512WithRSA,
+		x509.SHA256WithRSAPSS:               types.SigSHA256WithRSAPSS,
+		x509.SHA384WithRSAPSS:               types.SigSHA384WithRSAPSS,
+		x509.SHA512WithRSAPSS:               types.SigSHA512WithRSAPSS,
+		x509.ECDSAWithSHA256:                types.SigECDSAWithSHA256,
+		x509.ECDSAWithSHA384:                types.SigECDSAWithSHA384,
+		x509.ECDSAWithSHA512:                types.SigECDSAWithSHA512,
+		x509.PureEd25519:                    types.SigEd25519,
 	} {
 		assert.Equal(t, string(want), signatureSchemeName(alg), "%v", alg)
 	}

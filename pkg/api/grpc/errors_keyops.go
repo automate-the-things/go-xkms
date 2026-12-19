@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
+	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -131,7 +132,9 @@ func mapKeyOpError(ctx context.Context, xkmsService *xkms.XKMSService, err error
 	// Key-version errors first: the service reports some of them inside a
 	// role lookup, which would otherwise read as a missing key.
 	if class, ok := apierrors.KeyVersionClassOf(err); ok {
-		return status.Error(grpcCodeForClass(class), err.Error())
+		// A version conflict carries its reason (pbconv.VersionConflictReason),
+		// so a client tells a rotation from any other refusal.
+		return pbconv.VersionConflictStatus(grpcCodeForClass(class), err)
 	}
 	if class, ok := apierrors.KeyPolicyClassOf(err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())
