@@ -75,54 +75,113 @@ type ReleaseCondition struct {
 	// result. They are named only when MinRootClass accepts virtual, and
 	// then at least one is required.
 	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
+
+	// legacyLaunch is the launch_measurements array as it was read when it
+	// was stored in the old {name, digest} form, nil otherwise. While
+	// LaunchMeasurements still holds what it decodes to, the condition
+	// encodes it back as read, so a stored record re-encodes to its stored
+	// bytes and a guarded write of it compares equal.
+	legacyLaunch json.RawMessage
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
 // stored form: the bare base64 digests written now, or the {name, digest}
 // objects written before, whose digests it keeps. A policy record stored in
-// the old form still loads.
+// the old form still loads. The old form required unique names, not unique
+// digests, so a digest it names twice is kept once.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	type plain ReleaseCondition
 	var doc struct {
 		*plain
-		LaunchMeasurements []json.RawMessage `json:"launch_measurements,omitempty"`
+		LaunchMeasurements json.RawMessage `json:"launch_measurements,omitempty"`
 	}
 	doc.plain = (*plain)(c)
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	c.LaunchMeasurements = nil
-	if doc.LaunchMeasurements == nil {
-		return nil
+	digests, legacy, err := decodeLaunchMeasurements(doc.LaunchMeasurements)
+	if err != nil {
+		return err
 	}
-	c.LaunchMeasurements = make([][]byte, len(doc.LaunchMeasurements))
-	for i, raw := range doc.LaunchMeasurements {
-		d, err := decodeLaunchMeasurement(raw)
-		if err != nil {
-			return fmt.Errorf("keypolicy: launch measurement %d: %w", i, err)
-		}
-		c.LaunchMeasurements[i] = d
+	c.LaunchMeasurements, c.legacyLaunch = digests, nil
+	if legacy {
+		c.legacyLaunch = slices.Clone(doc.LaunchMeasurements)
 	}
 	return nil
 }
 
+// MarshalJSON encodes the condition with its launch measurements as bare
+// base64 digests, except a condition read in the old form whose launch
+// measurements are unchanged: those are encoded as they were read.
+func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
+	type plain ReleaseCondition
+	enc, err := json.Marshal(plain(c))
+	if err != nil || c.legacyLaunch == nil {
+		return enc, err
+	}
+	read, _, err := decodeLaunchMeasurements(c.legacyLaunch)
+	if err != nil || !slices.EqualFunc(read, c.LaunchMeasurements, bytes.Equal) {
+		return enc, nil //nolint:nilerr // a changed list is written in the current form
+	}
+	current, err := json.Marshal(c.LaunchMeasurements)
+	if err != nil {
+		return nil, err
+	}
+	key := `"launch_measurements":`
+	return bytes.Replace(enc, []byte(key+string(current)), []byte(key+string(c.legacyLaunch)), 1), nil
+}
+
+// decodeLaunchMeasurements decodes a launch_measurements array and reports
+// whether any entry was in the old {name, digest} form. An old-form digest
+// already decoded is dropped. An absent or null array is nil.
+func decodeLaunchMeasurements(raw json.RawMessage) (digests [][]byte, legacy bool, err error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(orNull(raw), &entries); err != nil {
+		return nil, false, fmt.Errorf("keypolicy: launch measurements: %w", err)
+	}
+	if entries == nil {
+		return nil, false, nil
+	}
+	digests = make([][]byte, 0, len(entries))
+	for i, entry := range entries {
+		d, old, err := decodeLaunchMeasurement(entry)
+		if err != nil {
+			return nil, false, fmt.Errorf("keypolicy: launch measurement %d: %w", i, err)
+		}
+		legacy = legacy || old
+		if old && slices.ContainsFunc(digests, func(o []byte) bool { return bytes.Equal(o, d) }) {
+			continue
+		}
+		digests = append(digests, d)
+	}
+	return digests, legacy, nil
+}
+
+// orNull returns raw, or a JSON null when raw is empty.
+func orNull(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("null")
+	}
+	return raw
+}
+
 // decodeLaunchMeasurement decodes one launch measurement: a base64 digest,
-// or the old {name, digest} object.
-func decodeLaunchMeasurement(raw json.RawMessage) ([]byte, error) {
+// or the old {name, digest} object, which old reports.
+func decodeLaunchMeasurement(raw json.RawMessage) (digest []byte, old bool, err error) {
 	if trimmed := bytes.TrimLeft(raw, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
-		var old struct {
+		var obj struct {
 			Digest []byte `json:"digest"`
 		}
-		if err := json.Unmarshal(raw, &old); err != nil {
-			return nil, err
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, true, err
 		}
-		return old.Digest, nil
+		return obj.Digest, true, nil
 	}
 	var d []byte
 	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return d, nil
+	return d, false, nil
 }
 
 // TCB is a class-specific trusted computing base level: the security

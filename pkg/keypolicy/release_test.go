@@ -14,16 +14,20 @@
 package keypolicy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 func validCondition() *ReleaseCondition {
@@ -363,4 +367,123 @@ func TestReleaseCondition_OldRecordReads(t *testing.T) {
 	require.NoError(t, v.Validate())
 	assert.Equal(t, claims.RootVirtual, v.MinRootClass)
 	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, v.VTPMBoundaries)
+}
+
+// legacyEntity writes a key-policy record as the store wrote it before
+// launch measurements became bare digests: the same bytes, with the
+// condition's launch measurements as {name, digest} objects.
+type legacyEntity struct {
+	ID     uint64
+	Name   string
+	Record Record
+	Launch string // the stored launch_measurements array
+}
+
+func (e *legacyEntity) EntityID() uint64      { return e.ID }
+func (e *legacyEntity) SetEntityID(id uint64) { e.ID = id }
+
+func (e *legacyEntity) MarshalJSON() ([]byte, error) {
+	enc, err := json.Marshal(&Entity{ID: e.ID, Name: e.Name, Record: e.Record})
+	if err != nil {
+		return nil, err
+	}
+	current, err := json.Marshal(e.Record.Policy.Release.LaunchMeasurements)
+	if err != nil {
+		return nil, err
+	}
+	key := `"launch_measurements":`
+	old := bytes.Replace(enc, []byte(key+string(current)), []byte(key+e.Launch), 1)
+	if bytes.Equal(old, enc) {
+		return nil, errors.New("no launch measurements to write in the old form")
+	}
+	return old, nil
+}
+
+func (e *legacyEntity) UnmarshalJSON(data []byte) error {
+	var cur Entity
+	if err := json.Unmarshal(data, &cur); err != nil {
+		return err
+	}
+	e.ID, e.Name, e.Record = cur.ID, cur.Name, cur.Record
+	return nil
+}
+
+// A record stored with launch measurements in the old {name, digest} form
+// loads, and a guarded write of it succeeds: a usage count leaves the
+// stored form as it was, a changed condition replaces it, and a write from
+// a stale read is still refused.
+func TestStoreUpdatesALegacyLaunchMeasurementRecord(t *testing.T) {
+	ctx := context.Background()
+	daos := testutil.NewMemoryDAOFactory()
+	s, err := NewStore(daos)
+	require.NoError(t, err)
+	legacy, err := dao.New(daos, DatabaseName, entityType, func() *legacyEntity { return &legacyEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	now := time.Unix(1_700_000_000, 0)
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 5, Release: &ReleaseCondition{
+		PlatformClasses:    []string{"tpm"},
+		ReferenceValues:    []string{"golden"},
+		LaunchMeasurements: [][]byte{{1, 2, 3}, {0xaa, 0xbb, 0xcc}},
+	}}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Save(ctx, &legacyEntity{Name: name, Record: *rec,
+		Launch: `[{"name":"kernel","digest":"AQID"},{"name":"initrd","digest":"qrvM"}]`}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, stored.Policy)
+	require.NotNil(t, stored.Policy.Release)
+	assert.Equal(t, [][]byte{{1, 2, 3}, {0xaa, 0xbb, 0xcc}}, stored.Policy.Release.LaunchMeasurements)
+
+	counted := stored.Clone()
+	counted.Use(OpSign, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, counted)
+	require.NoError(t, err)
+	require.True(t, swapped, "a usage count of a legacy record is written")
+
+	got, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Usage.Uses)
+	assert.Equal(t, [][]byte{{1, 2, 3}, {0xaa, 0xbb, 0xcc}}, got.Policy.Release.LaunchMeasurements)
+
+	swapped, err = s.CompareAndPut(ctx, "acme", stored, counted)
+	require.NoError(t, err)
+	assert.False(t, swapped, "a write from a stale read is refused")
+
+	changed := got.Clone()
+	changed.Policy.Version = 2
+	changed.Policy.Release.LaunchMeasurements = [][]byte{{4, 5, 6}}
+	swapped, err = s.CompareAndPut(ctx, "acme", got, changed)
+	require.NoError(t, err)
+	require.True(t, swapped, "a changed condition replaces the legacy one")
+
+	got, _, err = s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{{4, 5, 6}}, got.Policy.Release.LaunchMeasurements)
+	again := got.Clone()
+	again.Use(OpSign, 0, now)
+	swapped, err = s.CompareAndPut(ctx, "acme", got, again)
+	require.NoError(t, err)
+	assert.True(t, swapped, "the record written in the current form updates too")
+}
+
+// A condition stored in the old form could name one digest twice, under
+// two names; the old validator required only unique names. It loads with
+// the digest once and still validates.
+func TestReleaseCondition_LegacyRepeatedDigestValidates(t *testing.T) {
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"launch_measurements":[{"name":"kernel","digest":"AQID"},{"name":"kernel-again","digest":"AQID"},{"name":"initrd","digest":"qrvM"}]}`), &c))
+	assert.Equal(t, [][]byte{{1, 2, 3}, {0xaa, 0xbb, 0xcc}}, c.LaunchMeasurements)
+	require.NoError(t, c.Validate())
+
+	var current ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"launch_measurements":["AQID","AQID"]}`), &current))
+	requireInvalidCondition(t, &current)
 }
