@@ -109,7 +109,6 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 	}
 }
 
-
 // TestCryptoPolicyTools_UnknownFieldKeepsPolicy: a set whose policy carries
 // an unknown field is refused and the stored revision is unchanged.
 func TestCryptoPolicyTools_UnknownFieldKeepsPolicy(t *testing.T) {

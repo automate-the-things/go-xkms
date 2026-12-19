@@ -423,7 +423,6 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 }
 
-
 // buildError returns the *FeatureBuildError Build recorded for feature: nil
 // when the feature was built or was left off for a missing dependency.
 func (st *Stores) buildError(feature Feature) error {

@@ -165,7 +165,6 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 	assert.NotNil(t, st.SSH, "SSH records persist through DAOs, not storage")
 }
 
-
 // TestWire_CryptoPolicyBuildFailureRefuses: a crypto-policy store that was
 // configured but failed to build leaves the service refusing policy reads
 // (and so every governed key verb) with ErrNotConfigured, while a feature

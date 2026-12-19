@@ -208,7 +208,6 @@ func TestCryptoPolicy_NotConfigured(t *testing.T) {
 	assert.Nil(t, tenant)
 }
 
-
 // lockoutCA is a CA whose certificate is cert, or unreadable when err is set.
 type lockoutCA struct {
 	provider.CA

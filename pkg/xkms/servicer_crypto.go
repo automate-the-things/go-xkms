@@ -966,7 +966,6 @@ func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req 
 	}
 }
 
-
 // mldsaPublicKey is an ML-DSA public key a backend's signer returns
 // (quantum.MLDSAPublicKey), as a crypto/mldsa key.
 type mldsaPublicKey interface {
