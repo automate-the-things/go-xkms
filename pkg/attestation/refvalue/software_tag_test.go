@@ -127,3 +127,77 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 		})
 	}
 }
+
+
+// A CoSWID that is no layer reference still holds its tag-id: a reference
+// sharing it is ambiguous, so VerifySigned refuses the manifest rather than
+// let the image's lookup find the reference alone.
+func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
+	retag := func(body []byte, id string) []byte {
+		t.Helper()
+		var m map[int]any
+		if err := cbor.Unmarshal(body, &m); err != nil {
+			t.Fatal(err)
+		}
+		m[0] = id
+		mode, err := cbor.CoreDetEncOptions().EncMode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := mode.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	wrap := func(bodies ...[]byte) []byte {
+		t.Helper()
+		var tags []any
+		for _, body := range bodies {
+			tags = append(tags, append([]byte{0xd9, 0x01, 0xf9}, body...))
+		}
+		out, err := cbor.Marshal(map[int]any{0: "x", 1: tags})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	flat := payloadTag(t, map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}})
+	nested := payloadTag(t, map[int]any{
+		17: []any{payloadFile("fw", 0x22)},
+		16: []any{map[int]any{24: "lib", 26: map[int]any{17: []any{payloadFile("app", 0x44)}}}},
+	})
+	fileless := payloadTag(t, map[int]any{})
+	for name, tc := range map[string]struct {
+		corim []byte
+		tags  int
+		err   error
+	}{
+		"a nested tag with the reference's tag-id":    {wrap(flat, nested), 0, ErrMalformed},
+		"a nested tag after the reference":            {wrap(nested, flat), 0, ErrMalformed},
+		"a file-less tag with the reference's tag-id": {wrap(flat, fileless), 0, ErrMalformed},
+		"two references with one tag-id":              {wrap(flat, flat), 0, ErrMalformed},
+		"a nested tag with its own tag-id":            {wrap(flat, retag(nested, "other")), 1, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := newKey(t, elliptic.P256())
+			signed, err := Sign(context.Background(), tc.corim, key, cose.AlgorithmES256, testSignerName)
+			if err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			m, err := VerifySigned(signed, VerifyOptions{PublicKey: key.Public()})
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("VerifySigned error = %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("VerifySigned: %v", err)
+			}
+			if len(m.SoftwareTags) != tc.tags {
+				t.Fatalf("software tags = %d, want %d", len(m.SoftwareTags), tc.tags)
+			}
+		})
+	}
+}
