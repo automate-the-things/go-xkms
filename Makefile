@@ -945,6 +945,7 @@ test-scripts:
 	@bash test/scripts/touched-packages.test.sh
 	@bash test/scripts/lint-scope.test.sh
 	@bash scripts/ci/race-shard.test.sh
+	@bash scripts/ci/backend-stub-pkgs.test.sh
 	@bash test/scripts/unit-test-pkgs.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
@@ -1024,11 +1025,24 @@ race_rest_pkg_list = _rr_mod=$$($(GO) list -e -tags="$(call go_tags,$(COVERAGE_U
 		LC_ALL=C sort -u $(1)/rest.pkgs $(1)/shards.pkgs | LC_ALL=C comm -3 - $(1)/module.pkgs >&2; exit 1; \
 	fi; \
 	cat $(1)/rest.pkgs
-# backend_stub_pkg_list prints the packages holding a file built only without
+# backend_stub_pkg_list prints the packages test-backend-stubs runs
+# (scripts/ci/backend-stub-pkgs.sh): those holding a file built only without
 # a backend tag (a //go:build line that negates one of BACKEND_TAGS), read
-# from the tree so a new stub file joins test-backend-stubs by itself. test/
-# is left out: its stub files are integration-tagged.
-backend_stub_pkg_list = grep -rlE --include='*.go' '^//go:build .*!($(subst $(space),|,$(strip $(BACKEND_TAGS))))\b' pkg cmd sdk internal scripts web 2>/dev/null | xargs -r -n1 dirname | LC_ALL=C sort -u | xargs -r -I{} echo ./{}
+# from the tree so a new stub file joins by itself, and every package of the
+# coverage scope (unit_test_full_pkg_list, the list the shards measured under
+# TEST_TAGS before they carried BACKEND_TAGS) whose test binary imports one of
+# them, so a default build's backend-less paths are still tested and
+# measured. Discovery fails closed: a grep or go list error, or no stub file,
+# fails the command with nothing printed.
+backend_stub_pkg_list = _bs_scope=$$($(unit_test_full_pkg_list)) || { echo "the coverage scope could not be listed" >&2; exit 1; }; \
+	printf "%s\n" "$$_bs_scope" | GO="$(GO)" bash scripts/ci/backend-stub-pkgs.sh "$(BACKEND_TAGS)" "$(call go_tags,$(TEST_TAGS))"
+# BACKEND_STUB_PROFILE is test-backend-stubs' coverprofile. With
+# COVERAGE_STUB_PROFILE=given (CI's coverage-total, which downloads it from
+# the stubs part) coverage-total fails unless it holds a mode: atomic profile
+# and merges it with the shards' before it judges COVERAGE_THRESHOLD, so the
+# stub files stay in the total and the per-package report.
+BACKEND_STUB_PROFILE = $(COVERAGE_DIR)/backend-stubs.out
+COVERAGE_STUB_PROFILE ?=
 
 # unit-test-pkgs lists the packages batch.yml's race job runs `go test
 # -tags="$$RACE_TAGS"` over, so it lists under RACE_TAGS when that is set:
@@ -1243,22 +1257,26 @@ backend-stub-pkgs:
 	@$(backend_stub_pkg_list)
 
 ## test-backend-stubs: Run the packages holding a `!<backend tag>` stub file
-## (backend-stub-pkgs) under -race with TEST_TAGS alone, no backend tag: the
-## coverage shards carry BACKEND_TAGS, so without this lane those files never
-## build in CI (#3475).
+## and the coverage-scope packages that import them (backend-stub-pkgs) under
+## -race with TEST_TAGS alone, no backend tag, and write their coverprofile to
+## BACKEND_STUB_PROFILE for coverage-total: the coverage shards carry
+## BACKEND_TAGS, so without this lane those files never build in CI and drop
+## out of the coverage gates (#3475).
 test-backend-stubs: check-insecure-tls
 	@mkdir -p $(COVERAGE_DIR)
-	@pkgs=$$($(backend_stub_pkg_list)); \
+	@rm -f $(BACKEND_STUB_PROFILE)
+	@pkgs=$$($(backend_stub_pkg_list)) || { echo "$(RED)✗ backend stub package discovery failed$(RESET)"; exit 1; }; \
 	if [ -z "$$pkgs" ]; then \
 		echo "$(RED)✗ no package holds a file built without one of $(BACKEND_TAGS)$(RESET)"; exit 1; \
 	fi; \
-	echo "$(CYAN)$(BOLD)→ Backend stub builds under -race, no backend tag: $$(echo $$pkgs)$(RESET)"; \
-	$(GO) test $(TEST_FLAGS) $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
+	echo "$(CYAN)$(BOLD)→ Backend stub builds under -race, no backend tag: $$(echo "$$pkgs" | wc -l) packages$(RESET)"; \
+	$(GO) test $(TEST_FLAGS) -coverprofile=$(BACKEND_STUB_PROFILE) -covermode=atomic $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
 	grep -E '^(--- FAIL|FAIL|ok|panic)' $(COVERAGE_DIR)/backend-stubs.log; \
 	if [ $$rc -ne 0 ]; then echo "$(RED)$(BOLD)✗ Backend stub tests failed with exit code $$rc$(RESET)"; exit $$rc; fi
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make test-backend-stubs left the tree dirty (#454)"; exit 1; \
 	fi
+	@[ -s $(BACKEND_STUB_PROFILE) ] || { echo "$(RED)✗ $(BACKEND_STUB_PROFILE) is missing or empty$(RESET)"; exit 1; }
 	@echo "$(GREEN)$(BOLD)✓ Backend stub tests passed$(RESET)"
 
 .PHONY: coverage-extras
@@ -1278,8 +1296,8 @@ coverage-extras:
 
 .PHONY: coverage-total
 ## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
-## $(COVERAGE_SHARD_DIR) into $(COVERAGE_FILE) and fail when total coverage is
-## below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
+## $(COVERAGE_SHARD_DIR) (and, with COVERAGE_STUB_PROFILE=given,
+## test-backend-stubs' BACKEND_STUB_PROFILE) into $(COVERAGE_FILE) and fail when total coverage is below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
 ## package list, each package ran in exactly one shard, and their union is
 ## that list, so no package drops out of the total.
 coverage-total:
@@ -1303,7 +1321,15 @@ coverage-total:
 	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
 		head -1 "$$d/shard-$$i.out" | grep -qx 'mode: atomic' || { echo "$(RED)✗ shard $$i's profile is not mode: atomic$(RESET)"; exit 1; }; \
 		tail -n +2 "$$d/shard-$$i.out" >> $(COVERAGE_FILE); \
-	done
+	done; \
+	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then \
+		f=$(BACKEND_STUB_PROFILE); \
+		if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
+			echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs (#3475)$(RESET)"; exit 1; \
+		fi; \
+		tail -n +2 "$$f" >> $(COVERAGE_FILE); \
+		echo "$(GREEN)✓ merged $$f, the backend stub builds' coverage$(RESET)"; \
+	fi
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c == "" || c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
