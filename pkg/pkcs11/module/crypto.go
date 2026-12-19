@@ -3196,8 +3196,14 @@ func (cm *CryptoManager) WrapKeyByID(ctx context.Context, req *WrapKeyByIDReques
 
 	resp, err := cm.client.WrapKeyByID(ctx, sdkReq)
 	if err != nil {
-		return nil, NewPKCS11ErrorFull(backendCKRV(err, CKR_FUNCTION_FAILED),
-			"key wrapping failed", err)
+		// A wrapping key refused for its RSA modulus size is one the caller
+		// must replace: v3.2 names that CKR_WRAPPING_KEY_SIZE_RANGE.
+		rv := backendCKRV(err, CKR_FUNCTION_FAILED)
+		var sizeErr *types.RSAKeySizeError
+		if errors.As(err, &sizeErr) {
+			rv = CKR_WRAPPING_KEY_SIZE_RANGE
+		}
+		return nil, NewPKCS11ErrorFull(rv, "key wrapping failed", err)
 	}
 
 	if algorithm == string(types.WrapAESGCM) {
