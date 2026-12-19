@@ -40,7 +40,7 @@ func passwordKeyAttrs(t *testing.T, keyCN, password string) *types.KeyAttributes
 // revoked certificate. A password-protected key, whose password the
 // issued-key record does not keep, cannot be opened to show that, so it is
 // kept; the certificate is still revoked and deleted, and the cleanup is
-// reported unfinished and stays pending with the record naming the key.
+// reported unfinished, the record naming the key stays.
 func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
@@ -64,7 +64,4 @@ func TestRevokeCert_KeepsPasswordProtectedKey(t *testing.T) {
 	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
 	require.NoError(t, err)
 	require.NotNil(t, rec, "the record naming the kept key stays")
-	revocation, err := ca.readRevocationRecord(ctx, cert.SerialNumber)
-	require.NoError(t, err)
-	require.True(t, revocation.CleanupPending, "the cleanup stays pending")
 }

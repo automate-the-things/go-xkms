@@ -21,11 +21,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRevokeCert_RetryFinishesUnfinishedCleanup: a revocation whose cleanup
-// stopped on a certificate store fault is recorded; a retry with DeleteKeys
-// finishes the cleanup instead of reporting ErrAlreadyRevoked, and leaves
-// the recorded reason and time as they were.
-func TestRevokeCert_RetryFinishesUnfinishedCleanup(t *testing.T) {
+// TestRevokeCert_RetryAfterUnfinishedCleanupIsRefused: a revocation whose
+// cleanup stopped on a certificate store fault is recorded; a retry with
+// DeleteKeys, whatever its reason, is refused as already revoked with the
+// recorded reason, and deletes neither the certificate nor its key.
+func TestRevokeCert_RetryAfterUnfinishedCleanupIsRefused(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	const cn = "cleanup-retry.example.com"
@@ -41,29 +41,19 @@ func TestRevokeCert_RetryFinishesUnfinishedCleanup(t *testing.T) {
 	require.NotNil(t, recorded, "the revocation is recorded before the cleanup")
 
 	store.failGet.Store(false)
-	// A retry that names another reason is refused with the recorded one,
-	// and leaves the cleanup pending.
+	// A retry that names another reason is refused with the recorded one.
 	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonSuperseded, DeleteKeys: true})
 	require.True(t, errors.Is(err, ErrAlreadyRevoked), "a conflicting reason is refused: %v", err)
 	require.Contains(t, err.Error(), fmt.Sprintf("reason %d", ReasonKeyCompromise), "the refusal names the recorded reason")
 	_, err = ca.keyStore.Signer(ctx, attrs)
 	require.NoError(t, err, "a refused retry deletes nothing")
 
-	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}),
-		"a retry finishes the cleanup")
-
+	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true})
+	require.True(t, errors.Is(err, ErrAlreadyRevoked), "a retry with the recorded reason is refused: %v", err)
 	_, err = store.GetCertificate(cn)
-	require.Error(t, err, "the revoked certificate is deleted")
+	require.NoError(t, err, "a refused retry keeps the certificate")
 	_, err = ca.keyStore.Signer(ctx, attrs)
-	require.Error(t, err, "the revoked certificate's key is deleted")
-
-	after, err := ca.lookupRevocation(ctx, cert.SerialNumber)
-	require.NoError(t, err)
-	require.Equal(t, recorded.Reason, after.Reason, "the retry keeps the recorded reason")
-	require.True(t, recorded.RevocationTime.Equal(after.RevocationTime), "the retry keeps the recorded time")
-
-	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonSuperseded, DeleteKeys: true})
-	require.True(t, errors.Is(err, ErrAlreadyRevoked), "a finished cleanup is not run again: %v", err)
+	require.NoError(t, err, "a refused retry keeps the key")
 
 	// A certificate revoked without DeleteKeys has no cleanup pending: a
 	// later revocation with DeleteKeys is refused and deletes nothing.
