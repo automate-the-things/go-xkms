@@ -49,7 +49,7 @@ GET /api/v1/capabilities auth=public
 GET /api/v1/certs auth=permission perm=certs:list
 GET /api/v1/certs/{id} auth=permission perm=certs:read
 GET /api/v1/certs/{id}/chain auth=permission perm=certs:read
-GET /api/v1/credentials auth=session
+GET /api/v1/credentials auth=permission perm=credentials:strategy
 GET /api/v1/credentials/strategy auth=permission perm=credentials:strategy
 GET /api/v1/devices auth=permission perm=device:sync
 GET /api/v1/frost/keys auth=permission perm=keys:list

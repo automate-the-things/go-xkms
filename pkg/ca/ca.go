@@ -1010,6 +1010,20 @@ func incompleteCAError(detail string, cause error) error {
 	return &errs.Joined{Lead: ErrCAIncomplete, Detail: detail, Cause: cause}
 }
 
+// loadCAKeyError classifies a failed CA key lookup during Load, once the
+// root certificate is stored. A key the backend reports as not stored
+// (backend.ErrKeyNotFound) makes the CA partly stored: ErrCAIncomplete with
+// missing as its detail, also satisfying ErrKeyStoreRequired. Any other
+// failure means the backend cannot tell whether the key exists, and is
+// ErrKeyRetrievalFailed: state that cannot be read is never counted as
+// absent (go-xkms#3225).
+func loadCAKeyError(missing, label string, err error) error {
+	if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return incompleteCAError(missing, &errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("%s not found: %v", label, err)})
+	}
+	return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", label, err)}
+}
+
 // loadStoredCertificate looks up a configured CA certificate once Load has
 // found the root certificate. A certificate never stored under cn makes the
 // CA partly stored (ErrCAIncomplete); any other failure is classified by
@@ -1123,6 +1137,9 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 //     the root certificate is missing while an intermediate certificate is
 //     stored. A missing key also satisfies errors.Is(_, ErrKeyStoreRequired).
 //     Callers must not answer it with Init (go-xkms#3225).
+//   - ErrKeyRetrievalFailed if the root certificate is stored and the key
+//     backend fails a CA key lookup for any reason other than "not found":
+//     a key that cannot be read is never reported as missing.
 //   - A distinct, non-ErrCertificateNotFound error if a certificate record
 //     exists but is corrupt or unreadable, or the store failed for any other
 //     reason -- callers must not treat this as "not initialized"
@@ -1209,8 +1226,8 @@ func (ca *CA) Load(ctx context.Context) error {
 	}
 	rootSigner, err := rootBackend.Signer(ctx, rootAttrs)
 	if err != nil {
-		return incompleteCAError(fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN),
-			&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("root key not found: %v", err)})
+		return loadCAKeyError(fmt.Sprintf("root key %q is missing while the root certificate is stored", rootCN),
+			"root key", err)
 	}
 	if err := ca.checkRootPin(rootIdentity.Subject.CommonName, rootSigner.Public()); err != nil {
 		return err
@@ -1240,8 +1257,8 @@ func (ca *CA) Load(ctx context.Context) error {
 			return err
 		}
 		if _, err := intermediateBackend.Signer(ctx, intermediateAttrs); err != nil {
-			return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
-				&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate key not found: %v", err)})
+			return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", issuingIdentity.Subject.CommonName),
+				fmt.Sprintf("intermediate %q key", issuingIdentity.Subject.CommonName), err)
 		}
 
 		// Verify EVERY other configured intermediate (certificate present and
@@ -1268,8 +1285,8 @@ func (ca *CA) Load(ctx context.Context) error {
 				return err
 			}
 			if _, err := backend.Signer(ctx, attrs); err != nil {
-				return incompleteCAError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
-					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+				return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while the root certificate is stored", cn),
+					fmt.Sprintf("intermediate %q key", cn), err)
 			}
 		}
 	}
@@ -2221,8 +2238,8 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 	}
 	signer, err := ca.getSignerFor(ctx, identity)
 	if err != nil {
-		return incompleteCAError(fmt.Sprintf("tpm endorsement intermediate %q key is missing while the root certificate is stored", cn),
-			&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("tpm endorsement intermediate %q key not found: %v", cn, err)})
+		return loadCAKeyError(fmt.Sprintf("tpm endorsement intermediate %q key is missing while the root certificate is stored", cn),
+			fmt.Sprintf("tpm endorsement intermediate %q key", cn), err)
 	}
 	if err := verifyEndorsementIssuer(ca.rootCert, cert, signer.Public()); err != nil {
 		return err
@@ -2443,17 +2460,43 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
-// refuseAKProfile returns ErrAKProfileRefused when name selects the tcg-ak or
-// tcg-iak profile. Generic issuance takes a public key without proof that it
-// is resident in a TPM, so attestation key certificates are issued only by
-// device enrollment, which loads those profiles itself and never reaches the
-// generic paths (owner ruling 2026, #3013).
-func refuseAKProfile(name string) error {
+// resolveIssuanceProfile looks name up once and refuses it with
+// ErrAKProfileRefused when it is the tcg-ak or tcg-iak profile, by its name
+// or by a registry key resolving to either. Generic issuance takes a public
+// key without proof that it is resident in a TPM, so attestation key
+// certificates are issued only by device enrollment, which loads those
+// profiles itself and never reaches the generic paths (owner ruling 2026,
+// #3013). An empty name resolves to no profile; a failed lookup is returned.
+// The provider returned is the one the caller must issue under: a second
+// lookup could answer differently once the alias is re-registered.
+func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
+	if isAKProfileName(name) {
+		return nil, ErrAKProfileRefused
+	}
+	if name == "" {
+		return nil, nil
+	}
+	provider, err := ca.Profiles().Get(name)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, ErrProfileNotFound
+	}
+	if isAKProfileName(provider.Name()) {
+		return nil, ErrAKProfileRefused
+	}
+	return provider, nil
+}
+
+// isAKProfileName reports whether name is the tcg-ak or tcg-iak profile name,
+// whatever the case or surrounding space.
+func isAKProfileName(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
-		return ErrAKProfileRefused
+		return true
 	}
-	return nil
+	return false
 }
 
 // signVerifiedCSR issues a certificate for a certificate request whose key
@@ -2466,9 +2509,17 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	if err := checkCSRFleetAgentClaim(csr); err != nil {
 		return nil, err
 	}
+	// The profile is resolved once: a caller that already resolved and checked
+	// it passes the provider on, so a re-registered alias cannot change it.
+	var profile ProfileProvider
 	if opts != nil {
-		if err := refuseAKProfile(opts.Profile); err != nil {
-			return nil, err
+		profile = opts.resolvedProfile
+		if profile == nil {
+			resolved, err := ca.resolveIssuanceProfile(opts.Profile)
+			if err != nil {
+				return nil, err
+			}
+			profile = resolved
 		}
 	}
 
@@ -2541,13 +2592,7 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// Resolve the requested profile. Its key usage, extended key usage and
 	// default validity seed the template here; the profile's Apply runs once
 	// the template is complete so extensions it owns land on the certificate.
-	var profile ProfileProvider
-	if opts != nil && opts.Profile != "" {
-		resolved, err := ca.Profiles().Get(opts.Profile)
-		if err != nil {
-			return nil, err
-		}
-		profile = resolved
+	if profile != nil {
 		keyUsage = profile.KeyUsage()
 		extKeyUsage = profile.ExtKeyUsage()
 		if opts.ValidityDays == 0 {
@@ -2943,7 +2988,10 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if err := ca.resumeAwaiting(ctx, true); err != nil {
 		return nil, err
 	}
-	if err := refuseAKProfile(profile); err != nil {
+	// The profile is resolved once, here, and the provider checked is the one
+	// signing applies: no key is generated for a profile that is refused.
+	resolvedProfile, err := ca.resolveIssuanceProfile(profile)
+	if err != nil {
 		return nil, err
 	}
 
@@ -2978,6 +3026,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		SPIFFEKind:        request.SPIFFEKind,
 		SPIFFEName:        request.SPIFFEName,
 		ExtraExtensions:   request.ExtraExtensions,
+		resolvedProfile:   resolvedProfile,
 	}
 
 	// Sign the CSR, forwarding the originating request so the profile sees the
