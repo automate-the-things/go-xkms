@@ -17,8 +17,6 @@ import (
 	"context"
 	"encoding/json"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -38,27 +36,29 @@ func WithMCPServer(resolve MCPResolver) Option {
 	}
 }
 
-// RegisterMCP registers every xkms JSON-RPC method as a real MCP tool on
-// the unified server's shared mcp-go server. Each tool takes one optional
-// "params_json" argument — the JSON-RPC params object, verbatim — and
-// returns the method's JSON result, so the real MCP surface is
-// wire-equivalent to the legacy JSON-RPC plane method for method.
+// RegisterMCP hand-registers the module's public xkms JSON-RPC methods as
+// real MCP tools on the unified server's shared mcp-go server. Each tool
+// takes one optional "params_json" argument -- the JSON-RPC params object,
+// verbatim -- and returns the method's JSON result.
+//
+// go-qrdb v0.59 grants a permission only to the MCP tools it derives from a
+// module's gRPC methods (one tool per KeystoreService RPC, named
+// xkms_v1_KeystoreService_<Rpc>, authorized by the RPC's permission
+// option). A hand-registered tool carries no permission and is refused
+// unless the module declares it public through PublicMCPTools, so only the
+// public methods are registered here; the protected methods are served by
+// the derived tools.
 //
 // Dispatch late-binds through the resolver exactly like the gRPC and HTTP
 // surfaces: until the MCP wiring composes, every tool answers a tool error.
-// Authorization is layered: qrdb's MCP middleware authorizes each tool call
-// against the permissions this module declares via MCPToolPermissions
-// (below), and the xkms-internal tenant + RBAC gates run inside
-// InvokeMethod.
 func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 	if m.resolveMCP == nil {
 		return
 	}
 
-	for _, spec := range xkmsmcp.ModuleMethods() {
-		spec := spec
+	for _, spec := range publicMCPSpecs() {
 		tool := mcpgo.NewTool(spec.Tool,
-			mcpgo.WithDescription("xkms "+spec.Method+" (JSON-RPC parity tool; params_json carries the method's params object)"),
+			mcpgo.WithDescription("xkms "+spec.Method+" (public JSON-RPC parity tool; params_json carries the method's params object)"),
 			mcpgo.WithString("params_json",
 				mcpgo.Description("JSON-encoded params object for "+spec.Method+"; omit for methods without params."),
 			),
@@ -67,22 +67,30 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 	}
 }
 
-// MCPToolPermissions declares every module tool's permission for the
-// unified server's MCP tool registry: permission-mapped methods carry their
-// resource:action, and public or handler-gated methods carry the
-// identity-gated sentinel (authenticated at qrdb's gate, authorization
-// deferred to the module's own dispatch gates in InvokeMethod).
-func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
-	specs := xkmsmcp.ModuleMethods()
-	perms := make(map[string]qrdbsdk.Permission, len(specs))
-	for _, spec := range specs {
-		if !spec.Public {
-			perms[spec.Tool] = spec.Permission
-			continue
-		}
-		perms[spec.Tool] = qrdbsdk.PermissionIdentityGated
+// PublicMCPTools declares the hand-registered tools go-qrdb's MCP tool
+// registry admits without a permission: the public xkms methods, which
+// authenticate the caller (or need no caller) inside InvokeMethod.
+func (m *Module) PublicMCPTools() []string {
+	if m.resolveMCP == nil {
+		return nil
 	}
-	return perms
+	specs := publicMCPSpecs()
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Tool)
+	}
+	return names
+}
+
+// publicMCPSpecs returns the public methods of the xkms MCP surface.
+func publicMCPSpecs() []xkmsmcp.MethodSpec {
+	var out []xkmsmcp.MethodSpec
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		if spec.Public {
+			out = append(out, spec)
+		}
+	}
+	return out
 }
 
 // mcpToolHandler adapts one JSON-RPC method to an mcp-go tool handler with

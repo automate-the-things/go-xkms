@@ -22,8 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -66,10 +64,22 @@ func toolCallRequest(paramsJSON string) mcpgo.CallToolRequest {
 	return req
 }
 
-// TestRegisterMCP_RegistersFullToolSurface proves every module method
-// registers as a tool on the shared mcp-go server, and that a module
-// without a resolver registers nothing.
-func TestRegisterMCP_RegistersFullToolSurface(t *testing.T) {
+// registerAllMCPTools registers a tool for every xkms JSON-RPC method,
+// public and protected, on srv through the module's real tool handler. The
+// production RegisterMCP registers only the public methods (go-qrdb v0.59
+// refuses a hand-registered tool that carries no permission); tests that
+// drive a protected method through the handler use this instead.
+func registerAllMCPTools(m *Module, srv *mcpserver.MCPServer) {
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		srv.AddTool(mcpgo.NewTool(spec.Tool, mcpgo.WithString("params_json")), m.mcpToolHandler(spec))
+	}
+}
+
+// TestRegisterMCP_RegistersOnlyPublicTools proves RegisterMCP registers
+// exactly the public xkms methods, that PublicMCPTools declares the same
+// names so go-qrdb's registry admits them, and that a module without a
+// resolver registers and declares nothing.
+func TestRegisterMCP_RegistersOnlyPublicTools(t *testing.T) {
 	backend := newMCPBackend(t)
 
 	m, err := NewModule(func() *xkms.XKMSService { return nil },
@@ -77,47 +87,29 @@ func TestRegisterMCP_RegistersFullToolSurface(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	// Registration must not panic and must accept the full surface.
 	m.RegisterMCP(srv)
+
+	var public []string
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		if spec.Public {
+			public = append(public, spec.Tool)
+		}
+	}
+	require.NotEmpty(t, public, "test fixture assumption: the xkms surface has public methods")
+	registered := make([]string, 0, len(srv.ListTools()))
+	for name := range srv.ListTools() {
+		registered = append(registered, name)
+	}
+	assert.ElementsMatch(t, public, registered)
+	assert.ElementsMatch(t, public, m.PublicMCPTools())
 
 	// Without a resolver: no-op.
 	bare, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
-	bare.RegisterMCP(mcpserver.NewMCPServer("bare", "0.0.0"))
-}
-
-// TestModule_MCPToolPermissions_MatchesMethodSpecs proves every module MCP
-// tool gets exactly one permission entry, derived from its MethodSpec: a
-// spec carrying a resource:action gets that permission, and one carrying
-// neither (public or handler-gated) gets qrdb's identity-gated sentinel —
-// the mapping qrdb's MCP authorization path relies on to decide, per tool,
-// whether authorization is enforced here or deferred to the module's own
-// dispatch gates.
-func TestModule_MCPToolPermissions_MatchesMethodSpecs(t *testing.T) {
-	m, err := NewModule(func() *xkms.XKMSService { return nil })
-	require.NoError(t, err)
-
-	specs := xkmsmcp.ModuleMethods()
-	perms := m.MCPToolPermissions()
-	require.Len(t, perms, len(specs), "one permission entry per declared tool, no more, no fewer")
-
-	var sawResourceMapped, sawIdentityGated bool
-	for _, spec := range specs {
-		got, ok := perms[spec.Tool]
-		require.True(t, ok, "tool %q missing a permission entry", spec.Tool)
-
-		if !spec.Public {
-			assert.Equal(t, spec.Permission, got,
-				"tool %q must carry its resource:action permission", spec.Tool)
-			sawResourceMapped = true
-		} else {
-			assert.Equal(t, qrdbsdk.PermissionIdentityGated, got,
-				"tool %q with no resource:action must carry the identity-gated sentinel", spec.Tool)
-			sawIdentityGated = true
-		}
-	}
-	assert.True(t, sawResourceMapped, "test fixture assumption: at least one tool carries a resource:action permission")
-	assert.True(t, sawIdentityGated, "test fixture assumption: at least one tool carries the identity-gated sentinel")
+	bareSrv := mcpserver.NewMCPServer("bare", "0.0.0", mcpserver.WithToolCapabilities(true))
+	bare.RegisterMCP(bareSrv)
+	assert.Empty(t, bareSrv.ListTools())
+	assert.Empty(t, bare.PublicMCPTools())
 }
 
 // TestMCPToolHandler_LazyAndDispatch proves the tool handler answers a tool
