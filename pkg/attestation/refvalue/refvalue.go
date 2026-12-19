@@ -358,9 +358,10 @@ type SoftwareFile struct {
 }
 
 // SoftwareTagFromCoSWID decodes an untagged CoSWID into its tag-id,
-// tag-version and payload files. Files under a payload directory are not
-// read: the reference an image is appraised against lists its files at the
-// payload's top level. A CoSWID that is not well formed is ErrMalformed.
+// tag-version and payload files. The reference an image is appraised
+// against lists its files at the payload's top level, so a payload holding a
+// file under a directory is refused with ErrMalformed. A CoSWID that is not
+// well formed is ErrMalformed.
 func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -373,6 +374,11 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 	}
 	if err := checkCoSWID(&s, body); err != nil {
 		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: err}
+	}
+	if s.Payload != nil && directoriesHoldFiles(s.Payload.Directories) {
+		// A reference names only top-level files: a file under a directory
+		// would be dropped silently and its digest never compared.
+		return SoftwareTag{}, &errs.Joined{Lead: ErrMalformed, Cause: errNestedFiles}
 	}
 	id, err := s.TagID.MarshalCBOR()
 	if err != nil {
@@ -391,6 +397,10 @@ func SoftwareTagFromCoSWID(body []byte) (tag SoftwareTag, err error) {
 	}
 	return tag, nil
 }
+
+// errNestedFiles is SoftwareTagFromCoSWID's refusal of a payload that holds
+// a file inside a directory, which no flat file list can carry.
+var errNestedFiles = errors.New("coswid: the payload holds a file inside a directory, and a reference names only top-level files")
 
 // directoriesHoldFiles reports whether any directory, at any depth, holds a
 // file.
@@ -622,6 +632,13 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 	for _, tag := range signed.UnsignedCorim.Tags {
 		if body, ok := bytes.CutPrefix(tag, corim.CoswidTag); ok {
 			software, err := SoftwareTagFromCoSWID(body)
+			if errors.Is(err, errNestedFiles) {
+				// A well-formed tag that measures files inside a
+				// directory serves other appraisals; it is no layer
+				// reference, so an image naming its tag-id finds none
+				// and is refused, never matched on the top-level files.
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -755,12 +772,6 @@ func checkCoSWID(s *swid.SoftwareIdentity, body []byte) error {
 		if err := e.Roles.Check(); err != nil {
 			return fmt.Errorf("coswid: entity %d: %w", i, err)
 		}
-	}
-	if s.Payload != nil && directoriesHoldFiles(s.Payload.Directories) {
-		// A reference names only top-level files: a file under a directory
-		// would be dropped silently and its digest never compared, so Sign
-		// refuses the tag SoftwareTagFromCoSWID could not read.
-		return errors.New("coswid: the payload holds a file inside a directory, and a reference names only top-level files")
 	}
 	var tag map[any]cbor.RawMessage
 	if err := cbor.Unmarshal(body, &tag); err != nil {
