@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/veraison/swid"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
@@ -64,7 +65,7 @@ func TestReferenceValuesRecord_RefusesEntriesItCannotPlace(t *testing.T) {
 		manifest := mixedManifest(0)
 		manifest.ReferenceValues[1].Measurements[0].Key = refvalue.MeasurementKey{Kind: refvalue.KeyKindOID, String: "1.2.3.4"}
 		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
-		assert.ErrorIs(t, err, refvalue.ErrComponentKey)
+		assert.ErrorIs(t, err, errStageKey)
 	})
 	t.Run("SameEventTwice", func(t *testing.T) {
 		manifest := mixedManifest(0)
@@ -74,7 +75,36 @@ func TestReferenceValuesRecord_RefusesEntriesItCannotPlace(t *testing.T) {
 		twin.Environment.Layer, twin.Environment.Model = &boot, "kernel"
 		manifest.ReferenceValues = append(manifest.ReferenceValues, twin)
 		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
-		assert.ErrorIs(t, err, refvalue.ErrComponentDuplicate)
+		assert.ErrorIs(t, err, errStageDuplicate)
+	})
+	// An entry keyed by a file path names no event: it would drop out of
+	// the stage-table appraisal unjudged, and is refused instead.
+	t.Run("PathKey", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		manifest.ReferenceValues[1].Measurements[0].Key = refvalue.MeasurementKey{Kind: refvalue.KeyKindPath, String: "/boot/vmlinuz"}
+		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.ErrorIs(t, err, errStageKey)
+	})
+	// A stage claim is made under the entry's name: an entry with none
+	// would be signed as a measured stage that names nothing.
+	t.Run("NoStageName", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		manifest.ReferenceValues[1].Environment.Model = ""
+		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.ErrorIs(t, err, errStageName)
+	})
+	// No parsed event log holds more than evidence.MaxEvents events, so a
+	// position at or past it could never be judged.
+	t.Run("PositionPastAnyLog", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		past := uint64(evidence.MaxEvents)
+		manifest.ReferenceValues[1].Environment.Index = &past
+		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.ErrorIs(t, err, errStagePosition)
+		last := past - 1
+		manifest.ReferenceValues[1].Environment.Index = &last
+		_, err = referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.NoError(t, err)
 	})
 }
 
@@ -98,7 +128,7 @@ func mixedManifest(pcr uint64) *refvalue.Manifest {
 			Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: 0, String: "0"},
 			Digests: []refvalue.Digest{{Algorithm: swid.Sha256, Value: final[:]}},
 		}}},
-		{Environment: refvalue.Environment{Index: &ordinal}, Measurements: []refvalue.Measurement{{
+		{Environment: refvalue.Environment{Model: "kernel", Index: &ordinal}, Measurements: []refvalue.Measurement{{
 			Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: pcr, String: strconv.FormatUint(pcr, 10)},
 			Digests: []refvalue.Digest{{Algorithm: swid.Sha256, Value: component[:]}},
 		}}},

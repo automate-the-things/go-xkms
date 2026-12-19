@@ -463,7 +463,7 @@ func componentManifest(component ...Digest) *Manifest {
 		}}},
 		{Environment: Environment{Index: &ordinal}, Measurements: []Measurement{
 			{Key: MeasurementKey{Kind: KeyKindUint, Uint: 7, String: "7"}, Digests: component},
-			{Key: MeasurementKey{Kind: KeyKindNone}},
+			{Key: MeasurementKey{Kind: KeyKindOID, String: "1.2.3.4"}},
 		}},
 	}}
 }
@@ -496,34 +496,30 @@ func TestComponentDigests(t *testing.T) {
 	}
 }
 
-// An indexed entry the verifier cannot place is refused, never skipped: a
-// measurement keyed by an OID or a UUID, and two entries naming one event,
-// even when they put it in different layers.
-func TestComponentDigests_RefusesEntriesItCannotPlace(t *testing.T) {
+// A measurement that names no register is no event a policy update can
+// replace: ComponentDigests skips it whatever its key, as it did before stage
+// tables, so a CoRIM mixing such entries with events still predicts. The
+// rules a stage table must meet are the appraiser's, not this function's.
+func TestComponentDigests_SkipsWhatNamesNoRegister(t *testing.T) {
 	digest := []Digest{{Algorithm: swid.Sha256, Value: pcr7SHA256[:]}}
-	entry := func(model string, layer uint64, key MeasurementKey) ReferenceValue {
-		ordinal := uint64(2)
-		return ReferenceValue{
-			Environment:  Environment{Model: model, Layer: &layer, Index: &ordinal},
-			Measurements: []Measurement{{Key: key, Digests: digest}},
-		}
-	}
+	ordinal := uint64(2)
 	pcr7 := MeasurementKey{Kind: KeyKindUint, Uint: 7, String: "7"}
-	for _, tc := range []struct {
-		name string
-		rvs  []ReferenceValue
-		want error
-	}{
-		{"OID", []ReferenceValue{entry("rom", 0, MeasurementKey{Kind: KeyKindOID, String: "1.2.3.4"})}, ErrComponentKey},
-		{"UUID", []ReferenceValue{entry("rom", 0, MeasurementKey{Kind: KeyKindUUID, String: "31fb5abf-023e-4992-aa4e-95f9c1503bfa"})}, ErrComponentKey},
-		{"SameEventInFirmwareAndBoot", []ReferenceValue{entry("trusted-firmware", 0, pcr7), entry("kernel", 1, pcr7)}, ErrComponentDuplicate},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := &Manifest{ReferenceValues: tc.rvs}
-			if components, err := m.ComponentDigests(crypto.SHA256); !errors.Is(err, tc.want) {
-				t.Fatalf("ComponentDigests = %+v, %v; want %v", components, err, tc.want)
-			}
-		})
+	m := &Manifest{ReferenceValues: []ReferenceValue{{
+		Environment: Environment{Index: &ordinal},
+		Measurements: []Measurement{
+			{Key: MeasurementKey{Kind: KeyKindOID, String: "1.2.3.4"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindUUID, String: "31fb5abf-023e-4992-aa4e-95f9c1503bfa"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindPath, String: "/boot/vmlinuz"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindNone}, Digests: digest},
+			{Key: pcr7, Digests: digest},
+		},
+	}}}
+	components, err := m.ComponentDigests(crypto.SHA256)
+	if err != nil {
+		t.Fatalf("ComponentDigests: %v", err)
+	}
+	if len(components) != 1 || components[0].PCR != 7 || components[0].Ordinal != 2 {
+		t.Fatalf("ComponentDigests = %+v, want the PCR 7 event alone", components)
 	}
 }
 

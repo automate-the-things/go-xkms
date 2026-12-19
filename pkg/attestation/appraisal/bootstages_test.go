@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/x509"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -558,4 +560,116 @@ func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
 		assertStages(t, "firmware", result.FirmwareStages, append(want,
 			StageClaim{Class: StageUnlisted, Register: u32(7), Position: u32(1), Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, impostor.fill)}))
 	})
+}
+
+
+// A register the quote lacks leaves the final values absent, but a register
+// it does prove wrong is forged first: a missing PCR never hides a proven
+// mismatch, whether the set differs or a launch register is unquoted.
+func TestFinalValues_MissingPCRDoesNotHideMismatch(t *testing.T) {
+	good := stageDigest(crypto.SHA256, 0x07)
+	wrong := stageDigest(crypto.SHA256, 0xEE)
+	reference := map[int][][]byte{0: {stageDigest(crypto.SHA256, 0x01)}, 4: {stageDigest(crypto.SHA256, 0x04)}, 7: {good}}
+	proven := map[int][]byte{0: wrong, 7: good}
+
+	check, divergences := comparePCRBaseline(proven, reference)
+	if check.Outcome != AppraisalForged || len(divergences) != 1 || divergences[0].Index != 0 {
+		t.Fatalf("comparePCRBaseline = %+v, %+v; want forged on PCR 0", check, divergences)
+	}
+	proven[0] = reference[0][0]
+	if check, _ := comparePCRBaseline(proven, reference); check.Outcome != AppraisalAbsent {
+		t.Fatalf("comparePCRBaseline without a mismatch = %+v, want absent for the missing PCR 4", check)
+	}
+
+	t.Run("UnquotedLaunchRegister", func(t *testing.T) {
+		_, finals := bootLog(crypto.SHA256, genuineBoot)
+		record := &refvalue.Manifest{}
+		for idx, value := range finals {
+			record.ReferenceValues = append(record.ReferenceValues, refvalue.ReferenceValue{Measurements: []refvalue.Measurement{{
+				Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: uint64(idx), String: strconv.Itoa(int(idx))},
+				Digests: []refvalue.Digest{{Algorithm: 1, Value: value}},
+			}}})
+		}
+		altered := withStage(genuineBoot, "kernel", &bootStage{name: "kernel", layer: 1, pcr: 4, fill: 0xEE})
+		_, pcrs := bootLog(crypto.SHA256, altered)
+		quoted := make(map[int][]byte, len(pcrs))
+		for idx, value := range pcrs {
+			quoted[int(idx)] = value
+		}
+		exclude := map[int]bool{10: true}
+		check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude)
+		if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "[4]") {
+			t.Fatalf("compareFinalValues = %+v, want forged on PCR 4 though launch PCR 10 is unquoted", check)
+		}
+		_, pcrs = bootLog(crypto.SHA256, genuineBoot)
+		for idx, value := range pcrs {
+			quoted[int(idx)] = value
+		}
+		if check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "launch PCR 10") {
+			t.Fatalf("compareFinalValues = %+v, want absent for the unquoted launch PCR 10", check)
+		}
+	})
+	t.Run("StageTableWithoutLogOrOnePCR", func(t *testing.T) {
+		w := newHostWorld(t)
+		w.putStageTable(t, "stages", sha256Only, stageEntries(sha256Only, genuineBoot))
+		altered := withStage(genuineBoot, "kernel", &bootStage{name: "kernel", layer: 1, pcr: 4, fill: 0xEE})
+		_, pcrs := bootLog(crypto.SHA256, altered)
+		delete(pcrs, 7)
+		result := w.appraiseLog(t, crypto.SHA256, nil, pcrs, "stages")
+		if baseline := checkOf(t, result, AppraisalCheckBaseline); result.Verified || baseline.Outcome != AppraisalForged {
+			t.Fatalf("baseline = %+v, want forged: the quote proves PCR 4 wrong though it lacks PCR 7", baseline)
+		}
+	})
+}
+
+// A register the submitted launch log alone calls a launch register is left
+// out of the boot replay. Its boot events were never proven, so the stage
+// list reports it unlisted and the firmware layer does not affirm; a
+// register the Appraiser configures is left to the launch-log check.
+func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
+	raw, pcrs := bootLog(crypto.SHA256, genuineBoot)
+	log, err := evidence.ParseEventLog(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proven := map[int][]byte{}
+	for idx, value := range pcrs {
+		proven[int(idx)] = value
+	}
+	if got := undeclaredLaunchRegisters(log, proven, []uint32{4, 10}, []uint32{10}); !slices.Equal(got, []int{4}) {
+		t.Fatalf("undeclaredLaunchRegisters = %v, want [4]", got)
+	}
+	if got := undeclaredLaunchRegisters(log, proven, []uint32{4}, []uint32{4}); got != nil {
+		t.Fatalf("undeclaredLaunchRegisters with PCR 4 configured = %v, want none", got)
+	}
+
+	zero := uint64(0)
+	var rvs []refvalue.ReferenceValue
+	ordinals := map[uint32]uint64{}
+	for _, stage := range genuineBoot[:3] {
+		ordinal := ordinals[stage.pcr]
+		ordinals[stage.pcr]++
+		rvs = append(rvs, refvalue.ReferenceValue{
+			Environment: refvalue.Environment{Model: stage.name, Layer: &zero, Index: &ordinal},
+			Measurements: []refvalue.Measurement{{
+				Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: uint64(stage.pcr), String: strconv.Itoa(int(stage.pcr))},
+				Digests: []refvalue.Digest{{Algorithm: 1, Value: stageDigest(crypto.SHA256, stage.fill)}},
+			}},
+		})
+	}
+	manifest := &refvalue.Manifest{ReferenceValues: rvs}
+	registers := map[int][]byte{0: proven[0], 7: proven[7]}
+	replay := &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: registers}
+	if firmware, _ := judgeStages(manifest, crypto.SHA256, replay); !firmware.Affirms() {
+		t.Fatalf("firmware stages = %+v, want affirming before the hidden register is known", firmware)
+	}
+	replay.hidden = undeclaredLaunchRegisters(log, proven, []uint32{4}, nil)
+	firmware, _ := judgeStages(manifest, crypto.SHA256, replay)
+	if firmware.Affirms() {
+		t.Fatalf("firmware stages = %+v, affirm with PCR 4's boot events unreplayed", firmware)
+	}
+	i := slices.IndexFunc(firmware, func(c StageClaim) bool { return c.Register != nil && *c.Register == 4 })
+	if i < 0 || firmware[i].Class != StageUnlisted || firmware[i].Position != nil || firmware[i].Digest != nil {
+		t.Fatalf("firmware stages = %+v, want PCR 4 unlisted by register alone", firmware)
+	}
 }

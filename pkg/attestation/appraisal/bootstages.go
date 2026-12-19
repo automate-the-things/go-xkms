@@ -43,6 +43,10 @@ type bootReplay struct {
 	log       *evidence.EventLog
 	bank      tpm2.TPMAlgID
 	registers map[int][]byte
+	// hidden are quoted registers the boot log records events for that
+	// the replay left out only because the submitted launch log calls them
+	// launch registers (see undeclaredLaunchRegisters).
+	hidden []int
 }
 
 // eventDigests returns, per replayed register, the digests in the replayed
@@ -63,6 +67,30 @@ func (r *bootReplay) eventDigests() map[int][][]byte {
 }
 
 // maxNamedStages bounds how many stages one baseline reason names.
+// undeclaredLaunchRegisters returns, in order, the quoted registers that
+// launchPCRs takes out of the boot replay although the Appraiser does not
+// configure them as launch registers and the boot log records events for
+// them. Only the submitted launch log put them there, so their boot events
+// were never compared with the quote: a stage claim must not leave them out
+// as though there were none.
+func undeclaredLaunchRegisters(log *evidence.EventLog, proven map[int][]byte, launchPCRs, configured []uint32) []int {
+	var hidden []int
+	for _, pcr := range launchPCRs {
+		idx := int(pcr)
+		if _, quoted := proven[idx]; !quoted || slices.Contains(configured, pcr) || slices.Contains(hidden, idx) {
+			continue
+		}
+		for _, ev := range log.Events {
+			if ev.PCR == idx && ev.Type != evidence.EventNoAction {
+				hidden = append(hidden, idx)
+				break
+			}
+		}
+	}
+	slices.Sort(hidden)
+	return hidden
+}
+
 const maxNamedStages = 8
 
 // compareComponents compares each component with the event the replayed log
@@ -138,7 +166,60 @@ func joinStages(findings []string) string {
 // component holds no digest for is judged absent at appraisal; a register
 // outside the bank, a position past any log or an ambiguous digest is
 // refused here, as it was before components were judged.
+// The reasons a stage table's entry is refused: one the verifier cannot
+// place, one that names no stage, one at a position no event log can hold,
+// and two that name one event.
+var (
+	errStageKey       = errors.New("a stage table entry is keyed by neither a register nor absent")
+	errStageName      = errors.New("a stage table entry names no stage")
+	errStagePosition  = errors.New("a stage table entry's position is past any event log")
+	errStageDuplicate = errors.New("two stage table entries name the same event")
+)
+
+// stageTableFault reports why the stage table entries of manifest (its
+// reference values with an index) could never be judged, or nil. Each entry
+// names its stage (the environment's class model): a stage claim is made
+// under that name, so a claim with none would say only that something ran.
+// Each measurement is keyed by a register (an event) or by nothing (a stage
+// only the hardware root vouches for); a file path or any other key names no
+// event and would drop out of the appraisal unjudged. A position must be one
+// a parsed event log can hold, and no two entries name one register and
+// position.
+func stageTableFault(manifest *refvalue.Manifest) error {
+	seen := map[[2]uint64]bool{}
+	for _, rv := range manifest.ReferenceValues {
+		env := rv.Environment
+		if env.Index == nil {
+			continue
+		}
+		position := *env.Index
+		if strings.TrimSpace(env.Model) == "" {
+			return fmt.Errorf("%w: the entry at position %d", errStageName, position)
+		}
+		if position >= evidence.MaxEvents {
+			return fmt.Errorf("%w: stage %q is at position %d, and a log holds at most %d events", errStagePosition, env.Model, position, evidence.MaxEvents)
+		}
+		for _, meas := range rv.Measurements {
+			switch meas.Key.Kind {
+			case refvalue.KeyKindNone:
+			case refvalue.KeyKindUint:
+				place := [2]uint64{meas.Key.Uint, position}
+				if seen[place] {
+					return fmt.Errorf("%w: PCR %d event %d", errStageDuplicate, meas.Key.Uint, position)
+				}
+				seen[place] = true
+			default:
+				return fmt.Errorf("%w: stage %q is keyed by %s", errStageKey, env.Model, strconv.Quote(meas.Key.Kind))
+			}
+		}
+	}
+	return nil
+}
+
 func judgeableComponents(manifest *refvalue.Manifest) error {
+	if err := stageTableFault(manifest); err != nil {
+		return err
+	}
 	var first error
 	for _, hash := range referenceBanks {
 		components, err := manifest.ComponentDigests(hash)
@@ -284,6 +365,16 @@ func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootRepl
 		}
 	}
 	placed = append(placed, unlistedStages(events, named, algorithm)...)
+	// A register whose boot events the replay left out for the submitted
+	// launch log's sake is reported unlisted, by register alone: none of
+	// its events was proven, so none is placed or measured.
+	for _, pcr := range replay.hidden {
+		var register uint32
+		if pcr >= 0 && pcr <= math.MaxInt32 {
+			register = uint32(pcr)
+		}
+		placed = append(placed, placedStage{claim: StageClaim{Class: StageUnlisted, Register: &register}, firmware: true, pcr: pcr})
+	}
 	sort.SliceStable(placed, func(i, j int) bool {
 		a, b := placed[i], placed[j]
 		if a.root != b.root {
