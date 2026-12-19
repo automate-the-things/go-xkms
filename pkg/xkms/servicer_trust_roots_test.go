@@ -263,14 +263,19 @@ func TestTrustRoot_SignedListManagesItsPurpose(t *testing.T) {
 	_, err = svc.TrustRootGet(ctx, &transport.TrustRootRequest{Fingerprint: superseded})
 	require.ErrorIs(t, err, truststore.ErrCertificateNotFound)
 
-	_, err = svc.TrustRootQuarantine(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
-	require.ErrorContains(t, err, "managed by a signed trust-root list")
 	err = svc.TrustRootRemove(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
 	require.ErrorContains(t, err, "managed by a signed trust-root list")
 	anchors, err := svc.TrustRootStore().Anchors(ctx, truststore.PurposeUserCA)
 	require.NoError(t, err)
 	require.Len(t, anchors, 1)
 	assert.Equal(t, truststore.Fingerprint(listed), truststore.Fingerprint(anchors[0]))
+
+	// A quarantine is never refused: the listed root stops anchoring.
+	_, err = svc.TrustRootQuarantine(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
+	require.NoError(t, err)
+	anchors, err = svc.TrustRootStore().Anchors(ctx, truststore.PurposeUserCA)
+	require.NoError(t, err)
+	assert.Empty(t, anchors, "a quarantined listed root still anchors")
 }
 
 // trustRootServiceCalls returns one call per trust-root method of svc. A nil

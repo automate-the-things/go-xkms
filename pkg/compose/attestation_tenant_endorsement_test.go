@@ -88,7 +88,7 @@ func TestBuild_AppraiserAppliesTenantEndorsementRecords(t *testing.T) {
 	records := &endorsementRecords{intermediate: intermediate.Certificate}
 	svc.SetTenantRecords(records)
 
-	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewGuardedMemoryDAOFactory(t)})
 	require.NoError(t, err)
 	require.NotNil(t, st.AttestationAppraiser, "%v", st.Disabled)
 
