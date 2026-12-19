@@ -83,6 +83,16 @@ type Deps struct {
 	// backends by each CA key's store type. It needs DAOs and Storage.
 	CA *ca.MultiIdentityCAConfig
 
+	// CAUnloggedIssuance is the CA's internal opt-out from the
+	// transparency log (CAParams.UnloggedIssuance), chosen by the host,
+	// never from configuration. Unset, the CA refuses to issue.
+	CAUnloggedIssuance bool
+
+	// CAIssuanceLog receives the cert-issued transparency log entry of
+	// every certificate the CA issues (CAParams.IssuanceLog). Exclusive
+	// with CAUnloggedIssuance.
+	CAIssuanceLog ca.IssuanceLog
+
 	// DAOs serves the go-qrdb database of each feature that persists through
 	// DAOs; Databases names them, for the composition root to open first.
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
@@ -262,11 +272,13 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		b.need(FeatureCA, d.Storage != nil, "storage") {
 		st.CA = built(b, FeatureCA, func() (ca.TrustedCA, error) {
 			return BuildCA(ctx, CAParams{
-				Config:          d.CA,
-				DAOs:            d.DAOs,
-				Storage:         d.Storage,
-				BackendForStore: backendForStore(d.Service),
-				Logger:          b.logger,
+				Config:           d.CA,
+				DAOs:             d.DAOs,
+				Storage:          d.Storage,
+				BackendForStore:  backendForStore(d.Service),
+				Logger:           b.logger,
+				IssuanceLog:      d.CAIssuanceLog,
+				UnloggedIssuance: d.CAUnloggedIssuance,
 			})
 		})
 	}
@@ -396,6 +408,10 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.CryptoPolicies != nil {
 		svc.SetCryptoPolicyStore(st.CryptoPolicies)
+	} else if err := st.buildError(FeatureCryptoPolicies); err != nil {
+		// Configured storage that failed is not a storeless embedding: the
+		// key verbs refuse instead of running outside its policies.
+		svc.SetCryptoPolicyStoreFailed(err)
 	}
 	if st.Devices != nil {
 		svc.SetDeviceRegistry(st.Devices)
@@ -417,6 +433,18 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
 	}
+}
+
+// buildError returns the *FeatureBuildError Build recorded for feature: nil
+// when the feature was built or was left off for a missing dependency.
+func (st *Stores) buildError(feature Feature) error {
+	for _, err := range st.Disabled {
+		var buildErr *FeatureBuildError
+		if errors.As(err, &buildErr) && buildErr.Feature == feature {
+			return buildErr
+		}
+	}
+	return nil
 }
 
 // builder accumulates the stores and the reasons features are off.

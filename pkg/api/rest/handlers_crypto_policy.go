@@ -14,6 +14,8 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
@@ -51,6 +53,8 @@ func (h *CryptoPolicyHandlers) GetHandler(w http.ResponseWriter, r *http.Request
 // decodes a policy file: a field the API does not name, or data after the
 // request object, is refused 400 rather than silently dropped.
 func (h *CryptoPolicyHandlers) SetHandler(w http.ResponseWriter, r *http.Request) {
+	// An unknown field is refused: a misspelled allow-list would otherwise
+	// be dropped, and an empty one allows every supported name.
 	var req transport.CryptoPolicySetRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -58,7 +62,9 @@ func (h *CryptoPolicyHandlers) SetHandler(w http.ResponseWriter, r *http.Request
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
-	if dec.More() {
+	// A second value or trailing bytes make the body malformed: nothing is
+	// committed from a body that is not exactly one document.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}

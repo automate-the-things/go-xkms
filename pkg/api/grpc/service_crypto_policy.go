@@ -42,7 +42,7 @@ func (s *Service) CryptoPolicyGet(ctx context.Context, req *pb.CryptoPolicyReque
 	if err != nil {
 		return nil, mapCryptoPolicyError(err)
 	}
-	return pbconv.CryptoPolicyToProto(resp), nil
+	return cryptoPolicyResponse(resp)
 }
 
 // CryptoPolicySet replaces one crypto policy at the stored revision.
@@ -60,13 +60,23 @@ func (s *Service) CryptoPolicySet(ctx context.Context, req *pb.CryptoPolicySetRe
 	if err != nil {
 		return nil, mapCryptoPolicyError(err)
 	}
-	return pbconv.CryptoPolicyToProto(resp), nil
+	return cryptoPolicyResponse(resp)
 }
 
 // mapCryptoPolicyError translates a crypto-policy error into the gRPC status
 // code a caller can act on, classifying it through
 // apierrors.CryptoPolicySentinelClasses. Anything not in that table is an
 // internal fault.
+// cryptoPolicyResponse converts a policy for the wire. The service stores
+// only minima inside the proto's range, so a failure here is a fault.
+func cryptoPolicyResponse(resp *transport.CryptoPolicy) (*pb.CryptoPolicy, error) {
+	out, err := pbconv.CryptoPolicyToProto(resp)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return out, nil
+}
+
 func mapCryptoPolicyError(err error) error {
 	if class, ok := apierrors.ClassOf(apierrors.CryptoPolicySentinelClasses, err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())

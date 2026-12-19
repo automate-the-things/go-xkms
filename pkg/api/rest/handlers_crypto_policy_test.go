@@ -116,6 +116,42 @@ func TestCryptoPolicyREST_RoundTrip(t *testing.T) {
 	assert.Equal(t, []string{"SHA-384", "SHA-512"}, got.Policy.Uses[0].Allowed)
 }
 
+// TestCryptoPolicyREST_RefusesUnknownFields proves a misspelled field is
+// refused before the stored revision changes, not dropped into an empty,
+// unrestricted allow-list.
+func TestCryptoPolicyREST_RefusesUnknownFields(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	sys := qrdbsdk.SystemTenantID
+	body := `{"scope":"operator","revision":0,"policy":{"uses":[{"use":"signed-document","not_a_field":["Ed25519"]}]}}`
+	w := serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy", body)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	w = serveCryptoPolicy(t, svc, sys, http.MethodGet, "/api/v1/crypto-policy?scope=operator", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got transport.CryptoPolicy
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Zero(t, got.Revision, "the refused write stored nothing")
+}
+
+// TestCryptoPolicyREST_RefusesTrailingData proves a body that is not exactly
+// one document (a second document, or trailing bytes) is refused before the
+// stored revision changes.
+func TestCryptoPolicyREST_RefusesTrailingData(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	sys := qrdbsdk.SystemTenantID
+	one := cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 0, "SHA-512")
+	for _, body := range []string{one + one, one + "garbage", one + "}"} {
+		w := serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy", body)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+
+	w := serveCryptoPolicy(t, svc, sys, http.MethodGet, "/api/v1/crypto-policy?scope=operator", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got transport.CryptoPolicy
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Zero(t, got.Revision, "the refused write stored nothing")
+}
+
 // TestCryptoPolicyREST_MapsErrors proves each refusal reaches the wire with
 // the status its class maps to.
 func TestCryptoPolicyREST_MapsErrors(t *testing.T) {

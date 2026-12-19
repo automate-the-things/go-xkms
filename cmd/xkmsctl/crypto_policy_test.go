@@ -134,6 +134,10 @@ func TestCryptoPolicyCmds_RefuseBadFlagsBeforeAnyCall(t *testing.T) {
 		"missing file":  {"file": filepath.Join(t.TempDir(), "absent.json")},
 		"not JSON":      {"file": writeCryptoPolicyFile(t, "not a policy")},
 		"unknown scope": {"scope": "bogus", "file": writeCryptoPolicyFile(t, client.CryptoPolicyDocument{})},
+		// A null document would otherwise be sent as an empty one, clearing
+		// every limit.
+		"null document":  {"file": writeRawCryptoPolicyFile(t, "null")},
+		"trailing input": {"file": writeRawCryptoPolicyFile(t, `{"uses":[]} {"uses":[]}`)},
 	}
 	for name, flags := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -147,6 +151,14 @@ func TestCryptoPolicyCmds_RefuseBadFlagsBeforeAnyCall(t *testing.T) {
 	_, _, code := runEndorsementCmd(t, mock, cryptoPolicyGetCmd, "text", nil, map[string]string{"scope": "bogus"})
 	assert.NotEqual(t, -1, code)
 	assert.Zero(t, mock.calls)
+}
+
+// writeRawCryptoPolicyFile writes text, as is, to a policy file.
+func writeRawCryptoPolicyFile(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "policy.json")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	return path
 }
 
 func TestCryptoPolicyCmds_ReportServiceErrors(t *testing.T) {

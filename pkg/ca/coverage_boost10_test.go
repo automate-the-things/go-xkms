@@ -58,13 +58,14 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 	config.SelectedCA = 0
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	// SelectedCA 0 keeps the root as the issuing certificate; the
@@ -93,12 +94,13 @@ func TestNewIntermediateCA_InvalidIdentity_B10(t *testing.T) {
 
 	backend, cs := newB9Backend(t)
 	_, err := NewIntermediateCA(context.Background(), &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}, root)
 	require.Error(t, err)
 }
@@ -136,7 +138,7 @@ func TestNewFromMultiIdentityConfig_NilConfig_B10(t *testing.T) {
 // TestNewFromMultiIdentityConfig_NilConfigField_B10 exercises the nil mp.Config guard.
 func TestNewFromMultiIdentityConfig_NilConfigField_B10(t *testing.T) {
 	t.Parallel()
-	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{})
+	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{UnloggedIssuance: true})
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
 
@@ -426,7 +428,7 @@ func TestParams_Validate_NilConfig_B10(t *testing.T) {
 // TestSigner_NotInitialized_B10 exercises ErrNotInitialized in Signer.
 func TestSigner_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Signer(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -450,8 +452,9 @@ func TestListRevocationBlobs_RevocationStorePath_B10(t *testing.T) {
 	t.Parallel()
 	backend := storage.NewMemory()
 	ca := &CA{
-		revocationStore: backend,
-		revocations:     make(map[string]*RevocationInfo),
+		revocationStore:  backend,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	// Store a valid revocation record.
 	validJSON := []byte(`{"serial":"99001","reason":1,"revoked_at":"2024-01-01T00:00:00Z"}`)
@@ -542,7 +545,7 @@ func TestGetXSignedCertificates_InvalidPEM_B10(t *testing.T) {
 // TestCACertificate_NotInitialized_B10 exercises ErrNotInitialized in CACertificate.
 func TestCACertificate_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CACertificate()
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -577,7 +580,7 @@ func TestMergeSubjects_PartialOverride_B10(t *testing.T) {
 // TestCABundleFiltered_NotInitialized_B10 exercises ErrNotInitialized guard.
 func TestCABundleFiltered_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	_, err := ca.CABundleFiltered(types.StoreSoftware, x509.ECDSA)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

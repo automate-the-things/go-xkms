@@ -14,27 +14,39 @@ package pbconv
 
 import (
 	"context"
-	"math"
+	"errors"
+	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
+// ErrCryptoPolicyMinimumOutOfRange is returned for a policy minimum outside
+// 0 to cryptoagility.MaxPolicyBits: the range every transport carries
+// unchanged. It is refused before anything is sent, never narrowed.
+var ErrCryptoPolicyMinimumOutOfRange = errors.New("pbconv: crypto policy minimum out of range")
+
 // CryptoPolicySetRequestToProto converts a crypto-policy write to its proto
-// form.
-func CryptoPolicySetRequestToProto(r *transport.CryptoPolicySetRequest) *pb.CryptoPolicySetRequest {
+// form. A minimum out of range is refused with
+// ErrCryptoPolicyMinimumOutOfRange.
+func CryptoPolicySetRequestToProto(r *transport.CryptoPolicySetRequest) (*pb.CryptoPolicySetRequest, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	policy, err := cryptoPolicyDocumentToProto(r.Policy)
+	if err != nil {
+		return nil, err
 	}
 	return &pb.CryptoPolicySetRequest{
 		Scope:    r.Scope,
 		Tenant:   r.Tenant,
 		Revision: r.Revision,
-		Policy:   cryptoPolicyDocumentToProto(r.Policy),
-	}
+		Policy:   policy,
+	}, nil
 }
 
 // CryptoPolicySetRequestFromProto converts a proto crypto-policy write to its
@@ -51,17 +63,22 @@ func CryptoPolicySetRequestFromProto(r *pb.CryptoPolicySetRequest) *transport.Cr
 	}
 }
 
-// CryptoPolicyToProto converts a stored crypto policy to its proto form.
-func CryptoPolicyToProto(r *transport.CryptoPolicy) *pb.CryptoPolicy {
+// CryptoPolicyToProto converts a stored crypto policy to its proto form. A
+// minimum out of range is refused with ErrCryptoPolicyMinimumOutOfRange.
+func CryptoPolicyToProto(r *transport.CryptoPolicy) (*pb.CryptoPolicy, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	policy, err := cryptoPolicyDocumentToProto(r.Policy)
+	if err != nil {
+		return nil, err
 	}
 	return &pb.CryptoPolicy{
 		Scope:    r.Scope,
 		Tenant:   r.Tenant,
 		Revision: r.Revision,
-		Policy:   cryptoPolicyDocumentToProto(r.Policy),
-	}
+		Policy:   policy,
+	}, nil
 }
 
 // CryptoPolicyFromProto converts a proto crypto policy to its transport form.
@@ -77,16 +94,30 @@ func CryptoPolicyFromProto(r *pb.CryptoPolicy) *transport.CryptoPolicy {
 	}
 }
 
-func cryptoPolicyDocumentToProto(d *transport.CryptoPolicyDocument) *pb.CryptoPolicyDocument {
+func cryptoPolicyDocumentToProto(d *transport.CryptoPolicyDocument) (*pb.CryptoPolicyDocument, error) {
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	out := &pb.CryptoPolicyDocument{}
 	for _, u := range d.Uses {
+		strength, err := bitsToProto(u.Use, "strength", u.MinStrength)
+		if err != nil {
+			return nil, err
+		}
+		modulus, err := bitsToProto(u.Use, "RSA modulus", u.MinRSAModulus)
+		if err != nil {
+			return nil, err
+		}
+		hash, err := bitsToProto(u.Use, "hash output", u.MinHashOutput)
+		if err != nil {
+			return nil, err
+		}
 		use := &pb.CryptoPolicyUse{
 			Use:           u.Use,
 			Allowed:       u.Allowed,
-			MinStrength:   strengthToProto(u.MinStrength),
+			MinStrength:   strength,
+			MinRsaModulus: modulus,
+			MinHashOutput: hash,
 			RequiredClass: u.RequiredClass,
 		}
 		for _, r := range u.Retired {
@@ -98,7 +129,7 @@ func cryptoPolicyDocumentToProto(d *transport.CryptoPolicyDocument) *pb.CryptoPo
 		}
 		out.Uses = append(out.Uses, use)
 	}
-	return out
+	return out, nil
 }
 
 func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.CryptoPolicyDocument {
@@ -110,6 +141,8 @@ func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.Crypto
 		use := transport.CryptoPolicyUse{
 			Use:           u.GetUse(),
 			MinStrength:   int(u.GetMinStrength()),
+			MinRSAModulus: int(u.GetMinRsaModulus()),
+			MinHashOutput: int(u.GetMinHashOutput()),
 			RequiredClass: u.GetRequiredClass(),
 		}
 		if len(u.GetAllowed()) > 0 {
@@ -127,19 +160,15 @@ func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.Crypto
 	return out
 }
 
-// strengthToProto narrows a strength in bits to the proto's int32,
-// saturating at its bounds. The service refuses (cryptoagility
-// Policy.Validate) a strength below zero or above int32 on every transport,
-// so no stored strength saturates.
-func strengthToProto(bits int) int32 {
-	switch {
-	case bits > math.MaxInt32:
-		return math.MaxInt32
-	case bits < math.MinInt32:
-		return math.MinInt32
-	default:
-		return int32(bits)
+// bitsToProto converts a policy minimum to the proto's int32. A value
+// outside 0 to cryptoagility.MaxPolicyBits is refused, never narrowed: the
+// service refuses it too, so every transport carries the same range.
+func bitsToProto(use, what string, bits int) (int32, error) {
+	if bits < 0 || bits > cryptoagility.MaxPolicyBits {
+		return 0, fmt.Errorf("%w: use %s: minimum %s %d is outside 0 to %d",
+			ErrCryptoPolicyMinimumOutOfRange, use, what, bits, cryptoagility.MaxPolicyBits)
 	}
+	return int32(bits), nil
 }
 
 // CryptoPolicyClient is the client side of the CryptoPolicy* RPCs, shared by
@@ -166,7 +195,11 @@ func (c CryptoPolicyClient) CryptoPolicySet(ctx context.Context, req *transport.
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.CryptoPolicySet(ctx, CryptoPolicySetRequestToProto(req))
+	in, err := CryptoPolicySetRequestToProto(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Client.CryptoPolicySet(ctx, in)
 	if err != nil {
 		return nil, err
 	}

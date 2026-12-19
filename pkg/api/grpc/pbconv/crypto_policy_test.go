@@ -13,12 +13,15 @@
 package pbconv
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 // TestCryptoPolicy_RoundTripsThroughProto proves a set request and a policy
@@ -28,6 +31,8 @@ func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
 		Use:           "signed-document",
 		Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 		MinStrength:   128,
+		MinRSAModulus: 3072,
+		MinHashOutput: 384,
 		RequiredClass: "classical",
 		Retired: []transport.CryptoPolicyRetirement{
 			{Name: "ECDSA-SHA256", VerifyUntil: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)},
@@ -36,14 +41,46 @@ func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
 	}}}
 
 	req := &transport.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: doc}
-	assert.Equal(t, req, CryptoPolicySetRequestFromProto(CryptoPolicySetRequestToProto(req)))
+	inProto, err := CryptoPolicySetRequestToProto(req)
+	require.NoError(t, err)
+	assert.Equal(t, req, CryptoPolicySetRequestFromProto(inProto))
 
 	got := &transport.CryptoPolicy{Scope: "tenant", Tenant: "acme", Revision: 5, Policy: doc}
-	assert.Equal(t, got, CryptoPolicyFromProto(CryptoPolicyToProto(got)))
+	outProto, err := CryptoPolicyToProto(got)
+	require.NoError(t, err)
+	assert.Equal(t, got, CryptoPolicyFromProto(outProto))
 
 	empty := &transport.CryptoPolicy{Scope: "operator", Policy: &transport.CryptoPolicyDocument{}}
-	assert.Equal(t, empty, CryptoPolicyFromProto(CryptoPolicyToProto(empty)))
+	emptyProto, err := CryptoPolicyToProto(empty)
+	require.NoError(t, err)
+	assert.Equal(t, empty, CryptoPolicyFromProto(emptyProto))
 
 	assert.Nil(t, CryptoPolicySetRequestFromProto(nil))
 	assert.Nil(t, CryptoPolicyFromProto(nil))
+}
+
+// TestCryptoPolicy_MinimumOutOfRangeRefused: a minimum the proto's int32 or
+// the service's range cannot carry is refused, in either direction, never
+// narrowed to a value the caller did not ask for.
+func TestCryptoPolicy_MinimumOutOfRangeRefused(t *testing.T) {
+	for name, use := range map[string]transport.CryptoPolicyUse{
+		"strength above MaxInt32":     {Use: "signed-document", MinStrength: math.MaxInt32 + 1},
+		"strength above the range":    {Use: "signed-document", MinStrength: cryptoagility.MaxPolicyBits + 1},
+		"negative RSA modulus":        {Use: "signed-document", MinRSAModulus: -1},
+		"hash output above the range": {Use: "signed-document", MinHashOutput: cryptoagility.MaxPolicyBits + 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{use}}
+			_, err := CryptoPolicySetRequestToProto(&transport.CryptoPolicySetRequest{Scope: "operator", Policy: doc})
+			require.ErrorIs(t, err, ErrCryptoPolicyMinimumOutOfRange)
+			_, err = CryptoPolicyToProto(&transport.CryptoPolicy{Scope: "operator", Policy: doc})
+			require.ErrorIs(t, err, ErrCryptoPolicyMinimumOutOfRange)
+		})
+	}
+
+	// The top of the range is carried unchanged.
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: "signed-document", MinStrength: cryptoagility.MaxPolicyBits}}}
+	out, err := CryptoPolicySetRequestToProto(&transport.CryptoPolicySetRequest{Scope: "operator", Policy: doc})
+	require.NoError(t, err)
+	assert.Equal(t, cryptoagility.MaxPolicyBits, CryptoPolicySetRequestFromProto(out).Policy.Uses[0].MinStrength)
 }

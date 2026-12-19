@@ -37,9 +37,35 @@ import (
 // wider than the operator's.
 var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 
-// SetCryptoPolicyStore wires the crypto policy store.
+// SetCryptoPolicyStore wires the crypto policy store and clears any fault
+// SetCryptoPolicyStoreFailed recorded.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
+	s.cryptoPolicyFault.Store(nil)
 	s.cryptoPolicies.store(store)
+}
+
+// SetCryptoPolicyStoreFailed records that the crypto policy store could not
+// be built. Every crypto policy call then refuses with ErrNotConfigured,
+// wrapping cause, rather than serve as if no policy were stored.
+func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
+	fault := ErrNotConfigured
+	if cause != nil {
+		fault = fmt.Errorf("%w: %w", ErrNotConfigured, cause)
+	}
+	s.cryptoPolicyFault.Store(&fault)
+}
+
+// cryptoPolicyStore returns the wired store, the recorded build fault, or
+// ErrNotConfigured when neither was set.
+func (s *XKMSService) cryptoPolicyStore() (*policystore.Store, error) {
+	if fault := s.cryptoPolicyFault.Load(); fault != nil {
+		return nil, *fault
+	}
+	store := s.cryptoPolicies.load()
+	if store == nil {
+		return nil, ErrNotConfigured
+	}
+	return store, nil
 }
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.
@@ -47,11 +73,14 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	store := s.cryptoPolicies.load()
+	if err := s.authorizeAudited(ctx, "", auth.ResourceCryptoPolicy, auth.ActionGet); err != nil {
+		return nil, err
+	}
 	switch req.Scope {
 	case transport.CryptoPolicyScopeOperator:
-		if store == nil {
-			return nil, ErrNotConfigured
+		store, err := s.cryptoPolicyStore()
+		if err != nil {
+			return nil, err
 		}
 		rec, err := store.Operator(ctx)
 		if err != nil {
@@ -63,8 +92,9 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, err
 		}
-		if store == nil {
-			return nil, ErrNotConfigured
+		store, err := s.cryptoPolicyStore()
+		if err != nil {
+			return nil, err
 		}
 		rec, err := store.Tenant(ctx, tenant)
 		if err != nil {
@@ -84,17 +114,26 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	store := s.cryptoPolicies.load()
+	if err := s.authorizeAudited(ctx, "", auth.ResourceCryptoPolicy, auth.ActionUpdate); err != nil {
+		return nil, err
+	}
 	switch req.Scope {
 	case transport.CryptoPolicyScopeOperator:
 		if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
 			return nil, refuseTenant(ctx, "set operator crypto policy", "")
 		}
-		if store == nil {
-			return nil, ErrNotConfigured
+		store, err := s.cryptoPolicyStore()
+		if err != nil {
+			return nil, err
 		}
 		policy, err := cryptoPolicyFromTransport(req.Policy)
 		if err != nil {
+			return nil, err
+		}
+		if err := policy.Validate(); err != nil {
+			return nil, cryptoPolicyWriteError(err)
+		}
+		if err := s.refuseCryptoPolicyLockout(policy); err != nil {
 			return nil, err
 		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)
@@ -107,8 +146,9 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, err
 		}
-		if store == nil {
-			return nil, ErrNotConfigured
+		store, err := s.cryptoPolicyStore()
+		if err != nil {
+			return nil, err
 		}
 		policy, err := cryptoPolicyFromTransport(req.Policy)
 		if err != nil {
@@ -125,12 +165,13 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 
 // CryptoPolicies returns the operator policy and the caller's tenant's
 // policy, the two cryptoagility.Allowed applies to a call. A policy that is
-// not stored, and every policy when no store is wired, is nil: it limits
-// nothing.
+// not stored is nil: it limits nothing. With no store wired the call fails
+// with ErrNotConfigured, and with a store that could not be built, with why,
+// so no caller reads an unavailable store as an empty policy.
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
-	store := s.cryptoPolicies.load()
-	if store == nil {
-		return nil, nil, nil
+	store, err := s.cryptoPolicyStore()
+	if err != nil {
+		return nil, nil, err
 	}
 	name, err := policyTenant(ctx, "read crypto policies", "")
 	if err != nil {
@@ -201,6 +242,8 @@ func cryptoPolicyFromTransport(doc *transport.CryptoPolicyDocument) (*cryptoagil
 		up := cryptoagility.UsePolicy{
 			Use:           cryptoagility.Use(u.Use),
 			MinStrength:   u.MinStrength,
+			MinRSAModulus: u.MinRSAModulus,
+			MinHashOutput: u.MinHashOutput,
 			RequiredClass: class,
 		}
 		for _, n := range u.Allowed {
@@ -219,8 +262,10 @@ func cryptoPolicyToTransport(scope, tenant string, rec *policystore.Record) *tra
 	doc := &transport.CryptoPolicyDocument{}
 	for _, up := range rec.Policy.Uses {
 		u := transport.CryptoPolicyUse{
-			Use:         string(up.Use),
-			MinStrength: up.MinStrength,
+			Use:           string(up.Use),
+			MinStrength:   up.MinStrength,
+			MinRSAModulus: up.MinRSAModulus,
+			MinHashOutput: up.MinHashOutput,
 		}
 		if up.RequiredClass != cryptoagility.ClassNone {
 			u.RequiredClass = up.RequiredClass.String()

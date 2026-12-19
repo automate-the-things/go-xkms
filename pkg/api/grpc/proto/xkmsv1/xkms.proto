@@ -4700,13 +4700,17 @@ message CryptoPolicyDocument {
 }
 
 // CryptoPolicyUse is what one use allows: names, a minimum strength in
-// security bits, a required class, and retired names.
+// security bits, a minimum RSA modulus and a minimum hash output in bits, a
+// required class, and retired names. Each minimum ranges from 0 to 65536;
+// a value outside that is refused.
 message CryptoPolicyUse {
   string use = 1;
   repeated string allowed = 2;
   int32 min_strength = 3;
   string required_class = 4;
   repeated CryptoPolicyRetirement retired = 5;
+  int32 min_rsa_modulus = 6;
+  int32 min_hash_output = 7;
 }
 
 // CryptoPolicyRetirement retires a name for new use; it still verifies
