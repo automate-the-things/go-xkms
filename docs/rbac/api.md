@@ -160,15 +160,19 @@ the not-found answer above to **every** tenant-scoped caller, including one
 naming its own tenant. Only a platform (system-tenant) identity changes a
 plan.
 
-**Platform-global operations** (go-xkms#1226, #1227) are refused with the
-same not-found answer to every tenant-scoped caller, whatever grants it
-holds; only a platform (system-tenant) identity, or an in-process caller with
-no identity, reaches them:
+**Platform-global operations** (go-xkms#1226, #1227) are checked in two
+steps. First the gate: each route and method carries its own permission pair
+(for example `credentials:submit` on `POST /api/v1/credentials/submit`), and
+a caller without the grant gets `403` / `PermissionDenied` before its scope
+is considered. Then the scope: a tenant-scoped caller that holds the grant is
+refused with the same not-found answer (`404` / `NotFound`) as a genuine
+miss; only a platform (system-tenant) identity, or an in-process caller with
+no identity, reaches the operation:
 
 | Capability | REST | gRPC / Unix | MCP |
 |---|---|---|---|
 | sealed platform store | `/api/v1/platform/secrets[/{name}[/reseal]]`, `/api/v1/platform/status` | `SealStore*` | `sealStore.*` |
-| credentials | `POST /api/v1/credentials/submit`, `GET /api/v1/credentials` | no RPC | `credentials.submit` |
+| credentials | `POST /api/v1/credentials/submit`, `GET /api/v1/credentials/strategy`, `GET /api/v1/credentials` | no RPC | `credentials.submit`, `credentials.strategy` (List has no MCP method) |
 | system barrier | `/api/v1/barrier/*` except `enable-encryption` | `Barrier*` except `BarrierEnableEncryption` | `barrier.*` except `barrier.enableEncryption` |
 | token PINs | `/api/v1/pin/*` | `SetSOPIN` … `ResetLockout` | `xkms.setSOPIN` … `xkms.resetLockout` |
 | server PIV card | `/api/v1/piv/slots*` | `*PIV*` | `xkms.*PIV*` |
@@ -183,6 +187,14 @@ mapped by: REST `pkg/api/rest/seal_store_handlers.go:268`,
 `:147` (barrier), `:192` (policy), plus MCP's credential table
 `pkg/api/mcp/handlers_init_credentials.go:124`. `barrier.enableEncryption`
 keeps its tenant binding: a tenant may still migrate its own barrier.
+
+`credentials:strategy` (`GET /api/v1/credentials/strategy` and
+`GET /api/v1/credentials`, #2451) and `credentials:submit` are self-scoped in
+go-qrdb, not cross: a tenant's Admin holds them and passes the gate. Past it,
+Strategy and List (like Submit) answer a tenant-scoped caller `404`: the
+strategy and the stored credential names are platform-global state, and only
+a platform caller gets them (see
+[`../backend-credentials/api.md`](../backend-credentials/api.md#authorization)).
 
 ## Internal error responses
 
