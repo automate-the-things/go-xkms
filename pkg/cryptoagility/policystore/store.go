@@ -82,6 +82,9 @@ type Entity struct {
 	ID   uint64 `json:"id"`
 	Name string `json:"name"`
 	Record
+	// Pending is a tenant write staged until its operator fence passes;
+	// readers never see it, only Record.
+	Pending *Record `json:"pending,omitempty"`
 }
 
 // EntityID returns the entity's unique identifier.
@@ -95,6 +98,15 @@ func newEntity() *Entity { return &Entity{} }
 // Store persists the operator policy and the tenant policies.
 type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
+	// beforeTenantCommit, when set (tests), runs between PutTenant's
+	// operator check and its commit.
+	beforeTenantCommit func()
+	// beforeTenantFence, when set (tests), runs between PutTenant's
+	// staging of the new policy and its operator fence.
+	beforeTenantFence func()
+	// afterTenantFence, when set (tests), runs between PutTenant's operator
+	// fence and its commit.
+	afterTenantFence func()
 }
 
 // New opens the store over the DatabaseName database daos serves.
@@ -127,17 +139,65 @@ func (s *Store) Tenant(ctx context.Context, tenant string) (*Record, error) {
 }
 
 // PutOperator replaces the operator policy stored at revision (0 when none
-// is) and returns the new record.
+// is) and returns the new record. The new policy is staged first, and every
+// tenant write staged by then is dropped before it commits
+// (abortStagedTenants), so no tenant write commits after the operator
+// policy it was checked against is replaced.
 func (s *Store) PutOperator(ctx context.Context, revision uint64, p *cryptoagility.Policy) (*Record, error) {
 	if err := validate(p); err != nil {
 		return nil, err
 	}
-	return s.put(ctx, operatorName, revision, p)
+	staged, next, err := s.stage(ctx, operatorName, revision, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.abortStagedTenants(ctx); err != nil {
+		// The staged policy was never visible; the next write replaces it.
+		_, _ = s.records.CompareAndSwap(ctx, staged, &Entity{ID: staged.ID, Name: operatorName, Record: staged.Record})
+		return nil, err
+	}
+	committed := &Entity{ID: staged.ID, Name: operatorName, Record: *next}
+	swapped, err := s.records.CompareAndSwap(ctx, staged, committed)
+	if err != nil {
+		return nil, fmt.Errorf("policystore: put %s: %w", operatorName, err)
+	}
+	if !swapped {
+		return nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, operatorName)
+	}
+	return next, nil
+}
+
+// abortStagedTenants drops every tenant write staged when an operator
+// write is staged, so none commits after the operator policy it was
+// fenced on is replaced: its commit compares against the staged entity
+// and fails. A tenant write staged later fails its fence on the staged
+// operator policy; one that committed first preceded the operator write.
+func (s *Store) abortStagedTenants(ctx context.Context) error {
+	return s.records.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[*Entity]) error {
+		for _, e := range page.Entities {
+			if e.Pending == nil || !strings.HasPrefix(e.Name, tenantPrefix) {
+				continue
+			}
+			// A swap that loses found the write committed or staged
+			// again; either is ordered as above.
+			if _, err := s.records.CompareAndSwap(ctx, e, &Entity{ID: e.ID, Name: e.Name, Record: e.Record}); err != nil {
+				return fmt.Errorf("policystore: put %s: %w", operatorName, err)
+			}
+		}
+		return nil
+	})
 }
 
 // PutTenant replaces a tenant's policy stored at revision (0 when none is)
 // and returns the new record. A policy wider than the operator's is refused
 // with ErrWiderThanOperator.
+//
+// The write is fenced on the operator revision it was checked against: the
+// new policy is staged where no reader sees it, the operator revision is
+// read again, and only then is it committed. When the operator policy moved
+// the staged policy is dropped and the write fails with ErrRevisionConflict,
+// so no reader ever sees a tenant policy judged only against an operator
+// policy since replaced, even when the write is cut short.
 func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
 	name, err := tenantName(tenant)
 	if err != nil {
@@ -153,7 +213,68 @@ func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p
 	if err := Within(p, &operator.Policy); err != nil {
 		return nil, err
 	}
-	return s.put(ctx, name, revision, p)
+	if s.beforeTenantCommit != nil {
+		s.beforeTenantCommit()
+	}
+	staged, next, err := s.stage(ctx, name, revision, p)
+	if err != nil {
+		return nil, err
+	}
+	if s.beforeTenantFence != nil {
+		s.beforeTenantFence()
+	}
+	fence, fenced, ferr := s.load(ctx, operatorName)
+	if ferr == nil && fence.Revision == operator.Revision && (fenced == nil || fenced.Pending == nil) {
+		if s.afterTenantFence != nil {
+			s.afterTenantFence()
+		}
+		committed := &Entity{ID: staged.ID, Name: name, Record: *next}
+		swapped, err := s.records.CompareAndSwap(ctx, staged, committed)
+		if err != nil {
+			return nil, fmt.Errorf("policystore: put %s: %w", name, err)
+		}
+		if !swapped {
+			return nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
+		}
+		return next, nil
+	}
+	// The staged policy was never visible; dropping it is tidying only,
+	// and the next write replaces it if this fails.
+	_, _ = s.records.CompareAndSwap(ctx, staged, &Entity{ID: staged.ID, Name: name, Record: staged.Record})
+	if ferr != nil {
+		return nil, ferr
+	}
+	return nil, fmt.Errorf("%w: the operator policy moved from revision %d to %d during the write of %s",
+		ErrRevisionConflict, operator.Revision, fence.Revision, name)
+}
+
+// stage stores p as the pending successor of the record name holds at
+// revision, leaving the record readers see as it was, and returns the
+// staged entity and the record a commit would store.
+func (s *Store) stage(ctx context.Context, name string, revision uint64, p *cryptoagility.Policy) (*Entity, *Record, error) {
+	current, entity, err := s.load(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if current.Revision != revision {
+		return nil, nil, fmt.Errorf("%w: %s is at revision %d, not %d", ErrRevisionConflict, name, current.Revision, revision)
+	}
+	next := Record{Revision: revision + 1, Policy: *p}
+	staged := &Entity{Name: name, Record: *current, Pending: &next}
+	var swapped bool
+	if entity == nil {
+		swapped, err = s.records.SaveIfAbsent(ctx, staged)
+	} else {
+		staged.ID = entity.ID
+		swapped, err = s.records.CompareAndSwap(ctx, entity, staged)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("policystore: put %s: %w", name, err)
+	}
+	if !swapped {
+		return nil, nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
+	}
+	return staged, &next, nil
 }
 
 // Within reports whether a tenant policy stays inside an operator policy
@@ -198,31 +319,6 @@ func (s *Store) load(ctx context.Context, name string) (*Record, *Entity, error)
 		return nil, nil, fmt.Errorf("policystore: get %s: %w", name, err)
 	}
 	return &stored.Record, stored, nil
-}
-
-// put writes the record name holds at revision.
-func (s *Store) put(ctx context.Context, name string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
-	current, entity, err := s.load(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	if current.Revision != revision {
-		return nil, fmt.Errorf("%w: %s is at revision %d, not %d", ErrRevisionConflict, name, current.Revision, revision)
-	}
-	next := Record{Revision: revision + 1, Policy: *p}
-	var swapped bool
-	if entity == nil {
-		swapped, err = s.records.SaveIfAbsent(ctx, &Entity{Name: name, Record: next})
-	} else {
-		swapped, err = s.records.CompareAndSwap(ctx, entity, &Entity{ID: entity.ID, Name: name, Record: next})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("policystore: put %s: %w", name, err)
-	}
-	if !swapped {
-		return nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
-	}
-	return &next, nil
 }
 
 // tenantName returns the record name of a tenant's policy.

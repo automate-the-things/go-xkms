@@ -16,7 +16,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,11 +135,19 @@ func cryptoPolicySetRequest(scope, tenant, path string, revision uint64) (*clien
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var doc client.CryptoPolicyDocument
+	// A JSON null decodes into a nil pointer, never into an empty document
+	// that would clear every limit; input after the document is refused.
+	var doc *client.CryptoPolicyDocument
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("%w: --file %s is not a JSON policy document: %w", ErrInvalidCryptoPolicyFlags, path, err)
 	}
-	return &client.CryptoPolicySetRequest{Scope: scope, Tenant: tenant, Revision: revision, Policy: &doc}, nil
+	if doc == nil {
+		return nil, fmt.Errorf("%w: --file %s holds no policy document", ErrInvalidCryptoPolicyFlags, path)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: --file %s has input after the policy document", ErrInvalidCryptoPolicyFlags, path)
+	}
+	return &client.CryptoPolicySetRequest{Scope: scope, Tenant: tenant, Revision: revision, Policy: doc}, nil
 }
 
 func printCryptoPolicy(p *Printer, result any) {

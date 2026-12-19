@@ -74,7 +74,16 @@ type CryptoPolicyUse struct {
 	// Allowed is the allow-list; empty means every supported name.
 	Allowed []string `json:"allowed,omitempty"`
 	// MinStrength is the minimum security strength in bits; 0 means none.
+	// It, MinRSAModulus and MinHashOutput range from 0 to 65536
+	// (cryptoagility.MaxPolicyBits) on every transport; a value outside
+	// that is refused.
 	MinStrength int `json:"min_strength,omitempty"`
+	// MinRSAModulus is the minimum RSA modulus in bits of a key the use
+	// runs with; 0 means none.
+	MinRSAModulus int `json:"min_rsa_modulus,omitempty"`
+	// MinHashOutput is the minimum hash output in bits of a name that
+	// names a hash; 0 means none.
+	MinHashOutput int `json:"min_hash_output,omitempty"`
 	// RequiredClass is "classical", "post-quantum" or "hybrid"; empty
 	// means any class.
 	RequiredClass string `json:"required_class,omitempty"`

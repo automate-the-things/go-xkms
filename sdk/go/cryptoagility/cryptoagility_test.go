@@ -124,6 +124,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"UseUnitCertificateKey", UseUnitCertificateKey, pkgca.UseUnitCertificateKey},
 		{"UseUnitCertificateCurve", UseUnitCertificateCurve, pkgca.UseUnitCertificateCurve},
 		{"UseServiceAccountToken", UseServiceAccountToken, pkgca.UseServiceAccountToken},
+		{"UseStateDataKey", UseStateDataKey, pkgca.UseStateDataKey},
 		{"UseStoredSecret", UseStoredSecret, pkgca.UseStoredSecret},
 		{"UseKeyServiceWrap", UseKeyServiceWrap, pkgca.UseKeyServiceWrap},
 	} {

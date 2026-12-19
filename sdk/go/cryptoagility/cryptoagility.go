@@ -80,6 +80,7 @@ const (
 	UseUnitCertificateKey    = pkgca.UseUnitCertificateKey
 	UseUnitCertificateCurve  = pkgca.UseUnitCertificateCurve
 	UseServiceAccountToken   = pkgca.UseServiceAccountToken
+	UseStateDataKey          = pkgca.UseStateDataKey
 	UseStoredSecret          = pkgca.UseStoredSecret
 	UseKeyServiceWrap        = pkgca.UseKeyServiceWrap
 )
