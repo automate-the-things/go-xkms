@@ -82,7 +82,6 @@ func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
 	}
 }
 
-
 // TestPolicyEntity_OlderServiceBindsAgainstEveryBranch proves a service
 // built before branches could be approved in part sees, in a policy
 // approved in part, the auth_value condition of a revoked branch: it binds a
