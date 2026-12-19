@@ -135,8 +135,15 @@ func noiseStopDrained(stopErr error) bool {
 
 // Server represents the unified xkms server that runs all protocols
 type Server struct {
-	config       *config.Config
-	mu           sync.RWMutex
+	config *config.Config
+	mu     sync.RWMutex
+	// startOnce runs Start's setup once and startErr holds its result: a
+	// repeated or concurrent Start waits for that setup and returns the same
+	// result, without initialising metrics or starting goroutines again.
+	// Running them twice replaced the metrics resource collector and put a
+	// second metrics server on the listener that Shutdown never stopped.
+	startOnce    sync.Once
+	startErr     error
 	backends     map[string]xkms.Backend
 	keyProviders map[string]types.KeyProvider
 
@@ -2927,8 +2934,16 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
-// Start starts all enabled protocol servers
+// Start starts all enabled protocol servers. The setup runs once: a repeated
+// or concurrent call waits until the first call's setup has finished and
+// returns that call's result.
 func (s *Server) Start() error {
+	s.startOnce.Do(func() { s.startErr = s.start() })
+	return s.startErr
+}
+
+// start is Start's setup, run once per server by Start.
+func (s *Server) start() error {
 	s.logger.Info("Starting xkms server...")
 
 	// Initialize CA bundler from TLS configuration so REST, gRPC, and Noise
