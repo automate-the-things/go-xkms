@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/google/go-tpm/tpm2"
@@ -552,11 +553,11 @@ func (s *Service) release(st *scopeState) error {
 }
 
 // reconcile finishes what a crash interrupted when a scope is opened: an
-// authority rotation in progress, and approvals signed at an epoch the
-// counter has moved past. Re-signing every branch at the counter's value is
-// safe: the stored PCR values are the ones already approved. A failure
-// releases the open scope, so its next use reconciles again. The caller holds
-// st.mu.
+// authority rotation in progress, approvals signed at an epoch the counter
+// has moved past, and a revoke stopped before the counter moved.
+// Re-signing every branch at the counter's value is safe: the stored PCR
+// values are the ones already approved. A failure releases the open scope,
+// so its next use reconciles again. The caller holds st.mu.
 func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (err error) {
 	defer func() {
 		if err != nil {
@@ -583,7 +584,29 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
 		return err
 	}
-	return nil
+	return s.finishRevoke(ctx, st, scope, counter)
+}
+
+// finishRevoke finishes a revoke a crash stopped after it stored the
+// revocation and before the counter moved: the counter moves, and every
+// other policy is re-signed at its new value. The caller holds st.mu.
+func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope, counter uint64) error {
+	policies, err := s.registry.ListPolicies(ctx, st.name)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(policies, func(p *Policy) bool { return p.revokeEpoch > counter }) {
+		return nil
+	}
+	s.logger.Warn("tpmpolicy: finishing an interrupted revoke",
+		slog.String("scope", st.name),
+		slog.Uint64("counter", counter))
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return err
+	}
+	_, err = s.resignAll(ctx, st, scope, epoch, nil, nil)
+	return err
 }
 
 // tenantKeys returns the key store of a tenant's objects: Config.TenantKeys
