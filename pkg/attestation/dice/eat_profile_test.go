@@ -724,6 +724,27 @@ func TestEATProfile_ApplicationReferenceRefusesTrustedFirmware(t *testing.T) {
 	})
 }
 
+// A manifest entry with no file of its own lists its tag-id but is not a
+// reference: evidence naming it is refused as having none, empty layers or
+// not, and two entries with the tag-id stay ambiguous.
+func TestEATProfile_FilelessEntryIsNoReference(t *testing.T) {
+	tagID := coreCBOR(t, []byte("fileless-entry"))
+	fileless := refvalue.SoftwareTag{TagID: tagID, TagVersion: 1}
+	for name, layers := range map[string][]Layer{
+		"no layers": nil,
+		"a layer":   {{FsName: "app", Algorithm: 1, Digest: tfwLayerDigest(0x33)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := &LayerEvidence{TagID: tagID, TagVersion: 1, Layers: layers}
+			assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{fileless}), ErrLayerReferenceNotFound)
+		})
+	}
+	t.Run("beside another entry with the tag-id", func(t *testing.T) {
+		evidence := &LayerEvidence{TagID: tagID, TagVersion: 1}
+		assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{fileless, fileless}), ErrMalformedLayerReference)
+	})
+}
+
 // A trusted-firmware claims set has one encoding (§1, §5): the OID untagged,
 // every claim in preferred serialization and the claims in core
 // deterministic key order. The certificate path already refuses a tag

@@ -735,6 +735,11 @@ func AppraiseLayers(evidence *LayerEvidence, references []refvalue.SoftwareTag) 
 	if reference == nil {
 		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "tag-id " + hex.EncodeToString(evidence.TagID)}
 	}
+	// A manifest entry with no file of its own, such as a CoSWID whose files
+	// are nested in a directory, lists the tag-id and is not a reference.
+	if len(reference.Files) == 0 {
+		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "tag-id " + hex.EncodeToString(evidence.TagID) + " names a manifest entry with no files"}
+	}
 	// The evidence carries the reference's tag-version (§6): the same tag-id
 	// at another version is another release of the image.
 	if int64(reference.TagVersion) != evidence.TagVersion {
