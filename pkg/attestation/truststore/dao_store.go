@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
@@ -53,6 +54,12 @@ type DAOStore struct {
 	// (lockWrites).
 	guard      qrdbsdk.GenericDAO[*writeGuardEntity]
 	guardIDGen *qrdbsdk.FieldHashGenerator
+	// batch is the store the DAOs write to, when it applies guarded
+	// batches, and guardKey the raw key of the guard record: every guarded
+	// write commits only while that record is still its holder's
+	// (saveGuarded).
+	batch    kvstore.MultiGuardedBatchKVStore
+	guardKey string
 
 	// Test hooks, nil outside tests: ownershipChecked runs after an
 	// import, a removal or a reclassification has read the list records it
@@ -99,6 +106,12 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 		return nil, ErrDAOCreation{Cause: err}
 	}
 
+	guardKey, err := entityKey(guardDAO, &writeGuardEntity{ID: guardIDGen.NextID(&writeGuardEntity{Name: writeGuardName}), Name: writeGuardName})
+	if err != nil {
+		return nil, ErrDAOCreation{Cause: err}
+	}
+	batch, _ := factory.KVStoreForPartition(DatabaseName, 0).(kvstore.MultiGuardedBatchKVStore)
+
 	return &DAOStore{
 		dao:        trustDAO,
 		idGen:      idGen,
@@ -106,6 +119,8 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 		listIDGen:  listIDGen,
 		guard:      guardDAO,
 		guardIDGen: guardIDGen,
+		batch:      batch,
+		guardKey:   guardKey,
 	}, nil
 }
 
@@ -188,45 +203,24 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		s.ownershipChecked()
 	}
 
-	// A write that lost to a writer outside the guard re-reads the record
-	// and is judged again.
-	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		existing, err := s.dao.Get(ctx, entity.EntityID())
-		switch {
-		case qrdbsdk.IsDAONotFound(err):
-			stored, err := s.dao.SaveIfAbsent(ctx, entity)
-			if err != nil {
-				return &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-			}
-			if stored {
-				return nil
-			}
-			continue
-		case err != nil:
-			return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-		case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
-			return ErrCertificateExists
-		}
-
-		// An operator adding back a removed root restores it, and an
-		// import into an unmanaged purpose replaces a record a list
-		// superseded. A removed config root stays a config root: removing
-		// it again leaves a tombstone. The write swaps against the record
-		// judged.
-		next := *entity
-		next.ConfigSeeded = existing.ConfigSeeded
-		swapped, err := s.dao.CompareAndSwap(ctx, existing, &next)
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-		}
-		if swapped {
-			return nil
-		}
+	existing, err := s.dao.Get(ctx, entity.EntityID())
+	switch {
+	case qrdbsdk.IsDAONotFound(err):
+		return saveGuarded(ctx, s, s.dao, entity)
+	case err != nil:
+		return &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+	case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
+		return ErrCertificateExists
 	}
-	return ErrStoreConflict
+
+	// An operator adding back a removed root restores it, and an
+	// import into an unmanaged purpose replaces a record a list
+	// superseded. A removed config root stays a config root: removing
+	// it again leaves a tombstone. The write swaps against the record
+	// judged.
+	next := *entity
+	next.ConfigSeeded = existing.ConfigSeeded
+	return saveGuarded(ctx, s, s.dao, &next)
 }
 
 // newTrustCertEntity builds the stored record of cert (its ID unset).
@@ -258,9 +252,9 @@ type ConfigRoot struct {
 // purpose, a quarantine included, wins) and only marked as a config root;
 // a removed config root's tombstone refuses the seed, so the removal
 // persists across restarts, and a root a held signed list carries is left
-// to the list. Every root is validated before any write, and
-// a write that fails rolls back the records this call created, so a
-// rejected seed publishes nothing new to the other nodes.
+// to the list. Every root is validated before any write, and the seed's
+// writes commit in one guarded batch, so a rejected seed publishes nothing
+// to the other nodes.
 func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
@@ -290,42 +284,36 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 	for _, root := range listed {
 		carried[root.Fingerprint] = struct{}{}
 	}
-	var created []*TrustCertEntity
+	// Every write of the seed commits in one guarded batch: a seed that
+	// fails, or runs past its lease, publishes nothing.
+	var writes []*TrustCertEntity
+	seen := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
-		if _, held := carried[Fingerprint(root.Cert)]; held {
+		fingerprint := Fingerprint(root.Cert)
+		if _, held := carried[fingerprint]; held {
 			continue
 		}
-		entity, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
+		if _, dup := seen[fingerprint]; dup {
+			continue
+		}
+		seen[fingerprint] = struct{}{}
+		write, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
 		if err != nil && !errors.Is(err, ErrCertificateExists) {
-			s.rollbackSeed(ctx, created)
 			return err
 		}
-		if entity != nil {
-			created = append(created, entity)
+		if write != nil {
+			writes = append(writes, write)
 		}
 	}
-	return nil
+	return saveGuarded(ctx, s, s.dao, writes...)
 }
 
-// rollbackSeed removes the records a failed SeedConfig created, each only
-// while it is still exactly what the seed wrote. guarded is the context
-// the seed's guarded writes ran under: the rollback outlives the caller's
-// cancellation but never the holder's lease (guardLeaseEnd), so a holder
-// whose lease has passed deletes nothing a writer that took the guard over
-// may already have judged by.
-func (s *DAOStore) rollbackSeed(guarded context.Context, created []*TrustCertEntity) {
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(guarded), guardLeaseEnd(guarded))
-	defer cancel()
-	for _, entity := range created {
-		if ctx.Err() != nil {
-			return
-		}
-		_, _ = s.dao.DeleteIfMatch(ctx, entity)
-	}
-}
-
-// seedConfigRoot seeds one config root, returning the record when this call
-// created it. ErrCertificateExists reports a root already stored or removed.
+// seedConfigRoot judges one config root against its stored record and
+// returns the record the seed writes, if any: a new record for a missing
+// root (nil error), or a live root's record marked as a config root
+// (ErrCertificateExists). A root already marked, or a removed config root
+// whose tombstone refuses the seed, returns no record and
+// ErrCertificateExists. It writes nothing: SeedConfig commits the records.
 func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, error) {
 	entity := newTrustCertEntity(cert, purpose, SourceConfig)
 	entity.ConfigSeeded = true
@@ -333,39 +321,18 @@ func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, p
 
 	existing, err := s.dao.Get(ctx, entity.EntityID())
 	switch {
-	case err == nil:
-		// A removed config root's tombstone refuses the seed (the removal
-		// persists). A live root keeps its record; it is recorded as a
-		// config root, so removing it leaves a tombstone.
-		if !isTombstone(existing) && !existing.ConfigSeeded {
-			if err := s.markConfigSeeded(ctx, existing); err != nil {
-				return nil, err
-			}
-		}
-		return nil, ErrCertificateExists
-	case !qrdbsdk.IsDAONotFound(err):
-		return nil, err
-	}
-
-	// Seeding a missing root never replaces a record written since the read.
-	stored, err := s.dao.SaveIfAbsent(ctx, entity)
-	if err != nil {
-		return nil, err
-	}
-	if stored {
-		return entity, nil
-	}
-	current, err := s.dao.Get(ctx, entity.EntityID())
-	switch {
 	case qrdbsdk.IsDAONotFound(err):
+		return entity, nil
 	case err != nil:
-		return nil, err
-	case !isTombstone(current) && !current.ConfigSeeded:
-		if err := s.markConfigSeeded(ctx, current); err != nil {
-			return nil, err
-		}
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", entity.Fingerprint, err)}
+	case isTombstone(existing) || existing.ConfigSeeded:
+		return nil, ErrCertificateExists
 	}
-	return nil, ErrCertificateExists
+	// A live root keeps its record; it is recorded as a config root, so
+	// removing it leaves a tombstone.
+	marked := *existing
+	marked.ConfigSeeded = true
+	return &marked, ErrCertificateExists
 }
 
 // ImportPEM adds every certificate of a PEM bundle with opts (see Add),
@@ -374,51 +341,13 @@ func (s *DAOStore) ImportPEM(ctx context.Context, pemData []byte, opts *AddCerti
 	return importPEM(daoImporter{ctx: ctx, store: s}, pemData, opts)
 }
 
-// maxConfigSeedAttempts bounds markConfigSeeded's swap retries: each lost
-// swap means another writer changed the record, so a run of losses this
-// long is reported, never retried forever.
-const maxConfigSeedAttempts = 16
-
-// ErrConfigSeedConflict reports that markConfigSeeded lost every swap of
-// its bounded retries.
+// ErrConfigSeedConflict is kept for callers that match it: the config seed
+// commits its writes in one guarded batch and no longer returns it.
 var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compare-and-swap")
 
-// ErrStoreConflict reports an import or purpose change that lost every
-// compare-and-swap to concurrent writers; the stored record is the winners'.
+// ErrStoreConflict reports a guarded write the storage refused because the
+// writer's write guard had passed to another writer; nothing was written.
 var ErrStoreConflict = errors.New("truststore: write lost every compare-and-swap")
-
-// markConfigSeeded records that the config file lists a root the store
-// already holds. It swaps only the record it read: a quarantine or delete
-// another server made in between is never overwritten. On a conflict it
-// re-reads, keeps the newer purpose and PEM, and seeds nothing once the root
-// is deleted or tombstoned. It stops with ctx's error once ctx is done and
-// with ErrConfigSeedConflict after maxConfigSeedAttempts lost swaps.
-func (s *DAOStore) markConfigSeeded(ctx context.Context, current *TrustCertEntity) error {
-	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		next := *current
-		next.ConfigSeeded = true
-		swapped, err := s.dao.CompareAndSwap(ctx, current, &next)
-		if err != nil {
-			return err
-		}
-		if swapped {
-			return nil
-		}
-		current, err = s.dao.Get(ctx, current.EntityID())
-		switch {
-		case qrdbsdk.IsDAONotFound(err):
-			return nil
-		case err != nil:
-			return err
-		case isTombstone(current) || current.ConfigSeeded:
-			return nil
-		}
-	}
-	return ErrConfigSeedConflict
-}
 
 // daoImporter adapts DAOStore.Add to the context-free certificateImporter
 // importPEM drives, binding the import's context.
@@ -507,51 +436,40 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		s.ownershipChecked()
 	}
 	id := s.computeID(fingerprint)
-	// A swap that lost to a writer outside the guard (a config seed's
-	// mark) re-reads the record and is judged again.
-	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		entity, err := s.dao.Get(ctx, id)
-		if err != nil && !qrdbsdk.IsDAONotFound(err) {
-			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-		}
-		if err != nil || isTombstone(entity) {
-			for _, root := range listed {
-				if root.Fingerprint == fingerprint {
-					list := managed[CertPurpose(root.Purpose)]
-					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
-				}
-			}
-			return nil, ErrCertificateNotFound
-		}
-		if err := refuseSuperseded(managed, entity); err != nil {
-			return nil, err
-		}
-		if into == "" && entity.Purpose == string(PurposeSynced) {
-			// A removal leaves a tombstone, and a tombstone does not
-			// withdraw a root a tpm-manufacturer list carries: removing a
-			// quarantined root that list carries would lift its
-			// quarantine and put it back in use for the attestation-key
-			// judgement, so the removal is refused.
-			for _, root := range listed {
-				if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
-					list := managed[CertPurpose(root.Purpose)]
-					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
-				}
+	entity, err := s.dao.Get(ctx, id)
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
+	}
+	if err != nil || isTombstone(entity) {
+		for _, root := range listed {
+			if root.Fingerprint == fingerprint {
+				list := managed[CertPurpose(root.Purpose)]
+				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
 			}
 		}
-		replacement := next(entity)
-		swapped, err := s.dao.CompareAndSwap(ctx, entity, replacement)
-		if err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust root %s: %w", fingerprint, err)}
-		}
-		if swapped {
-			return replacement, nil
+		return nil, ErrCertificateNotFound
+	}
+	if err := refuseSuperseded(managed, entity); err != nil {
+		return nil, err
+	}
+	if into == "" && entity.Purpose == string(PurposeSynced) {
+		// A removal leaves a tombstone, and a tombstone does not
+		// withdraw a root a tpm-manufacturer list carries: removing a
+		// quarantined root that list carries would lift its
+		// quarantine and put it back in use for the attestation-key
+		// judgement, so the removal is refused.
+		for _, root := range listed {
+			if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
+				list := managed[CertPurpose(root.Purpose)]
+				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
+			}
 		}
 	}
-	return nil, ErrStoreConflict
+	replacement := next(entity)
+	if err := saveGuarded(ctx, s, s.dao, replacement); err != nil {
+		return nil, err
+	}
+	return replacement, nil
 }
 
 // Anchors returns the certificates of purpose for use as verification
