@@ -196,12 +196,55 @@ func TestStore_PutTenantFencedOnOperatorRevision(t *testing.T) {
 	got, err := store.Tenant(ctx, "tenant-a")
 	require.NoError(t, err)
 	require.Len(t, got.Policy.Uses, 1)
-	assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed, "the prior policy is back")
-	assert.Equal(t, uint64(3), got.Revision, "the undo is a new revision")
+	assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed, "the prior policy stands")
+	assert.Equal(t, uint64(1), got.Revision, "the refused write committed no revision")
 
 	// A write checked against the current operator revision succeeds.
-	_, err = store.PutTenant(ctx, "tenant-a", 3, digests(sha384))
+	_, err = store.PutTenant(ctx, "tenant-a", 1, digests(sha384))
 	require.NoError(t, err)
+}
+
+// TestStore_PutTenantCandidateInvisibleUntilCommitted: a tenant write the
+// fence later refuses is never seen by a reader, even while it is staged.
+func TestStore_PutTenantCandidateInvisibleUntilCommitted(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, digests(sha256, sha384, sha512))
+	require.NoError(t, err)
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha512))
+	require.NoError(t, err)
+
+	store.beforeTenantFence = func() {
+		store.beforeTenantFence = nil
+		got, err := store.Tenant(ctx, "tenant-a")
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), got.Revision, "a staged write is not visible")
+		assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed)
+		_, err = store.PutOperator(ctx, 1, digests(sha384, sha512))
+		require.NoError(t, err)
+	}
+	_, err = store.PutTenant(ctx, "tenant-a", 1, digests(sha256, sha384))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+
+	got, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Revision)
+	assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed)
+
+	// A write cut short after staging leaves nothing visible either, and
+	// the next writer replaces the staged policy.
+	store.beforeTenantFence = func() {
+		store.beforeTenantFence = nil
+		got, err := store.Tenant(ctx, "tenant-a")
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), got.Revision)
+	}
+	next, err := store.PutTenant(ctx, "tenant-a", 1, digests(sha384))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), next.Revision)
+	got, err = store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, []cryptoagility.Name{sha384}, got.Policy.Uses[0].Allowed)
 }
 
 // TestStore_PutTenantFenceFirstWriteUndone: a first tenant write the fence
