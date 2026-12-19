@@ -413,6 +413,40 @@ const (
 	assert.Contains(t, errorCodeConflicts(builds), `build "386": error code -32065 is claimed by [ErrorCodeFixtureNext ErrorCodeFixturePINLocked]`)
 }
 
+// The phone's embedded xkmsd runs the same vault and returns its refusals,
+// so the code range table never names the desktop alone as the peer that
+// raises a vault code.
+func TestErrorCodeTable_VaultCodesRaisedByBothPeers(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "password-vault", "architecture.md"))
+	require.NoError(t, err)
+	vault := []int64{
+		ErrorCodeVaultNotInitialized, ErrorCodeVaultCredentialRejected, ErrorCodeVaultInvalidCredential,
+		ErrorCodeVaultFactorNotFound, ErrorCodeVaultLastFactor, ErrorCodeVaultRecoveryFactor,
+		ErrorCodeVaultPasskeyExists, ErrorCodeVaultKeyExists, ErrorCodeVaultRelyingPartyMismatch,
+		ErrorCodeVaultPasskeyUnavailable, ErrorCodeVaultLocked,
+	}
+	owners := make(map[int64]string)
+	for _, line := range strings.Split(string(doc), "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) != 7 {
+			continue
+		}
+		var start, end int64
+		if _, err := fmt.Sscan(strings.TrimSpace(cells[1]), &start); err != nil {
+			continue
+		}
+		if _, err := fmt.Sscan(strings.TrimSpace(cells[2]), &end); err != nil {
+			continue
+		}
+		for code := end; code <= start; code++ {
+			owners[code] = strings.TrimSpace(cells[3])
+		}
+	}
+	for _, code := range vault {
+		assert.Equal(t, "shared", owners[code], "owner of vault code %d", code)
+	}
+}
+
 // errorCodeConstantsByBuild returns the ErrorCode constants declared in the
 // package's non-test Go files for each build configuration (every
 // combination of the tags their build constraints and their file names
