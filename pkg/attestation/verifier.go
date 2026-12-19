@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/android"
@@ -143,19 +144,20 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 		}
 		result.RootType = rootType
 
-		// Layer references are a policy the caller set, and a
-		// trusted-firmware set is always appraised: a chain that verified to
-		// no trust anchor cannot be appraised, so it is refused.
-		namesTFW := false
+		// Layer references are a policy the caller set, a trusted-firmware
+		// set is always appraised, and a version-2 set is read only from an
+		// anchored chain: a chain that verified to no trust anchor can do
+		// none of these, so it is refused.
+		namesV2 := false
 		if paths == nil {
-			namesTFW, err = leafNamesTrustedFirmware(stmt)
+			namesV2, err = leafCarriesClaimsSetV2(stmt)
 			if err != nil {
 				result.Error = err
 				return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
 			}
 		}
-		if paths == nil && (opts.DICELayerReferences != nil || namesTFW) {
-			err := &errs.Detail{Err: dice.ErrClaimsSetV2Unanchored, Detail: "a trusted-firmware set or layer references, and the chain verified to no trust anchor"}
+		if paths == nil && (opts.DICELayerReferences != nil || namesV2) {
+			err := &errs.Detail{Err: dice.ErrClaimsSetV2Unanchored, Detail: "a version-2 claims set or layer references, and the chain verified to no trust anchor"}
 			result.Error = err
 			return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
 		}
@@ -717,19 +719,25 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 // verifyDICELeafKey refuses a statement key that is not the DICE leaf's
 // public key; detail names which key.
 func verifyDICELeafKey(statementKey crypto.PublicKey, leaf *x509.Certificate, detail string) error {
-	key, ok := statementKey.(interface{ Equal(crypto.PublicKey) bool })
-	if !ok || !key.Equal(leaf.PublicKey) {
+	// A typed-nil key passes an interface nil check; it is refused, never
+	// compared, and the comparison is the parsed leaf key's.
+	if statementKey == nil || reflect.ValueOf(statementKey).Kind() == reflect.Pointer && reflect.ValueOf(statementKey).IsNil() {
+		return &errs.Detail{Err: ErrKeyNotBound, Detail: detail}
+	}
+	key, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !key.Equal(statementKey) {
 		return &errs.Detail{Err: ErrKeyNotBound, Detail: detail}
 	}
 	return nil
 }
 
-// leafNamesTrustedFirmware reports whether the statement's leaf carries a
-// claims set naming the trusted-firmware profile. A leaf with no claims set
-// names nothing. A claims set that does not parse, or whose profile does not
-// read, is returned as its error: what it names is unknown, so it is never
-// passed as naming nothing.
-func leafNamesTrustedFirmware(stmt *AttestationStatement) (bool, error) {
+// leafCarriesClaimsSetV2 reports whether the statement's leaf carries a
+// version-2 claims set (eat_profile 265 or submods 266), the trusted-firmware
+// profile's or another: each is read only from an anchored chain. A leaf with
+// no claims set, or a version-1 set, names nothing. A claims set that does not
+// parse, or whose profile does not read, is returned as its error: what it
+// names is unknown, so it is never passed as naming nothing.
+func leafCarriesClaimsSetV2(stmt *AttestationStatement) (bool, error) {
 	if len(stmt.CertificateChain) == 0 || stmt.CertificateChain[0] == nil {
 		return false, nil
 	}
@@ -743,11 +751,10 @@ func leafNamesTrustedFirmware(stmt *AttestationStatement) (bool, error) {
 	if !dice.IsClaimsSetV2(claims) {
 		return false, nil
 	}
-	profile, err := dice.ClaimsSetProfile(claims)
-	if err != nil {
+	if _, err := dice.ClaimsSetProfile(claims); err != nil {
 		return false, err
 	}
-	return isTrustedFirmwareProfile(profile), nil
+	return true, nil
 }
 
 // isTrustedFirmwareProfile reports whether profile is a revision of the
