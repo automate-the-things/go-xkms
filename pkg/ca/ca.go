@@ -2972,7 +2972,6 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
-
 	// Build response
 	certPEM := pem.EncodeToMemory(&pem.Block{
 		Type:  "CERTIFICATE",
