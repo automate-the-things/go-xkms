@@ -2919,16 +2919,18 @@ func (ca *CA) issueSignedSpec(
 		return nil, err
 	}
 
+	// The cert-issued entry is written before the certificate is stored or
+	// returned: a certificate whose entry could not be written is refused.
+	// A precertificate is signed by this CA's key, so it is logged too,
+	// marked as one (RFC 6962 §3.1).
+	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+
 	// A precertificate is not a certificate (RFC 6962 §3.1): its final
 	// certificate, which shares its serial, is the one stored and recorded.
 	if precertificate {
 		return cert, nil
-	}
-
-	// The cert-issued entry is written before the certificate is stored or
-	// returned: a certificate whose entry could not be written is refused.
-	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
-		return nil, err
 	}
 
 	// Store the certificate. The store is keyed by Common Name, so a
