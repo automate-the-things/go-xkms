@@ -645,4 +645,9 @@ type SignOptions struct {
 	// key's algorithm, passes it to Linter, and signs with the issuing key
 	// only when Linter returns nil.
 	Linter Linter
+
+	// resolvedProfile is the provider IssueCertificateWithProfile resolved
+	// and checked for Profile before generating the key; signing applies it
+	// rather than looking Profile up a second time.
+	resolvedProfile ProfileProvider
 }
