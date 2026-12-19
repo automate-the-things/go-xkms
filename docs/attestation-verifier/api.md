@@ -177,7 +177,7 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
 (`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:410`).
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
 `pkg/api/apierrors/tables.go:420`).
