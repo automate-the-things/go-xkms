@@ -95,7 +95,7 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 		{"malformed params", sys, "crypto.policy.set", "not an object", ErrCodeInvalidParams},
 		{"unknown policy field", sys, "crypto.policy.set", map[string]any{
 			"scope": transport.CryptoPolicyScopeOperator, "revision": 1,
-			"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "alowed": []string{"SHA-512"}}}},
+			"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "not_a_field": []string{"SHA-512"}}}},
 		}, ErrCodeInvalidParams},
 	}
 	for _, tt := range tests {
@@ -121,7 +121,7 @@ func TestCryptoPolicyTools_UnknownFieldKeepsPolicy(t *testing.T) {
 	var ignored map[string]any
 	err := invokeOIDC(t, s, sys, "root", "crypto.policy.set", map[string]any{
 		"scope": transport.CryptoPolicyScopeOperator, "revision": 1,
-		"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "alowed": []string{"SHA-512"}}}},
+		"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "not_a_field": []string{"SHA-512"}}}},
 	}, &ignored)
 	var keyErr *KeyOpError
 	require.ErrorAs(t, err, &keyErr)
