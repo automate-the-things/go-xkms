@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -506,7 +508,7 @@ func TestStoreUpdatesALegacyZeroEvidenceAgeRecord(t *testing.T) {
 	stored, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.NoError(t, stored.Policy.Release.Validate(), "zero means the server's maximum")
+	requireInvalidCondition(t, stored.Policy.Release)
 
 	counted := stored.Clone()
 	counted.Use(OpSign, 0, now)
@@ -519,13 +521,75 @@ func TestStoreUpdatesALegacyZeroEvidenceAgeRecord(t *testing.T) {
 	assert.Equal(t, uint64(1), got.Usage.Uses)
 
 	changed := got.Clone()
-	changed.Policy.Release.MaxEvidenceAgeSeconds = 60
+	changed.Policy.Release = &ReleaseCondition{
+		PlatformClasses:       []string{"tpm"},
+		ReferenceValues:       []string{"golden"},
+		LaunchMeasurements:    [][]byte{{1, 2, 3}},
+		MaxEvidenceAgeSeconds: 60,
+	}
 	swapped, err = s.CompareAndPut(ctx, "acme", got, changed)
 	require.NoError(t, err)
-	require.True(t, swapped, "a changed age replaces the stored zero")
+	require.True(t, swapped, "a rewritten condition replaces the stored one")
 	got, _, err = s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	assert.Equal(t, int64(60), got.Policy.Release.MaxEvidenceAgeSeconds)
+	require.NoError(t, got.Policy.Release.Validate())
+}
+
+// A condition stored with an explicit zero evidence age, which released
+// nothing then, stays invalid until the age is changed; an age never
+// stored means the server's maximum.
+func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"max_evidence_age_seconds":0}`), &c))
+	requireInvalidCondition(t, &c)
+	c.MaxEvidenceAgeSeconds = 60
+	require.NoError(t, c.Validate(), "a changed age validates")
+
+	var unset ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &unset))
+	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
+}
+
+
+// MarshalJSON writes a stored zero evidence age back by patching the last
+// "max_evidence_age_seconds":1 in the encoding. That holds while every
+// field encoded after it is text, which JSON escapes so it cannot hold the
+// key, and every object field that could hold it as a key comes before it.
+// A field added or moved against that order fails here.
+func TestReleaseCondition_FieldOrderKeepsTheZeroAgePatchSound(t *testing.T) {
+	typ := reflect.TypeFor[ReleaseCondition]()
+	after := false
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "max_evidence_age_seconds" {
+			after = true
+			continue
+		}
+		if !after {
+			continue
+		}
+		kind := f.Type.Kind()
+		if kind == reflect.Slice {
+			kind = f.Type.Elem().Kind()
+		}
+		assert.Equal(t, reflect.String, kind, "field %s after max_evidence_age_seconds must encode as text", f.Name)
+	}
+	require.True(t, after, "the condition encodes max_evidence_age_seconds")
+
+	// A TCB component named as the key, encoded before the field, is left.
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0,"min_root_class":"virtual"}`), &c))
+	enc, err := json.Marshal(c)
+	require.NoError(t, err)
+	assert.Contains(t, string(enc), `"min_tcb":{"tpm":{"max_evidence_age_seconds":1}}`)
+	assert.Contains(t, string(enc), `,"max_evidence_age_seconds":0`)
 }
 
 // A condition stored with an explicit zero age, with or without launch
@@ -560,12 +624,12 @@ func TestReleaseCondition_LegacyZeroAgeEncodesAsRead(t *testing.T) {
 // A condition stored in the old form could name one digest twice, under
 // two names; the old validator required only unique names. It loads with
 // the digest once and still validates.
-func TestReleaseCondition_LegacyRepeatedDigestValidates(t *testing.T) {
+func TestReleaseCondition_LegacyRepeatedDigestDecodesOnce(t *testing.T) {
 	var c ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
 		`"launch_measurements":[{"name":"kernel","digest":"AQID"},{"name":"kernel-again","digest":"AQID"},{"name":"initrd","digest":"qrvM"}]}`), &c))
 	assert.Equal(t, [][]byte{{1, 2, 3}, {0xaa, 0xbb, 0xcc}}, c.LaunchMeasurements)
-	require.NoError(t, c.Validate())
+	requireInvalidCondition(t, &c) // stored by name: rewritten as digests first
 
 	var current ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
