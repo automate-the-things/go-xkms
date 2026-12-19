@@ -377,6 +377,9 @@ type legacyEntity struct {
 	Name   string
 	Record Record
 	Launch string // the stored launch_measurements array
+	// ZeroAge writes max_evidence_age_seconds as 0 after the launch
+	// measurements, as the store did while the field had no omitempty.
+	ZeroAge bool
 }
 
 func (e *legacyEntity) EntityID() uint64      { return e.ID }
@@ -392,7 +395,11 @@ func (e *legacyEntity) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	key := `"launch_measurements":`
-	old := bytes.Replace(enc, []byte(key+string(current)), []byte(key+e.Launch), 1)
+	launch := e.Launch
+	if e.ZeroAge {
+		launch += `,"max_evidence_age_seconds":0`
+	}
+	old := bytes.Replace(enc, []byte(key+string(current)), []byte(key+launch), 1)
 	if bytes.Equal(old, enc) {
 		return nil, errors.New("no launch measurements to write in the old form")
 	}
@@ -470,6 +477,85 @@ func TestStoreUpdatesALegacyLaunchMeasurementRecord(t *testing.T) {
 	swapped, err = s.CompareAndPut(ctx, "acme", got, again)
 	require.NoError(t, err)
 	assert.True(t, swapped, "the record written in the current form updates too")
+}
+
+
+// A record stored while max_evidence_age_seconds had no omitempty carries
+// an explicit zero. It re-encodes to its stored bytes, so a guarded write
+// of it succeeds, and a changed age is written in the current form.
+func TestStoreUpdatesALegacyZeroEvidenceAgeRecord(t *testing.T) {
+	ctx := context.Background()
+	daos := testutil.NewMemoryDAOFactory()
+	s, err := NewStore(daos)
+	require.NoError(t, err)
+	legacy, err := dao.New(daos, DatabaseName, entityType, func() *legacyEntity { return &legacyEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	now := time.Unix(1_700_000_000, 0)
+
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 5, Release: &ReleaseCondition{
+		PlatformClasses:    []string{"tpm"},
+		ReferenceValues:    []string{"golden"},
+		LaunchMeasurements: [][]byte{{1, 2, 3}},
+	}}
+	name, err := recordName("acme", rec.Backend, rec.KeyID)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Save(ctx, &legacyEntity{Name: name, Record: *rec,
+		Launch: `[{"name":"kernel","digest":"AQID"}]`, ZeroAge: true}))
+
+	stored, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, stored.Policy.Release.Validate(), "zero means the server's maximum")
+
+	counted := stored.Clone()
+	counted.Use(OpSign, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stored, counted)
+	require.NoError(t, err)
+	require.True(t, swapped, "a usage count of a record with a stored zero age is written")
+
+	got, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Usage.Uses)
+
+	changed := got.Clone()
+	changed.Policy.Release.MaxEvidenceAgeSeconds = 60
+	swapped, err = s.CompareAndPut(ctx, "acme", got, changed)
+	require.NoError(t, err)
+	require.True(t, swapped, "a changed age replaces the stored zero")
+	got, _, err = s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, int64(60), got.Policy.Release.MaxEvidenceAgeSeconds)
+}
+
+// A condition stored with an explicit zero age, with or without launch
+// measurements, encodes back to the bytes it was read from; one read
+// without the field, or whose age changed, does not carry it.
+func TestReleaseCondition_LegacyZeroAgeEncodesAsRead(t *testing.T) {
+	for _, stored := range []string{
+		`{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":0}`,
+		`{"platform_classes":["tpm"],"reference_values":["golden"],"launch_measurements":[{"name":"kernel","digest":"AQID"}],"max_evidence_age_seconds":0,"min_root_class":"platform-rooted"}`,
+		`{"platform_classes":["tpm"],"reference_values":["golden"],"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0}`,
+	} {
+		var c ReleaseCondition
+		require.NoError(t, json.Unmarshal([]byte(stored), &c))
+		out, err := json.Marshal(&c)
+		require.NoError(t, err)
+		assert.Equal(t, stored, string(out))
+
+		c.MaxEvidenceAgeSeconds = 30
+		out, err = json.Marshal(&c)
+		require.NoError(t, err)
+		assert.Contains(t, string(out), `"max_evidence_age_seconds":30`)
+		assert.NotContains(t, string(out), `"max_evidence_age_seconds":0`)
+	}
+
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &c))
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "max_evidence_age_seconds")
 }
 
 // A condition stored in the old form could name one digest twice, under
