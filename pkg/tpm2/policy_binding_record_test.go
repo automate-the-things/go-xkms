@@ -193,18 +193,21 @@ func TestBindingApprovals(t *testing.T) {
 	assert.Equal(t, tpm2.Marshal(first.AuthorityPublic), authority)
 	assert.Len(t, approvals, 2)
 
-	// A revoked branch keeps its position as an empty entry.
-	authority, approvals, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil, second}}, recordScope, recordPolicy)
+	// A revoked branch has no approval; the record keeps the others'
+	// positions with an empty entry for it.
+	positioned := recordApproval(recordAuthority(1))
+	positioned.Position = 2
+	authority, approvals, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{first, positioned}}, recordScope, recordPolicy)
 	require.NoError(t, err)
 	assert.Equal(t, tpm2.Marshal(second.AuthorityPublic), authority)
-	require.Len(t, approvals, 2)
-	assert.Empty(t, approvals[0])
-	assert.NotEmpty(t, approvals[1])
+	require.Len(t, approvals, 3)
+	assert.NotEmpty(t, approvals[0])
+	assert.Empty(t, approvals[1])
+	assert.NotEmpty(t, approvals[2])
 
 	for name, r := range map[string]recordResolver{
 		"revoked":           {err: &errs.Detail{Err: ErrPolicyRevoked, Detail: recordPolicy}},
 		"no approvals":      {},
-		"only revoked":      {approvals: []*PolicyApproval{nil, nil}},
 		"mixed authorities": {approvals: []*PolicyApproval{first, recordApproval(recordAuthority(2))}},
 	} {
 		authority, approvals, err := bindingApprovals(r, recordScope, recordPolicy)
@@ -216,6 +219,10 @@ func TestBindingApprovals(t *testing.T) {
 	failure := errors.New("registry down")
 	_, _, err = bindingApprovals(recordResolver{err: failure}, recordScope, recordPolicy)
 	assert.ErrorIs(t, err, failure)
+	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil, second}}, recordScope, recordPolicy)
+	assert.ErrorIs(t, err, ErrInvalidPolicyApproval, "a nil approval")
+	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{positioned, first}}, recordScope, recordPolicy)
+	assert.ErrorIs(t, err, ErrInvalidPolicyApproval, "positions out of branch order")
 	long := recordApproval(recordAuthority(1))
 	long.PolicyRef = make([]byte, maxApprovalField+1)
 	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{long}}, recordScope, recordPolicy)
@@ -287,6 +294,21 @@ func TestStaticPolicyResolver(t *testing.T) {
 	assert.ErrorIs(t, err, ErrPolicyBindingUnknown)
 	_, err = r.Approvals("other", recordPolicy)
 	assert.ErrorIs(t, err, ErrPolicyBindingUnknown)
+
+	// A record of a policy approved in part answers its approved branches
+	// alone, each with its position, and no nil entry.
+	positioned := recordApproval(recordAuthority(1))
+	positioned.Position = 1
+	partial := recordBinding(t, positioned)
+	partial.Policy = "partial"
+	require.Equal(t, [][]byte{{}}, partial.Approvals[:1], "the record keeps branch 0's position empty")
+	r, err = NewStaticPolicyResolver(marshalRecord(t, partial))
+	require.NoError(t, err)
+	approvals, err = r.Approvals(recordScope, "partial")
+	require.NoError(t, err)
+	require.Len(t, approvals, 1)
+	assert.NotNil(t, approvals[0])
+	assert.Equal(t, 1, approvals[0].Position)
 
 	empty, err := NewStaticPolicyResolver()
 	require.NoError(t, err)
