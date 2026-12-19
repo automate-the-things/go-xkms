@@ -89,8 +89,7 @@ func TestTenantTPMPolicies_BranchUpdate(t *testing.T) {
 	branch := "next"
 
 	_, err = p.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot", Branch: branch})
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrTPMPolicyBranchUpdate, "a branch without reference values reaches the service, which re-approves a non-pcr branch")
+	require.ErrorIs(t, err, ErrTPMPolicyBranchUpdate, "a branch without reference values")
 	_, err = p.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot", ReferenceValues: []byte{0xd2}})
 	require.ErrorIs(t, err, ErrTPMPolicyBranchUpdate, "reference values without a branch")
 
