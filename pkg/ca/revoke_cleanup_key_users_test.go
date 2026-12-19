@@ -33,8 +33,8 @@ func TestKeyUsedByLiveCertificate_OtherVersionOfCloudKey(t *testing.T) {
 
 	attrs := sharedKeyAttrs("cloud-shared-key")
 	attrs.StoreType = types.StoreGCPKMS
-	require.NoError(t, ca.writeIssuedKeyRecord(ctx, revoked.SerialNumber, attrs, false, revoked.RawSubjectPublicKeyInfo))
-	require.NoError(t, ca.writeIssuedKeyRecord(ctx, other.SerialNumber, attrs, false, other.RawSubjectPublicKeyInfo))
+	require.NoError(t, ca.writeIssuedKeyRecord(ctx, revoked.SerialNumber, attrs, false, false, revoked.RawSubjectPublicKeyInfo))
+	require.NoError(t, ca.writeIssuedKeyRecord(ctx, other.SerialNumber, attrs, false, false, other.RawSubjectPublicKeyInfo))
 
 	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, revoked)
 	require.NoError(t, err)
@@ -43,8 +43,8 @@ func TestKeyUsedByLiveCertificate_OtherVersionOfCloudKey(t *testing.T) {
 	// A software key is one generation: a record of another public key
 	// certifies a key rotated since.
 	softAttrs := sharedKeyAttrs("soft-shared-key")
-	require.NoError(t, ca.writeIssuedKeyRecord(ctx, revoked.SerialNumber, softAttrs, false, revoked.RawSubjectPublicKeyInfo))
-	require.NoError(t, ca.writeIssuedKeyRecord(ctx, other.SerialNumber, softAttrs, false, other.RawSubjectPublicKeyInfo))
+	require.NoError(t, ca.writeIssuedKeyRecord(ctx, revoked.SerialNumber, softAttrs, false, false, revoked.RawSubjectPublicKeyInfo))
+	require.NoError(t, ca.writeIssuedKeyRecord(ctx, other.SerialNumber, softAttrs, false, false, other.RawSubjectPublicKeyInfo))
 	used, err = ca.keyUsedByLiveCertificate(ctx, softAttrs, revoked)
 	require.NoError(t, err)
 	require.False(t, used, "a certificate of a rotated software key is no user of this one")

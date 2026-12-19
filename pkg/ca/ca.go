@@ -2899,10 +2899,21 @@ func (ca *CA) issueSignedSpec(
 		}
 		return pubErr
 	}
+	// A record written ahead of publication is pending until the certificate
+	// is stored: a stop between the writes, or a record write that commits
+	// and then fails, leaves no false user of the key.
+	callerManaged := opts != nil && opts.issuedKey == nil
 	if keyRecord != nil {
-		callerManaged := opts.issuedKey == nil
-		if err := ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, cert.RawSubjectPublicKeyInfo); err != nil {
+		if err := ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, publish, cert.RawSubjectPublicKeyInfo); err != nil {
 			return nil, rollbackTenant(err)
+		}
+	}
+	// Once the certificate is stored its record is no longer pending. A
+	// failure to clear the flag leaves the certificate published: a pending
+	// record whose certificate is stored still counts as a user of the key.
+	clearPending := func() {
+		if keyRecord != nil {
+			_ = ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, false, cert.RawSubjectPublicKeyInfo)
 		}
 	}
 	if publish {
@@ -2918,6 +2929,7 @@ func (ca *CA) issueSignedSpec(
 				return nil, errors.Join(storeErr, readErr)
 			}
 			if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
+				clearPending()
 				return cert, nil
 			}
 			if keyRecord != nil {
@@ -2927,6 +2939,7 @@ func (ca *CA) issueSignedSpec(
 			}
 			return nil, rollbackTenant(storeErr)
 		}
+		clearPending()
 	}
 
 	return cert, nil
