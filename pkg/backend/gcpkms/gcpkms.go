@@ -260,38 +260,6 @@ func (b *Backend) Type() types.BackendType {
 	return backend.BackendTypeGCPKMS
 }
 
-// GeneratedSignatureAlgorithms returns the signature algorithms of the
-// template GenerateKey creates a key attrs describes from: one per key,
-// since a Cloud KMS key version signs with the single algorithm it was
-// created as (an RSA key is RSA_SIGN_PKCS1_<size>_SHA256, an EC key
-// EC_SIGN_P256_SHA256 or EC_SIGN_P384_SHA384). ok is false for a key this
-// backend creates no signing template for.
-func (b *Backend) GeneratedSignatureAlgorithms(attrs *types.KeyAttributes) ([]x509.SignatureAlgorithm, bool) {
-	if attrs == nil || attrs.IsSymmetric() {
-		return nil, false
-	}
-	var (
-		algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
-		err       error
-	)
-	switch attrs.KeyAlgorithm {
-	case x509.RSA:
-		algorithm, err = rsaSignAlgorithm(attrs)
-	case x509.ECDSA:
-		algorithm, err = mapCurveToAlgorithm(ecCurve(attrs))
-	default:
-		return nil, false
-	}
-	if err != nil {
-		// GenerateKey refuses this key: it signs with nothing.
-		return []x509.SignatureAlgorithm{}, true
-	}
-	if sig := signatureAlgorithm(algorithm); sig != x509.UnknownSignatureAlgorithm {
-		return []x509.SignatureAlgorithm{sig}, true
-	}
-	return []x509.SignatureAlgorithm{}, true
-}
-
 // Capabilities returns the capabilities of this backend.
 // GCP KMS is a cloud-based HSM service with hardware-backed security.
 // SecurityLevel is Medium - keys are protected by cloud HSMs but network-dependent.

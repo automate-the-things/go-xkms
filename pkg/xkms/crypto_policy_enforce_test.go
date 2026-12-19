@@ -15,6 +15,7 @@ package xkms
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
@@ -155,7 +156,6 @@ func TestEnforce_SignatureRetiredWithNoGraceDate(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired, "with no grace date verification stops with use")
 }
 
-
 // TestEnforce_FailedPolicyStoreRefuses: a service whose configured policy
 // store failed to build refuses the key verbs a policy would judge; one
 // with no store wired at all signs unlimited.
@@ -176,7 +176,6 @@ func TestEnforce_FailedPolicyStoreRefuses(t *testing.T) {
 	svc.SetCryptoPolicyStore(store)
 	sign(t, svc, "signer", []byte("d"))
 }
-
 
 // peMLDSA returns a policy enforcer whose service also has a quantum
 // backend, with an ML-DSA-65 signing key "pq" and its signature over "d".
@@ -408,7 +407,6 @@ func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key has no ECDSA-SHA384 signature")
 }
 
-
 // TestEnforce_SignUsesTheJudgedSigner: a governed Sign signs with the signer
 // the policy judged. A backend that resolves another key (here Ed25519, a
 // family the policy excludes) for a later Signer call signs nothing.
@@ -522,7 +520,6 @@ func TestEnforce_WrappedKeyRetiredAfterGrace(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 }
 
-
 // TestEnforce_SizeNamedWrapNeedsThatKeySize: a policy allowing only
 // AES_256_KWP does not admit a wrap or unwrap under a 128-bit key, though
 // the wrap implementation would run it as generic AES-KWP.
@@ -584,17 +581,11 @@ func TestEnforce_GenerateKeyRefusesARetiredName(t *testing.T) {
 	genKey(t, e.svc, "", "ec", "ecdsa", 0)
 }
 
-
-// templatedProvider is a key provider that creates every RSA key from a
-// fixed PKCS#1 SHA-256 template, as GCP KMS does.
+// templatedProvider is a key provider that reports itself as GCP KMS,
+// whose keys are created from a fixed signing template.
 type templatedProvider struct{ types.KeyProvider }
 
-func (templatedProvider) GeneratedSignatureAlgorithms(attrs *types.KeyAttributes) ([]x509.SignatureAlgorithm, bool) {
-	if attrs.KeyAlgorithm != x509.RSA {
-		return nil, false
-	}
-	return []x509.SignatureAlgorithm{x509.SHA256WithRSA}, true
-}
+func (templatedProvider) Type() types.BackendType { return types.BackendTypeGCPKMS }
 
 type templatedBackend struct{ Backend }
 
@@ -621,7 +612,37 @@ func TestEnforce_GenerateKeyJudgesTheBackendTemplate(t *testing.T) {
 
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
 	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "ec", KeyType: "signing", Algorithm: "ecdsa"})
-	require.NoError(t, err, "a key the template does not limit keeps its own names")
+	require.NoError(t, err, "the P-256 template's scheme is allowed")
+}
+
+// TestGCPKMSSignatureTemplate: a GCP KMS key is named by the one scheme of
+// the template GenerateKey creates it from, and a key with no template
+// signs with nothing.
+func TestGCPKMSSignatureTemplate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		attrs   *types.KeyAttributes
+		want    []x509.SignatureAlgorithm
+		limited bool
+	}{
+		"RSA default size": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.RSA}, want: []x509.SignatureAlgorithm{x509.SHA256WithRSA}, limited: true},
+		"RSA 4096": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 4096}},
+			want: []x509.SignatureAlgorithm{x509.SHA256WithRSA}, limited: true},
+		"RSA unsupported size": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 1024}},
+			want: []x509.SignatureAlgorithm{}, limited: true},
+		"P-256": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.ECDSA}, want: []x509.SignatureAlgorithm{x509.ECDSAWithSHA256}, limited: true},
+		"P-384": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}},
+			want: []x509.SignatureAlgorithm{x509.ECDSAWithSHA384}, limited: true},
+		"P-521": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P521()}},
+			want: []x509.SignatureAlgorithm{}, limited: true},
+		"Ed25519": {attrs: &types.KeyAttributes{KeyAlgorithm: x509.Ed25519}},
+		"nil":     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, limited := gcpKMSSignatureTemplate(tc.attrs)
+			require.Equal(t, tc.limited, limited)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // --- tenant policy and cache ---

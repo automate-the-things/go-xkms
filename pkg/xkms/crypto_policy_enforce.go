@@ -156,27 +156,57 @@ func (s *XKMSService) permitVerifyAlgorithm(ctx context.Context, use cryptoagili
 	return policyRefusal(cryptoagility.PermitVerify(use, name, operator, tenant, cryptoPolicyNow()))
 }
 
-// generatedSignatureAlgorithms is a key provider whose new signing keys
-// sign with a fixed set of schemes its generation template names (GCP KMS
-// creates an RSA key as RSA_SIGN_PKCS1_<size>_SHA256, so it never signs
-// PSS or with another hash). ok false means the template does not limit
-// the key's schemes, or attrs is not a key the provider creates that way.
-type generatedSignatureAlgorithms interface {
-	GeneratedSignatureAlgorithms(attrs *types.KeyAttributes) (algorithms []x509.SignatureAlgorithm, ok bool)
+// gcpKMSSignatureTemplate returns the signature schemes of the template
+// GCP KMS creates a key attrs describes from: a Cloud KMS key version signs
+// with the single algorithm it was created as, RSA_SIGN_PKCS1_<size>_SHA256
+// for an RSA key and EC_SIGN_P256_SHA256 or EC_SIGN_P384_SHA384 for an EC
+// key, so it never signs PSS or with another hash. A key the backend has no
+// template for signs with nothing. ok is false for a key that is not RSA or
+// ECDSA. It follows rsaSignAlgorithms and ecSignAlgorithms in
+// pkg/backend/gcpkms.
+func gcpKMSSignatureTemplate(attrs *types.KeyAttributes) (algorithms []x509.SignatureAlgorithm, ok bool) {
+	if attrs == nil || attrs.IsSymmetric() {
+		return nil, false
+	}
+	switch attrs.KeyAlgorithm {
+	case x509.RSA:
+		size := types.RSAKeySize2048
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
+			size = attrs.RSAAttributes.KeySize
+		}
+		switch size {
+		case types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096:
+			return []x509.SignatureAlgorithm{x509.SHA256WithRSA}, true
+		}
+		return []x509.SignatureAlgorithm{}, true
+	case x509.ECDSA:
+		curve := "P-256"
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
+			curve = attrs.ECCAttributes.Curve.Params().Name
+		}
+		switch curve {
+		case "P-256":
+			return []x509.SignatureAlgorithm{x509.ECDSAWithSHA256}, true
+		case "P-384":
+			return []x509.SignatureAlgorithm{x509.ECDSAWithSHA384}, true
+		}
+		return []x509.SignatureAlgorithm{}, true
+	}
+	return nil, false
 }
 
 // permitKeyCreation refuses a key no name of which the caller's policies
-// let into new use for the key's use. When b's provider creates the key
-// from a fixed template (generatedSignatureAlgorithms), only the schemes of
-// that template are its names.
+// let into new use for the key's use. A GCP KMS backend creates the key
+// from a fixed template, so only the schemes of that template are its names
+// (gcpKMSSignatureTemplate).
 func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
 	use, names, ok := keyCreationNames(attrs)
 	if !ok {
 		return nil
 	}
 	if use == cryptoagility.UseSignedDocument && b != nil {
-		if g, isTemplated := b.KeyProvider().(generatedSignatureAlgorithms); isTemplated {
-			if algorithms, limited := g.GeneratedSignatureAlgorithms(attrs); limited {
+		if kp := b.KeyProvider(); kp != nil && kp.Type() == types.BackendTypeGCPKMS {
+			if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
 				names = templateSignatureNames(attrs, algorithms)
 			}
 		}
@@ -240,7 +270,6 @@ func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoag
 	}
 	return cryptoagility.UseSignedDocument, names, true
 }
-
 
 // x509SignatureSchemes is the hash and padding of each x509 signature
 // algorithm a key-generation template can name.
@@ -493,7 +522,6 @@ func storedSecretName(k *versionedKey, mode string) cryptoagility.Name {
 	return name
 }
 
-
 // wrapNamedAESBits is the AES key size a size-named key wrap names.
 var wrapNamedAESBits = map[types.KeyWrapAlgorithm]int{
 	types.WrapAES128KWP: 128,
@@ -530,7 +558,6 @@ func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
 	}
 	return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs a %d-bit AES key; the wrapping key is %d-bit", algorithm, want, got)}
 }
-
 
 // precheckWrapKeySize runs checkWrapKeySize on a WrapKeyByID request's
 // wrapping key before the target is exported. A wrapping key that does not
