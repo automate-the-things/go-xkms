@@ -73,9 +73,11 @@ type Appraisal interface {
 	// measurement log records; any one refuses a release.
 	PolicyExceptions() []string
 	// EvidenceTime is when the evidence was produced, or the zero time
-	// when the evidence carries no wall-clock production time (a TPM quote
-	// carries only TPM uptime). The release judges a given time; the age
-	// that decides is always measured from the bound nonce's issue time.
+	// when the evidence carries no wall-clock production time. The zero
+	// time releases only for a format registered with the protocol binding,
+	// whose binding covers the nonce; on the raw-key path it is refused as
+	// stale. The age that decides is also measured from the bound nonce's
+	// issue time.
 	EvidenceTime() time.Time
 	// BoundKey is the uncompressed SEC 1 P-256 public key the evidence
 	// binds; a release is wrapped to it.
@@ -96,8 +98,8 @@ type Appraisal interface {
 	// An adapter must return only a nonce it verified inside the signed
 	// evidence (the report data of confidential-VM evidence, the qualifying
 	// data of a TPM quote), never one the caller supplied, and nil when the
-	// evidence binds none. On the raw-key binding path, and for evidence
-	// with no EvidenceTime, this check is the only proof of freshness.
+	// evidence binds none. On the raw-key binding path the binding does not
+	// cover the nonce, so this check and EvidenceTime prove freshness there.
 	Nonce() []byte
 	// RootClass is the root class the appraisal established for the
 	// attesting TPM (a claims.RootClass name), or "" when it cannot tell;
@@ -296,7 +298,8 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	// The binding is step 6 of the decision and the class policy step 7:
 	// a result that binds the wrong recipient key is refused as such, never
 	// masked by a class refusal.
-	pub, suite, reason, detail := boundKey(a, r.registry.protocolBound(a.Format()))
+	bound := r.registry.protocolBound(a.Format())
+	pub, suite, reason, detail := boundKey(a, bound)
 	if reason != "" {
 		return nil, "", reason, detail
 	}
@@ -323,11 +326,14 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	if n := len(a.PolicyExceptions()); n > 0 {
 		return nil, "", ReasonPolicyException, fmt.Sprintf("%d exception(s)", n)
 	}
-	// A production time is judged when the evidence carries one. A TPM
-	// quote carries only TPM uptime, so its adapter leaves the time unset:
-	// the nonce's issue time below then decides alone, as the contract (§3)
-	// defines the age.
+	// A production time is judged when the evidence carries one. Evidence
+	// without one releases only when its binding is the protocol binding,
+	// which the releaser computes over the nonce itself; on the raw-key path
+	// the binding does not cover the nonce, so a missing time is refused.
 	at := a.EvidenceTime()
+	if at.IsZero() && !bound {
+		return nil, "", ReasonEvidenceStale, "evidence time missing"
+	}
 	if at.After(now) {
 		return nil, "", ReasonEvidenceFuture, ""
 	}
@@ -481,7 +487,11 @@ func protocolBinding(a Appraisal, pub *ecdh.PublicKey, params Params) ([]byte, e
 	return BindingDigest(params, a.Nonce(), spki)
 }
 
-// sealSuites are the suites this build wraps a release with.
+// sealSuites are the suites this build wraps a release with. On the
+// raw-key path the suite offer is the adapter's report, which the binding
+// does not authenticate; with one sealing suite no offer selects another.
+// Before a second suite is added, negotiation must be limited to the
+// protocol-bound paths, whose binding covers the offer.
 var sealSuites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
 
 // selectSuite returns the suite a release is wrapped with, from the allowed

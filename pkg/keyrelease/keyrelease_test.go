@@ -251,49 +251,53 @@ func TestReleaseKeyAtMaximumAge(t *testing.T) {
 	assert.NotNil(t, rel)
 }
 
-// A verified TPM quote carries TPM uptime, not a wall-clock production
-// time, so its appraisal gives no evidence time. Bound to a freshly
-// consumed nonce it releases: the age is the nonce's (contract §3). The same
-// quote on a nonce older than the maximum is refused as stale.
-func TestReleaseKey_TPMQuoteWithoutProductionTime(t *testing.T) {
+// A TPM quote's binding is the SHA-512 digest of the raw key, which does not
+// cover the nonce, so a quote with no production time is refused as stale
+// even when it echoes the freshly consumed nonce: an old quote for the same
+// recipient key, replayed with a fresh nonce, releases nothing. Evidence
+// whose protocol binding the releaser computes over the nonce needs no
+// production time, and its age is the nonce's (contract §3).
+func TestReleaseKey_NonceReplayWithoutEvidenceTimeRefused(t *testing.T) {
 	challenges := NewChallengeStore(time.Minute, func() time.Time { return testNow.Add(-10 * time.Second) })
 	ch, err := challenges.Issue("acme", "workload", "payments-dek")
 	require.NoError(t, err)
 	issued, err := challenges.Consume("acme", "workload", "payments-dek", ch.Nonce)
 	require.NoError(t, err)
-
-	rec := testRecord()
-	rec.Policy.Release.PlatformClasses = []string{classTPM}
 	priv := workloadKey(t)
-	quote := func() *fakeAppraisal {
+
+	t.Run("raw-key binding refused", func(t *testing.T) {
+		sink := &recordingSink{}
+		rec := testRecord()
+		rec.Policy.Release.PlatformClasses = []string{classTPM}
 		a := boundAppraisal(t, priv.PublicKey())
 		a.format = formatTPM
 		a.evidenceTime = time.Time{}
 		a.nonce = ch.Nonce
-		return a
-	}
+		rel, err := newTestReleaser(t, sink).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
+		assert.Nil(t, rel)
+		var refusal *RefusalError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+		assert.Contains(t, refusal.Error(), "evidence time missing")
+		require.Len(t, sink.events, 1)
+		assert.Equal(t, ReasonEvidenceStale, sink.events[0].Reason)
+	})
 
-	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: issued})
-	require.NoError(t, err)
-	require.NotNil(t, rel)
+	t.Run("protocol binding releases", func(t *testing.T) {
+		a := protocolBound(t, priv.PublicKey())
+		a.evidenceTime = time.Time{}
+		rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: a, Nonce: testNonce, NonceIssuedAt: issued})
+		require.NoError(t, err)
+		require.NotNil(t, rel)
 
-	rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: quote(), Nonce: ch.Nonce, NonceIssuedAt: testNow.Add(-5*time.Minute - time.Second)})
-	assert.Nil(t, rel)
-	var refusal *RefusalError
-	require.ErrorAs(t, err, &refusal)
-	assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
-
-	// With no production time the bound nonce is the only freshness proof:
-	// a quote binding another nonce, or none, is refused however fresh the
-	// presented nonce is.
-	for name, bound := range map[string][]byte{"other nonce": bytes.Repeat([]byte{0x5a}, NonceSize), "no nonce": {}} {
-		a := quote()
-		a.nonce = bound
-		rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a, Nonce: ch.Nonce, NonceIssuedAt: issued})
-		assert.Nil(t, rel, name)
-		require.ErrorAs(t, err, &refusal, name)
-		assert.Equal(t, ReasonKeyBinding, refusal.Reason, name)
-	}
+		stale := protocolBound(t, priv.PublicKey())
+		stale.evidenceTime = time.Time{}
+		rel, err = newTestReleaser(t, &recordingSink{}).ReleaseKey(context.Background(), Request{Record: testRecord(), Material: keyMaterial(t), Appraisal: stale, Nonce: testNonce, NonceIssuedAt: testNow.Add(-5*time.Minute - time.Second)})
+		assert.Nil(t, rel)
+		var refusal *RefusalError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, ReasonEvidenceStale, refusal.Reason)
+	})
 }
 
 // Evidence age is measured from the nonce's issue, the server timestamp
@@ -416,6 +420,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "no policy", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy = nil }},
 		{name: "no condition", reason: ReasonNoCondition, record: func(r *keypolicy.Record) { r.Policy.Release = nil }},
 		{name: "invalid condition", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = -1 }},
+		{name: "invalid condition zero age", reason: ReasonInvalidCondition, record: func(r *keypolicy.Record) { r.Policy.Release.MaxEvidenceAgeSeconds = 0 }},
 		{name: "not verified", reason: ReasonNotVerified, apprl: func(a *fakeAppraisal) { a.verified = false }},
 		{name: "unregistered format", reason: ReasonUnknownFormat, apprl: func(a *fakeAppraisal) { a.format = "test/unknown" }},
 		{name: "class not allowed", reason: ReasonPlatformClass, apprl: func(a *fakeAppraisal) { a.format = formatTPM }},
@@ -425,6 +430,7 @@ func TestReleaseKeyRefusals(t *testing.T) {
 		{name: "measurement missing", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { delete(a.measurements, "launch") }},
 		{name: "measurement differs", reason: ReasonMeasurement, apprl: func(a *fakeAppraisal) { a.measurements["launch"] = []byte{0xaa, 0xbb, 0xcd} }},
 		{name: "policy exception in log", reason: ReasonPolicyException, apprl: func(a *fakeAppraisal) { a.exceptions = []string{"secure-boot-disabled"} }},
+		{name: "evidence time missing", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = time.Time{} }},
 		{name: "evidence too old", reason: ReasonEvidenceStale, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(-5*time.Minute - time.Second) }},
 		{name: "evidence from the future", reason: ReasonEvidenceFuture, apprl: func(a *fakeAppraisal) { a.evidenceTime = testNow.Add(time.Second) }},
 		{name: "binding mismatch", reason: ReasonKeyBinding, apprl: func(a *fakeAppraisal) { a.boundKey = other.PublicKey().Bytes() }},
@@ -1392,6 +1398,31 @@ func TestJudge_FormatBindingIsItsOwnRegistration(t *testing.T) {
 	p := protocolBound(t, workloadKey(t).PublicKey())
 	p.format = custom
 	requireJudged(t, r, testRecord(), p.fakeAppraisal, "")
+}
+
+// A confidential-VM report registered under a name and class the registry
+// does not know as protocol-bound is held to the raw-key binding, which its
+// report data does not meet: it is refused as a key binding mismatch, never
+// released on a weaker binding.
+func TestJudge_UnknownCVMRegistrationFailsClosed(t *testing.T) {
+	const vendor EvidenceFormat = "test/vendor-snp-report"
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(vendor, "vendor-cvm"))
+	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{"vendor-cvm"}
+	p := protocolBound(t, workloadKey(t).PublicKey())
+	p.format = vendor
+	requireJudged(t, r, rec, p.fakeAppraisal, ReasonKeyBinding)
+}
+
+// The raw-key path takes its suite offer from the adapter's report, which
+// its binding does not authenticate: that is safe only while the build seals
+// with one suite. A second sealing suite must first restrict negotiation to
+// the protocol-bound paths.
+func TestSealSuites_OneSuiteWhileTheRawKeyOfferIsUnauthenticated(t *testing.T) {
+	assert.Equal(t, []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}, sealSuites)
 }
 
 // The protocol-bound classes are the contract's platform-class names
