@@ -113,8 +113,8 @@ func TestHarness_RunScopedOwnership(t *testing.T) {
 	if etcd == api {
 		t.Errorf("etcd and API server share the name %q", etcd)
 	}
-	labels := strings.Join(ownerLabels(run, "abcd1234"), " ")
-	for _, want := range []string{harnessLabel + "=abcd1234", harnessRunLabel + "=" + run} {
+	labels := strings.Join(ownerLabels(run, "abcd1234", "peer0"), " ")
+	for _, want := range []string{harnessLabel + "=abcd1234", harnessRunLabel + "=" + run, harnessPeerLabel + "=peer0"} {
 		if !strings.Contains(labels, "--label "+want) {
 			t.Errorf("owner labels %q lack %s", labels, want)
 		}
@@ -127,6 +127,75 @@ func TestHarness_RunScopedOwnership(t *testing.T) {
 	t.Setenv(RunEnv, "go-xkms-ci-1;rm")
 	if _, err := runScope(); err == nil {
 		t.Errorf("runScope accepted %s=%q", RunEnv, "go-xkms-ci-1;rm")
+	}
+}
+
+// fakeReapDocker answers the docker calls of reapOrphans: ps lists
+// $FAKE_PS, inspect answers for the peers below, and every call is logged to
+// $FAKE_LOG.
+const fakeReapDocker = `#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+ps) printf "$FAKE_PS" ;;
+inspect)
+  for last; do :; done
+  case "$last" in
+  peer-gone) echo "Error: No such container: $last" >&2; exit 1 ;;
+  peer-live) echo running ;;
+  peer-exited) echo exited ;;
+  *) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+  esac ;;
+esac
+`
+
+// runReap runs reapOrphans against fakeReapDocker listing ps and returns its
+// error and the docker calls it made.
+func runReap(t *testing.T, ps string) ([]string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fakeReapDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "log")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_LOG", log)
+	t.Setenv("FAKE_PS", ps)
+	err := reapOrphans(context.Background())
+	data, _ := os.ReadFile(log)
+	return strings.Split(strings.TrimSpace(string(data)), "\n"), err
+}
+
+// TestReapOrphans: the stale-stack reaper never removes a running
+// container, so a harness whose test process died is removed once its peer,
+// the container the test ran in, is gone or stopped; a harness whose peer
+// runs, or whose peer docker cannot account for, is left alone.
+func TestReapOrphans(t *testing.T) {
+	calls, err := runReap(t, `c1 peer-gone\nc2 peer-live\nc3 peer-gone\nc4 peer-exited\n`)
+	if err != nil {
+		t.Fatalf("reapOrphans: %v", err)
+	}
+	if !strings.Contains(calls[0], "--filter label="+harnessPeerLabel) {
+		t.Errorf("ps call %q does not select by %s", calls[0], harnessPeerLabel)
+	}
+	var rms []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "rm ") {
+			rms = append(rms, c)
+		}
+	}
+	want := []string{"rm -f -v c1 c3", "rm -f -v c4"}
+	if strings.Join(rms, "|") != strings.Join(want, "|") {
+		t.Errorf("removed %q, want %q", rms, want)
+	}
+
+	calls, err = runReap(t, `c1 peer-unknown\nc2 peer-gone\n`)
+	if err == nil {
+		t.Errorf("reapOrphans succeeded when docker could not inspect a peer")
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "rm ") {
+			t.Errorf("reapOrphans removed %q although a peer could not be inspected", c)
+		}
 	}
 }
 

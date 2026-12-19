@@ -2013,7 +2013,9 @@ clean-run-images:
 # COMPOSE_NS (harness.go, harnessRunLabel). clean_kubernetes_harness removes
 # this run's, and only this run's, by that label: a go test timeout or a
 # cancelled job skips the harness's own cleanup, and the stale-stack reaper
-# takes a container only hours later. One line, so it splices into a
+# never takes a running container. A job that dies before this runs leaves
+# them running; the next harness to start removes them once the container
+# the dead job's test ran in is gone or stopped (harness.go, reapOrphans). One line, so it splices into a
 # recipe's shell chain; it fails when docker cannot list the run's containers
 # (an unreachable daemon would otherwise pass for a clean run) or cannot
 # remove one it found.
