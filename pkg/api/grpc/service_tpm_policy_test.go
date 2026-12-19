@@ -137,18 +137,26 @@ func TestTPMPolicyRPCs_CarryBranchAndReferenceValues(t *testing.T) {
 	corim := []byte{0xd2, 0x84, 0x43, 0xa1, 0x01, 0x26}
 
 	tests := []struct {
-		name string
-		req  *pb.TPMPolicyUpdateRequest
-		code codes.Code
+		name  string
+		req   *pb.TPMPolicyUpdateRequest
+		code  codes.Code
+		cause string
 	}{
-		{"branch without reference values", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next"}, codes.InvalidArgument},
-		{"reference values without a branch", &pb.TPMPolicyUpdateRequest{Name: "boot", ReferenceValues: corim}, codes.InvalidArgument},
-		{"branch and reference values without a signer", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next", ReferenceValues: corim}, codes.FailedPrecondition},
+		// A branch named alone is no longer refused at the transport: it
+		// reaches the policy service, which re-approves a branch with no pcr
+		// condition and refuses a pcr branch. The offline fixture has no TPM,
+		// so the service fails opening the tenant's scope.
+		{"branch without reference values reaches the service", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next"}, codes.Internal, `tpmpolicy: scope "acme"`},
+		{"reference values without a branch", &pb.TPMPolicyUpdateRequest{Name: "boot", ReferenceValues: corim}, codes.InvalidArgument, ""},
+		{"branch and reference values without a signer", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next", ReferenceValues: corim}, codes.FailedPrecondition, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := s.TPMPolicyUpdate(ctx, tt.req)
 			assert.Equal(t, tt.code, status.Code(err), "%v", err)
+			if tt.cause != "" {
+				assert.ErrorContains(t, err, tt.cause)
+			}
 		})
 	}
 }
