@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math/big"
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -96,22 +95,29 @@ func iakCertDERFromCSR(packedCSR []byte) ([]byte, error) {
 // resolving against server and a single device spec named "dev1", TPM left
 // nil so it opens and provisions the in-process simulator exactly as
 // production configuration with no TPM section would.
-// freeChallengePort returns a loopback TCP port nothing listens on, so
-// tests in parallel packages never bind the same fixed challenge port.
-func freeChallengePort(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	require.NoError(t, err)
-	require.NoError(t, l.Close())
-	return port
-}
+// The challenge listener binds port 0 on loopback, so the kernel assigns a
+// free port at bind time: tests in parallel packages never collide on a
+// fixed port, and no port is chosen first and released, which would leave a
+// window for another process to take it before enrollment binds. The fake
+// ACME server never dials the listener, so its port need not be known.
+const (
+	deviceChallengeHost = "127.0.0.1"
+	deviceChallengePort = "0"
+)
 
 func deviceHandlerRouter(t *testing.T, server *testutil.FakeACMEDirectory) http.Handler {
 	t.Helper()
 
-	port := freeChallengePort(t)
+	service, err := svc.NewService(deviceHandlerConfig(t, server), slog.Default())
+	require.NoError(t, err)
+
+	return NewRouter(nil, service, slog.Default())
+}
+
+// deviceHandlerConfig is the service configuration deviceHandlerRouter
+// serves.
+func deviceHandlerConfig(t *testing.T, server *testutil.FakeACMEDirectory) *svc.Config {
+	t.Helper()
 
 	cfg := svc.DefaultConfig()
 	cfg.Storage.Options["path"] = t.TempDir()
@@ -128,13 +134,25 @@ func deviceHandlerRouter(t *testing.T, server *testutil.FakeACMEDirectory) http.
 		Account:    "acct",
 		CommonName: "device-under-test",
 		Identifier: "device-under-test",
-		Challenge:  svc.DeviceChallengeConfig{Port: port, Timeout: 30 * time.Second},
+		Challenge: svc.DeviceChallengeConfig{
+			ListenHost: deviceChallengeHost,
+			Port:       deviceChallengePort,
+			Timeout:    30 * time.Second,
+		},
 	}
+	return cfg
+}
 
-	service, err := svc.NewService(cfg, slog.Default())
-	require.NoError(t, err)
-
-	return NewRouter(nil, service, slog.Default())
+// TestDeviceHandlerConfig_ChallengePortAssignedAtBind pins that the device
+// handler tests never pick a challenge port ahead of enrollment: a port
+// chosen by listening and closing is free only until another process takes
+// it, so enrollment's bind could fail with "address already in use".
+func TestDeviceHandlerConfig_ChallengePortAssignedAtBind(t *testing.T) {
+	server := testutil.NewFakeACMEDirectory(t, nil, nil)
+	dev := deviceHandlerConfig(t, server).Devices["dev1"]
+	require.NotNil(t, dev)
+	require.Equal(t, "0", dev.Challenge.Port)
+	require.Equal(t, "127.0.0.1", dev.Challenge.ListenHost)
 }
 
 // TestDeviceEnroll_Success proves the deviceEnroll handler drives a real
