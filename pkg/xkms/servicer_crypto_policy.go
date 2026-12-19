@@ -43,10 +43,14 @@ import (
 var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 
 // SetCryptoPolicyStore wires the crypto policy store.
+//
+// The fault is cleared last and read first (CryptoPolicies,
+// enforcedCryptoPolicies), so a reader never sees a state between a
+// failure and the store that replaces it other than a refusal.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
-	s.cryptoPolicyFault.Store(nil)
 	s.cryptoPolicies.store(store)
 	s.cryptoPolicyCache.clear()
+	s.cryptoPolicyFault.Store(nil)
 }
 
 // SetCryptoPolicyStoreFailed records that the crypto policy store was
@@ -59,7 +63,11 @@ func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
 		cause = errors.New("unknown failure")
 	}
 	err := fmt.Errorf("%w: the crypto policy store failed to open: %w", ErrNotConfigured, cause)
+	// The fault is published before the previous store is dropped, so no
+	// call runs under that store's policies once the failure is recorded.
 	s.cryptoPolicyFault.Store(&err)
+	s.cryptoPolicies.store(nil)
+	s.cryptoPolicyCache.clear()
 }
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.
@@ -215,11 +223,11 @@ func caKeyAttributes(cert *x509.Certificate) (*types.KeyAttributes, bool) {
 // not stored, and every policy when no store is wired, is nil: it limits
 // nothing.
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
+	if fault := s.cryptoPolicyFault.Load(); fault != nil {
+		return nil, nil, *fault
+	}
 	store := s.cryptoPolicies.load()
 	if store == nil {
-		if fault := s.cryptoPolicyFault.Load(); fault != nil {
-			return nil, nil, *fault
-		}
 		return nil, nil, nil
 	}
 	name, err := policyTenant(ctx, "read crypto policies", "")
