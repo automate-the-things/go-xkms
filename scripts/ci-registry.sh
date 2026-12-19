@@ -358,7 +358,8 @@ manifest_get() {
 
 # token_get answers Bearer challenge $1 (Distribution "Token Authentication
 # Specification", "How to authenticate"): it asks the challenge's realm for a
-# token for its service and scopes with token_request.
+# token for its service and scopes with token_request: the space-separated
+# scopes $2 when given (manifest_copy asks for push), else the challenge's.
 token_get() {
   local challenge=${1#* } realm="" service="" scope=""
   local param_re='([A-Za-z_]+)="([^"]*)"'
@@ -370,7 +371,7 @@ token_get() {
     esac
     challenge=${challenge#*"${BASH_REMATCH[0]}"}
   done
-  token_request "$realm" "$service" "${scope:-repository:$name:pull}"
+  token_request "$realm" "$service" "${2:-${scope:-repository:$name:pull}}"
 }
 
 # token_request asks token service $1 for a token for service $2 and the
@@ -1594,6 +1595,74 @@ tags_get() {
   status=$out
 }
 
+# manifest_copy points tag $3 of repository $1 (<host>/<name>) at the
+# manifest tag $2 names, over scheme $4, by the registry API alone (OCI
+# Distribution Spec v1.1.1, "Pulling manifests" and "Pushing manifests"): a
+# GET of $2's manifest and a PUT of the same bytes, with the Content-Type the
+# registry served, under $3. The layers it names are in the same repository,
+# so no layer moves and nothing builds. (Not buildx imagetools, which speaks
+# https alone.) It authenticates as tag_list does: anonymously, then with a
+# token for pull and push for a Bearer challenge, or the credential in the
+# variables named $5 (user) and $6 (token) for a Basic one. It returns 0 when
+# the registry stored the manifest, or sets reply to what the registry said
+# and returns lookup_rc's code. The caller declares reply.
+manifest_copy() {
+  local host=${1%%/*} name=${1#*/} src=$2 dst=$3 scheme=$4 basic="" authorization="" dir status challenge url ctype out rc=0
+  reply=""
+  dir=$(mktemp -d)
+  cleanup+=("$dir")
+  [ $# -eq 4 ] || basic=$(printf '%s:%s' "${!5}" "${!6}" | base64 | tr -d '\n')
+  url="$scheme://$host/v2/$name/manifests/$src"
+  manifest_get "$url" || return $?
+  if [ "$status" = 401 ] && [ -z "$authorization" ]; then
+    challenge=$(header_value www-authenticate)
+    case ${challenge,,} in
+      "bearer "*) token_get "$challenge" "repository:$name:pull,push" || return $? ;;
+      *) authorization=${basic:+"Basic $basic"} ;;
+    esac
+    if [ -n "$authorization" ]; then
+      manifest_get "$url" || return $?
+    fi
+  fi
+  case $status in
+    200) ;;
+    404)
+      reply="HTTP 404 for $src"
+      return "${lookup_rc[missing]}"
+      ;;
+    401 | 403)
+      reply="HTTP $status for $src"
+      return "${lookup_rc[refused]}"
+      ;;
+    *)
+      reply="HTTP $status for $src"
+      return "${lookup_rc[unexpected]}"
+      ;;
+  esac
+  ctype=$(header_value content-type)
+  ctype=${ctype%%;*}
+  if [[ " ${manifest_types[*]} " != *" $ctype "* ]] || [ ! -s "$dir/manifest" ]; then
+    reply="a reply for $src that is no manifest (Content-Type '$ctype')"
+    return "${lookup_rc[unexpected]}"
+  fi
+  out=$(auth_config | curl -sS --max-time 60 -X PUT -H "Content-Type: $ctype" --data-binary "@$dir/manifest" -o /dev/null -D "$dir/headers" -K - -w '%{http_code}' "$scheme://$host/v2/$name/manifests/$dst" 2>"$dir/error") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    request_error
+    return "$(request_failure "$rc")"
+  fi
+  case $out in
+    201 | 200) return 0 ;;
+    401 | 403)
+      reply="HTTP $out for the PUT of $dst"
+      return "${lookup_rc[refused]}"
+      ;;
+    *)
+      reply="HTTP $out for the PUT of $dst"
+      return "${lookup_rc[unexpected]}"
+      ;;
+  esac
+}
+
 # queue-cache: #3189, the integration-images job's first step on a push to
 # main, before any build. It points each queue cache tag (queue_tag_of) of
 # the handoff repository at the image the merge group run that built this
@@ -1604,8 +1673,8 @@ tags_get() {
 # permission lets read) and takes the newest run and attempt whose tags
 # carry HEAD^{tree}: the merge queue fast-forwards main to the commit its
 # group run tested, so that run built exactly this tree. Each tag moves by a
-# registry retag (docker buildx imagetools create: a manifest written next
-# to the one the run pushed; no layer moves and nothing builds). No such run
+# registry retag (manifest_copy: the run's manifest written again under the
+# queue tag, by the registry API; no layer moves and nothing builds). No such run
 # (a push that did not come through the queue, a group whose images were
 # all pulled by their content), a tag list or login the registry refuses, or
 # a failed retag warns and leaves the tags as they were; it never fails the
@@ -1653,10 +1722,6 @@ queue_cache() {
     return 0
   fi
   echo "==> queue-cache: merge group run $run (attempt $attempt) built this tree ($tree)" >&2
-  if ! private_config || ! (push_login "$host"); then
-    warn "queue-cache: no login to $(registry_name "$host"); the queue cache tags stay as they were"
-    return 0
-  fi
   for img in $queue_images; do
     qt=$(queue_tag_of "$img")
     src=mq-$run-$attempt-$tree-${img#go-xkms-}
@@ -1664,11 +1729,11 @@ queue_cache() {
       echo "==> queue-cache: run $run handed over no $img under its run (pulled by its content, or not built); $repo:$qt stays as it was" >&2
       continue
     fi
-    if docker buildx imagetools create --tag "$repo:$qt" "$repo:$src" >&2; then
+    if manifest_copy "$repo" "$src" "$qt" "$scheme" ${user:+"$user" "$token"}; then
       n=$((n + 1))
       echo "==> queue-cache: $repo:$qt is $repo:$src" >&2
     else
-      warn "queue-cache: cannot point $repo:$qt at $repo:$src; it stays as it was"
+      warn "queue-cache: cannot point $repo:$qt at $repo:$src ($reply); it stays as it was"
     fi
   done
   echo "==> queue-cache: $n queue cache tags point at merge group run $run" >&2

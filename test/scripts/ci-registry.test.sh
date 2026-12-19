@@ -228,8 +228,10 @@ fi
 #   FAKE_TAGS      the tag list's tags (#3189), space-separated
 #   FAKE_TAGS_PAGE2  a second page of tags, which the first links to (Link: rel="next")
 #   FAKE_TAG_LIST  the tag list endpoint: ok (default), forbidden, error
+#   FAKE_PUT       a manifest PUT (#3189 queue-cache): ok (default, 201), forbidden, error
+# A PUT logs its Content-Type and body (curl-put-type, curl-put-body).
 # The Authorization header comes from a curl config on stdin (-K -) alone.
-out="" dump="" write="" url="" header="" query="" accept="" method=GET
+out="" dump="" write="" url="" header="" query="" accept="" method=GET ptype="" pbody=""
 while [ $# -gt 0 ]; do
   case $1 in
     -sS | --get) ;;
@@ -249,9 +251,18 @@ while [ $# -gt 0 ]; do
     -D) dump=$2; shift ;;
     -w) write=$2; shift ;;
     --data-urlencode) query+="&$2"; shift ;;
+    -X) method=$2; shift ;;
+    --data-binary)
+      case $2 in
+        @*) pbody=$(<"${2#@}") ;;
+        *) echo "curl: --data-binary '$2' is not a file" >&2; exit 2 ;;
+      esac
+      shift
+      ;;
     -H)
       case $2 in
         Accept:*) accept=${2#Accept: } ;;
+        Content-Type:*) ptype=${2#Content-Type: } ;;
         *) echo "curl: header '$2' outside the pipe" >&2; exit 2 ;;
       esac
       shift
@@ -284,6 +295,10 @@ case $header in
 esac
 echo "curl $method $url${query:+?${query#&}} auth=$who" >>"$FAKE_LOG"
 [ -z "$accept" ] || echo "curl-accept $accept" >>"$FAKE_LOG"
+if [ "$method" = PUT ]; then
+  echo "curl-put-type $ptype" >>"$FAKE_LOG"
+  echo "curl-put-body $pbody" >>"$FAKE_LOG"
+fi
 
 # respond <status> <content-type> <body> [header...]
 respond() {
@@ -379,6 +394,13 @@ case $path in
     respond 200 application/json "{\"name\":\"$name\",\"tags\":[$list]}" "${link[@]}"
     ;;
 esac
+if [ "$method" = PUT ]; then
+  case ${FAKE_PUT:-ok} in
+    forbidden) respond 403 application/json '{"errors":[{"code":"DENIED"}]}' ;;
+    error) respond 500 text/plain "internal error" ;;
+  esac
+  respond 201 "" ""
+fi
 case ${FAKE_MANIFEST:-found} in
   missing) respond 404 application/json '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' ;;
   denied) respond 401 application/json '{"errors":[{"code":"UNAUTHORIZED"}]}' ;;
@@ -1659,6 +1681,20 @@ done
 MQ_TAGS="run-42-3-1 mq-40-1-$OTHER_TREE-server mq-41-1-$TREE-dev mq-41-1-$TREE-server mq-42-1-$TREE-server mq-42-2-$TREE-dev mq-42-2-$TREE-server mq-42-2-$TREE-softhsm mq-42-2-$TREE-swtpm mq-42-2-$TREE-integration-suite mq-42-2-$TREE-integration-suite-softhsm"
 MAIN_PUSH=(GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main)
 
+# retagged <repo> <queue tag> <source tag>: queue-cache read the source tag's
+# manifest and PUT the same bytes, with the Content-Type the registry served,
+# under the queue tag, with the bearer token the registry issued for pull and
+# push: a registry retag by the API alone (no docker, no buildx imagetools).
+retagged() {
+  local host=${1%%/*} name=${1#*/}
+  if grep -qE "^curl GET https?://$host/v2/$name/manifests/$3 auth=bearer\$" "$CALL_LOG" &&
+    grep -qE "^curl PUT https?://$host/v2/$name/manifests/$2 auth=bearer\$" "$CALL_LOG"; then
+    pass "retagged $1:$2 to $1:$3"
+  else
+    fail "did not retag $1:$2 to $1:$3"
+  fi
+}
+
 for ev in merge_group pull_request schedule; do
   start_case "queue-cache: a $ev run moves no tag"
   run_script 0 queue-cache -- "${RELEASE[@]}" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main FAKE_TAGS="$MQ_TAGS"
@@ -1677,13 +1713,17 @@ run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAG
 called "/v2/example-ci-images/go-xkms-ci-handoff/tags/list"
 stderr_has "merge group run 42 (attempt 2) built this tree ($TREE)"
 for pair in dev:dev server:server softhsm:softhsm swtpm:swtpm suite:integration-suite suite-softhsm:integration-suite-softhsm; do
-  called "docker buildx imagetools create --tag $HANDOFF_REPO:queue-${pair%%:*} $HANDOFF_REPO:mq-42-2-$TREE-${pair#*:}"
+  retagged "$HANDOFF_REPO" "queue-${pair%%:*}" "mq-42-2-$TREE-${pair#*:}"
 done
+called "repository:example-ci-images/go-xkms-ci-handoff:pull,push"
+called "curl-put-type application/vnd.oci.image.index.v1+json"
+called "curl-put-body ${MANIFEST%$'\n'}"
 not_called "mq-41-"
 not_called "mq-42-1-"
 not_called "mq-40-"
+not_called "docker buildx"
 not_called "docker push"
-not_called "docker build "
+not_called "docker login"
 stderr_has "6 queue cache tags point at merge group run 42"
 warnings_are 0
 if grep -q "$SECRET" "$WORK_DIR/stdout" "$WORK_DIR/stderr"; then
@@ -1694,19 +1734,20 @@ fi
 
 start_case "queue-cache: the run's own token on GHCR lists and retags"
 run_script 0 queue-cache -- "${RUN_TOKEN[@]}" "${GHCR[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS"
-called "docker buildx imagetools create --tag ghcr.io/jeremyhahn/go-xkms-ci-handoff:queue-server ghcr.io/jeremyhahn/go-xkms-ci-handoff:mq-42-2-$TREE-server"
+retagged ghcr.io/jeremyhahn/go-xkms-ci-handoff queue-server "mq-42-2-$TREE-server"
+called "auth=basic runner"
 warnings_are 0
 
 start_case "queue-cache: follows the tag list's next page"
 run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="mq-41-1-$TREE-server" FAKE_TAGS_PAGE2="mq-43-1-$TREE-server"
 called "last=p1"
-called "docker buildx imagetools create --tag $HANDOFF_REPO:queue-server $HANDOFF_REPO:mq-43-1-$TREE-server"
+retagged "$HANDOFF_REPO" queue-server "mq-43-1-$TREE-server"
 not_called "mq-41-1-"
 
 start_case "queue-cache: an image the run did not hand over keeps its tag"
 run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="mq-42-2-$TREE-server"
-called "docker buildx imagetools create --tag $HANDOFF_REPO:queue-server $HANDOFF_REPO:mq-42-2-$TREE-server"
-not_called "$HANDOFF_REPO:queue-dev"
+retagged "$HANDOFF_REPO" queue-server "mq-42-2-$TREE-server"
+not_called "manifests/queue-dev"
 stderr_has "run 42 handed over no go-xkms-dev under its run"
 stderr_has "1 queue cache tags point at merge group run 42"
 warnings_are 0
@@ -1733,10 +1774,32 @@ run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAG
 stderr_has "cannot list the tags of $HANDOFF_REPO (HTTP 500)"
 not_called "docker"
 
-start_case "queue-cache: a failed retag warns; the push run goes on"
-run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_BUILDX_RC=1
-stderr_has "::warning::ci-registry: queue-cache: cannot point $HANDOFF_REPO:queue-server at $HANDOFF_REPO:mq-42-2-$TREE-server; it stays as it was"
+start_case "queue-cache: a refused retag warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_PUT=forbidden
+stderr_has "::warning::ci-registry: queue-cache: cannot point $HANDOFF_REPO:queue-server at $HANDOFF_REPO:mq-42-2-$TREE-server (HTTP 403 for the PUT of queue-server); it stays as it was"
 stderr_has "0 queue cache tags point at merge group run 42"
+warnings_are 6
+
+start_case "queue-cache: a failed retag warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_PUT=error
+stderr_has "(HTTP 500 for the PUT of queue-server); it stays as it was"
+stderr_has "0 queue cache tags point at merge group run 42"
+
+start_case "queue-cache: a source manifest the registry no longer has moves no tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_MANIFEST=missing
+stderr_has "(HTTP 404 for mq-42-2-$TREE-server); it stays as it was"
+not_called "curl PUT"
+stderr_has "0 queue cache tags point at merge group run 42"
+
+start_case "queue-cache: a source reply that is no manifest moves no tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_MANIFEST=html
+stderr_has "is no manifest (Content-Type 'text/html')"
+not_called "curl PUT"
+
+start_case "queue-cache: a token service that refuses warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_TOKEN=forbidden
+stderr_has "cannot list the tags of $HANDOFF_REPO"
+not_called "curl PUT"
 
 start_case "queue-cache: refuses arguments"
 run_script 1 queue-cache extra -- "${RELEASE[@]}" "${MAIN_PUSH[@]}"
