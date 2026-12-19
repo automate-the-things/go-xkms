@@ -124,6 +124,35 @@ func TestEnforce_VerifyRefusedOutsidePolicy(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 }
 
+
+// swappedKeyBackend returns another key's private key from GetKey, while
+// its Signer still returns the listed key's.
+type swappedKeyBackend struct {
+	Backend
+	other *types.KeyAttributes
+}
+
+func (b swappedKeyBackend) GetKey(ctx context.Context, _ *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.Backend.GetKey(ctx, b.other)
+}
+
+// TestEnforce_VerifyJudgesTheKeyItVerifiesWith: Verify judges the public key
+// it verifies with, so a backend whose key differs from its signer's cannot
+// verify under a scheme the policy never judged.
+func TestEnforce_VerifyJudgesTheKeyItVerifiesWith(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "listed", "ecdsa", 0)
+	genKey(t, e.svc, "", "actual", "rsa", 2048)
+	sig := sign(t, e.svc, "actual", []byte("d"))
+	actual, err := e.svc.resolveKeyIn(ctxFor(""), "software", "actual")
+	require.NoError(t, err)
+	e.svc.backends["software"] = swappedKeyBackend{Backend: e.svc.backends["software"], other: actual.representative()}
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+
+	_, err = verify(e.svc, "listed", []byte("d"), sig.Signature, 0)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
 func TestEnforce_SignatureVerifiesInsideGrace(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	genKey(t, e.svc, "", "signer", "ecdsa", 0)

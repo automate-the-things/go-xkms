@@ -531,16 +531,15 @@ type judgedSigner struct {
 	hash string
 }
 
-// permitSignature checks a sign (verify false) or verify request against
-// the signed-document policies before the key is used. A request that
+// permitSignature checks a sign request against the signed-document
+// policies before the key is used. A request that
 // names no scheme the policy can judge is checked as the empty name:
 // outside every policy that lists the use, so a governed call is refused
 // before admission rather than run unjudged. A permitted, governed sign
 // request returns the signer it judged (nil when no policy governs the
 // call, or for a key the signer's public key cannot name).
-func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest, verify bool) (judgedSigner, error) {
-	attrs := k.representative()
-	if attrs == nil {
+func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest) (judgedSigner, error) {
+	if k.representative() == nil {
 		return judgedSigner{}, nil
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
@@ -550,21 +549,18 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
 		return judgedSigner{}, nil
 	}
-	var version uint32
-	if !verify {
-		// A signature is made by the current version: judge that one.
-		cur, err := k.current()
-		if err != nil {
-			return judgedSigner{}, err
-		}
-		attrs, version = cur.attrs, cur.number
+	// A signature is made by the current version: judge that one.
+	cur, err := k.current()
+	if err != nil {
+		return judgedSigner{}, err
 	}
-	attrs, signer, err := signerAttributes(ctx, k.backend, attrs)
+	version := cur.number
+	attrs, signer, err := signerAttributes(ctx, k.backend, cur.attrs)
 	if err != nil {
 		return judgedSigner{}, err
 	}
 	var chosen string
-	if !verify && r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
+	if r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
 		// An omitted hash takes the policies' choice for the key, not a
 		// fixed default the policies may exclude.
 		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
@@ -578,9 +574,6 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 		return judgedSigner{}, err
 	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
-	if verify {
-		return judgedSigner{}, s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
-	}
 	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, name); err != nil {
 		return judgedSigner{}, err
 	}
@@ -588,6 +581,31 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 		version = 0
 	}
 	return judgedSigner{signer: signer, version: version, hash: chosen}, nil
+}
+
+// permitVerifyKey checks a verify request against the signed-document
+// policies for the key version attrs describes, named from pub, the public
+// key that version verifies with, so the key judged is the key that
+// verifies. A request that names no scheme the policy can judge is checked
+// as the empty name, as permitSignature does.
+func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey, r signatureRequest) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+		return nil
+	}
+	if q := attrs.QuantumAttributes; q == nil || q.Algorithm == "" {
+		if attrs, err = publicKeyAttributes(attrs, pub); err != nil {
+			return err
+		}
+	}
+	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+		return err
+	}
+	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
+	return s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
 }
 
 // signerAttributes returns the attributes of the key the backend's signer
@@ -604,9 +622,20 @@ func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	if err != nil {
 		return nil, nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
 	}
+	resolved, err := publicKeyAttributes(attrs, signer.Public())
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, signer, nil
+}
+
+// publicKeyAttributes returns attrs as pub, the key's actual public key,
+// describes it: a classical key whose family differs from the listed one
+// is refused, and an ECDSA key's curve is taken from pub.
+func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*types.KeyAttributes, error) {
 	var family x509.PublicKeyAlgorithm
 	resolved := *attrs
-	switch pub := signer.Public().(type) {
+	switch pub := pub.(type) {
 	case *ecdsa.PublicKey:
 		family = x509.ECDSA
 		resolved.ECCAttributes = &types.ECCAttributes{Curve: pub.Curve}
@@ -615,12 +644,12 @@ func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	case *rsa.PublicKey:
 		family = x509.RSA
 	default:
-		return nil, nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the signer holds a %T, which names no scheme the policy can judge", pub)}
+		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key holds a %T, which names no scheme the policy can judge", pub)}
 	}
 	if family != attrs.KeyAlgorithm {
-		return nil, nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key is listed as %s, its signer holds %s", attrs.KeyAlgorithm, family)}
+		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key is listed as %s, it holds %s", attrs.KeyAlgorithm, family)}
 	}
-	return &resolved, signer, nil
+	return &resolved, nil
 }
 
 // storedSecretName names the AEAD an encrypt or decrypt request runs: the
