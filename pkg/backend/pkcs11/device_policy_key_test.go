@@ -119,7 +119,6 @@ func TestDeviceSharePolicyKey_TenantsShareOneToken(t *testing.T) {
 	}
 }
 
-
 // TestDeviceSharePolicyKey_NotExtractable holds that the generated policy
 // key's private object carries CKA_EXTRACTABLE false, set by the template
 // rather than left to the token's default, and CKA_SENSITIVE true.
