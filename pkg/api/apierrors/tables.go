@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -609,6 +610,10 @@ func KeyVersionClassOf(err error) (Class, bool) {
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
+	// An RSA key outside the supported size range -- a wrapping key the
+	// caller supplied, or a source key a copy would carry -- is a request
+	// the caller can correct, whichever wrapper carries it.
+	{As[*types.RSAKeySizeError], ClassInvalidArgument},
 	{As[*keypolicy.InvalidRecordKeyError], ClassInvalidArgument},
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
