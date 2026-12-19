@@ -27,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
@@ -61,8 +61,8 @@ func TestTLogHeadSigner_NodeSignsWithTheCA(t *testing.T) {
 	}
 	provider := s.tlogHeadSignerProvider()
 	ctx := context.Background()
-	req := vlog.CreateKeyRequest{TenantID: "root", Database: "ca", Log: "issuing",
-		Type: vlog.SignatureECDSAP256SHA256, Version: vlog.FirstKeyVersion}
+	req := qrdbsdk.HeadSignerCreateKeyRequest{TenantID: "root", Database: "ca", Log: "issuing",
+		Type: qrdbsdk.HeadSignatureECDSAP256SHA256, Version: firstKeyVersion}
 
 	var unbound *tlog.CAUnboundError
 	if _, err := provider.CreateKey(ctx, req); !errors.As(err, &unbound) {
@@ -94,7 +94,7 @@ func TestTLogHeadSigner_NodeSignsWithTheCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateKey: %v", err)
 	}
-	hs, err := provider.HeadSigner(ctx, vlog.HeadSignerRequest{TenantID: req.TenantID,
+	hs, err := provider.HeadSigner(ctx, qrdbsdk.HeadSignerRequest{TenantID: req.TenantID,
 		Database: req.Database, Log: req.Log, KeyRef: created.Ref, KeyVersion: req.Version})
 	if err != nil {
 		t.Fatalf("HeadSigner: %v", err)
@@ -117,3 +117,7 @@ func TestTLogHeadSigner_NodeSignsWithTheCA(t *testing.T) {
 		t.Fatal("a changed head verifies with the CA public key")
 	}
 }
+
+// firstKeyVersion is the version of the key a log is created with
+// (go-qrdb pkg/vlog.FirstKeyVersion, which sdk/go does not alias).
+const firstKeyVersion uint32 = 1

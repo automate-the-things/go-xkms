@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // testCA is a CA whose certificate certifies signer's key.
@@ -69,8 +69,8 @@ func fixedCA(c CA) CAResolver {
 	return func(context.Context) (CA, error) { return c, nil }
 }
 
-func createReq(typ vlog.SignatureType, version uint32) vlog.CreateKeyRequest {
-	return vlog.CreateKeyRequest{TenantID: "acme", Database: "ca", Log: "issuing", Type: typ, Version: version}
+func createReq(typ qrdbsdk.HeadSignatureType, version uint32) qrdbsdk.HeadSignerCreateKeyRequest {
+	return qrdbsdk.HeadSignerCreateKeyRequest{TenantID: "acme", Database: "ca", Log: "issuing", Type: typ, Version: version}
 }
 
 // verifyHead checks sig over body with pub, the way a checkpoint verifier
@@ -98,10 +98,10 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 	cases := []struct {
 		name   string
 		signer crypto.Signer
-		typ    vlog.SignatureType
+		typ    qrdbsdk.HeadSignatureType
 	}{
-		{"ed25519", edKey, vlog.SignatureEd25519},
-		{"ecdsa-p256", p256Key, vlog.SignatureECDSAP256SHA256},
+		{"ed25519", edKey, qrdbsdk.HeadSignatureEd25519},
+		{"ecdsa-p256", p256Key, qrdbsdk.HeadSignatureECDSAP256SHA256},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,7 +109,7 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 			ca := newTestCA(t, "Acme Issuing CA", tc.signer)
 			p := NewHeadSignerProvider(fixedCA(ca))
 
-			req := createReq(tc.typ, vlog.FirstKeyVersion)
+			req := createReq(tc.typ, firstKeyVersion)
 			created, err := p.CreateKey(ctx, req)
 			if err != nil {
 				t.Fatalf("CreateKey: %v", err)
@@ -124,7 +124,7 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 				t.Fatalf("go-qrdb refuses the created key: %v", err)
 			}
 
-			hs, err := p.HeadSigner(ctx, vlog.HeadSignerRequest{
+			hs, err := p.HeadSigner(ctx, qrdbsdk.HeadSignerRequest{
 				TenantID: req.TenantID, Database: req.Database, Log: req.Log,
 				KeyRef: created.Ref, KeyVersion: req.Version,
 			})
@@ -137,7 +137,7 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 			if hs.KeyVersion() != req.Version {
 				t.Fatalf("KeyVersion = %d, want %d", hs.KeyVersion(), req.Version)
 			}
-			wantHash, err := vlog.KeyHash(hs.Name(), ca.cert.PublicKey)
+			wantHash, err := qrdbsdk.HeadKeyHash(hs.Name(), ca.cert.PublicKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,13 +172,13 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 		}
 		current := CA(newTestCA(t, "Acme Issuing CA", first))
 		p := NewHeadSignerProvider(func(context.Context) (CA, error) { return current, nil })
-		req := createReq(vlog.SignatureECDSAP256SHA256, vlog.FirstKeyVersion)
+		req := createReq(qrdbsdk.HeadSignatureECDSAP256SHA256, firstKeyVersion)
 		created, err := p.CreateKey(ctx, req)
 		if err != nil {
 			t.Fatalf("CreateKey: %v", err)
 		}
 		current = newTestCA(t, "Acme Issuing CA", second)
-		_, err = p.HeadSigner(ctx, vlog.HeadSignerRequest{
+		_, err = p.HeadSigner(ctx, qrdbsdk.HeadSignerRequest{
 			TenantID: req.TenantID, Database: req.Database, Log: req.Log,
 			KeyRef: created.Ref, KeyVersion: req.Version,
 		})
@@ -190,7 +190,7 @@ func TestHeadSigner_SignsWithTheCAKey(t *testing.T) {
 
 	t.Run("no CA yet", func(t *testing.T) {
 		p := NewHeadSignerProvider(func(context.Context) (CA, error) { return nil, nil })
-		_, err := p.CreateKey(context.Background(), createReq(vlog.SignatureEd25519, vlog.FirstKeyVersion))
+		_, err := p.CreateKey(context.Background(), createReq(qrdbsdk.HeadSignatureEd25519, firstKeyVersion))
 		var unbound *CAUnboundError
 		if !errors.As(err, &unbound) {
 			t.Fatalf("CreateKey without a CA: err = %v, want *CAUnboundError", err)
@@ -214,18 +214,18 @@ func TestHeadSigner_RefusesUnsupportedKeyByName(t *testing.T) {
 	cases := []struct {
 		name     string
 		signer   crypto.Signer
-		typ      vlog.SignatureType
+		typ      qrdbsdk.HeadSignatureType
 		wantName string
 	}{
-		{"rsa", rsaKey, vlog.SignatureEd25519, "RSA"},
-		{"ecdsa-p384", p384Key, vlog.SignatureECDSAP256SHA256, "ECDSA P-384"},
-		{"ed25519 asked as p256", edKey, vlog.SignatureECDSAP256SHA256, "Ed25519"},
+		{"rsa", rsaKey, qrdbsdk.HeadSignatureEd25519, "RSA"},
+		{"ecdsa-p384", p384Key, qrdbsdk.HeadSignatureECDSAP256SHA256, "ECDSA P-384"},
+		{"ed25519 asked as p256", edKey, qrdbsdk.HeadSignatureECDSAP256SHA256, "Ed25519"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ca := newTestCA(t, "Acme Issuing CA", tc.signer)
 			p := NewHeadSignerProvider(fixedCA(ca))
-			_, err := p.CreateKey(context.Background(), createReq(tc.typ, vlog.FirstKeyVersion))
+			_, err := p.CreateKey(context.Background(), createReq(tc.typ, firstKeyVersion))
 			var unsupported *UnsupportedKeyError
 			if !errors.As(err, &unsupported) {
 				t.Fatalf("CreateKey: err = %v, want *UnsupportedKeyError", err)
@@ -239,3 +239,7 @@ func TestHeadSigner_RefusesUnsupportedKeyByName(t *testing.T) {
 		})
 	}
 }
+
+// firstKeyVersion is the version of the key a log is created with
+// (go-qrdb pkg/vlog.FirstKeyVersion, which sdk/go does not alias).
+const firstKeyVersion uint32 = 1

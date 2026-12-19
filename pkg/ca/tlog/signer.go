@@ -32,7 +32,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // keyRefPrefix starts every key reference this provider records: the
@@ -70,12 +70,12 @@ type UnsupportedKeyError struct {
 	// Key names the CA key's algorithm, e.g. "RSA-2048" or "ECDSA P-384".
 	Key string
 	// Requested is the signature type the log asked for.
-	Requested vlog.SignatureType
+	Requested qrdbsdk.HeadSignatureType
 }
 
 func (e *UnsupportedKeyError) Error() string {
 	return fmt.Sprintf("tlog: the key of CA %q is %s, which cannot sign a %s log head (go-qrdb accepts %s and %s)",
-		e.CA, e.Key, e.Requested, vlog.SignatureEd25519, vlog.SignatureECDSAP256SHA256)
+		e.CA, e.Key, e.Requested, qrdbsdk.HeadSignatureEd25519, qrdbsdk.HeadSignatureECDSAP256SHA256)
 }
 
 // KeyRefMismatchError is returned when a log asks for a key that is no
@@ -92,7 +92,7 @@ func (e *KeyRefMismatchError) Error() string {
 		e.Want, e.CA, e.Current)
 }
 
-// HeadSignerProvider is go-qrdb's vlog.HeadSignerProvider over the CA key:
+// HeadSignerProvider is go-qrdb's qrdbsdk.HeadSignerProvider over the CA key:
 // passed to the node with node.WithHeadSignerProvider, every head the node
 // signs is signed by the CA's crypto.Signer. CreateKey makes no key; it
 // records the CA's public key, referenced by its SPKI hash, as the log's key
@@ -101,7 +101,7 @@ type HeadSignerProvider struct {
 	resolve CAResolver
 }
 
-var _ vlog.HeadSignerProvider = (*HeadSignerProvider)(nil)
+var _ qrdbsdk.HeadSignerProvider = (*HeadSignerProvider)(nil)
 
 // NewHeadSignerProvider returns the provider signing with the CA resolve
 // returns.
@@ -112,24 +112,24 @@ func NewHeadSignerProvider(resolve CAResolver) *HeadSignerProvider {
 // CreateKey records the CA key as the log's key at req.Version. It refuses a
 // CA key that cannot sign heads of req.Type. No key record is returned: the
 // CA key never leaves the CA.
-func (p *HeadSignerProvider) CreateKey(ctx context.Context, req vlog.CreateKeyRequest) (vlog.CreatedKey, error) {
+func (p *HeadSignerProvider) CreateKey(ctx context.Context, req qrdbsdk.HeadSignerCreateKeyRequest) (qrdbsdk.HeadSignerCreatedKey, error) {
 	signer, cert, err := p.caKey(ctx)
 	if err != nil {
-		return vlog.CreatedKey{}, err
+		return qrdbsdk.HeadSignerCreatedKey{}, err
 	}
 	if _, err := signatureType(cert, signer.Public(), req.Type); err != nil {
-		return vlog.CreatedKey{}, err
+		return qrdbsdk.HeadSignerCreatedKey{}, err
 	}
 	ref, err := keyRef(signer.Public())
 	if err != nil {
-		return vlog.CreatedKey{}, err
+		return qrdbsdk.HeadSignerCreatedKey{}, err
 	}
-	return vlog.CreatedKey{Ref: ref, Public: signer.Public()}, nil
+	return qrdbsdk.HeadSignerCreatedKey{Ref: ref, Public: signer.Public()}, nil
 }
 
 // HeadSigner returns the signer over the CA key req.KeyRef names. It refuses
 // when the CA's current key is not that key.
-func (p *HeadSignerProvider) HeadSigner(ctx context.Context, req vlog.HeadSignerRequest) (vlog.HeadSigner, error) {
+func (p *HeadSignerProvider) HeadSigner(ctx context.Context, req qrdbsdk.HeadSignerRequest) (qrdbsdk.HeadSigner, error) {
 	signer, cert, err := p.caKey(ctx)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func (p *HeadSignerProvider) HeadSigner(ctx context.Context, req vlog.HeadSigner
 		return nil, err
 	}
 	name := keyName(req)
-	hash, err := vlog.KeyHash(name, signer.Public())
+	hash, err := qrdbsdk.HeadKeyHash(name, signer.Public())
 	if err != nil {
 		return nil, fmt.Errorf("tlog: key hash of CA %q: %w", cert.Subject.CommonName, err)
 	}
@@ -184,16 +184,16 @@ func (p *HeadSignerProvider) caKey(ctx context.Context) (crypto.Signer, *x509.Ce
 	return signer, cert, nil
 }
 
-// HeadSigner is a vlog.HeadSigner over the CA's crypto.Signer.
+// HeadSigner is a qrdbsdk.HeadSigner over the CA's crypto.Signer.
 type HeadSigner struct {
 	name    string
 	hash    uint32
 	version uint32
-	typ     vlog.SignatureType
+	typ     qrdbsdk.HeadSignatureType
 	signer  crypto.Signer
 }
 
-var _ vlog.HeadSigner = (*HeadSigner)(nil)
+var _ qrdbsdk.HeadSigner = (*HeadSigner)(nil)
 
 // Name is the key name the checkpoint's signature line carries.
 func (s *HeadSigner) Name() string { return s.name }
@@ -205,7 +205,7 @@ func (s *HeadSigner) KeyHash() uint32 { return s.hash }
 func (s *HeadSigner) KeyVersion() uint32 { return s.version }
 
 // SignatureType is the type of the signatures Sign returns.
-func (s *HeadSigner) SignatureType() vlog.SignatureType { return s.typ }
+func (s *HeadSigner) SignatureType() qrdbsdk.HeadSignatureType { return s.typ }
 
 // Public is the CA's public key.
 func (s *HeadSigner) Public() crypto.PublicKey { return s.signer.Public() }
@@ -218,9 +218,9 @@ func (s *HeadSigner) Sign(_ context.Context, msg []byte) ([]byte, error) {
 		err error
 	)
 	switch s.typ {
-	case vlog.SignatureEd25519:
+	case qrdbsdk.HeadSignatureEd25519:
 		sig, err = s.signer.Sign(rand.Reader, msg, crypto.Hash(0))
-	case vlog.SignatureECDSAP256SHA256:
+	case qrdbsdk.HeadSignatureECDSAP256SHA256:
 		digest := sha256.Sum256(msg)
 		sig, err = s.signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	default:
@@ -234,14 +234,14 @@ func (s *HeadSigner) Sign(_ context.Context, msg []byte) ([]byte, error) {
 
 // signatureType is the head signature type the CA key signs. A non-empty
 // want must match it.
-func signatureType(cert *x509.Certificate, pub crypto.PublicKey, want vlog.SignatureType) (vlog.SignatureType, error) {
-	var got vlog.SignatureType
+func signatureType(cert *x509.Certificate, pub crypto.PublicKey, want qrdbsdk.HeadSignatureType) (qrdbsdk.HeadSignatureType, error) {
+	var got qrdbsdk.HeadSignatureType
 	switch k := pub.(type) {
 	case ed25519.PublicKey:
-		got = vlog.SignatureEd25519
+		got = qrdbsdk.HeadSignatureEd25519
 	case *ecdsa.PublicKey:
 		if k.Curve == elliptic.P256() {
-			got = vlog.SignatureECDSAP256SHA256
+			got = qrdbsdk.HeadSignatureECDSAP256SHA256
 		}
 	}
 	if got == "" || (want != "" && got != want) {
@@ -281,7 +281,7 @@ func keyRef(pub crypto.PublicKey) (string, error) {
 // keyName is the signed-note key name of a log's head key: the log's
 // tenant, database and log names, which go-qrdb restricts to characters a
 // key name allows.
-func keyName(req vlog.HeadSignerRequest) string {
+func keyName(req qrdbsdk.HeadSignerRequest) string {
 	parts := make([]string, 0, 3)
 	for _, s := range []string{req.TenantID, req.Database, req.Log} {
 		if s != "" {
