@@ -13,6 +13,11 @@
 
 package policy
 
+import (
+	"bytes"
+	"encoding/json"
+)
+
 // DatabaseName is the go-qrdb database the registry's DAOs live in. The
 // composition root opens it on its datastore (xkmsd) or serves it from its
 // own store (xkey's local mode) before calling NewRegistry; this package
@@ -60,6 +65,69 @@ func (e *policyEntity) EntityID() uint64 { return e.ID }
 
 // SetEntityID sets the entity's ID.
 func (e *policyEntity) SetEntityID(id uint64) { e.ID = id }
+
+// plainPolicyEntity is policyEntity without its JSON methods.
+type plainPolicyEntity policyEntity
+
+// partialApprovals is the stored form of the approvals of a policy approved
+// in part: an object, where a policy approved in full or revoked stores an
+// array. A service built before branches could be approved in part reads
+// a nil entry as a revoked policy, and would report a revoke of it done
+// while its approved branches stay redeemable; it fails to decode the
+// object instead, so it refuses the policy.
+type partialApprovals struct {
+	Branches []*Approval `json:"branches"`
+}
+
+// partialPolicy is the stored form of a policy approved in part.
+type partialPolicy struct {
+	*Policy
+	Approvals partialApprovals `json:"approvals"`
+}
+
+// MarshalJSON stores the approvals of a policy approved in part as a
+// partialApprovals object, and any other policy as it is.
+func (e *policyEntity) MarshalJSON() ([]byte, error) {
+	if !e.Policy.partial() {
+		return json.Marshal((*plainPolicyEntity)(e))
+	}
+	return json.Marshal(struct {
+		*plainPolicyEntity
+		Policy partialPolicy `json:"policy"`
+	}{
+		plainPolicyEntity: (*plainPolicyEntity)(e),
+		Policy:            partialPolicy{Policy: &e.Policy, Approvals: partialApprovals{Branches: e.Policy.Approvals}},
+	})
+}
+
+// UnmarshalJSON reads either stored form of the policy's approvals.
+func (e *policyEntity) UnmarshalJSON(data []byte) error {
+	wire := struct {
+		*plainPolicyEntity
+		Policy json.RawMessage `json:"policy"`
+	}{plainPolicyEntity: (*plainPolicyEntity)(e)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.Policy) == 0 {
+		return nil
+	}
+	var form struct {
+		Approvals json.RawMessage `json:"approvals"`
+	}
+	if err := json.Unmarshal(wire.Policy, &form); err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(form.Approvals), []byte("{")) {
+		return json.Unmarshal(wire.Policy, &e.Policy)
+	}
+	partial := partialPolicy{Policy: &e.Policy}
+	if err := json.Unmarshal(wire.Policy, &partial); err != nil {
+		return err
+	}
+	e.Policy.Approvals = partial.Approvals.Branches
+	return nil
+}
 
 // assignmentEntity records the policy an object of a tenant uses. Key is
 // "<tenant>/<object ID>".
