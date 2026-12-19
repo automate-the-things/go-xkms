@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -192,8 +193,14 @@ type Stores struct {
 	AttestationAppraiser *appraisal.Appraiser
 
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
-	// feature Build left off.
+	// feature Build left off, and one *FeatureBuildError per service Wire
+	// could not build an appraiser for.
 	Disabled []error
+
+	// logger reports what Wire leaves off; wireMu serialises Wire's
+	// additions to Disabled.
+	logger *slog.Logger
+	wireMu sync.Mutex
 }
 
 // Databases returns the go-qrdb databases that the DAO-backed features d
@@ -222,7 +229,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if d.Service == nil {
 		return nil, &NilServiceError{}
 	}
-	b := &builder{logger: orDefault(d.Logger), stores: &Stores{}}
+	b := &builder{logger: orDefault(d.Logger), stores: &Stores{logger: orDefault(d.Logger)}}
 	st := b.stores
 
 	var systemBarrier *seal.Barrier
@@ -435,7 +442,8 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 // appraiserFor builds the appraiser a service wired after the first one
 // serves: it reads svc's trust-root store only. When it cannot be built
 // the service is left without an appraiser (its "not configured" error)
-// rather than one that judges by another service's store.
+// rather than one that judges by another service's store, and the cause is
+// recorded in Disabled and logged.
 func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
 	if st.buildAppraiser == nil {
 		return nil
@@ -444,6 +452,14 @@ func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
 	served.Store(svc)
 	appraiser, err := st.buildAppraiser(svc, served)
 	if err != nil {
+		// The service answers appraisals "not configured": the cause is
+		// recorded with the features Build left off and logged, as a
+		// feature that fails to build is.
+		buildErr := &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+		st.wireMu.Lock()
+		st.Disabled = append(st.Disabled, buildErr)
+		st.wireMu.Unlock()
+		orDefault(st.logger).Error("xkms feature failed to build for a wired service; it stays off", "feature", FeatureAttestationAppraisal, "error", buildErr.Error())
 		return nil
 	}
 	return appraiser
