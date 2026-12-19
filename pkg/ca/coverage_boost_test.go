@@ -589,6 +589,28 @@ func TestCaConfigToMultiIdentity_WithRSAKeyAttrs(t *testing.T) {
 	assert.Len(t, multi.Identity[0].Keys, 1)
 }
 
+// TestCaConfigToMultiIdentity_CarriesKeyCustodyAndHandle: the flat config's
+// key keeps its custody and its persistent TPM handle, without which a wipe
+// would lose a root key the TPM or a cloud key store still holds.
+func TestCaConfigToMultiIdentity_CarriesKeyCustodyAndHandle(t *testing.T) {
+	cfg := &CAConfig{Identity: "tpm-ca", Subject: &Subject{CommonName: "TPM CA"}, StoreType: types.StoreTPM2, IsRootCA: true}
+	attrs := &types.KeyAttributes{
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		Custody:       types.KeyCustodyModeExternal,
+		TPMAttributes: &types.TPMAttributes{PersistentHandle: 0x81000100},
+	}
+
+	key := caConfigToMultiIdentity(cfg, attrs).Identity[0].Keys[0]
+	assert.Equal(t, types.KeyCustodyModeExternal, key.Custody)
+	assert.Equal(t, uint32(0x81000100), key.TPMPersistentHandle)
+
+	back, err := types.KeyAttributesFromConfig(t.Context(), key)
+	require.NoError(t, err)
+	require.NotNil(t, back.TPMAttributes)
+	assert.Equal(t, attrs.TPMAttributes.PersistentHandle, back.TPMAttributes.PersistentHandle)
+}
+
 func TestCaConfigToMultiIdentity_NilKeyAttrs(t *testing.T) {
 	cfg := &CAConfig{Identity: "test-ca", Subject: &Subject{CommonName: "Test CA"}, IsRootCA: true}
 	multi := caConfigToMultiIdentity(cfg, nil)

@@ -34,6 +34,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -41,7 +42,9 @@ import (
 type Suite string
 
 // SuiteDHKEMP256HKDFSHA256AES256GCM is HPKE base mode with
-// DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
+// DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, by its suite
+// name of the cryptographic agility contract (§1), the default of the key
+// release wrap (§3).
 const SuiteDHKEMP256HKDFSHA256AES256GCM Suite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
 
 // infoLabel prefixes the HPKE info of every release, so a ciphertext is
@@ -75,6 +78,18 @@ type Appraisal interface {
 	// KeyBinding is the value the evidence carries for BoundKey: its
 	// SHA-512 digest.
 	KeyBinding() []byte
+	// RootClass is the root class the appraisal established for the
+	// attesting TPM (a claims.RootClass name), or "" when it cannot tell;
+	// a result without a root class releases nothing.
+	RootClass() string
+	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
+	// name), or "" for a TPM that is not virtual.
+	VTPMBoundary() string
+	// HostResult names the signed host appraisal a virtual TPM runs on
+	// (the vm layer's host.result claim) by its identifier, "" when there
+	// is none, and reports whether that result is affirming. A hypervisor
+	// vTPM releases only on an identified, affirming host result.
+	HostResult() (id string, affirming bool)
 }
 
 // AuditEvent records one release decision.
@@ -217,6 +232,9 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class
 	}
+	if reason, detail := judgeRootClass(cond, a); reason != "" {
+		return nil, reason, detail
+	}
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
 		return nil, ReasonReferenceValues, a.ReferenceValues()
 	}
@@ -241,6 +259,38 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 		return nil, ReasonKeyBinding, err.Error()
 	}
 	return pub, "", ""
+}
+
+// judgeRootClass checks the result's root class against the condition's
+// minimum and, for a virtual TPM, its boundary against the accepted ones. A
+// virtual TPM behind the hypervisor is only as good as its host, so it needs
+// a host result.
+func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, string) {
+	root := claims.RootClass(a.RootClass())
+	if root == "" {
+		return ReasonRootClassMissing, ""
+	}
+	// An empty minimum is platform-rooted, never virtual.
+	minimum := cond.MinRootClass
+	if minimum == "" {
+		minimum = claims.RootPlatformRooted
+	}
+	if !root.AtLeast(minimum) {
+		return ReasonRootClassBelowMinimum, fmt.Sprintf("%s below %s", root, minimum)
+	}
+	if root != claims.RootVirtual {
+		return "", ""
+	}
+	boundary := a.VTPMBoundary()
+	if !slices.Contains(cond.VTPMBoundaries, boundary) {
+		return ReasonVTPMBoundary, boundary
+	}
+	if boundary == claims.BoundaryHypervisor {
+		if id, affirming := a.HostResult(); id == "" || !affirming {
+			return ReasonNotVerified, "hypervisor vTPM without an identified, affirming host result"
+		}
+	}
+	return "", ""
 }
 
 // boundKey checks that the evidence's binding is the SHA-512 digest of

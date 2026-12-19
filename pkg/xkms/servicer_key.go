@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -354,15 +355,18 @@ func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b 
 // cannot hand out a key's handle leaves the listing without it rather than
 // failing the whole listing; the field is informational on every transport.
 func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) string {
-	privKey, err := b.GetKey(ctx, attrs)
+	// versionPublicKey falls back to the backend's signer or decrypter when
+	// GetKey returns no private key, as the cloud KMS backends do for a
+	// non-extractable key, so such a key still lists its public key.
+	pub, err := versionPublicKey(ctx, b, attrs)
 	if err != nil {
 		return ""
 	}
-	pemStr, err := pubKeyPEM(privKey)
+	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return ""
 	}
-	return pemStr
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
 // GetKey retrieves key information for a specific key in a backend.
@@ -443,6 +447,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	}
 	if req.KeyID == "" {
 		return nil, ErrInvalidKeyID
+	}
+	if err := refuseReservedKey(req.KeyID); err != nil {
+		return nil, err
 	}
 
 	backendName := req.Backend
@@ -608,7 +615,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 	if err != nil {
 		return nil, err
 	}
-	rotated, err := s.rotateKey(ctx, b, backendName, req.KeyID)
+	rotated, err := s.rotateKey(ctx, b, backendName, req.KeyID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -724,6 +731,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	}
 	if req.SourceKeyID == "" || req.DestKeyID == "" {
 		return nil, ErrInvalidKeyID
+	}
+	if err := refuseReservedKey(req.DestKeyID); err != nil {
+		return nil, err
 	}
 
 	sourceBackend := req.SourceBackend
@@ -1297,6 +1307,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	}
 	if req.TargetKeyID == "" {
 		return nil, requiredField("target_key_id")
+	}
+	// The destination is a key the unwrap creates: a reserved name is
+	// refused, so no caller plants a key the node would treat as its own.
+	if err := refuseReservedKey(req.TargetKeyID); err != nil {
+		return nil, err
 	}
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")

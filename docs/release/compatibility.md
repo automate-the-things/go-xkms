@@ -49,14 +49,14 @@ These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 
 ### Attestation formats
 
-| Surface | Version | Defined in |
-|---|---|---|
-| Evidence (the per-technology evidence go-xkms accepts) | platform version | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/cca/cca.go`, `pkg/attestation/dice/verify.go`, `pkg/attestation/gpu/gpu.go`, `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` |
-| Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` |
-| Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` |
+| Surface | Version | Defined in | Guard |
+|---|---|---|---|
+| Evidence (the per-technology evidence go-xkms accepts) | platform version | `pkg/attestation/invariants.go` (`Evidence`), `pkg/attestation/evidence/` (quote, event log, AK and EK certificates), `pkg/attestation/cca/cca.go`, `pkg/attestation/dice/verify.go`, `pkg/attestation/gpu/gpu.go`, `pkg/attestation/peer/types.go`, `pkg/attestation/appraisal/host.go`, `pkg/attestation/appraisal/container.go` | none yet (see [Not yet in the code](#not-yet-in-the-code)) |
+| Attestation result | platform version; `xkms.v1.AttestationResult` on the wire | `pkg/attestation/results/result.go` (`Result`, `Basis`), `pkg/attestation/appraisal/verifier.go` (`AttestationResult`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden `pkg/attestation/results/testdata/wire-format/attestation-result-v1.json` (payload and signed `ar+jwt` token per layer), test `pkg/attestation/results/result_golden_test.go`; protobuf check |
+| Reference values (CoRIM / CoSWID manifests) | platform version; `xkms.v1.AttestationReferenceValues` on the wire | `pkg/attestation/refvalue/refvalue.go` (`Manifest`, `ReferenceValue`), `pkg/attestation/appraisal/verifier.go` (`ReferenceValues`), `pkg/api/grpc/proto/xkmsv1/xkms.proto` | golden signed CoRIM `pkg/attestation/refvalue/testdata/wire-format/reference-values-v1.cbor`, test `pkg/attestation/refvalue/refvalue_golden_test.go`; protobuf check |
 
-These have no golden fixture yet; the wire forms are covered by the
-protobuf breaking-change check.
+The wire forms of the result and the reference values are also covered by
+the protobuf breaking-change check.
 
 ### Certificate profiles
 
@@ -66,9 +66,9 @@ protobuf breaking-change check.
 
 ### Algorithm identifiers
 
-| Surface | Version | Defined in |
-|---|---|---|
-| `crypto-agility` algorithm identifiers and suites | platform version | `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` |
+| Surface | Version | Defined in | Guard |
+|---|---|---|---|
+| `crypto-agility` algorithm identifiers, their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2), and the composed suite (`<KEM>/<KDF>/<AEAD>`) and hybrid signature (`<classical>+<ML-DSA>`) names | platform version | `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden` (every identifier and code point; representative suite and hybrid names, among them the key-release suite, parsed and re-encoded), test `pkg/cryptoagility/identifiers_golden_test.go` |
 
 ## Not yet in the code
 
@@ -79,5 +79,6 @@ protobuf breaking-change check.
 - **Evidence envelope**: there is no single versioned envelope type; the
   evidence types above are per technology. The row's envelope gets its entry
   when it exists.
-- **Golden fixtures for the attestation formats** (evidence, result,
-  reference values) are not written yet.
+- **Golden fixture for the evidence formats**: there is no single evidence
+  format to pin (see the envelope above); the per-technology evidence has no
+  golden yet.

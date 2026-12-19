@@ -106,4 +106,9 @@ var (
 	// itself (an unusable key, a construction the process's FIPS mode
 	// refuses) are not this error.
 	ErrCiphertextRejected = errors.New("azurekv: AES-GCM ciphertext failed authentication")
+
+	// ErrAdoptedKeyMismatch is returned by AdoptKey when the Key Vault key
+	// found under the name is disabled or is not of the algorithm, size or
+	// curve the attributes ask for.
+	ErrAdoptedKeyMismatch = errors.New("azurekv: remote key does not match the attributes")
 )
