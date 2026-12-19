@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A TPM quote appraised without an EK certificate signs `hardware: warning` (#3089).** The `hardware` layer result affirms its `hardware` claim only when the appraisal set a root class, which needs an EK certificate the AK certificate names (`AppraiseQuoteRequest.EKCertificatePEM`, gRPC `ek_certificate_pem`). A caller that sends no EK certificate, `xkmsctl attestation appraise` among them, now gets a `hardware` layer whose status is `warning`, so a relying party or release condition that requires an affirming `hardware` layer refuses it after the upgrade. Send the EK certificate with the quote to keep the layer affirming.
+- **An attestation result's `jti` is `<appraisal identifier>.<layer>` (#3089).** It names the appraisal layer, not the token, so signing one stored appraisal again gives tokens with the same `jti`. A replay or one-time-use cache keys on the compact JWS, not on `jti`.
+
 ## [0.67.0-alpha] - 2026-12-12
 
 ### Security
@@ -47,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **device-attest-01 accepts the version-2 DICE claims set (dice-claims-set-v2, #2569).** The possession template (`BuildPossessionCRI`, `SignPossessionCSR`, `ParsePossessionCSR`) accepts the alias claims set of trusted-firmware#283: `eat_profile` (265) naming `dice.ProfileAliasClaimsSetV2` and `submods` (266) beside the nonce, `ueid` and `measurements`, checked by `dice.VerifyClaimsSetV2`. The version-1 set {10, 256, 273} stays accepted; `eat_profile` without `submods` (or the reverse), a malformed or unknown profile or submodule, and any other claim are `ErrPossessionCSRMalformed`. A version-2 set is read only from an anchored alias leaf (`dice.ErrClaimsSetV2Unanchored`) and reaches `Evidence.Claims` and the attestation result.
 - **Touched-test selection scripts.** `scripts/touched-features.sh <base> <tip>` prints the `test/integration/<feature>` directories whose `make integration-test-<feature>` a diff needs, from the integration tests' imports, or `ALL` when a change is outside every feature; `scripts/touched-packages.sh <base> <tip>` prints the changed packages and their direct importers for the new `make test-pkg PKG=<dir>`. A buildgates test fails when a `test/integration/` directory with tests has no target that runs it, or when an explicit `integration-test-<name>` names a missing directory (Tenant rulings 1170 and 1171).
 - **`xkey trust add` and `xkey trust remove` use the server's trust-root store in server mode.** With an xkmsd endpoint configured, `trust add` imports the PEM roots through `TrustRootImport` (with `--purpose` and `--source`; no purpose lets the server classify) and `trust remove` deletes through `TrustRootRemove`. Neither touches the local store in server mode and neither falls back to it; without an endpoint both work on the local store as before.
 - **`xkey trust bootstrap` files the bundle on the server.** With an xkmsd endpoint configured, `trust bootstrap` fetches the CA bundle as before and imports it into the server's trust-root store through `TrustRootImport` as `bootstrap-ca` with the `platform:<host>` source, writing no local store. `trust list` takes no flags: it lists every root with its purpose, locally and against a server.

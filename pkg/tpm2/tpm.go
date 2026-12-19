@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -318,7 +319,12 @@ type Params struct {
 }
 
 type TPM2 struct {
-	algID tpm2.TPMAlgID
+	// sealMu serializes Seal and Unseal: each runs a sequence of TPM
+	// commands (load parent, start session, create or unseal, flush) on the
+	// one transport, and two interleaved sequences break each other's
+	// sessions and handles.
+	sealMu sync.Mutex
+	algID  tpm2.TPMAlgID
 	// storageCloser is Params.StorageCloser: Close closes it last.
 	storageCloser io.Closer
 	backend       store.KeyBackend
@@ -1165,6 +1171,19 @@ func (tpm *TPM2) Config() *Config {
 	return tpm.config
 }
 
+// OnDevice reports whether the TPM reaches its TPM through a character
+// device it opened itself from Config.Device: not a Unix socket, a TCP
+// address, the simulator or a transport the caller supplied (a tenant vTPM's
+// connection, whose Config is a copy of the physical TPM's).
+func (tpm *TPM2) OnDevice() bool {
+	return tpm.device != nil && tpm.simulator == nil
+}
+
+// Simulated reports whether the TPM runs on the in-process TPM simulator.
+func (tpm *TPM2) Simulated() bool {
+	return tpm.simulator != nil
+}
+
 // SSRK returns the Storage Root Key configuration from the TPM config.
 func (tpm *TPM2) SSRK() *SRKConfig {
 	if tpm.config == nil {
@@ -1719,6 +1738,14 @@ func (tpm *TPM2) Sign(
 		// and 7.3). Choosing here would duplicate that rule.
 
 	default:
+
+		// A key kept at a persistent handle (PersistKey) is already resident
+		// in the TPM: it is addressed by that handle, never loaded from blobs
+		// and never flushed, so it still signs after its blobs are gone.
+		if keyAttrs.TPMAttributes != nil && keyAttrs.TPMAttributes.PersistentHandle != 0 {
+			handle = keyAttrs.TPMAttributes.PersistentHandle
+			break
+		}
 
 		// Load the keyed hash from saved context file and priv, pub keys
 		key, err := tpm.LoadKeyPair(keyAttrs, &session, backend)
