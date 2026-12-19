@@ -42,7 +42,7 @@ const (
 	// formatCVMReport is a confidential-VM format of classCVM, so it binds
 	// by the protocol binding; formatOtherTEE a format of the sev-snp class,
 	// which binds by it too.
-	formatCVMReport EvidenceFormat = "tdx-quote"
+	formatCVMReport EvidenceFormat = formatTDXQuote
 	formatOtherTEE  EvidenceFormat = "test/other-tee-report"
 	classOtherTEE                  = platformClassSEVSNP
 	classCVM                       = "confidential-vm"
@@ -1159,7 +1159,7 @@ func certifiedDigest(key *ecdh.PublicKey) []byte {
 // over another attestation key, or over the recipient key, is refused.
 func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
 	reg := testRegistry(t)
-	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+	require.NoError(t, reg.Register(formatSEVSNPReport, classCVM))
 	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 
@@ -1177,7 +1177,7 @@ func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
 	params := Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}
 	newAppraisal := func(boundAK []byte) *boundVTPMAppraisal {
 		a := boundAppraisal(t, priv.PublicKey())
-		a.format, a.params = "sev-snp-report", params
+		a.format, a.params = formatSEVSNPReport, params
 		var err error
 		a.binding, err = VTPMBindingDigest(params, testNonce, boundAK)
 		require.NoError(t, err)
@@ -1197,7 +1197,7 @@ func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
 	assert.Equal(t, ReasonKeyBinding, refusal.Reason)
 
 	recipient := protocolBound(t, priv.PublicKey())
-	recipient.format = "sev-snp-report"
+	recipient.format = formatSEVSNPReport
 	_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: recipient.fakeAppraisal, ak: ak, certified: certifiedDigest(priv.PublicKey())}})
 	require.True(t, errors.As(err, &refusal), "got %v", err)
 	assert.Equal(t, ReasonKeyBinding, refusal.Reason)
@@ -1220,12 +1220,12 @@ func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := testRegistry(t)
-			require.NoError(t, reg.Register("sev-snp-report", classCVM))
+			require.NoError(t, reg.Register(formatSEVSNPReport, classCVM))
 			sink := &recordingSink{}
 			r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
 			require.NoError(t, err)
 			a := boundAppraisal(t, recipient.PublicKey())
-			a.format, a.params = "sev-snp-report", params
+			a.format, a.params = formatSEVSNPReport, params
 			a.binding, err = VTPMBindingDigest(params, testNonce, ak)
 			require.NoError(t, err)
 			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certified}})
@@ -1244,7 +1244,7 @@ func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
 // bound by the protocol digest is refused, even when its binding is the SHA-512 digest
 // of the key, since that leaves the nonce and the offer unbound.
 func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
-	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+	for _, format := range []EvidenceFormat{formatSEVSNPReport, formatTDXQuote} {
 		t.Run(string(format), func(t *testing.T) {
 			reg := testRegistry(t)
 			require.NoError(t, reg.Register(format, classCVM))
@@ -1274,7 +1274,7 @@ func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
 // its key binding even when it names a vTPM boundary: the boundary is a
 // string the appraisal reports, not proof of what the report data binds.
 func TestReleaseKey_ConfidentialVMBoundaryDoesNotSelectTPMBinding(t *testing.T) {
-	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+	for _, format := range []EvidenceFormat{formatSEVSNPReport, formatTDXQuote} {
 		t.Run(string(format), func(t *testing.T) {
 			reg := testRegistry(t)
 			require.NoError(t, reg.Register(format, classCVM))
@@ -1382,14 +1382,14 @@ func TestRegistry(t *testing.T) {
 func TestJudge_FormatBindingIsItsOwnRegistration(t *testing.T) {
 	reg := NewRegistry()
 	require.NoError(t, reg.Register(formatSNP, classCVM))
-	const custom EvidenceFormat = "tdx-quote"
+	const custom EvidenceFormat = formatTDXQuote
 	require.NoError(t, reg.Register(custom, classCVM))
 	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 
 	a := boundAppraisal(t, workloadKey(t).PublicKey())
 	requireJudged(t, r, testRecord(), a, "")
-	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+	require.NoError(t, reg.Register(formatSEVSNPReport, classCVM))
 	requireJudged(t, r, testRecord(), a, "")
 
 	c := boundAppraisal(t, workloadKey(t).PublicKey())

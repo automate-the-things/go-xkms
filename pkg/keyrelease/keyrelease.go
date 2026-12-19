@@ -37,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -119,9 +120,16 @@ type Appraisal interface {
 // binding is never judged as the SHA-512 digest of the raw key, which would
 // leave the nonce and the algorithm offer outside the binding.
 var protocolBoundFormats = map[EvidenceFormat]bool{
-	"sev-snp-report": true,
-	"tdx-quote":      true,
+	formatSEVSNPReport: true,
+	formatTDXQuote:     true,
 }
+
+// The confidential-VM format names are the ones the confidential-VM attester
+// returns, defined there once.
+const (
+	formatSEVSNPReport EvidenceFormat = confidentialvm.FormatSEVSNPReport
+	formatTDXQuote     EvidenceFormat = confidentialvm.FormatTDXQuote
+)
 
 // HostAppraisal is the host's appraisal result that a virtual TPM's signed
 // result carries. A hypervisor vTPM releases only when it is verified and
