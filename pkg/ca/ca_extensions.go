@@ -822,9 +822,8 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 }
 
 // deleteRevokedKey deletes the key stored under attrs unless another
-// certificate uses it: the certificate stored under the revoked one's name
-// (stored, a replacement issued since) when it carries the same public key,
-// or any other unrevoked certificate the issued-key records name with the
+// certificate holds the revoked one's name (stored, a replacement issued
+// since, whatever key it certifies) or uses the key: any other unrevoked certificate the issued-key records name with the
 // same key. A key generated since under the same attributes was issued a
 // certificate of its own, which those records name, so it is kept too.
 //
@@ -837,8 +836,8 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 // not keep): cleanup never deletes a key it cannot show is the revoked
 // certificate's. A key already gone is not an error.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
-	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) && samePublicKey(stored.PublicKey, cert.PublicKey) {
-		slog.Info("ca: revoke delete-keys: a replacement certificate uses the key; keeping it",
+	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) {
+		slog.Info("ca: revoke delete-keys: a replacement certificate holds the name; keeping the key",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 		return nil
 	}
