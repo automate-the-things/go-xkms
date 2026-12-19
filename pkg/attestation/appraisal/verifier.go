@@ -955,18 +955,19 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	}, nil
 }
 
-// carriesComponents reports whether the manifest holds any component
-// measurement: a measurement keyed by a register (any key but a path) in a
-// reference value whose environment carries an index, as ComponentDigests
-// reads them. An indexed os environment whose measurements are all path
-// keys is a file policy, not a component (#3376).
+// carriesComponents reports whether the manifest holds any stage table
+// entry: a reference value whose environment carries an index. An indexed
+// os environment whose measurements are all path keys is a file policy,
+// not a stage (#3376): the file checks judge it. A path key in any other
+// indexed entry is a stage entry, which the stage table refuses.
 func carriesComponents(manifest *refvalue.Manifest) bool {
 	for _, rv := range manifest.ReferenceValues {
 		if rv.Environment.Index == nil {
 			continue
 		}
+		osLayer := rv.Environment.Layer != nil && *rv.Environment.Layer == refvalue.LayerOS
 		for _, meas := range rv.Measurements {
-			if meas.Key.Kind != refvalue.KeyKindPath {
+			if !osLayer || meas.Key.Kind != refvalue.KeyKindPath {
 				return true
 			}
 		}
