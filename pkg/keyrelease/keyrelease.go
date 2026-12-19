@@ -106,7 +106,8 @@ type Appraisal interface {
 // algorithm parameters, the nonce the evidence binds and the recipient key
 // as DER SubjectPublicKeyInfo. KeyBinding is then judged against that
 // digest, not against the SHA-512 digest of the raw key. An appraisal of a
-// confidential-VM evidence format (protocolBoundFormats) must implement it:
+// confidential-VM evidence format (protocolBoundFormats, or a format
+// registered under the same class as one) must implement it:
 // one that does not releases nothing. The release is wrapped with a suite
 // the bound offer names, or refused.
 type ProtocolBinding interface {
@@ -298,7 +299,7 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	// The binding is step 6 of the decision and the class policy step 7:
 	// a result that binds the wrong recipient key is refused as such, never
 	// masked by a class refusal.
-	pub, reason, detail := boundKey(a)
+	pub, reason, detail := boundKey(a, r.registry.protocolBound(a.Format()))
 	if reason != "" {
 		return nil, reason, detail
 	}
@@ -415,7 +416,7 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 // confidential-VM format whose appraisal is not a ProtocolBinding is
 // ReasonKeyBinding, whatever vTPM boundary it names. An absent suite offer
 // is the default suite (contract §6).
-func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
+func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
 	if err != nil {
@@ -427,7 +428,7 @@ func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 		// key by a binding digest (contract §3), whatever vTPM boundary the
 		// appraisal names: the SHA-512 digest of the raw key leaves the
 		// nonce and the offer outside the binding, so it never judges one.
-		if protocolBoundFormats[a.Format()] {
+		if protocolBound {
 			return nil, ReasonKeyBinding, fmt.Sprintf("%s evidence is not judged by the protocol binding digest", a.Format())
 		}
 		sum := sha512.Sum512(raw)
