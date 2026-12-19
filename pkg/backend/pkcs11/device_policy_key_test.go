@@ -119,6 +119,50 @@ func TestDeviceSharePolicyKey_TenantsShareOneToken(t *testing.T) {
 	}
 }
 
+
+// TestDeviceSharePolicyKey_NotExtractable holds that the generated policy
+// key's private object carries CKA_EXTRACTABLE false, set by the template
+// rather than left to the token's default, and CKA_SENSITIVE true.
+func TestDeviceSharePolicyKey_NotExtractable(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "device-policy-extractable")
+	session := openIntrospectionSession(t, b)
+
+	attrs := policyKeyAttrs("tenant-a")
+	_, err := b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+
+	template := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, []byte("tenant=tenant-a/"+devicepolicykey.KeyCN+".ed25519")),
+	}
+	require.NoError(t, b.p11ctx.FindObjectsInit(session, template))
+	handles, _, err := b.p11ctx.FindObjects(session, 2)
+	require.NoError(t, err)
+	require.NoError(t, b.p11ctx.FindObjectsFinal(session))
+	require.Len(t, handles, 1)
+
+	got, err := b.p11ctx.GetAttributeValue(session, handles[0], []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, nil),
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, []byte{0}, got[0].Value, "CKA_EXTRACTABLE is false")
+	assert.Equal(t, []byte{1}, got[1].Value, "CKA_SENSITIVE is true")
+
+	// The template sets it, so a token whose default is extractable
+	// still makes the key non-extractable.
+	var set bool
+	for _, a := range ed25519PrivateKeyTemplate([]byte("l"), []byte("i")) {
+		if a.Type == pkcs11.CKA_EXTRACTABLE {
+			set = true
+			assert.Equal(t, []byte{0}, a.Value, "the template's CKA_EXTRACTABLE is false")
+		}
+	}
+	assert.True(t, set, "the template sets CKA_EXTRACTABLE")
+}
+
 // TestCreateKeyID_DevicePolicyKeyTenantScoped holds that only a tenant's
 // device-share policy key takes the tenant-scoped token ID, in any letter
 // case, and that the system's keeps the unscoped ID.
