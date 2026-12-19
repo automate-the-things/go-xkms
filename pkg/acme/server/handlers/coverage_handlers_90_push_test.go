@@ -651,18 +651,20 @@ func TestNewAccountHandler_EABOptional_VerifyAttempt(t *testing.T) {
 }
 
 func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	service.externalAccountRequired = true
+	// A tenant's binding lives in that tenant's store under a
+	// "<tenant>:<random>" key ID (go-xkms#3070); the account it binds carries
+	// the tenant.
+	f := newTenantScopeFixture(t)
+	service := f.service
 
 	macKey := make([]byte, 32)
 	_, _ = rand.Read(macKey)
 	macKeyB64 := base64.RawURLEncoding.EncodeToString(macKey)
 
 	expiresAt := time.Now().Add(24 * time.Hour)
+	kid := entities.TenantBindingKeyID("tenant-abc", "test-kid-tenant")
 	binding := &entities.ExternalAccountBinding{
-		ID:                "test-kid-tenant",
+		ID:                kid,
 		MACKey:            macKeyB64,
 		MACAlgorithm:      "HS256",
 		ExternalAccountID: "ext-acc-123",
@@ -672,18 +674,11 @@ func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
 		ExpiresAt:         &expiresAt,
 	}
 
-	mockEABDAO := &CoverageMockEABDAO{
-		binding: binding,
-	}
-	mockFactory := &CoverageMockEABStorageFactory{
-		Factory: service.storageFactory,
-		eabDAO:  mockEABDAO,
-	}
-	service.storageFactory = mockFactory
+	require.NoError(t, f.tenantEABDAO(t, "tenant-abc").Save(context.Background(), binding))
 
 	key := generateTestKey(t)
 	jwk := &jose.JSONWebKey{Key: key.PublicKey}
-	eabJWS := createCoverageEABJWS(t, macKey, "test-kid-tenant", service.baseRESTURI+"/acme/new-account", jwk)
+	eabJWS := createCoverageEABJWS(t, macKey, kid, service.baseRESTURI+"/acme/new-account", jwk)
 
 	payload := NewAccountRequest{
 		Contact:                []string{"mailto:tenant-test@example.com"},

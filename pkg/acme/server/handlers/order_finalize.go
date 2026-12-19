@@ -138,6 +138,13 @@ func (s *RestService) resolveTenantSigningCA(ctx context.Context, account *entit
 		return nil, nil
 	}
 
+	// The authoritative tenant status is checked first, before any other
+	// lookup can return: the ACME record's status is not moved by
+	// UpdateTenantStatus, and a failed read of it refuses issuance.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		return nil, err
+	}
+
 	// Check if storage factory supports tenant-aware operations
 	tenantAwareFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
 	if !ok {
@@ -212,6 +219,26 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 		return nil, nil
 	}
 
+	// The tenant CA key service finds the key by CA identifier, so the order
+	// is signed by the very intermediate the tenant resolved, not by whichever
+	// key holds the purpose.
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var signer crypto.Signer
+		err := s.withKMSBreaker(ctx, func() error {
+			var innerErr error
+			signer, innerErr = s.tenantCAKeys.CASigner(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil {
+			s.logger.Error("Failed to get tenant CA signer, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantSignerUnavailable
+		}
+		return signer, nil
+	}
+
 	// A tenant-bound signing CA with no KMS service configured cannot be
 	// resolved: fail closed rather than silently using the global CA.
 	if s.kmsService == nil {
@@ -252,6 +279,47 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 	return signer, nil
 }
 
+// tenantCAID names the tenant CA that signingCAInfo resolved: the
+// intermediate's identifier, or kms.TenantRootCAID for the tenant root. ok is
+// false when the info names no CA by identifier.
+func tenantCAID(signingCAInfo *entities.SigningCAInfo) (string, bool) {
+	switch signingCAInfo.Type {
+	case entities.SigningCATypeIntermediate:
+		if signingCAInfo.IntermediateCA == nil || signingCAInfo.IntermediateCA.ID == "" {
+			return "", false
+		}
+		return signingCAInfo.IntermediateCA.ID, true
+	case entities.SigningCATypeRoot:
+		return kms.TenantRootCAID, true
+	default:
+		return "", false
+	}
+}
+
+// withKMSBreaker runs fn through the KMS circuit breaker when one is set.
+func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error {
+	if s.kmsBreaker == nil {
+		return fn()
+	}
+	// fn runs synchronously, under the caller's context: it writes the
+	// caller's signer or certificate, so it must have returned before this
+	// does. ExecuteContext would abandon it running on a breaker timeout.
+	adm, err := s.kmsBreaker.Allow()
+	if err != nil {
+		return err
+	}
+	err = fn()
+	// A key or certificate one tenant lacks is that tenant's state, not a
+	// KMS fault: the backend answered, so it settles as a success and is
+	// never counted as a failure by the breaker every tenant shares.
+	if errors.Is(err, kms.ErrKeyNotFound) || errors.Is(err, kms.ErrNotFound) {
+		s.kmsBreaker.Complete(adm, nil)
+		return err
+	}
+	s.kmsBreaker.Complete(adm, err)
+	return err
+}
+
 // tenantIssuerCertificate retrieves and parses the tenant's own issuing
 // certificate from KMS for the CA type described by signingCAInfo. It never
 // falls back to the global CA's certificates: a tenant-specific signer must
@@ -261,6 +329,23 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 // a different CA's certificate produces a certificate whose signature does
 // not verify against its stated issuer.
 func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo *entities.SigningCAInfo) (*x509.Certificate, error) {
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var cert *x509.Certificate
+		err := s.withKMSBreaker(ctx, func() error {
+			var innerErr error
+			cert, innerErr = s.tenantCAKeys.CACertificate(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil || cert == nil {
+			s.logger.Error("Failed to get tenant CA certificate, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantIssuerCertUnavailable
+		}
+		return cert, nil
+	}
+
 	if s.kmsService == nil {
 		return nil, ErrTenantIssuerCertUnavailable
 	}
@@ -570,6 +655,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		if len(order.Identifiers) > 0 {
 			if order.Identifiers[0].Type == common.AuthzTypeIP ||
 				order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
+
+				// The tenant is checked as for an x509 finalize: an account
+				// of a tenant that is not active, or whose status cannot be
+				// read, fails its order here.
+				if _, err := s.resolveTenantSigningCA(ctx, account, entities.CAPurposeGeneral); err != nil {
+					s.logger.Error("Failed to resolve tenant for a TCG-CSR finalize",
+						"error", err, "account_id", account.ID, "tenant_id", account.TenantID)
+					s.failOrder(ctx, orderDAO, order, account, start, w, tenantSigningCAProblem(err))
+					return
+				}
 
 				authzDAO, daoErr := s.storageFactory.AuthorizationDAO(account.ID)
 				if daoErr != nil {
@@ -1548,13 +1643,12 @@ func (s *RestService) endorse01TPMManufacturer(
 		return "", common.BadCSR(err.Error())
 	}
 
-	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-	if err != nil {
+	if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 		s.logger.Error("Failed to create EAB DAO for endorse-01 manufacturer binding",
 			"error", err.Error(), "account_id", account.ID)
 		return "", common.ServerInternal("Failed to resolve external account binding")
 	}
-	validator := NewEndorseEABValidator(eabDAO, s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+	validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 	bound, err := validator.BoundTPMManufacturer(ctx, account)
 	if err != nil {
 		s.logger.Error("Failed to resolve the TPM manufacturer bound by the external account binding",

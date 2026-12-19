@@ -46,6 +46,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
@@ -321,6 +322,10 @@ type Server struct {
 	// tenantCAKeys is the tenant login CA key factory wired into the node
 	// (nil when it is not); the tenant service is wrapped to provision it.
 	tenantCAKeys *tenantCAKeyFactory
+	// caKeyService is the one tenant CA key service (TenantCAKeys), built
+	// once and shared by ACME, the tenant admin service and XKMSService.
+	caKeyService     *backendkms.Service
+	caKeyServiceOnce sync.Once
 
 	// nodeSealEnabled indicates the qrdb node's barrier is engaged:
 	// Datastore.Mode=="standalone" && Barrier.Enabled. When true, the node
@@ -1176,6 +1181,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		s.wirePeerEvidenceCollector(svc)
 		s.wireDEKStatus(svc)
+		svc.SetTenantCAKeys(s.TenantCAKeys())
 		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a

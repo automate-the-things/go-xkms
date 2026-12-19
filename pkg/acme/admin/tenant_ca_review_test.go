@@ -1,0 +1,210 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+//  2. Commercial License
+//     Contact licensing@automatethethings.com for commercial licensing options.
+
+package admin
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+)
+
+// failingGetTenantDAO fails every Get while getErr is set, after the first
+// okCalls Gets.
+type failingGetTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	getErr  error
+	okCalls int
+}
+
+func (d *failingGetTenantDAO) Get(ctx context.Context, id uint64) (*entities.Tenant, error) {
+	if d.okCalls > 0 {
+		d.okCalls--
+		return d.GenericDAO.Get(ctx, id)
+	}
+	if d.getErr != nil {
+		return nil, d.getErr
+	}
+	return d.GenericDAO.Get(ctx, id)
+}
+
+// TestTenantCA_RecordReadFailureNeverSelectsGlobalCA: after a restart, a
+// tenant with its own CAs whose record cannot be read gets an error, not
+// the global signing CA.
+func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-read-fail"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Read Fail"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Read Fail Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	svc2, _ := f.lifetime(t)
+	dao := &failingGetTenantDAO{GenericDAO: svc2.tenantDAO, getErr: errors.New("tenant store unavailable")}
+	svc2.tenantDAO = dao
+	_, _, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	require.Error(t, err, "a tenant whose record cannot be read must not sign with the global CA")
+	// This service has no global CA: ErrNoSigningCAAvailable is the
+	// global fallback answering.
+	require.NotErrorIs(t, err, ErrNoSigningCAAvailable, "the global fallback was reached")
+
+	// Once the store answers, the tenant's own root signs.
+	dao.getErr = nil
+	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Read Fail Root", cert.Subject.CommonName)
+}
+
+// TestTenantCA_StaleMissingRootKeepsNewRoot: a service that saw the root
+// missing, while another service has since created it again, refuses to
+// create a root instead of removing the new one.
+func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-stale-marker"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Stale"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	// The root key is gone; svc2 loads the tenant and marks the root missing.
+	f.keyStorage, f.certStorage = storage.New(), storage.New()
+	svc2, _ := f.lifetime(t)
+	_, _, err = svc2.GetTenantSigningCA(ctx, tenantID)
+	require.ErrorIs(t, err, ErrTenantCAKeyMissing)
+
+	// Another service creates the root again.
+	svc3, keys3 := f.lifetime(t)
+	_, err = svc3.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Replica Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	// svc2 still holds the missing marker: it must not remove the new root.
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Stale Root", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantRootCAExists)
+	cert, err := keys3.CACertificate(ctx, tenantID, kms.TenantRootCAID)
+	require.NoError(t, err)
+	require.Equal(t, "Replica Root", cert.Subject.CommonName)
+}
+
+// TestTenantCA_GlobalParentIntermediateKeepsTenantCAs: after a restart, an
+// intermediate under the global CA is added to the tenant's CAs loaded from
+// the record, and does not hide them.
+func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	globalCA := createRootOnlyTestCA(t)
+	const tenantID = "tenant-global-parent"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Global Parent"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Tenant Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Tenant Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+
+	// Restart with a global CA, then add an intermediate under it.
+	svc2, _ := f.lifetime(t)
+	svc2.AdminService = mustTenantAwareAdminService(t, globalCA, f.factory, f.qrdb, slog.Default(), "1.0.0").AdminService
+	_, err = svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Global Issuing", ParentType: "global", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+
+	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Tenant Issuing", cert.Subject.CommonName, "the tenant's default intermediate was hidden")
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Second Root", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantRootCAExists)
+}
+
+// TestTenantCA_CreationNeedsTheTenantRecord: a CA whose tenant record
+// cannot be read to link it is not reported as created, and does not sign.
+func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-no-linkage"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "No Linkage"})
+	require.NoError(t, err)
+	dao := &failingGetTenantDAO{GenericDAO: svc.tenantDAO, getErr: errors.New("tenant store unavailable"), okCalls: 1}
+	svc.tenantDAO = dao
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Unlinked Root", KeyAlgorithm: "ECDSA"})
+	require.Error(t, err, "a root without its tenant record link was reported created")
+	_, _, err = svc.GetTenantSigningCA(ctx, tenantID)
+	require.Error(t, err)
+
+	dao.getErr = nil
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Linked Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	dao.getErr = errors.New("tenant store unavailable")
+	_, err = svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Unlinked Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.Error(t, err, "an intermediate without its tenant record link was reported created")
+	_, cert, err := svc.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Linked Root", cert.Subject.CommonName)
+}
+
+// TestTenantCA_ReplacedPurposeIntermediateIsSelected: once a purpose
+// intermediate whose key is missing is created again, the tenant record
+// selects the new one for that purpose.
+func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-purpose-replace"
+	const purpose = "server-auth"
+
+	svc, keys := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Purpose"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Purpose Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	oldInt, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Old Server", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: purpose, SetAsDefault: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, keys.DeleteCA(ctx, tenantID, oldInt.ID))
+
+	svc2, _ := f.lifetime(t)
+	newInt, err := svc2.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "New Server", ParentType: "tenant", KeyAlgorithm: "ECDSA", Purpose: purpose,
+	})
+	require.NoError(t, err)
+
+	tenant, err := svc2.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	require.NoError(t, err)
+	info := tenant.GetSigningCA(purpose)
+	require.NotNil(t, info.IntermediateCA)
+	require.Equal(t, newInt.ID, info.IntermediateCA.ID, "the CA with no key is still selected for its purpose")
+	def := tenant.GetDefaultIntermediateCA()
+	require.NotNil(t, def)
+	require.Equal(t, newInt.ID, def.ID, "the default still names the CA with no key")
+}

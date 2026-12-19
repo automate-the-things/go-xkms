@@ -350,6 +350,13 @@ type Params struct {
 	// If nil, all certificates are signed by the global CA.
 	KMSService kms.KMSService
 
+	// TenantStatus reads a tenant's authoritative operational status (in
+	// xkmsd, go-qrdb's tenant service, which UpdateTenantStatus moves). When
+	// set, a tenant-bound new-order and every tenant signing CA resolution
+	// refuse a tenant it does not report active, and refuse when it fails.
+	// Nil leaves the ACME tenant record's own status as the only check.
+	TenantStatus func(ctx context.Context, tenantID string) (active bool, err error)
+
 	// OrderPreSignHooks is the registry of hooks to execute immediately before the CA
 	// signs the certificate. Hooks return additional X.509 extensions (e.g. the SDN
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
@@ -519,6 +526,9 @@ type EndorsementApprovals interface {
 
 // RestService implements the ACME REST service handlers.
 type RestService struct {
+	// bindingClaimMu serializes the claim of a single-use external
+	// account binding, so one binding admits one account.
+	bindingClaimMu          sync.Mutex
 	allowLoopbackIdentifier bool
 	auditLog                audit.AuditLogger
 	baseRESTURI             string
@@ -539,8 +549,14 @@ type RestService struct {
 	failedValidationLimiter *server.TenantRateLimiter
 	globalComplianceConfig  *GlobalComplianceConfig
 	kmsService              kms.KMSService
-	logger                  *slog.Logger
-	nonceGenerator          NonceGeneratorFunc
+	// tenantCAKeys finds a tenant CA key and certificate by CA identifier,
+	// so a tenant may hold several intermediates; nil when KMSService does
+	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
+	tenantCAKeys   kms.TenantCAKeys
+	tenantStatus   tenantStatusFunc
+	kmsBreaker     *circuitbreaker.CircuitBreaker
+	logger         *slog.Logger
+	nonceGenerator NonceGeneratorFunc
 
 	// nonceService routes a nonce's redemption to the epoch registered under
 	// its prefix (see nonceEpoch and nonceRotateMu). It always holds exactly
@@ -879,13 +895,20 @@ func NewRestService(params *Params) (RestServicer, error) {
 	// signing operation this service performs (getTenantCASigner,
 	// tenantIssuerCertificate in order_finalize.go). Left unwrapped when
 	// either Breakers or KMSService is nil.
+	//
+	// The tenant CA key service, which finds a key by tenant and CA
+	// identifier, is taken from KMSService before the wrap hides it; its
+	// calls run through the same breaker.
 	kmsService := params.KMSService
+	tenantCAKeys, _ := params.KMSService.(kms.TenantCAKeys)
+	var kmsBreaker *circuitbreaker.CircuitBreaker
 	if params.Breakers != nil && kmsService != nil {
 		kmsBreakerCfg := params.KMSBreaker
 		if kmsBreakerCfg == nil {
 			kmsBreakerCfg = circuitbreaker.DefaultConfig("kms")
 		}
-		kmsService = circuitbreaker.WrapKMSService(params.Breakers.GetOrCreate(kmsBreakerCfg), kmsService)
+		kmsBreaker = params.Breakers.GetOrCreate(kmsBreakerCfg)
+		kmsService = circuitbreaker.WrapKMSService(kmsBreaker, kmsService)
 	}
 
 	degradationDefaults := degradation.DefaultConfig()
@@ -924,6 +947,9 @@ func NewRestService(params *Params) (RestServicer, error) {
 		failedValidationLimiter: params.FailedValidationRateLimiter,
 		globalComplianceConfig:  params.GlobalComplianceConfig,
 		kmsService:              kmsService,
+		tenantCAKeys:            tenantCAKeys,
+		tenantStatus:            params.TenantStatus,
+		kmsBreaker:              kmsBreaker,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
 		nonceService:            acmenonce.NewMultiService(epoch),
