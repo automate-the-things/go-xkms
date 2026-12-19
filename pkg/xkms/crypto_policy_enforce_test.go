@@ -128,7 +128,7 @@ func TestEnforce_SignatureVerifiesInsideGrace(t *testing.T) {
 	sig := sign(t, e.svc, "signer", []byte("d"))
 	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigECDSAWithSHA256), peInGrace()))
 
-	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a retired name is out of new use")
 
 	resp, err := verify(e.svc, "signer", []byte("d"), sig.Signature, 0)
@@ -398,13 +398,49 @@ func TestEnforce_Ed25519VariantsAreNotPureEd25519(t *testing.T) {
 func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	genKey(t, e.svc, "", "p256", "ecdsa", 0)
+	ctx := context.Background()
+
+	// The name follows the hash the signature is made with: a SHA-384
+	// signature by a P-256 key is ECDSA-SHA384, outside an ECDSA-SHA256
+	// allow-list, and a retired ECDSA-SHA384 stays retired on P-256.
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	_, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-384"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "SHA-384 by a P-256 key is ECDSA-SHA384")
+	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-256"})
+	require.NoError(t, err)
+
+	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(string(types.SigECDSAWithSHA384), time.Time{}))
+	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-384"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a retired ECDSA-SHA384 is refused on P-256")
+
+	// The curve bounds the strength: a P-256 key is below a 192-bit
+	// minimum whatever hash it signs with, and is not created under it.
+	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: 192}}}
+	rec, err := e.store.PutOperator(systemCtx(), e.revisions[transport.CryptoPolicyScopeOperator], policy)
+	require.NoError(t, err)
+	e.revisions[transport.CryptoPolicyScopeOperator] = rec.Revision
+	e.svc.cryptoPolicyCache.clear()
+	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-384"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key rates at 128 bits")
+	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "p256b", KeyType: "signing", Algorithm: "ecdsa"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key is below a 192-bit minimum")
+}
+
+// TestEnforce_SignOmittedHashTakesThePolicyChoice: a sign request that
+// names no hash takes the scheme the policies allow the key, not a fixed
+// SHA-256 they exclude.
+func TestEnforce_SignOmittedHashTakesThePolicyChoice(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+	})
+	require.NoError(t, err)
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
 
-	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-384"})
-	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "SHA-384 by a P-256 key is rated as ECDSA-SHA256")
-
-	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "p256b", KeyType: "signing", Algorithm: "ecdsa"})
-	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key has no ECDSA-SHA384 signature")
+	resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: []byte("d")})
+	require.NoError(t, err)
+	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Hash: "SHA-384", Signature: resp.Signature})
+	require.NoError(t, err, "the omitted hash was signed as SHA-384")
 }
 
 // TestEnforce_SignUsesTheJudgedSigner: a governed Sign signs with the signer
@@ -715,7 +751,7 @@ func TestEnforce_TenantPolicyNarrowsItsOwnKeys(t *testing.T) {
 	genKey(t, e.svc, "", "signer", "ecdsa", 0)
 	e.tenant(t, acme, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
 
-	_, err := e.svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	_, err := e.svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 	sign(t, e.svc, "signer", []byte("d"))
 }
@@ -736,6 +772,6 @@ func TestEnforce_SignDoesNotReadTheStoreEachCall(t *testing.T) {
 
 	e.revisions[transport.CryptoPolicyScopeOperator] = 1
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
-	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 }

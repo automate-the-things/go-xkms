@@ -228,7 +228,7 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 				// Azure Key Vault signs an ECDSA key only under the
 				// hash its curve names (ES256, ES384, ES512).
 				if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
-					names = []cryptoagility.Name{signatureName(attrs, ecdsaRatedHash(attrs, crypto.SHA512), false)}
+					names = []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}
 				}
 			}
 		}
@@ -237,7 +237,10 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	if err != nil {
 		return err
 	}
-	return policyRefusal(cryptoagility.PermitAny(use, names, operator, tenant))
+	if err := policyRefusal(cryptoagility.PermitAny(use, names, operator, tenant)); err != nil {
+		return err
+	}
+	return ecdsaCurveRefusal(use, attrs, operator, tenant)
 }
 
 // policyRefusal carries a cryptoagility refusal as a validation error, so
@@ -358,7 +361,7 @@ func signatureName(attrs *types.KeyAttributes, h crypto.Hash, pss bool) cryptoag
 	case x509.Ed25519:
 		name = types.SigEd25519
 	case x509.ECDSA:
-		name = ecdsaSignatureNames[ecdsaRatedHash(attrs, h)]
+		name = ecdsaSignatureNames[h]
 	case x509.RSA:
 		if pss {
 			name = rsaPSSSignatureNames[h]
@@ -369,24 +372,69 @@ func signatureName(attrs *types.KeyAttributes, h crypto.Hash, pss bool) cryptoag
 	return cryptoagility.Name(name)
 }
 
-// ecdsaRatedHash bounds an ECDSA signature's hash by the key's curve: the
-// contract rates ECDSA-SHA384 at the strength of P-384, so a SHA-384
-// signature by a P-256 key is named, and rated, as ECDSA-SHA256. A key
-// whose curve is not known is rated as the weakest.
-func ecdsaRatedHash(attrs *types.KeyAttributes, h crypto.Hash) crypto.Hash {
-	curve := crypto.SHA256
+// ecdsaCurveHash is the hash an ECDSA key's curve names (P-384 SHA-384,
+// P-521 SHA-512); a curve that is not known names the weakest, SHA-256.
+func ecdsaCurveHash(attrs *types.KeyAttributes) crypto.Hash {
 	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
 		switch attrs.ECCAttributes.Curve.Params().BitSize {
 		case 384:
-			curve = crypto.SHA384
+			return crypto.SHA384
 		case 521:
-			curve = crypto.SHA512
+			return crypto.SHA512
 		}
 	}
-	if _, known := ecdsaSignatureNames[h]; known && h > curve {
-		return curve
+	return crypto.SHA256
+}
+
+// ecdsaCurveRefusal refuses an ECDSA key whose curve is weaker than a
+// minimum strength a policy sets for the use. A signature is named by the
+// hash it is made with; its strength is bounded by the key's curve, which
+// is rated as the signature its curve names.
+func ecdsaCurveRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) error {
+	if attrs == nil || attrs.KeyAlgorithm != x509.ECDSA || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
+		return nil
 	}
-	return h
+	rated := cryptoagility.Name(ecdsaSignatureNames[ecdsaCurveHash(attrs)])
+	bits := 0
+	if kind, err := use.KindOf(rated); err == nil {
+		bits, _ = cryptoagility.Strength(kind, rated)
+	}
+	for _, p := range []*cryptoagility.Policy{operator, tenant} {
+		if p == nil {
+			continue
+		}
+		for _, up := range p.Uses {
+			if up.Use == use && up.MinStrength > 0 && bits < up.MinStrength {
+				return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s: the key's curve rates at %d bits, below the policy's minimum of %d", use, bits, up.MinStrength)}
+			}
+		}
+	}
+	return nil
+}
+
+// chooseSignatureHash picks the hash of a sign request that names none
+// (contract §4): the name Choose takes from the key's signatures the
+// policies allow, so an omitted hash is not refused while the policies
+// allow the key another. ok is false when the policies allow none.
+func chooseSignatureHash(attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
+	byName := make(map[cryptoagility.Name]crypto.Hash)
+	var names []cryptoagility.Name
+	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		if name := signatureName(attrs, h, pss); name != "" {
+			byName[name] = h
+			names = append(names, name)
+		}
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, cryptoagility.NewSet(names...), operator, tenant, nil)
+	if err != nil {
+		return 0, false
+	}
+	name, err := cryptoagility.Choose(cryptoagility.UseSignedDocument, allowed)
+	if err != nil {
+		return 0, false
+	}
+	h, ok := byName[name]
+	return h, ok
 }
 
 var (
@@ -457,6 +505,9 @@ type signatureRequest struct {
 type judgedSigner struct {
 	signer  crypto.Signer
 	version uint32
+	// hash is the hash the policies chose for a request that named none;
+	// empty when the request named one.
+	hash string
 }
 
 // permitSignature checks a sign (verify false) or verify request against
@@ -491,6 +542,20 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	if err != nil {
 		return judgedSigner{}, err
 	}
+	var chosen string
+	if !verify && r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
+		// An omitted hash takes the policies' choice for the key, not a
+		// fixed default the policies may exclude.
+		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
+			if h, ok := chooseSignatureHash(attrs, pss, operator, tenant); ok {
+				chosen = h.String()
+				r.hash = chosen
+			}
+		}
+	}
+	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+		return judgedSigner{}, err
+	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
 	if verify {
 		return judgedSigner{}, s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
@@ -499,15 +564,15 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 		return judgedSigner{}, err
 	}
 	if signer == nil {
-		return judgedSigner{}, nil
+		version = 0
 	}
-	return judgedSigner{signer: signer, version: version}, nil
+	return judgedSigner{signer: signer, version: version, hash: chosen}, nil
 }
 
 // signerAttributes returns the attributes of the key the backend's signer
 // actually holds, and that signer: a classical signer whose family differs
 // from the listed one is refused, and an ECDSA signer's curve, which rates
-// its scheme (ecdsaRatedHash), is taken from its public key, not from the
+// its curve (ecdsaCurveRefusal), is taken from its public key, not from the
 // listing. A quantum key is named by its listed parameter set and returns
 // no signer.
 func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*types.KeyAttributes, crypto.Signer, error) {
