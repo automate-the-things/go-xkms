@@ -2846,11 +2846,8 @@ func (ca *CA) issueSignedSpec(
 		return nil, err
 	}
 	if keyRecord != nil {
-		record := ca.recordIssuedKey
-		if opts.issuedKey == nil {
-			record = ca.recordBoundKey
-		}
-		if err := record(ctx, cert.SerialNumber, keyRecord); err != nil {
+		callerManaged := opts.issuedKey == nil
+		if err := ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, cert.RawSubjectPublicKeyInfo); err != nil {
 			return nil, err
 		}
 	}

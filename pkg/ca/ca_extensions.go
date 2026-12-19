@@ -845,7 +845,7 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 		return nil
 	}
-	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, cert.SerialNumber)
+	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, cert)
 	if err != nil {
 		return err
 	}
@@ -882,14 +882,16 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	return nil
 }
 
-// keyUsedByLiveCertificate reports whether a certificate other than the one
-// with serial is recorded as issued with the key attrs names and is not
-// revoked. Certificates of different subjects share a key when issued with
+// keyUsedByLiveCertificate reports whether a certificate other than cert is
+// recorded as issued with the key attrs names, for the public key cert
+// certifies, and is not revoked. Certificates of different subjects share a key when issued with
 // the same explicit KeyAttributes, so the certificate stored under one name
 // does not show every user of a key; the issued-key records, written for
 // every certificate whose key the CA holds, do. Keys are matched by their
 // common name (keyLockKey), which never misses a user of the key.
-func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttributes, serial *big.Int) (bool, error) {
+func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (bool, error) {
+	serial := cert.SerialNumber
+	publicKey := spkiFingerprint(cert.RawSubjectPublicKeyInfo)
 	var users []*big.Int
 	err := ca.revocationStore.Scan(ctx, issuedKeyPrefix, func(_ string, value []byte) error {
 		var rec persistedIssuedKey
@@ -897,6 +899,11 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 			return &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
 		}
 		if rec.CN != attrs.CN {
+			return nil
+		}
+		// A certificate of another generation of the key (rotated since)
+		// is no user of this one.
+		if rec.PublicKey != "" && rec.PublicKey != publicKey {
 			return nil
 		}
 		// One common name may name several keys (another partition,
@@ -1288,6 +1295,11 @@ type persistedIssuedKey struct {
 	// keeps the key from another certificate's cleanup, but the key is the
 	// caller's, so revoking the certificate never deletes it.
 	CallerManaged bool `json:"caller_managed,omitempty"`
+	// PublicKey is the hex SHA-256 of the SubjectPublicKeyInfo the
+	// certificate certifies, telling apart the generations of a key rotated
+	// under the same attributes. A record written without it is taken to
+	// certify every generation.
+	PublicKey string `json:"public_key,omitempty"`
 }
 
 // issuedKeyStorageKey returns the object-store key for a given serial
@@ -1308,19 +1320,15 @@ func issuedKeyStorageKey(serial *big.Int) string {
 // attrs must be non-nil; a nil attrs is a caller error and returns
 // ErrInvalidKeyAttributes rather than silently doing nothing.
 func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
-	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false)
-}
-
-// recordBoundKey persists attrs, the caller-managed keystore key a bound CSR
-// certifies, as used by the certificate identified by serial, without the
-// authority to delete it on revocation.
-func (ca *CA) recordBoundKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
-	return ca.writeIssuedKeyRecord(ctx, serial, attrs, true)
+	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false, nil)
 }
 
 // writeIssuedKeyRecord persists the issued-key record of serial for attrs,
-// marked caller-managed when callerManaged is set.
-func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged bool) error {
+// marked caller-managed when callerManaged is set (the caller-managed
+// keystore key a bound CSR certifies, which revocation never deletes), with
+// the fingerprint of spki, the SubjectPublicKeyInfo the certificate
+// certifies, when spki is set.
+func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged bool, spki []byte) error {
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
@@ -1335,6 +1343,9 @@ func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *
 		KeyType:       attrs.KeyType,
 		KeyAlgorithm:  attrs.KeyAlgorithm,
 		CallerManaged: callerManaged,
+	}
+	if spki != nil {
+		rec.PublicKey = spkiFingerprint(spki)
 	}
 	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
 		rec.ECCCurve = types.CurveName(attrs.ECCAttributes.Curve)
@@ -1459,6 +1470,12 @@ func (ca *CA) beginRevocationCleanup(ctx context.Context, cert *x509.Certificate
 		return nil
 	}
 	return err
+}
+
+// spkiFingerprint is the hex SHA-256 of spki, a DER SubjectPublicKeyInfo.
+func spkiFingerprint(spki []byte) string {
+	sum := sha256.Sum256(spki)
+	return hex.EncodeToString(sum[:])
 }
 
 // certFingerprint is the hex SHA-256 of cert's DER.
