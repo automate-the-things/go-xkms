@@ -38,7 +38,7 @@ import (
 // newTrustRootService returns a service over an in-memory trust-root store.
 func newTrustRootService(t *testing.T) *XKMSService {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &XKMSService{}
 	svc.SetTrustRootStore(store)

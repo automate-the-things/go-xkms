@@ -32,7 +32,7 @@ import (
 // newTrustRootGRPC returns a gRPC service over an in-memory trust-root store.
 func newTrustRootGRPC(t *testing.T) *Service {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetTrustRootStore(store)

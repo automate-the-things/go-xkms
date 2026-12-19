@@ -163,7 +163,7 @@ func TestServer_AppraisalReadsReplacedTrustRootStore(t *testing.T) {
 	}
 	require.True(t, appraise().Verified)
 
-	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	replacement, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
 	require.NoError(t, replacement.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))

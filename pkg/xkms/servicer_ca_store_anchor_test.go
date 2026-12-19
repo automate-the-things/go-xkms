@@ -34,7 +34,7 @@ func TestSignCSR_Attestation_EmptyStorePoolTakesImportWithoutRestart(t *testing.
 		signCSRCert: createSelfSignedCert(t),
 		cert:        createSelfSignedCert(t),
 	})
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc.SetTrustRootStore(store)
 
