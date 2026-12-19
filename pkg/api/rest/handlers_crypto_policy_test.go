@@ -133,6 +133,26 @@ func TestCryptoPolicyREST_RefusesUnknownFields(t *testing.T) {
 	assert.Zero(t, got.Revision, "the refused write stored nothing")
 }
 
+
+// TestCryptoPolicyREST_RefusesTrailingData proves a body that is not exactly
+// one document (a second document, or trailing bytes) is refused before the
+// stored revision changes.
+func TestCryptoPolicyREST_RefusesTrailingData(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	sys := qrdbsdk.SystemTenantID
+	one := cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 0, "SHA-512")
+	for _, body := range []string{one + one, one + "garbage", one + "}"} {
+		w := serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy", body)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+
+	w := serveCryptoPolicy(t, svc, sys, http.MethodGet, "/api/v1/crypto-policy?scope=operator", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got transport.CryptoPolicy
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Zero(t, got.Revision, "the refused write stored nothing")
+}
+
 // TestCryptoPolicyREST_MapsErrors proves each refusal reaches the wire with
 // the status its class maps to.
 func TestCryptoPolicyREST_MapsErrors(t *testing.T) {
