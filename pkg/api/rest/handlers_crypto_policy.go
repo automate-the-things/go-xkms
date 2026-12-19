@@ -14,6 +14,8 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
@@ -54,6 +56,12 @@ func (h *CryptoPolicyHandlers) SetHandler(w http.ResponseWriter, r *http.Request
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	// A second value or trailing bytes make the body malformed: nothing is
+	// committed from a body that is not exactly one document.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
