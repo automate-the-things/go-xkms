@@ -271,7 +271,9 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 // NewIntermediateCA creates an intermediate TrustedCA from params.Identity[1]
 // signed by the provided parent root CA. parent must be initialized (its
 // IsInitialized() must return true); otherwise ErrParentCANotInitialized is
-// returned.
+// returned. parent must also expose its transparency log policy, which
+// applies to the intermediate's certificate: a *CA, or a type that embeds
+// one; any other parent is refused with ErrParentIssuancePolicy.
 //
 // The intermediate CA is returned fully initialized: its key has been
 // generated in the resolved KeyStore and its certificate has been signed by
@@ -388,11 +390,13 @@ func initializeAsIntermediate(ctx context.Context, caInstance *CA, identity Iden
 	}
 
 	// The parent issues this certificate, so the parent's transparency log
-	// policy applies to it; the child's applies to what it issues later.
-	issuing, ok := parent.(*CA)
+	// policy applies to it; the child's applies to what it issues later. A
+	// parent that wraps a *CA passes its policy through by embedding it.
+	holder, ok := parent.(issuancePolicyCA)
 	if !ok {
-		return &errs.Joined{Lead: ErrIssuanceLogRequired, Detail: fmt.Sprintf("parent %T has no issuance log policy", parent)}
+		return &errs.Joined{Lead: ErrParentIssuancePolicy, Detail: fmt.Sprintf("parent %T", parent)}
 	}
+	issuing := holder.issuancePolicy()
 
 	cert, err := caInstance.createSingleIntermediateCertificate(ctx, &identity, parentCert, parentSigner, issuing)
 	if err != nil {

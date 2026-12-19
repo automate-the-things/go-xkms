@@ -30,7 +30,23 @@ var (
 	// ErrIssuanceLogConflict refuses construction of a CA given both an
 	// IssuanceLog and UnloggedIssuance.
 	ErrIssuanceLogConflict = errors.New("ca: IssuanceLog and UnloggedIssuance are mutually exclusive")
+
+	// ErrParentIssuancePolicy refuses an intermediate whose parent does not
+	// expose its transparency log policy: the parent signs the
+	// intermediate's certificate, so its policy decides whether that
+	// certificate is logged. A *CA, or a type that embeds one, exposes it.
+	ErrParentIssuancePolicy = errors.New("ca: intermediate refused: the parent CA does not expose its transparency log policy")
 )
+
+// issuancePolicyCA is a parent whose transparency log policy applies to the
+// certificates it signs: a *CA, or a type that embeds one.
+type issuancePolicyCA interface {
+	issuancePolicy() *CA
+}
+
+// issuancePolicy returns the CA whose issuance log policy applies to the
+// certificates ca signs.
+func (ca *CA) issuancePolicy() *CA { return ca }
 
 // IssuedEntry is the cert-issued transparency log entry for one
 // certificate.
