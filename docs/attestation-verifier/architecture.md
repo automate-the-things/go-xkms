@@ -384,7 +384,7 @@ v0.49.0-alpha, which predates the move).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
-  transport `Client` (`pkg/api/transport/client.go:727`). The server routes
+  transport `Client` (`pkg/api/transport/client.go:730`). The server routes
   are REST (`pkg/api/rest/routes.go:521`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
   (`pkg/api/mcp/server.go:564`). Each gates on the verb's permission and maps

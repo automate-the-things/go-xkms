@@ -417,6 +417,8 @@ type (
 	IsRevokedResponse         = transport.IsRevokedResponse
 
 	// TCG CA Operations
+	IssueEKCertificateRequest        = transport.IssueEKCertificateRequest
+	IssueEKCertificateResponse       = transport.IssueEKCertificateResponse
 	IssueAKCertificateRequest        = transport.IssueAKCertificateRequest
 	IssueAKCertificateResponse       = transport.IssueAKCertificateResponse
 	SignTCGCSRRequest                = transport.SignTCGCSRRequest

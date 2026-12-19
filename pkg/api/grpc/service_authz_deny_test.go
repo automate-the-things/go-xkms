@@ -324,12 +324,16 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 	svc := newDeniedService()
 	ctx := deniedCtx()
 
-	svc.SetCA(&mockCAIssueAK{})
+	svc.SetCA(&mockCAIssueEK{})
 
 	tests := []struct {
 		name string
 		fn   func() error
 	}{
+		{"IssueEKCertificate", func() error {
+			_, err := svc.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{CommonName: "test", EkPublicKey: []byte("k")})
+			return err
+		}},
 		// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 		// The method is no longer implemented, so it answers Unimplemented (checked below).
 		{"IssueAKCertificate", func() error {

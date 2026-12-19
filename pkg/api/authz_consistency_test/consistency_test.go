@@ -127,6 +127,8 @@ var canonicalCapabilities = map[string]capability{
 	"ca.tcg.enrollComplete": {GRPC: "CompleteDeviceEnrollment", MCP: "xkms.ca.tcg.enroll-complete", REST: "POST /api/v1/ca/tcg/enroll/complete"},
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "ca.tcg.issueAK":            {GRPC: "IssueAKCertificate", MCP: "xkms.ca.tcg.issue-ak", REST: "POST /api/v1/ca/tcg/ak"},
+	// Removed by go-xkms#2876 (owner ruling 1965): the REST route and the MCP tool are gone; the gRPC method goes in the row's next slice.
+	// "ca.tcg.issueEK":            {GRPC: "IssueEKCertificate", MCP: "xkms.ca.tcg.issue-ek", REST: "POST /api/v1/ca/tcg/ek"},
 	"ca.tcg.issueLAK":           {GRPC: "IssueLAKCertificate", MCP: "xkms.ca.tcg.issue-lak", REST: "POST /api/v1/ca/tcg/lak"},
 	"ca.tcg.signCSR":            {GRPC: "SignTCGCSR", MCP: "xkms.ca.tcg.sign-csr", REST: "POST /api/v1/ca/tcg/sign-csr"},
 	"certs.delete":              {GRPC: "DeleteCert", MCP: "xkms.deleteCert", REST: "DELETE /api/v1/certs/{id}"},

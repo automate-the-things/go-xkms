@@ -133,6 +133,7 @@ var goldenRPCPermissions = map[string]string{
 	// disabledRPCs).
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
+	"IssueEKCertificate":         "certs:issue",
 	"IssueLAKCertificate":        "certs:issue",
 	"ListBackends":               "backends:list",
 	"ListCerts":                  "certs:list",
