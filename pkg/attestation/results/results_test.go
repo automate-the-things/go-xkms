@@ -441,6 +441,28 @@ func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
 			t.Fatalf("firmware = %+v, want its executables warning", rs[1].TrustVector)
 		}
 	})
+	t.Run("FirmwareOnlyAbsentStageKeepsBootFromAffirming", func(t *testing.T) {
+		// A firmware-only table with an absent stage: the appraiser leaves
+		// the shared baseline absent and makes no boot stage claim. The
+		// boot result has no stage of its own to affirm, so it keeps the
+		// absent baseline and does not affirm.
+		ar := stagedAppraisal()
+		ar.BootStages = nil
+		ar.FirmwareStages[0] = appraisal.StageClaim{Stage: "boot-rom", Class: appraisal.StageAbsent}
+		ar.Checks[3] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalAbsent, Reason: "the stage table does not affirm the boot"}
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if boot.Layer != LayerBoot || boot.Status == TierAffirming ||
+			boot.TrustVector.Executables == ValueAffirming || boot.TrustVector.Configuration == ValueAffirming {
+			t.Fatalf("signed boot = %+v (%s), want no affirming executables or configuration", boot.TrustVector, boot.Status)
+		}
+	})
 	t.Run("ForgedLaunchLogStaysInBoot", func(t *testing.T) {
 		// A forged container launch log judges what ran after the
 		// firmware: the firmware result, whose quote, replay, baseline and
