@@ -128,13 +128,14 @@ func testRegistry(t *testing.T) *Registry {
 // fixture is a Releaser over a real ChallengeStore on a settable clock,
 // and the workload's recipient key.
 type fixture struct {
-	r      *Releaser
-	sink   *recordingSink
-	nonces *ChallengeStore
-	mu     sync.Mutex
-	clock  time.Time
-	priv   *ecdh.PrivateKey
-	spki   []byte
+	r       *Releaser
+	sink    *recordingSink
+	records *memRecords
+	nonces  *ChallengeStore
+	mu      sync.Mutex
+	clock   time.Time
+	priv    *ecdh.PrivateKey
+	spki    []byte
 
 	// lastNonce is the nonce of the request the order test starts from.
 	lastNonce []byte
@@ -142,15 +143,69 @@ type fixture struct {
 
 func newFixture(t *testing.T, opts ...Option) *fixture {
 	t.Helper()
-	f := &fixture{sink: &recordingSink{}, clock: testNow}
+	f := &fixture{sink: &recordingSink{}, records: newMemRecords(), clock: testNow}
 	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
 	f.nonces = NewChallengeStore(time.Hour, now)
-	r, err := NewReleaser(testRegistry(t), f.nonces, f.sink, append([]Option{WithClock(now)}, opts...)...)
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records, f.sink, append([]Option{WithClock(now)}, opts...)...)
 	require.NoError(t, err)
 	f.r = r
 	f.priv = workloadKey(t)
 	f.spki = spkiOf(t, f.priv.PublicKey())
 	return f
+}
+
+// memRecords is a policy record store with keypolicy.Store's guarded
+// write for the records a test stores first (expected nil). A record the
+// test never stored is taken as stored and left so, so a fixture request
+// passes without seeding.
+type memRecords struct {
+	mu   sync.Mutex
+	recs map[string][]byte
+	err  error
+}
+
+func newMemRecords() *memRecords { return &memRecords{recs: map[string][]byte{}} }
+
+func (m *memRecords) CompareAndPut(_ context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return false, m.err
+	}
+	name := tenant + "/" + next.KeyID
+	stored, found := m.recs[name]
+	switch {
+	case expected == nil && found:
+		return false, nil
+	case expected != nil && !found:
+		return true, nil
+	case expected != nil:
+		want, err := json.Marshal(expected)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(stored, want) {
+			return false, nil
+		}
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return false, err
+	}
+	m.recs[name] = b
+	return true, nil
+}
+
+// load returns the stored record of keyID.
+func (m *memRecords) load(t *testing.T, tenant, keyID string) *keypolicy.Record {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.recs[tenant+"/"+keyID]
+	require.True(t, ok, "no record stored for %q", keyID)
+	var rec keypolicy.Record
+	require.NoError(t, json.Unmarshal(b, &rec))
+	return &rec
 }
 
 // issue returns a nonce issued at at to the test caller for keyID.
@@ -611,7 +666,7 @@ func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
 	f := newFixture(t)
 	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
 	nonces := &barrierNonces{f: f, arrived: make(chan struct{}, n), n: n, wait: 200 * time.Millisecond}
-	r, err := NewReleaser(testRegistry(t), nonces, f.sink, WithClock(now))
+	r, err := NewReleaser(testRegistry(t), nonces, f.records, f.sink, WithClock(now))
 	require.NoError(t, err)
 	f.r = r
 
@@ -642,6 +697,55 @@ func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
 	}
 	assert.Equal(t, 1, released, "one use left releases the key once")
 	assert.Equal(t, uint64(1), rec.Usage.Uses)
+}
+
+// Two servers that each read a key's record with one use left release it
+// once: the use is stored with a guarded write of the record each read, so
+// the second, whose record the first release changed, releases nothing.
+func TestReleaseKey_CountsUseWithGuardedWrite(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	first, _ := f.request(t)
+	first.Record.Policy.MaxUsageCount = 1
+	stored := first.Record.Clone()
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, stored)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	second, _ := f.request(t)
+	first.Record, second.Record = stored.Clone(), stored.Clone()
+	rel, err := f.r.ReleaseKey(ctx, first)
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+	assert.Equal(t, uint64(1), first.Record.Usage.Uses, "the caller's record is the one stored")
+
+	rel, err = f.r.ReleaseKey(ctx, second)
+	assert.Nil(t, rel, "a release whose record changed meanwhile returns no key material")
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.ErrorIs(t, err, ErrReleaseNotPermitted)
+	assert.Zero(t, second.Record.Usage.Uses, "a refused release is not a use")
+	assert.Equal(t, uint64(1), f.records.load(t, testTenant, testKeyID).Usage.Uses, "one use is stored")
+	require.Len(t, f.sink.events, 2)
+	assert.Equal(t, VerdictReleased, f.sink.events[0].Verdict)
+	assert.Equal(t, verdictName(t, ErrReleaseNotPermitted), f.sink.events[1].Verdict)
+}
+
+// A use the record store cannot count releases nothing, and is audited as
+// an error.
+func TestReleaseKey_RecordStoreFailureWithholds(t *testing.T) {
+	f := newFixture(t)
+	storeErr := errors.New("policy store down")
+	f.records.err = storeErr
+	req, _ := f.request(t)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel, "the release is withheld")
+	assert.ErrorIs(t, err, storeErr)
+	var refusal *RefusalError
+	assert.False(t, errors.As(err, &refusal), "a store failure is not a refusal")
+	require.Len(t, f.sink.events, 1)
+	assert.Equal(t, verdictError, f.sink.events[0].Verdict)
+	assert.Zero(t, req.Record.Usage.Uses)
 }
 
 // A release whose decision passes but whose wrapping fails (here the
@@ -728,7 +832,7 @@ func (n slowNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Ti
 func TestReleaseKey_EvidenceAgeAfterNonceConsumed(t *testing.T) {
 	f := newFixture(t)
 	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
-	r, err := NewReleaser(testRegistry(t), slowNonces{f: f, delay: 2 * time.Minute}, f.sink, WithClock(now))
+	r, err := NewReleaser(testRegistry(t), slowNonces{f: f, delay: 2 * time.Minute}, f.records, f.sink, WithClock(now))
 	require.NoError(t, err)
 	f.r = r
 	req, a := f.request(t)
@@ -1153,7 +1257,7 @@ func TestErrorName(t *testing.T) {
 func TestReleaseKeyNonceStoreFailure(t *testing.T) {
 	storeErr := errors.New("store down")
 	sink := &recordingSink{}
-	r, err := NewReleaser(testRegistry(t), failingNonces{storeErr}, sink, WithClock(func() time.Time { return testNow }))
+	r, err := NewReleaser(testRegistry(t), failingNonces{storeErr}, newMemRecords(), sink, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 	f := newFixture(t)
 	req, a := f.request(t)
@@ -1232,11 +1336,14 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 
 func TestNewReleaserRejectsNil(t *testing.T) {
 	nonces := NewChallengeStore(0, nil)
-	_, err := NewReleaser(nil, nonces, &recordingSink{})
+	records := newMemRecords()
+	_, err := NewReleaser(nil, nonces, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil, &recordingSink{})
+	_, err = NewReleaser(NewRegistry(), nil, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilNonces)
-	_, err = NewReleaser(NewRegistry(), nonces, nil)
+	_, err = NewReleaser(NewRegistry(), nonces, nil, &recordingSink{})
+	assert.ErrorIs(t, err, ErrNilRecords)
+	_, err = NewReleaser(NewRegistry(), nonces, records, nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 

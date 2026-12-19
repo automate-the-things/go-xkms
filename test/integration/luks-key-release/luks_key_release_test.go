@@ -88,6 +88,14 @@ func (a appraisal) KeyBinding() []byte {
 	return d
 }
 
+// records stores each counted use: every call here builds its key's
+// record afresh, as a server loads it, so the guarded write always holds.
+type records struct{}
+
+func (records) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
+	return true, nil
+}
+
 type auditLog struct{ events []keyrelease.AuditEvent }
 
 func (l *auditLog) RecordRelease(_ context.Context, ev keyrelease.AuditEvent) error {
@@ -110,7 +118,7 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	audit := &auditLog{}
 	clock := func() time.Time { return now }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
-	r, err := keyrelease.NewReleaser(reg, nonces, audit, keyrelease.WithClock(clock))
+	r, err := keyrelease.NewReleaser(reg, nonces, records{}, audit, keyrelease.WithClock(clock))
 	require.NoError(t, err)
 	s := &keyService{releaser: r, nonces: nonces, audit: audit, material: map[string][]byte{}}
 	for _, id := range keyIDs {
