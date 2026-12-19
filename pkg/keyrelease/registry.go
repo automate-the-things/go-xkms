@@ -64,7 +64,6 @@ func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	return class, ok
 }
 
-
 // protocolBound reports whether evidence in format must bind the recipient
 // key by the protocol's binding digest: a confidential-VM format of
 // protocolBoundFormats, or any format registered under the same class as
