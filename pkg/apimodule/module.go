@@ -506,29 +506,16 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	reg.RegisterService(lazyServiceDesc(&pb.KeystoreService_ServiceDesc, m.keystore), nil)
 }
 
-// PublicGRPCMethods declares the KeystoreService RPCs that must be reachable
-// without authentication, admitting them into qrdb's unified-server gRPC
-// interceptor the same way HTTPRegistrar.HandlePublic admits the mirrored
-// REST routes (GET /health, GET /api/v1/algorithms — see routes.go). Health
-// and Algorithms are unannotated in xkms.proto (no (qrdb.v1.permission)
-// option), so without this declaration qrdb's reflection interceptor
-// DEFAULT-DENYs them before the handler ever runs (see the interceptor's
-// doc comment in go-qrdb/sdk/go/proto/qrdb/v1/permission.proto) — the
-// Unix-socket transport never hit this because it grants local callers
-// WithLocalTrust() instead of going through the reflection interceptor.
-//
-// BeginAuthentication and FinishAuthentication are the passkey login
-// ceremony, mirroring the public POST /api/v1/webauthn/login/{begin,finish}
-// routes: they are how a caller without a token obtains one, so they are
-// unannotated too and must be admitted here or login is unreachable on the
-// unified listener.
+// PublicGRPCMethods declares the KeystoreService RPCs reachable without
+// authentication: none. Every KeystoreService RPC carries a
+// (qrdb.v1.permission) option, which qrdb's unified-server gRPC interceptor
+// enforces and from which it derives the REST route it mirrors the RPC on;
+// go-qrdb refuses to start a module that leaves an RPC unannotated and
+// unlisted. The public REST routes (GET /health, GET /api/v1/algorithms, the
+// WebAuthn login ceremony, invitation redemption — see routes.go) are served
+// by the module's own HTTP surface, not by these RPCs.
 func (m *Module) PublicGRPCMethods() []string {
-	return []string{
-		"/xkms.v1.KeystoreService/Health",
-		"/xkms.v1.KeystoreService/Algorithms",
-		"/xkms.v1.KeystoreService/BeginAuthentication",
-		"/xkms.v1.KeystoreService/FinishAuthentication",
-	}
+	return nil
 }
 
 // keystore returns the memoized keystore Service, constructing it on first
