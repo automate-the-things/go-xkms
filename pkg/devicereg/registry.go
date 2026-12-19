@@ -118,6 +118,8 @@ const maxRevokeAttempts = 8
 // compare-and-swap, so of two concurrent writes of one device none is lost.
 type Registry struct {
 	records qrdbsdk.GenericDAO[*entity]
+	// policies holds each tenant's signed device-share policy.
+	policies qrdbsdk.GenericDAO[*policyEntity]
 }
 
 // NewRegistry opens the registry on daos.
@@ -130,7 +132,12 @@ func NewRegistry(daos *qrdbsdk.DAOFactory) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot open the %s DAO: %v", ErrInvalidConfig, entityType, err)
 	}
-	return &Registry{records: records}, nil
+	policies, err := dao.New(daos, DatabaseName, policyEntityType, func() *policyEntity { return &policyEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Key")))
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot open the %s DAO: %v", ErrInvalidConfig, policyEntityType, err)
+	}
+	return &Registry{records: records, policies: policies}, nil
 }
 
 // Pair records device in tenant. It refuses a nil device, a device with no
