@@ -130,6 +130,34 @@ func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
 // second service an appraiser of its own that reads the second service's
 // store: a withdrawal the second service's store holds is refused on the
 // second service's appraisals and does not reach the first service's.
+// Before Wire, the composed appraiser judges by the store Build composed,
+// never by the store its service served before: a previous composition's
+// store that withdrew a root the composed store holds does not decide the
+// appraisal, nor report its lists.
+func TestBuild_UnwiredAppraiserReadsTheComposedStoreNotThePrevious(t *testing.T) {
+	ctx := context.Background()
+	svc := hostdeps.NewService(t)
+	previous, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = previous.Close() })
+	svc.SetTrustRootStore(previous)
+
+	st, err := Build(ctx, fullDeps(t, svc))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NotNil(t, st.AttestationAppraiser)
+	// The host serves the composed appraiser before it wires the stores.
+	svc.SetAttestationAppraiser(st.AttestationAppraiser)
+	akCA, appraise := composedAKAppraisal(t, svc)
+	require.NoError(t, previous.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+	require.NoError(t, previous.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
+	require.NoError(t, st.TrustRoots.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
+
+	result, err := appraise()
+	require.NoError(t, err)
+	require.True(t, result.Verified, "the unwired appraiser judged by the store the service served before: %+v", result.Checks)
+}
+
 func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	ctx := context.Background()
 	first := hostdeps.NewService(t)
