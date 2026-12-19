@@ -295,44 +295,6 @@ func (s *XKMSService) resolveKeyInTenant(ctx context.Context, backendName, tenan
 	return s.resolveKeyOf(ctx, b, resolvedName, keyID, only)
 }
 
-// deletionRemnantLister is a key provider that lists what an interrupted
-// delete left of a key whose material is gone: a record with no key blob,
-// or a delete-intent marker. ListKeys lists none of it, so such a key is
-// not a live key and no cancellation can restore it.
-type deletionRemnantLister interface {
-	ListDeletionRemnants(ctx context.Context) ([]*types.KeyAttributes, error)
-}
-
-// purgeDeletionRemnants removes, through the backend's DeleteKey, what an
-// interrupted delete (or an older version that removed the key blob before
-// the record) left of keyID's versions in the tenant. A purge calls it when
-// the key no longer resolves, before it drops the key's policy, so the
-// policy outlives no orphaned record and a failed removal keeps the policy
-// for the next run.
-func (s *XKMSService) purgeDeletionRemnants(ctx context.Context, backendName, tenantID, keyID string) error {
-	b, _, err := s.resolveTenantBackendWithName(backendName, tenantID)
-	if err != nil {
-		return err
-	}
-	lister, ok := b.KeyProvider().(deletionRemnantLister)
-	if !ok {
-		return nil
-	}
-	remnants, err := lister.ListDeletionRemnants(ctx)
-	if err != nil {
-		return err
-	}
-	present := versionsIn(remnants, keyID, recordTenant(tenantID))
-	numbers := slices.Sorted(maps.Keys(present))
-	slices.Reverse(numbers)
-	for _, n := range numbers {
-		if err := b.DeleteKey(ctx, present[n]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // attrsOf returns the backend key of version n, which the record holds.
 func (k *versionedKey) attrsOf(n uint32) (keyVersion, error) {
 	attrs, ok := k.present[n]

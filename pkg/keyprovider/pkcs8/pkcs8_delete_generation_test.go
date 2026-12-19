@@ -163,9 +163,9 @@ func TestDeleteKey_KeyCreatedBetweenRecordAndBlobReads(t *testing.T) {
 				if blob != rec {
 					t.Fatalf("key blob present = %v but metadata record present = %v", blob, rec)
 				}
-				remnants, err := creator.ListDeletionRemnants(ctx)
+				remnants, err := creator.deletionRemnants(ctx)
 				if err != nil {
-					t.Fatalf("ListDeletionRemnants failed: %v", err)
+					t.Fatalf("listing the remnants failed: %v", err)
 				}
 				if len(remnants) != 0 {
 					t.Fatalf("the delete left %d remnants of a key with no material", len(remnants))
@@ -256,6 +256,10 @@ func TestListKeys_RemnantsAreNotKeys(t *testing.T) {
 			}
 			tc.leave(t, be, keyStorage, attrs)
 
+			if remnants, err := be.deletionRemnants(ctx); err != nil || len(remnants) != 1 || remnants[0] != attrs.ID() {
+				t.Fatalf("remnants = %v, err = %v; want the key's", remnants, err)
+			}
+
 			listed, err := be.ListKeys(ctx)
 			if err != nil {
 				t.Fatalf("ListKeys failed: %v", err)
@@ -263,22 +267,8 @@ func TestListKeys_RemnantsAreNotKeys(t *testing.T) {
 			if len(listed) != 0 {
 				t.Fatalf("ListKeys lists %d keys, want none: the material is gone", len(listed))
 			}
-			remnants, err := be.ListDeletionRemnants(ctx)
-			if err != nil {
-				t.Fatalf("ListDeletionRemnants failed: %v", err)
-			}
-			if got := findByCN(t, remnants, "remnant.com").TenantID; got != "tenant-a" {
-				t.Fatalf("the remnant is listed under tenant %q, want %q", got, "tenant-a")
-			}
-
-			if err := be.DeleteKey(ctx, remnants[0]); err != nil {
-				t.Fatalf("DeleteKey of the remnant failed: %v", err)
-			}
-			if remnants, err = be.ListDeletionRemnants(ctx); err != nil || len(remnants) != 0 {
-				t.Fatalf("after DeleteKey: %d remnants, err = %v; want none", len(remnants), err)
-			}
 			if paths, _ := keyStorage.List(ctx, ""); len(paths) != 0 {
-				t.Fatalf("after DeleteKey the store still holds %v", paths)
+				t.Fatalf("ListKeys left the interrupted delete unfinished: the store still holds %v", paths)
 			}
 		})
 	}
@@ -307,7 +297,7 @@ func TestListKeys_UnreadableRecordFails(t *testing.T) {
 		t.Fatal("DeleteKey must report the failed marker removal")
 	}
 	be.storage = &pathFaultStorage{Backend: keyStorage, prefix: "deleting/", failReads: true}
-	if _, err := be.ListDeletionRemnants(ctx); !errors.Is(err, errInjectedPathFault) {
-		t.Fatalf("ListDeletionRemnants with an unreadable marker: err = %v, want the read failure", err)
+	if _, err := be.ListKeys(ctx); !errors.Is(err, errInjectedPathFault) {
+		t.Fatalf("ListKeys with an unreadable marker: err = %v, want the read failure", err)
 	}
 }

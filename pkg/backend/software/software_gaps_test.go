@@ -113,9 +113,10 @@ func TestListKeys_PKCS8DelegateError(t *testing.T) {
 }
 
 // TestListKeys_SymmetricDelegateError verifies ListKeys propagates a
-// failure from the second delegate call (symmetricBackend.ListKeys).
+// failure from the symmetricBackend.ListKeys call. pkcs8Backend.ListKeys
+// makes the first four List calls: three for deletion remnants, one for keys.
 func TestListKeys_SymmetricDelegateError(t *testing.T) {
-	fail := &countingListFailStorage{Backend: storage.New(), failOnCall: 2}
+	fail := &countingListFailStorage{Backend: storage.New(), failOnCall: 5}
 	be, err := NewBackend(&Config{KeyStorage: fail})
 	require.NoError(t, err)
 	defer func() { _ = be.Close() }()
@@ -126,9 +127,9 @@ func TestListKeys_SymmetricDelegateError(t *testing.T) {
 }
 
 // TestListKeys_QuantumDelegateError verifies ListKeys propagates a
-// failure from the third delegate call (quantumBackend.ListKeys).
+// failure from the quantumBackend.ListKeys call, the sixth List call.
 func TestListKeys_QuantumDelegateError(t *testing.T) {
-	fail := &countingListFailStorage{Backend: storage.New(), failOnCall: 3}
+	fail := &countingListFailStorage{Backend: storage.New(), failOnCall: 6}
 	be, err := NewBackend(&Config{KeyStorage: fail})
 	require.NoError(t, err)
 	defer func() { _ = be.Close() }()

@@ -200,10 +200,6 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	}
 	k, err := s.resolveKeyInTenant(ctx, backend, tenant, keyID)
 	if errors.Is(err, ErrKeyNotFound) {
-		// What an interrupted delete left goes before the policy does.
-		if err := s.purgeDeletionRemnants(ctx, backend, tenant, keyID); err != nil {
-			return false, err
-		}
 		if versions := s.keyVersions.load(); versions != nil {
 			if err := versions.Delete(ctx, tenant, backend, keyID); err != nil {
 				return false, err
