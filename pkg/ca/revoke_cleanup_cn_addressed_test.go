@@ -50,7 +50,6 @@ func TestKeyUsedByLiveCertificate_CNAddressedBackend(t *testing.T) {
 	require.True(t, used, "the other certificate uses the same remote key")
 }
 
-
 // TestKeyUsedByLiveCertificate_AWSKeyOfAnotherTenant: AWS KMS addresses a
 // key by its tenant and common name, so a record of another tenant with the
 // same common name names another key, and its certificate is no user of the
