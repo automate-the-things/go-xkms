@@ -790,6 +790,39 @@ func TestTenantCAKeyFactory_FactoriesMakeOneKey(t *testing.T) {
 	}
 }
 
+// A key another pass is storing is listed before its metadata record is
+// written: the listing then parses the tenant as a partition, attributes that
+// name no key. The lookup resolves the stored key instead, so a losing
+// factory never reports "key not found" for the key the winner made (#3290).
+func TestTenantCAKeyFactory_KeyListedBeforeItsRecordResolves(t *testing.T) {
+	ctx := context.Background()
+	keys := storage.New()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: keys})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = base.Close() })
+	scoped := xkms.NewTenantScopedBackend(base, "tenant-a")
+	made, err := scoped.GenerateECDSA(ctx, tenantLoginCAKeyGenAttrs("tenant-a"))
+	require.NoError(t, err)
+
+	// The window between the key's store and its record's.
+	records, err := keys.List(ctx, "meta/")
+	require.NoError(t, err)
+	require.NotEmpty(t, records, "the provider wrote no metadata record")
+	for _, record := range records {
+		require.NoError(t, keys.Delete(ctx, record))
+	}
+
+	attrs, err := tenantLoginCAKeyAttrs(ctx, base, "tenant-a")
+	require.NoError(t, err)
+	signer, err := scoped.Signer(ctx, attrs)
+	require.NoError(t, err, "the lookup returned attributes that name no key")
+	pub, ok := made.(crypto.Signer)
+	require.True(t, ok, "the generated key is no signer")
+	assert.True(t, pub.Public().(*ecdsa.PublicKey).Equal(signer.Public()))
+}
+
 // A pass whose lease is lost while its generate runs reports the loss: the
 // next holder adopts the key it made, and makes no second one.
 func TestTenantCAKeyFactory_LostLeaseDuringGenerateMakesOneKey(t *testing.T) {

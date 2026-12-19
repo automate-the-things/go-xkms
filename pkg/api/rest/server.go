@@ -522,6 +522,9 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	// Apply global middleware
 	r.Use(s.RecoveryMiddleware())
+	// Route on the decoded path: chi matches URL.RawPath when it is set,
+	// and every handler reads URL.Path (go-xkms#3295).
+	r.Use(DecodedPathMiddleware)
 	r.Use(correlation.Middleware()) // Add correlation ID before logging
 	r.Use(s.LoggingMiddleware())
 	r.Use(metrics.HTTPMiddleware) // Metrics middleware

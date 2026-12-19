@@ -91,6 +91,12 @@ var (
 	// Config.RunDir containing a comma, swtpm's option delimiter.
 	ErrInvalidDir = errors.New("vtpm: Config.StateDir and Config.RunDir must not contain a comma")
 
+	// ErrSocketUnreachable is returned for a ModeQEMU instance whose user
+	// cannot search every directory from / down to its socket directory:
+	// QEMU, running as that user, could never connect to the control
+	// channel.
+	ErrSocketUnreachable = errors.New("vtpm: the instance's user cannot reach its socket directory")
+
 	// ErrControlMode is returned for the command channel of a ModeQEMU
 	// instance: its data channel belongs to QEMU.
 	ErrControlMode = errors.New("vtpm: a qemu-mode instance has no command channel")
