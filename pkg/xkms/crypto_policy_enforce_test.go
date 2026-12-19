@@ -81,10 +81,13 @@ func pePastGrace() time.Time { return time.Now().Add(-time.Hour) }
 
 func TestEnforce_SignRefusedOutsidePolicy(t *testing.T) {
 	e := newPolicyEnforcer(t)
-	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+	})
+	require.NoError(t, err)
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
 
-	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 
 	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-384"})
@@ -198,7 +201,6 @@ func TestEnforce_CiphertextRetiredAfterGrace(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 }
 
-
 // peMetered returns a policy enforcer over keyManagementService, so a key's
 // uses are counted.
 func peMetered(t *testing.T) *policyEnforcer {
@@ -244,6 +246,65 @@ func TestEnforce_DecryptBatchRetiredAfterGrace(t *testing.T) {
 	_, err = e.svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: items})
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 	require.Equal(t, mid, peSafetyOperations(t, e.svc, "aead"), "a refused batch counts no use")
+}
+
+func TestEnforce_UnidentifiedECDSADigestRefusedToVerify(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+
+	// A 20-byte digest under "NONE" names no ECDSA scheme: a governed
+	// verification is refused before the key is used, not run unjudged.
+	_, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{
+		Backend: "software", KeyID: "signer", Data: make([]byte, 20), Hash: "NONE", Signature: []byte{0x30, 0x00},
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+func TestEnforce_Ed25519VariantsAreNotPureEd25519(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "ed", "ed25519", 0)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "ed", Data: []byte("d")})
+	require.NoError(t, err, "pure Ed25519 is inside the policy")
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "ed", Data: []byte("d"), PreHash: true})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "Ed25519ph is not Ed25519")
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "ed", Data: []byte("d"), Context: []byte("ctx")})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "Ed25519ctx is not Ed25519")
+	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "ed", Data: []byte("d"), Context: []byte("ctx"), Signature: make([]byte, 64)})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "an Ed25519ctx verification is not Ed25519")
+}
+
+func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "p256", "ecdsa", 0)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-384"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "SHA-384 by a P-256 key is rated as ECDSA-SHA256")
+
+	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "p256b", KeyType: "signing", Algorithm: "ecdsa"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key has no ECDSA-SHA384 signature")
+}
+
+func TestCryptoPolicyCache_ClearDuringLoadIsNotUndone(t *testing.T) {
+	var c cryptoPolicyCache
+	now := time.Now()
+	_, gen, ok := c.get("acme", now)
+	require.False(t, ok)
+
+	// A write clears the cache while a load that read the store before it
+	// is in flight: that load must not publish the replaced policies.
+	c.clear()
+	stale := cachedCryptoPolicies{operator: &cryptoagility.Policy{}, loaded: now}
+	require.False(t, c.put("acme", gen, stale))
+	_, gen2, ok := c.get("acme", now)
+	require.False(t, ok, "the overtaken load published nothing")
+
+	require.True(t, c.put("acme", gen2, stale))
+	_, _, ok = c.get("acme", now)
+	require.True(t, ok, "a load no write overtook is cached")
 }
 
 // --- key-service-wrap: WrapKeyByID, UnwrapKeyByID, WrapKey and UnwrapKey ---
