@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +54,12 @@ func (k sdkKMSKey) KeyStore() StoreType { return StoreTPM2 }
 
 func (k sdkKMSKey) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	return k.key.Sign(r, digest, opts)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (k sdkKMSKey) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(k.KeyStore(), k)
 }
 
 func sdkCodeSigningCertificate(t *testing.T, pub crypto.PublicKey) *x509.Certificate {

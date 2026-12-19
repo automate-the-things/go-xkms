@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sort"
@@ -41,10 +42,18 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 	if err != nil {
 		return nil, err
 	}
+	// The key's own status governs every version: Verify refuses all of a
+	// revoked or disabled key's versions, so a verifier building its trust
+	// set from this listing must see that status too.
+	policy, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return nil, err
+	}
 
 	resp := &transport.ListKeyVersionsResponse{
 		KeyID:          k.keyID,
 		Backend:        k.backendName,
+		KeyStatus:      string(policy.EffectiveStatus()),
 		CurrentVersion: k.record.Current,
 		Versions:       make([]transport.KeyVersionInfo, 0, len(k.record.Versions)),
 	}
@@ -58,10 +67,32 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 		}
 		if attrs, ok := k.present[v.Number]; ok && v.State != keyversion.StateRetired {
 			info.PublicKeyPEM = publicKeyPEMOf(ctx, k.backend, attrs)
+			info.SignatureAlgorithm = signatureSchemeName(attrs.SignatureAlgorithm)
 		}
 		resp.Versions = append(resp.Versions, info)
 	}
 	return resp, nil
+}
+
+// signatureSchemeName returns the cryptographic agility name of a key's
+// recorded signing scheme (types.SignatureAlgorithmName), or "" when the key
+// records none and its signer takes the scheme per operation.
+func signatureSchemeName(alg x509.SignatureAlgorithm) string {
+	switch alg {
+	case x509.UnknownSignatureAlgorithm:
+		return ""
+	case types.UnsupportedSignatureAlgorithm:
+		return string(types.SigUnsupported)
+	case x509.SHA256WithRSAPSS:
+		return string(types.SigSHA256WithRSAPSS)
+	case x509.SHA384WithRSAPSS:
+		return string(types.SigSHA384WithRSAPSS)
+	case x509.SHA512WithRSAPSS:
+		return string(types.SigSHA512WithRSAPSS)
+	}
+	// Every other x509 name ("SHA256-RSA", "ECDSA-SHA384", "Ed25519") is
+	// spelled as the agility name is.
+	return alg.String()
 }
 
 // EnableKeyVersion enables a disabled version of a key, so operations may
@@ -190,7 +221,14 @@ func (s *XKMSService) updateVersions(ctx context.Context, backendName, keyID str
 // record write and still under the key lock (nil for none). The tenant is
 // the caller's, from the ctx identity.
 func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
+	return s.updateTenantVersionsThen(ctx, scopedTenantIDFromContext(ctx), backendName, keyID, change, then)
+}
+
+// updateTenantVersionsThen is updateVersionsThen for a key of tenant, named
+// by the caller rather than read from the ctx identity: the rotation
+// scheduler acts for no caller.
+func (s *XKMSService) updateTenantVersionsThen(ctx context.Context, tenant, backendName, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +339,7 @@ func (s *XKMSService) rotateScopeKey(ctx context.Context, b Backend, backendName
 		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonCertificate
 		return result
 	}
-	rotated, err := s.rotateKey(ctx, b, backendName, keyID)
+	rotated, err := s.rotateKey(ctx, b, backendName, keyID, nil)
 	if err != nil {
 		result.State, result.Error = transport.KeyRotationFailed, err.Error()
 		return result
@@ -381,7 +419,8 @@ func pinnedKeyReason(b Backend, keyID string) (string, bool) {
 	return "", false
 }
 
-// certifiedKeys returns the names of b's keys that have a certificate.
+// certifiedKeys returns the names of b's keys that have a certificate or a
+// certificate chain.
 // Certificates are stored under the key reference their caller gave -- the
 // bare name or a "backend:type:algo:name" key ID -- whose last segment is
 // the key's name.
@@ -390,12 +429,37 @@ func certifiedKeys(ctx context.Context, b Backend) (map[string]struct{}, error) 
 	if err != nil {
 		return nil, err
 	}
+	// A chain is stored apart from the key's certificate and ListCerts
+	// leaves it out, so a key whose certificate was saved only in a chain
+	// (SaveCertificateChain) is found through the chains (#3383).
+	if lister, ok := b.(certChainLister); ok {
+		chains, err := lister.ListCertChains(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, chains...)
+	}
 	names := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
+		// A tenant's certificates are stored as "<tenant>/<key reference>"
+		// and the system tenant's backend is unscoped, so its listing holds
+		// every tenant's. A key reference never contains "/" (key names,
+		// backends and tenant IDs refuse it), so an ID that does belongs to
+		// another tenant and certifies none of b's keys; a scoped backend
+		// lists its own tenant's IDs with the prefix removed (#3383).
+		if strings.Contains(id, "/") {
+			continue
+		}
 		name := id[strings.LastIndex(id, ":")+1:]
 		names[keyversion.BaseKeyID(strings.TrimSpace(name))] = struct{}{}
 	}
 	return names, nil
+}
+
+// certChainLister is a Backend that lists its stored certificate chains,
+// which ListCerts excludes.
+type certChainLister interface {
+	ListCertChains(ctx context.Context) ([]string, error)
 }
 
 // tenantKeyIDs returns the IDs of tenant's keys among keys, each once and

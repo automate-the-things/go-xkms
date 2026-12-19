@@ -38,7 +38,7 @@ xkmsctl ca certificate --identity "Example Intermediate CA" -o json
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--csr` | string | — | **yes** — path to a CSR PEM file |
-| `--profile` | string | `""` | no — certificate profile (`server`, `client`, …) |
+| `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, …) |
 | `--validity` | int | `0` | no — days; `0` uses the CA default |
 | `--output` | string | `""` | no — write the signed certificate as PEM |
 

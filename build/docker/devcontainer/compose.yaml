@@ -93,6 +93,7 @@ services:
         - gomodauth
         - goproxy
         - apt_proxy
+        - npm_registry
     image: go-xkms-dev:${XKMS_IMAGE_TAG:-latest}
     # Privileged mode required for QEMU with KVM acceleration
     privileged: true
@@ -464,6 +465,11 @@ secrets:
     environment: DEVCACHE_APK_MIRROR
   apt_proxy:
     environment: DEVCACHE_APT_PROXY
+  # The npm cache for the node stage's npm fetch (go-xkms#2659), from the
+  # runner's NPM_CONFIG_REGISTRY; unset, it is empty and the fetch goes to
+  # registry.npmjs.org.
+  npm_registry:
+    environment: NPM_CONFIG_REGISTRY
   # The module cache for the tools and modules stages' fetches, as a BuildKit
   # secret: no layer or history entry keeps it, where a build argument would
   # be recorded in history (handbook devcontainer.md §4). It carries

@@ -165,7 +165,7 @@ func TestIssueCertificateRaw_RefusesARequestWithoutATenant(t *testing.T) {
 func TestIssueEKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.Subject.OrganizationalUnit = "another-tenant"
 
 	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
@@ -176,7 +176,7 @@ func TestIssueEKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *
 func TestIssueEKCertificate_RefusesARequestWithoutATenant(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.TenantID = ""
 
 	_, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
@@ -189,7 +189,7 @@ func TestIssueAKCertificate_StampsTheTenantOverTheRequestsOrganizationalUnit(t *
 	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
 	request.Subject.OrganizationalUnit = "another-tenant"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	requireTenant(t, cert, testTenant)
 }
@@ -200,7 +200,7 @@ func TestIssueAKCertificate_RefusesARequestWithoutATenant(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
 	request.TenantID = ""
 
-	_, err := ca.IssueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	_, err := ca.issueAKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
 	require.ErrorIs(t, err, ErrTenantRequired)
 }
 

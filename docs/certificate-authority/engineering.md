@@ -240,7 +240,8 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 
 `NewDefaultProfileRegistry` (`profiles.go:58`, filled by
 `registerBuiltinProfiles` at `profiles.go:70`) registers, keyed by lowercase
-name: `server`, `client`, `code-signing`, `email`, `ocsp-responder`,
+name: `server`, `client`, `tls-peer` (`ProfileNameTLSPeer`,
+`profile_tlspeer.go:24`), `code-signing`, `email`, `ocsp-responder`,
 `timestamping`, `ca` (`ProfileNameCA`, `profiles.go:402`), `acme-leaf`
 (`ProfileNameACMELeaf`, `profiles.go:457`), the TCG set `tcg-ek`, `tcg-ak`,
 `tcg-iak`, `tcg-idevid`, `tcg-lak` (`profiles.go:510-514`),
@@ -259,6 +260,19 @@ A CA's registry is `(*CA).Profiles()` (`ca_extensions.go:340`).
 `ProfileRegistry.Register(name, profile)` (`interface.go:820`, implemented at
 `profiles.go:104`) adds or replaces a profile; `NewProfileBuilder`
 (`profiles.go:747`) with `WithKeyUsage`, `AsCA` and `Build` composes one.
+
+**TLS peer profile.** `tls-peer` (`NewTLSPeerProfile` at
+`profile_tlspeer.go:44`) issues one certificate for a peer that both serves
+and dials mutual TLS, such as a go-quicbaas fleet agent: digitalSignature and
+keyEncipherment, EKU serverAuth and clientAuth, basic constraints present with
+cA false. Names and identity come from the request. It is never a CA: a CSR
+whose basic constraints assert cA or carry a path length (`ValidateCSR`), a
+certificate request with `IsCA` or a path length (`Apply`), and a finished
+template asserting cA or carrying its own basic constraints extension
+(`ValidateTemplate`) are refused with `ErrCARequestNotPermitted`. Its default
+validity is `client`'s, and the sign route treats it as a login profile
+(`issuesLoginCertificate`, `pkg/xkms/servicer_ca.go`), so it goes through
+`client`'s tenant checks and gets the same tenant SPIFFE SAN.
 
 **FIDO2 attestation profile.** `NewFIDO2AttestationProfile(permitted ...[16]byte)`
 (`profile_fido2.go:136`) issues WebAuthn §8.2.1 packed-attestation
@@ -326,6 +340,9 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
   `CreateTPFIPS140Extension` (`tcg_oids.go:314`, `:300`, `:327`).
   `CreateTPMSpecificationExtension` (`tcg_oids.go:200`) encodes the TCG TPM
   specification attribute.
+- The arc 1.3.6.1.4.1.29377.102 holds EAT profiles. 1.3.6.1.4.1.29377.102.1
+  and its revision .102.2 are the EAT profile trusted-firmware's DICE devices declare
+  ([dice-device-identity/eat-profile.md](../dice-device-identity/eat-profile.md) §1).
 - Hybrid (classical + post-quantum) certificates carry
   `OIDQuantumAlgorithm` (…29377.101.10) and `OIDQuantumSignature`
   (…29377.101.11) (`tcg_oids.go:125-126`).
