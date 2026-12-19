@@ -26,19 +26,23 @@ import (
 
 // The appraiser and its options.
 type (
-	Appraiser = xkmsappraisal.Appraiser
-	Option    = xkmsappraisal.Option
+	Appraiser                      = xkmsappraisal.Appraiser
+	Option                         = xkmsappraisal.Option
+	TenantEndorsementIntermediates = xkmsappraisal.TenantEndorsementIntermediates
 )
 
 var (
-	NewAppraiser         = xkmsappraisal.NewAppraiser
-	WithClock            = xkmsappraisal.WithClock
-	WithFormats          = xkmsappraisal.WithFormats
-	WithLaunchRegisters  = xkmsappraisal.WithLaunchRegisters
-	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
-	WithResultIssuer     = xkmsappraisal.WithResultIssuer
-	WithResults          = xkmsappraisal.WithResults
-	WithSigningKeySource = xkmsappraisal.WithSigningKeySource
+	NewAppraiser                = xkmsappraisal.NewAppraiser
+	WithClock                   = xkmsappraisal.WithClock
+	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithFormats                 = xkmsappraisal.WithFormats
+	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
+	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
+	WithResultIssuer            = xkmsappraisal.WithResultIssuer
+	WithResults                 = xkmsappraisal.WithResults
+	WithSigningKeySource        = xkmsappraisal.WithSigningKeySource
+
+	WithTenantEndorsementIntermediates = xkmsappraisal.WithTenantEndorsementIntermediates
 )
 
 // The appraisal store: endorsements, reference values and signing-key
@@ -72,6 +76,7 @@ type (
 )
 
 var (
+	LayerResultID      = xkmsappraisal.LayerResultID
 	NewStore           = xkmsappraisal.NewStore
 	ValidateName       = xkmsappraisal.ValidateName
 	ValidateRepository = xkmsappraisal.ValidateRepository

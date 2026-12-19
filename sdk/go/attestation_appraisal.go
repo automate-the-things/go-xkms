@@ -66,6 +66,19 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// WithAttestationEndorsementIntermediate sets the endorsement intermediate:
+// an EK certificate under it makes the result root.class platform-rooted.
+var WithAttestationEndorsementIntermediate = appraisal.WithEndorsementIntermediate
+
+// AttestationTenantEndorsementIntermediates finds the endorsement
+// intermediates of a tenant's own CA: an EK certificate under one is
+// platform-rooted, never hardware-rooted.
+type AttestationTenantEndorsementIntermediates = appraisal.TenantEndorsementIntermediates
+
+// WithAttestationTenantEndorsementIntermediates sets the source of the
+// tenant endorsement intermediates.
+var WithAttestationTenantEndorsementIntermediates = appraisal.WithTenantEndorsementIntermediates
+
 // AttestationResultIssuer signs the per-layer attestation results of an
 // appraisal.
 type AttestationResultIssuer = appraisal.ResultIssuer
@@ -376,6 +389,10 @@ var (
 	AttestationSubject     = appraisal.AttestationSubject
 
 	NewAttestationDAOResultStore = appraisal.NewDAOResultStore
+
+	// AttestationLayerResultID is the result identifier of one layer's
+	// stored result under an appraisal identifier.
+	AttestationLayerResultID = appraisal.LayerResultID
 )
 
 // Measurement log and results sentinel errors.
