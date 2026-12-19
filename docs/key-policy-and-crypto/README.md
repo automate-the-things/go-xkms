@@ -100,6 +100,39 @@ and stay readable for a revoked key. GetPublicKey falls back to the backend's
 signer or decrypter for a key whose private key never leaves its KMS
 (`pkg/xkms/servicer_keymgmt.go:161`).
 
+### Scheduled rotation
+
+A rotation policy with `auto_rotate` set asks xkmsd to rotate the key once its
+`next_rotation` time has passed, with no caller (`RunKeyRotation`,
+`pkg/xkms/servicer_key_rotation.go`). `auto_rotate` needs an enabled policy
+with an interval, and a key type that cannot be rotated is refused when the
+policy is set. A policy without `auto_rotate`, as every policy stored before
+the scheduler, is never rotated by it. A disabled, revoked or pending-deletion
+key is skipped. On several nodes a due key is rotated once. Each tick rotates
+at most 100 keys per tenant and leaves the rest to the next tick.
+
+A cloud KMS backend charges for each key version it keeps, so every scheduled
+rotation adds to the bill.
+
+`retain_versions` (with `auto_rotate` only; without it the policy is refused
+as unenforceable, and a negative value as invalid) keeps the newest N
+versions, counted back from the current one, enabled after each scheduled
+rotation. The enabled versions older than those are **disabled, never
+retired**: their key material is kept, and `EnableKeyVersion` makes them
+usable again. 0, the default, keeps every
+version. A disabled version can no longer decrypt or verify, so **rewrap or
+re-encrypt the data under a retained version before** you set
+`retain_versions`. A version you enable again stays enabled until the next
+scheduled rotation applies the policy. A manual `RotateKey` disables nothing.
+
+Every scheduled rotation, its failure, and the versions it disables are
+written to the audit log with the actor `scheduler`, the actions
+`keys:rotate:scheduled` and `keys:versions:retain`, and the key's tenant as
+`target_tenant`; a failure is recorded with the outcome `deny` and its error.
+The gauge `xkms_keys_rotation_overdue` is the number of due keys the last tick
+did not rotate: those whose rotation failed, and those past the per-tenant
+limit.
+
 ## Crypto utilities
 
 Declared at `xkms.proto:144`–`xkms.proto:189`; the domain is

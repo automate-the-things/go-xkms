@@ -111,6 +111,9 @@ var caErrorStatusMap = map[error]int{
 	ca.ErrIssuedCARefused: http.StatusBadRequest,
 	ca.ErrNotOfflineRoot:  http.StatusConflict,
 	xkms.ErrNotSupported:  http.StatusNotImplemented,
+	// Generic issuance refuses the AK profiles: AK certificates are issued
+	// only through device enrollment (owner ruling 2026, #3013, #3140).
+	ca.ErrAKProfileRefused: http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.
