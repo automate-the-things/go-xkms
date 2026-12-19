@@ -191,11 +191,18 @@ func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
 	// the list command test-go runs instead.
 	const target = "print-unit-test-pkg-list"
 	line := runGoTestPkgsMake(t, "--eval", target+": ; @echo '$(unit_test_pkg_list)'", target)
-	if !strings.Contains(line, "go list -e") {
-		t.Fatalf("test-go's list command is no go list -e: %s", line)
+	// The list runs go list -e, directly or through scripts/unit-test-pkgs.sh,
+	// which passes its flags to go list -e.
+	if !strings.Contains(line, "go list -e") && !strings.Contains(line, "scripts/unit-test-pkgs.sh") {
+		t.Fatalf("test-go's list command is neither go list -e nor scripts/unit-test-pkgs.sh: %s", line)
 	}
-	if !strings.Contains(line, "kubernetes") {
-		t.Errorf("test-go lists its packages without the kubernetes tag: %s", line)
+	m := goTestTagsFlag.FindStringSubmatch(line)
+	if m == nil {
+		t.Fatalf("test-go lists its packages with no -tags: %s", line)
+	}
+	tags := strings.FieldsFunc(m[1]+m[2]+m[3], func(r rune) bool { return r == ',' || r == ' ' })
+	if !containsField(tags, "kubernetes") {
+		t.Errorf("test-go lists its packages with tags %q, without kubernetes: %s", tags, line)
 	}
 }
 
