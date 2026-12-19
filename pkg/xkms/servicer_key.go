@@ -448,6 +448,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	if req.KeyID == "" {
 		return nil, ErrInvalidKeyID
 	}
+	if err := refuseReservedKey(req.KeyID); err != nil {
+		return nil, err
+	}
 
 	backendName := req.Backend
 	if backendName == "" {
@@ -728,6 +731,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	}
 	if req.SourceKeyID == "" || req.DestKeyID == "" {
 		return nil, ErrInvalidKeyID
+	}
+	if err := refuseReservedKey(req.DestKeyID); err != nil {
+		return nil, err
 	}
 
 	sourceBackend := req.SourceBackend
@@ -1301,6 +1307,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	}
 	if req.TargetKeyID == "" {
 		return nil, requiredField("target_key_id")
+	}
+	// The destination is a key the unwrap creates: a reserved name is
+	// refused, so no caller plants a key the node would treat as its own.
+	if err := refuseReservedKey(req.TargetKeyID); err != nil {
+		return nil, err
 	}
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")
