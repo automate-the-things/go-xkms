@@ -3473,6 +3473,13 @@ integration-test-clusterca:
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
 
+.PHONY: integration-test-kubernetes-pki
+## integration-test-kubernetes-pki: Run the Kubernetes PKI suite under the kubernetes build tag, which no other lane builds (docs/kubernetes-pki)
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
+integration-test-kubernetes-pki:
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
+
 .PHONY: integration-test-luks-key-release
 ## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
 integration-test-luks-key-release:
