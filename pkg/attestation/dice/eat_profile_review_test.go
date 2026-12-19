@@ -392,3 +392,44 @@ func TestEATProfileReview_ReferenceFromASignedCoRIM(t *testing.T) {
 	require.NoError(t, err)
 	assert.ErrorIs(t, AppraiseLayers(evidence, manifest.SoftwareTags), ErrLayerMismatch)
 }
+
+// A reference CoSWID and a nested-file CoSWID that share a tag-id are refused
+// as two candidates for the evidence's tag-id whether the signer put them in
+// one CoRIM or in two.
+func TestEATProfileReview_SharedTagIDAcrossSignedCoRIMs(t *testing.T) {
+	payload := func(content map[int64]any) []byte {
+		return coreCBOR(t, map[int64]any{
+			0:  tfwTagID,
+			1:  "tfw",
+			2:  map[int64]any{31: "tfw", 33: 1},
+			6:  content,
+			12: 0,
+		})
+	}
+	flat := payload(map[int64]any{17: tfwLayers()})
+	nested := payload(map[int64]any{
+		17: []any{tfwLayer("boot", 1, tfwLayerDigest(0x11))},
+		16: []any{map[int64]any{24: "lib", 26: map[int64]any{17: []any{tfwLayer("app", 1, tfwLayerDigest(0x44))}}}},
+	})
+	manifest := func(bodies ...[]byte) []refvalue.SoftwareTag {
+		t.Helper()
+		var tags []any
+		for _, body := range bodies {
+			tags = append(tags, append([]byte{0xD9, 0x01, 0xF9}, body...))
+		}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		signed, err := refvalue.Sign(context.Background(), coreCBOR(t, map[int64]any{0: "tfw-image", 1: tags}), key, cose.AlgorithmES256, "tfw reference provider")
+		require.NoError(t, err)
+		m, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key.Public()})
+		require.NoError(t, err)
+		return m.SoftwareTags
+	}
+	evidence := tfwEvidence(t, tfwLayers())
+
+	require.NoError(t, AppraiseLayers(evidence, manifest(flat)))
+	one := manifest(flat, nested)
+	assert.ErrorIs(t, AppraiseLayers(evidence, one), ErrMalformedLayerReference)
+	two := append(manifest(flat), manifest(nested)...)
+	assert.ErrorIs(t, AppraiseLayers(evidence, two), ErrMalformedLayerReference)
+}

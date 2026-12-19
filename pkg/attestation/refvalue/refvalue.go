@@ -87,13 +87,13 @@ type Manifest struct {
 	NotBefore, NotAfter time.Time
 	// ReferenceValues lists every reference-value triple of every CoMID.
 	ReferenceValues []ReferenceValue
-	// SoftwareTags lists every CoSWID tag whose payload lists files with
-	// their digests: an image's reference values by fs-name, looked up by
-	// tag-id (docs/dice-device-identity/eat-profile.md section 7). Every
-	// CoSWID whose tag-id another CoSWID of the CoRIM also holds is listed,
-	// a non-reference one with no files, so the lookup of that tag-id finds
-	// more than one candidate and is refused, in this manifest or in any
-	// set of references it is combined with.
+	// SoftwareTags lists every CoSWID tag of the CoRIM: an image's reference
+	// values by fs-name, looked up by tag-id
+	// (docs/dice-device-identity/eat-profile.md section 7). A CoSWID that is
+	// no reference, one with a file inside a directory or with no files, is
+	// listed with no files, so a lookup of its tag-id finds more than one
+	// candidate and is refused, in this manifest or in any set of
+	// references it is combined with.
 	SoftwareTags []SoftwareTag
 }
 
@@ -647,28 +647,23 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 		}
 	}
 
-	// coswidIDs counts every CoSWID's tag-id, a layer reference or not;
-	// coswids holds each one in CoRIM order, a non-reference one with no
-	// files.
-	coswidIDs := map[string]int{}
-	var coswids []SoftwareTag
-	var isReference []bool
 	for _, tag := range signed.UnsignedCorim.Tags {
 		if body, ok := bytes.CutPrefix(tag, corim.CoswidTag); ok {
 			software, nested, err := decodeSoftwareTag(body)
 			if err != nil {
 				return nil, err
 			}
-			coswidIDs[string(software.TagID)]++
 			// A well-formed tag that measures files inside a directory
 			// serves other appraisals; it is no layer reference, so it is
-			// never matched on its top-level files.
-			reference := !nested && len(software.Files) > 0
-			if !reference {
+			// never matched on its top-level files. It is listed all the
+			// same, with no files: a layer reference is found by its tag-id,
+			// and another CoSWID holding that tag-id, in this CoRIM or in
+			// any other the caller combines with it, makes the lookup
+			// ambiguous, so the appraisal refuses the image.
+			if nested {
 				software.Files = nil
 			}
-			coswids = append(coswids, software)
-			isReference = append(isReference, reference)
+			m.SoftwareTags = append(m.SoftwareTags, software)
 			continue
 		}
 		body, ok := bytes.CutPrefix(tag, corim.ComidTag)
@@ -688,17 +683,6 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 		}
 		setPathKeys(rvs, paths)
 		m.ReferenceValues = append(m.ReferenceValues, rvs...)
-	}
-	// A layer reference is found by its tag-id: another CoSWID with that
-	// tag-id, even one that is no reference itself, makes the lookup
-	// ambiguous. Every CoSWID holding a shared tag-id is listed, so the
-	// appraisal finds more than one candidate and refuses the image, here
-	// or after the caller combines this manifest with another; dropping
-	// them would leave another manifest's one copy to match alone.
-	for i, software := range coswids {
-		if isReference[i] || coswidIDs[string(software.TagID)] > 1 {
-			m.SoftwareTags = append(m.SoftwareTags, software)
-		}
 	}
 	return m, nil
 }

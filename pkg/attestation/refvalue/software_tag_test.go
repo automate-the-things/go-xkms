@@ -108,7 +108,7 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 		body []byte
 		tags int
 	}{
-		"a nested file":   {nested, 0},
+		"a nested file":   {nested, 1},
 		"top-level files": {flat, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -180,7 +180,7 @@ func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
 		"a file-less tag with the reference's tag-id": {wrap(flat, fileless), 2, nil},
 		"two references with one tag-id":              {wrap(flat, flat), 2, nil},
 		"a shared tag-id beside another reference":    {wrap(flat, retag(flat, "other"), fileless), 3, nil},
-		"a nested tag with its own tag-id":            {wrap(flat, retag(nested, "other")), 1, nil},
+		"a nested tag with its own tag-id":            {wrap(flat, retag(nested, "other")), 2, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := newKey(t, elliptic.P256())
