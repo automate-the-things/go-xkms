@@ -107,7 +107,7 @@ func BootEventLogBank(hash crypto.Hash, events []LogEvent) ([]byte, map[uint32][
 		if !ok {
 			current = make([]byte, hash.Size())
 		}
-		pcrs[ev.PCR] = Extend(hash, current, ev.Digest)
+		pcrs[ev.PCR] = extend(hash, current, ev.Digest)
 	}
 	return log, pcrs
 }
@@ -115,12 +115,12 @@ func BootEventLogBank(hash crypto.Hash, events []LogEvent) ([]byte, map[uint32][
 // ExtendSHA256 returns the SHA-256 PCR value after extending digest into
 // current, as TPM2_PCR_Extend computes it.
 func ExtendSHA256(current, digest []byte) []byte {
-	return Extend(crypto.SHA256, current, digest)
+	return extend(crypto.SHA256, current, digest)
 }
 
-// Extend returns the PCR value of a hash bank after extending digest into
+// extend returns the PCR value of a hash bank after extending digest into
 // current, as TPM2_PCR_Extend computes it.
-func Extend(hash crypto.Hash, current, digest []byte) []byte {
+func extend(hash crypto.Hash, current, digest []byte) []byte {
 	h := hash.New()
 	h.Write(current)
 	h.Write(digest)
