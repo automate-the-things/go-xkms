@@ -547,6 +547,43 @@ func TestAppraise_OneTrustRootSnapshotForHostAndVM(t *testing.T) {
 	}
 }
 
+
+// ctxProbeKey is a request-scoped value the appraisal context carries.
+type ctxProbeKey struct{}
+
+// ctxRecordingRoots is a platform trust-root store that records the value
+// of ctxProbeKey in the context its snapshot is read under.
+type ctxRecordingRoots struct{ seen atomic.Value }
+
+func (*ctxRecordingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, nil
+}
+
+func (*ctxRecordingRoots) RemovedFingerprints() ([]string, error) { return nil, nil }
+
+func (r *ctxRecordingRoots) PlatformRootSnapshot(ctx context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	if v, ok := ctx.Value(ctxProbeKey{}).(string); ok {
+		r.seen.Store(v)
+	}
+	return nil, nil, nil, nil
+}
+
+// The vTPM appraisal reads the platform trust-root store under its own
+// context, as the ordinary quote path does: a snapshot provider receives
+// the request-scoped values, and a cancelled appraisal stops waiting.
+func TestAppraise_TrustRootSnapshotReadUnderTheAppraisalContext(t *testing.T) {
+	w := newWorld(t)
+	roots := &ctxRecordingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	w.ctx = context.WithValue(w.ctx, ctxProbeKey{}, "appraisal")
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if got, _ := roots.seen.Load().(string); got != "appraisal" {
+		t.Fatalf("the snapshot read saw context value %q, want the appraisal's", got)
+	}
+}
+
 // A failing platform trust-root store refuses the appraisal: its
 // withdrawals are never taken as none.
 func TestAppraise_PlatformRootsErrorRefused(t *testing.T) {

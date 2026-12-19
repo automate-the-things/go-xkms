@@ -234,7 +234,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// holds in quarantine or has removed establishes nothing. The VM
 	// quote of step 5 is judged by this same read, and its appraisal
 	// reports the list positions it was taken with.
-	snap, err := withdrawals.PlatformRoots(a.Quotes)
+	snap, err := withdrawals.PlatformRoots(ctx, a.Quotes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
