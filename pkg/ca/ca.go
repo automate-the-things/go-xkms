@@ -2836,6 +2836,15 @@ func (ca *CA) issueSignedSpec(
 		}
 		defer unlock()
 	}
+	// Record the issuing tenant so a later revoke request can be refused for
+	// a caller bound to a different tenant (go-xkms#1229). This is the single
+	// recording site for both direct CSR signing and keypair issuance --
+	// IssueCertificateWithProfile routes through this method. It is written
+	// before the certificate becomes visible, so no published certificate is
+	// ever without its tenant.
+	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
+		return nil, err
+	}
 	if keyRecord != nil {
 		record := ca.recordIssuedKey
 		if opts.issuedKey == nil {
@@ -2855,14 +2864,6 @@ func (ca *CA) issueSignedSpec(
 			}
 			return nil, storeErr
 		}
-	}
-
-	// Record the issuing tenant so a later revoke request can be refused for
-	// a caller bound to a different tenant (go-xkms#1229). This is the single
-	// recording site for both direct CSR signing and keypair issuance --
-	// IssueCertificateWithProfile routes through this method.
-	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
-		return nil, err
 	}
 
 	return cert, nil
