@@ -305,3 +305,28 @@ func TestCryptoPolicy_OperatorCannotLockOutTheSealingKey(t *testing.T) {
 	_, err = setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADAES256GCM, types.AEADChaCha20Poly1305))
 	require.NoError(t, err, "a policy keeping the sealing AEAD is written")
 }
+
+
+// tpm2Provider is a key provider that reports itself as a TPM 2.0, which
+// seals a keyed-hash object natively rather than under an AEAD.
+type tpm2Provider struct{ types.KeyProvider }
+
+func (tpm2Provider) Type() types.BackendType { return types.BackendTypeTPM2 }
+
+type tpm2Backend struct{ Backend }
+
+func (b tpm2Backend) KeyProvider() types.KeyProvider {
+	return tpm2Provider{b.Backend.KeyProvider()}
+}
+
+// TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD: a TPM 2.0
+// default backend seals without AES-256-GCM, so a stored-secret policy that
+// leaves it out does not lock the sealing key out and is written.
+func TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = tpm2Backend{e.svc.backends["software"]}
+	require.True(t, e.svc.CanSealDirect(), "the default backend seals")
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.NoError(t, err)
+}

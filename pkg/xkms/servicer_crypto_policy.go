@@ -166,6 +166,17 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 // derived from the sealing key), which the stored-secret use names.
 const sealingAEAD = types.SymmetricAES256GCM
 
+// sealsWithAEAD reports whether the default backend seals, and seals with
+// sealingAEAD. A TPM 2.0 backend seals a keyed-hash object natively, so its
+// sealing does not depend on the AEAD.
+func (s *XKMSService) sealsWithAEAD() bool {
+	if !s.CanSealDirect() {
+		return false
+	}
+	b, err := s.LookupDefaultBackend()
+	return err == nil && !isTPM2Backend(b)
+}
+
 // refuseCryptoPolicyLockout refuses an operator policy that would stop a
 // key the service itself depends on: one that lets none of the CA key's
 // signatures into signed-document use, or that forbids the sealing AEAD
@@ -186,7 +197,7 @@ func (s *XKMSService) refuseCryptoPolicyLockout(policy *cryptoagility.Policy) er
 			}
 		}
 	}
-	if s.CanSealDirect() && cryptoagility.ListsUse(cryptoagility.UseStoredSecret, policy, nil) {
+	if s.sealsWithAEAD() && cryptoagility.ListsUse(cryptoagility.UseStoredSecret, policy, nil) {
 		name, ok := aeadName(sealingAEAD)
 		if !ok {
 			return &ErrValidation{Sentinel: ErrInvalidCryptoPolicy, Detail: "the sealing AEAD has no policy name"}
