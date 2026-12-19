@@ -760,6 +760,27 @@ func TestReleaseKey_ErrEvidenceRefused(t *testing.T) {
 	assert.NotContains(t, err.Error(), "secret-golden-values", "a refusal names the check, not the value")
 }
 
+// An appraisal that names no attestation result releases nothing: the
+// release and its audit record must name the result the decision used
+// (sections 7 and 9), so a passing appraisal without one is refused, not
+// wrapped, and is not a use of the key.
+func TestReleaseKey_MissingResultIDRefused(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	a.resultID = ""
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel, "a refusal returns no key material")
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	require.ErrorIs(t, err, ErrEvidenceRefused)
+	assert.Contains(t, refusal.Error(), "result identifier")
+	assert.Empty(t, refusal.ResultID)
+	require.Len(t, f.sink.events, 1, "the refusal is audited once")
+	assert.Equal(t, verdictName(t, ErrEvidenceRefused), f.sink.events[0].Verdict)
+	assert.Empty(t, f.sink.events[0].ResultID)
+	assert.Zero(t, req.Record.Usage.Uses, "a refusal is not a use")
+}
+
 func TestReleaseKey_ErrCollateralUnavailable(t *testing.T) {
 	assertRefused(t, ErrCollateralUnavailable, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.failure = fmt.Errorf("vcek: %w", ErrCollateralUnavailable)
