@@ -154,7 +154,11 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
 // attestation key is recorded beside it (appraisal.Results).
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+//
+// extra are further appraisal options, applied after these; the platform
+// trust-root store (appraisal.WithPlatformRoots) is passed this way, so a
+// root the store has withdrawn anchors nothing the served Appraiser judges.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -172,11 +176,17 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
+	opts = append(opts, extra...)
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
