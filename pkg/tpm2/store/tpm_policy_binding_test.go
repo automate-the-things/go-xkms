@@ -200,7 +200,9 @@ func TestTPMPolicyBinding_PartialRecordIsVersioned(t *testing.T) {
 	assert.Equal(t, TPMPolicyBindingPartialVersion, record[4])
 	got, err := UnmarshalTPMPolicyBinding(record)
 	require.NoError(t, err)
-	assert.Equal(t, partial.Approvals, got.Approvals)
+	require.Len(t, got.Approvals, 2)
+	assert.Empty(t, got.Approvals[0])
+	assert.Equal(t, partial.Approvals[1], got.Approvals[1])
 
 	record[4] = TPMPolicyBindingVersion
 	_, err = UnmarshalTPMPolicyBinding(record)
