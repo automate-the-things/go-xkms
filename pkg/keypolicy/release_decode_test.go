@@ -15,6 +15,8 @@ package keypolicy
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,17 +99,21 @@ func TestReleaseCondition_DecodesLaunchMeasurements(t *testing.T) {
 	}
 }
 
-// A condition stored without the exceptions field, as every condition
-// written before AllowExceptions was, does not allow exceptions.
-func TestReleaseCondition_AbsentExceptionsFieldRefuses(t *testing.T) {
-	var c ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &c))
-	assert.False(t, c.AllowExceptions)
+// A release condition has no field that lets a policy exception through
+// (section 5): a stored "allow_exceptions" is neither read nor written.
+func TestReleaseCondition_HasNoExceptionSwitch(t *testing.T) {
+	typ := reflect.TypeFor[ReleaseCondition]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		assert.NotContains(t, strings.ToLower(f.Name), "exception", "field %s", f.Name)
+		assert.NotContains(t, strings.ToLower(f.Tag.Get("json")), "exception", "field %s", f.Name)
+	}
 
-	c.AllowExceptions = true
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"allow_exceptions":true}`), &c))
 	enc, err := json.Marshal(&c)
 	require.NoError(t, err)
-	assert.Contains(t, string(enc), `"allow_exceptions":true`)
+	assert.NotContains(t, string(enc), "exception", "a stored switch is not kept")
 }
 
 // A condition read with launch measurements in the old form is written back

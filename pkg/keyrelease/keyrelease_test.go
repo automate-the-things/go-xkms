@@ -52,6 +52,7 @@ const (
 	testCaller                 = "spiffe://acme/payments"
 	testKeyID                  = "payments-dek"
 	suiteX25519                = Suite("DHKEM-X25519/HKDF-SHA-256/AES-256-GCM")
+	logTCG      LogFormat      = "test/tcg-event-log"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -67,6 +68,8 @@ type fakeAppraisal struct {
 	tcb        keypolicy.TCB
 	binding    []byte
 	replayed   bool
+	fromBoot   bool
+	logFormat  LogFormat
 	entries    [][]byte
 	exceptions []string
 	rootClass  string
@@ -82,6 +85,8 @@ func (a *fakeAppraisal) ReferenceValues() string    { return a.refValues }
 func (a *fakeAppraisal) TCB() keypolicy.TCB         { return a.tcb }
 func (a *fakeAppraisal) KeyBinding() []byte         { return a.binding }
 func (a *fakeAppraisal) LogReplayed() bool          { return a.replayed }
+func (a *fakeAppraisal) LogFromBoot() bool          { return a.fromBoot }
+func (a *fakeAppraisal) LogFormat() LogFormat       { return a.logFormat }
 func (a *fakeAppraisal) LaunchEntries() [][]byte    { return a.entries }
 func (a *fakeAppraisal) PolicyExceptions() []string { return a.exceptions }
 func (a *fakeAppraisal) RootClass() string          { return a.rootClass }
@@ -123,6 +128,7 @@ func testRegistry(t *testing.T) *Registry {
 	reg := NewRegistry()
 	require.NoError(t, reg.Register(formatSNP, classCVM))
 	require.NoError(t, reg.Register(formatTPM, classTPM))
+	require.NoError(t, reg.RegisterExceptionLog(logTCG))
 	return reg
 }
 
@@ -252,6 +258,8 @@ func (f *fixture) request(t *testing.T) (Request, *fakeAppraisal) {
 		refValues: refValues,
 		tcb:       keypolicy.TCB{"snp": 22, "microcode": 213},
 		replayed:  true,
+		fromBoot:  true,
+		logFormat: logTCG,
 		entries:   [][]byte{{0x01}, launchDigest()},
 		rootClass: string(claims.RootPlatformRooted),
 	}
@@ -538,46 +546,61 @@ func TestJudge_OrderOfRefusals(t *testing.T) {
 	}
 }
 
-// TestJudge_ExceptionsRefusedUnlessAllowed: policy exceptions in the log
-// block a release unless the condition sets AllowExceptions, so the log
-// must replay to prove there are none.
-func TestJudge_ExceptionsRefusedUnlessAllowed(t *testing.T) {
-	f := newFixture(t)
-	req, a := f.request(t)
-	a.exceptions = []string{"secure-boot-disabled"}
-	_, err := f.r.ReleaseKey(context.Background(), req)
-	assert.ErrorIs(t, err, ErrPolicyExceptionPresent, "exceptions block without AllowExceptions")
-
-	req, a = f.request(t)
-	req.Record.Policy.Release.AllowExceptions = true
-	a.exceptions = []string{"secure-boot-disabled"}
-	_, err = f.r.ReleaseKey(context.Background(), req)
-	require.NoError(t, err, "AllowExceptions lets exceptions through")
-
-	req, a = f.request(t)
-	req.Record.Policy.Release.LaunchMeasurements = nil
-	a.replayed = false
-	_, err = f.r.ReleaseKey(context.Background(), req)
-	assert.ErrorIs(t, err, ErrLaunchMeasurementAbsent, "no exception is proven without a replayed log")
-
-	// A key stored under this policy, not the one released above.
-	f.records.recs = map[string][]byte{}
-	req, a = f.request(t)
-	req.Record.Policy.Release.LaunchMeasurements = nil
-	req.Record.Policy.Release.AllowExceptions = true
-	a.replayed, a.entries = false, nil
-	_, err = f.r.ReleaseKey(context.Background(), req)
-	assert.NoError(t, err, "a node-level key that allows exceptions needs no log")
+// TestJudge_ExceptionsAlwaysRefused: a policy exception in the log since
+// boot refuses every release; no condition lets one through.
+func TestJudge_ExceptionsAlwaysRefused(t *testing.T) {
+	for name, node := range map[string]bool{"with launch measurements": false, "node-level key": true} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+				if node {
+					req.Record.Policy.Release.LaunchMeasurements = nil
+				}
+				a.exceptions = []string{"secure-boot-disabled"}
+			})
+		})
+	}
 }
 
-// A condition stored without the exceptions field, as every condition
-// written before AllowExceptions was, refuses a log holding an exception.
+// TestJudge_NoExceptionEvidenceIsRefused: a log that holds no exception
+// entry proves none only when it replays, starts at boot and is in a format
+// registered as recording policy exceptions. Any other log is refused with
+// ErrPolicyExceptionPresent, with or without launch measurements.
+func TestJudge_NoExceptionEvidenceIsRefused(t *testing.T) {
+	for name, change := range map[string]func(a *fakeAppraisal){
+		"absent log":                      func(a *fakeAppraisal) { a.replayed, a.entries, a.logFormat = false, nil, "" },
+		"log not replayed":                func(a *fakeAppraisal) { a.replayed = false },
+		"log not from boot":               func(a *fakeAppraisal) { a.fromBoot = false },
+		"format records no exceptions":    func(a *fakeAppraisal) { a.logFormat = "test/no-exceptions-log" },
+		"format named by no registration": func(a *fakeAppraisal) { a.logFormat = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+				req.Record.Policy.Release.LaunchMeasurements = nil
+				change(a)
+			})
+		})
+	}
+
+	// With launch measurements, a log that does not replay is refused at
+	// step 8 first.
+	assertRefused(t, ErrLaunchMeasurementAbsent, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) { a.replayed = false })
+	// A log that replays from boot, in a registered format, with no
+	// exception, releases a node-level key.
+	f := newFixture(t)
+	req, _ := f.request(t)
+	req.Record.Policy.Release.LaunchMeasurements = nil
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+}
+
+// A stored condition, even one naming "allow_exceptions", refuses a log
+// holding an exception.
 func TestJudge_StoredConditionWithoutExceptionsFieldRefuses(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
 	var cond keypolicy.ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
-		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300}`), &cond))
+		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300,"allow_exceptions":true}`), &cond))
 
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 		rec.Policy.Release = &cond
@@ -1944,4 +1967,16 @@ func TestRegistry(t *testing.T) {
 	class, ok = reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+}
+
+// A log format records policy exceptions only once registered as one.
+func TestRegistry_ExceptionLogs(t *testing.T) {
+	reg := NewRegistry()
+	assert.False(t, reg.RecordsExceptions(logTCG))
+	require.NoError(t, reg.RegisterExceptionLog(logTCG))
+	require.NoError(t, reg.RegisterExceptionLog(logTCG), "re-registering is idempotent")
+	assert.True(t, reg.RecordsExceptions(logTCG))
+	assert.False(t, reg.RecordsExceptions("test/other-log"))
+	assert.False(t, reg.RecordsExceptions(""))
+	assert.ErrorIs(t, reg.RegisterExceptionLog(" "), ErrInvalidRegistration)
 }

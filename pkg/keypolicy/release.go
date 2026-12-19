@@ -34,6 +34,9 @@ const OpReleaseKey Operation = "release_key"
 // key is released to it (SPEC row attested-key-release, #2822;
 // docs/attested-key-release/engineering.md section 5). It is a field of the
 // key's Policy, stored with the record.
+//
+// A release also always requires that the appraised measurement log records
+// no policy exception; that requirement has no switch.
 type ReleaseCondition struct {
 	// PlatformClasses are the hardware classes whose evidence may release
 	// the key. A class is a name an evidence format is registered under,
@@ -48,13 +51,6 @@ type ReleaseCondition struct {
 	// entry in the measurement log the evidence covers. Empty means no
 	// launch condition: a node-level key.
 	LaunchMeasurements [][]byte `json:"launch_measurements,omitempty"`
-
-	// AllowExceptions lets a release through when the measurement log
-	// holds a policy-exception entry since boot. False, the zero value and
-	// the value of every condition stored before the field existed: a log
-	// holding an exception refuses the release, and the log must replay to
-	// prove it holds none.
-	AllowExceptions bool `json:"allow_exceptions,omitempty"`
 
 	// MinTCB is the lowest trusted computing base a class's evidence may
 	// report, by platform class. A class it does not name has no floor

@@ -63,6 +63,10 @@ type krAppraisal struct {
 // krLaunch is the launch digest the volume's release condition names.
 var krLaunch = bytes.Repeat([]byte{0xaa}, 48)
 
+// krLogFormat is the measurement log format the node's evidence carries,
+// registered as one that records policy exceptions.
+const krLogFormat keyrelease.LogFormat = "test/tcg-event-log"
+
 var errKRSignature = errors.New("evidence signature does not verify")
 
 func (a *krAppraisal) ResultID() string                  { return "ar-luks-0001" }
@@ -73,14 +77,16 @@ func (a *krAppraisal) Failure() error {
 	}
 	return errKRSignature
 }
-func (a *krAppraisal) ReferenceValues() string    { return krRefValues }
-func (a *krAppraisal) TCB() keypolicy.TCB         { return nil }
-func (a *krAppraisal) LogReplayed() bool          { return true }
-func (a *krAppraisal) LaunchEntries() [][]byte    { return [][]byte{krLaunch} }
-func (a *krAppraisal) PolicyExceptions() []string { return nil }
-func (a *krAppraisal) RootClass() string          { return string(claims.RootPlatformRooted) }
-func (a *krAppraisal) VTPMBoundary() string       { return "" }
-func (a *krAppraisal) HostResult() (string, bool) { return "", false }
+func (a *krAppraisal) ReferenceValues() string         { return krRefValues }
+func (a *krAppraisal) TCB() keypolicy.TCB              { return nil }
+func (a *krAppraisal) LogReplayed() bool               { return true }
+func (a *krAppraisal) LogFromBoot() bool               { return true }
+func (a *krAppraisal) LogFormat() keyrelease.LogFormat { return krLogFormat }
+func (a *krAppraisal) LaunchEntries() [][]byte         { return [][]byte{krLaunch} }
+func (a *krAppraisal) PolicyExceptions() []string      { return nil }
+func (a *krAppraisal) RootClass() string               { return string(claims.RootPlatformRooted) }
+func (a *krAppraisal) VTPMBoundary() string            { return "" }
+func (a *krAppraisal) HostResult() (string, bool)      { return "", false }
 func (a *krAppraisal) KeyBinding() []byte {
 	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
 	if err != nil {
@@ -108,6 +114,7 @@ func newKRService(t *testing.T) *krService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
 	require.NoError(t, reg.Register(krFormat, krClass))
+	require.NoError(t, reg.RegisterExceptionLog(krLogFormat))
 	clock := func() time.Time { return krNow }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
 	records, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())

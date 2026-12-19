@@ -65,6 +65,10 @@ type appraisal struct {
 // pcr7 is the launch digest the volume's release condition names.
 var pcr7 = bytes.Repeat([]byte{0x07}, 32)
 
+// logFormat is the node's measurement log format, registered as one that
+// records policy exceptions.
+const logFormat keyrelease.LogFormat = "tcg-pc-client-event-log"
+
 func (a appraisal) ResultID() string                  { return "ar-node-1" }
 func (a appraisal) Format() keyrelease.EvidenceFormat { return format }
 func (a appraisal) Failure() error {
@@ -73,14 +77,16 @@ func (a appraisal) Failure() error {
 	}
 	return errors.New("quote signature does not verify")
 }
-func (a appraisal) ReferenceValues() string    { return refValues }
-func (a appraisal) TCB() keypolicy.TCB         { return nil }
-func (a appraisal) LogReplayed() bool          { return true }
-func (a appraisal) LaunchEntries() [][]byte    { return [][]byte{pcr7} }
-func (a appraisal) PolicyExceptions() []string { return nil }
-func (a appraisal) RootClass() string          { return string(claims.RootHardwareRooted) }
-func (a appraisal) VTPMBoundary() string       { return "" }
-func (a appraisal) HostResult() (string, bool) { return "", false }
+func (a appraisal) ReferenceValues() string         { return refValues }
+func (a appraisal) TCB() keypolicy.TCB              { return nil }
+func (a appraisal) LogReplayed() bool               { return true }
+func (a appraisal) LogFromBoot() bool               { return true }
+func (a appraisal) LogFormat() keyrelease.LogFormat { return logFormat }
+func (a appraisal) LaunchEntries() [][]byte         { return [][]byte{pcr7} }
+func (a appraisal) PolicyExceptions() []string      { return nil }
+func (a appraisal) RootClass() string               { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string            { return "" }
+func (a appraisal) HostResult() (string, bool)      { return "", false }
 func (a appraisal) KeyBinding() []byte {
 	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
 	if err != nil {
@@ -109,6 +115,7 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
 	require.NoError(t, reg.Register(format, class))
+	require.NoError(t, reg.RegisterExceptionLog(logFormat))
 	audit := &auditLog{}
 	clock := func() time.Time { return now }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)

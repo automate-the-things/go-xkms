@@ -109,6 +109,12 @@ type Appraisal interface {
 	// LaunchEntries are the launch digests of the replayed measurement
 	// log.
 	LaunchEntries() [][]byte
+	// LogFromBoot is true only when the measurement log starts at the
+	// platform's boot, so it covers every exception since boot.
+	LogFromBoot() bool
+	// LogFormat is the format of the measurement log; only a format the
+	// Registry records as holding policy exceptions shows their absence.
+	LogFormat() LogFormat
 	// PolicyExceptions lists the policy-exception entries the replayed
 	// log records since boot.
 	PolicyExceptions() []string
@@ -617,23 +623,31 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrReleaseClassRefused, "TCB")
 	}
 
-	// 8. The log replays and holds every required launch digest. A
-	// condition that does not allow exceptions needs a replayed log too, to
-	// prove it holds none.
-	if len(cond.LaunchMeasurements) > 0 || !cond.AllowExceptions {
+	// 8. With launch measurements, the log replays and holds each one.
+	if len(cond.LaunchMeasurements) > 0 {
 		if !a.LogReplayed() {
 			return decision{}, refuse(ErrLaunchMeasurementAbsent, "log does not replay")
 		}
-	}
-	entries := a.LaunchEntries()
-	for i, want := range cond.LaunchMeasurements {
-		if !slices.ContainsFunc(entries, func(e []byte) bool { return subtle.ConstantTimeCompare(e, want) == 1 }) {
-			return decision{}, refuse(ErrLaunchMeasurementAbsent, fmt.Sprintf("launch measurement %d", i))
+		entries := a.LaunchEntries()
+		for i, want := range cond.LaunchMeasurements {
+			if !slices.ContainsFunc(entries, func(e []byte) bool { return subtle.ConstantTimeCompare(e, want) == 1 }) {
+				return decision{}, refuse(ErrLaunchMeasurementAbsent, fmt.Sprintf("launch measurement %d", i))
+			}
 		}
 	}
 
-	// 9. Without AllowExceptions, the log holds no policy exception.
-	if !cond.AllowExceptions && len(a.PolicyExceptions()) > 0 {
+	// 9. The log holds no policy exception since boot; no field of the
+	// condition turns this off. An empty list is proof only from a log that
+	// replays, starts at boot and is in a format registered as one that
+	// records policy exceptions; any other log is refused.
+	switch {
+	case !a.LogReplayed():
+		return decision{}, refuse(ErrPolicyExceptionPresent, "log does not replay")
+	case !a.LogFromBoot():
+		return decision{}, refuse(ErrPolicyExceptionPresent, "log does not start at boot")
+	case !r.registry.RecordsExceptions(a.LogFormat()):
+		return decision{}, refuse(ErrPolicyExceptionPresent, "log format does not record exceptions")
+	case len(a.PolicyExceptions()) > 0:
 		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
 	return d, nil

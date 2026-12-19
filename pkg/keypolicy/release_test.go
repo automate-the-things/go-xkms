@@ -237,7 +237,6 @@ func TestReleaseCondition_Validate(t *testing.T) {
 	valid := map[string]func(c *ReleaseCondition){
 		"zero max age is the server maximum": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
 		"no launch condition":                func(c *ReleaseCondition) { c.LaunchMeasurements = nil },
-		"exceptions allowed":                 func(c *ReleaseCondition) { c.AllowExceptions = true },
 		"no TCB floor":                       func(c *ReleaseCondition) { c.MinTCB = nil },
 	}
 	for name, mutate := range valid {
