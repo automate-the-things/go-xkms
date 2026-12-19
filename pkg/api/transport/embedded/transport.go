@@ -634,7 +634,7 @@ func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.O
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OfflineSigningRequests(ctx, req)
+	return t.service.OfflineSigningRequests(t.callContext(ctx), req)
 }
 
 // ImportIssuedCA imports one CA certificate the offline root signed,
@@ -646,7 +646,7 @@ func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIss
 	if req == nil {
 		return nil, transport.ErrInvalidRequest
 	}
-	return t.service.ImportIssuedCA(ctx, req)
+	return t.service.ImportIssuedCA(t.callContext(ctx), req)
 }
 
 // IsRevoked checks if a certificate is revoked.
