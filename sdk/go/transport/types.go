@@ -133,6 +133,13 @@ type RevokeCertificateRequest = pkgtransport.RevokeCertificateRequest
 type RevokeCertificateResponse = pkgtransport.RevokeCertificateResponse
 type GenerateCRLRequest = pkgtransport.GenerateCRLRequest
 type GenerateCRLResponse = pkgtransport.GenerateCRLResponse
+
+// Offline root (SPEC row ca-continuity).
+type OfflineSigningRequest = pkgtransport.OfflineSigningRequest
+type OfflineSigningRequestsRequest = pkgtransport.OfflineSigningRequestsRequest
+type OfflineSigningRequestsResponse = pkgtransport.OfflineSigningRequestsResponse
+type ImportIssuedCARequest = pkgtransport.ImportIssuedCARequest
+type ImportIssuedCAResponse = pkgtransport.ImportIssuedCAResponse
 type IsRevokedRequest = pkgtransport.IsRevokedRequest
 type IsRevokedResponse = pkgtransport.IsRevokedResponse
 
@@ -397,6 +404,12 @@ type OIDCAccessToken = pkgtransport.OIDCAccessToken
 type TrustRoot = pkgtransport.TrustRoot
 type TrustRootRequest = pkgtransport.TrustRootRequest
 type TrustRootListRequest = pkgtransport.TrustRootListRequest
+type CryptoPolicy = pkgtransport.CryptoPolicy
+type CryptoPolicyRequest = pkgtransport.CryptoPolicyRequest
+type CryptoPolicySetRequest = pkgtransport.CryptoPolicySetRequest
+type CryptoPolicyDocument = pkgtransport.CryptoPolicyDocument
+type CryptoPolicyUse = pkgtransport.CryptoPolicyUse
+type CryptoPolicyRetirement = pkgtransport.CryptoPolicyRetirement
 type TrustRootListResponse = pkgtransport.TrustRootListResponse
 type TrustRootImportRequest = pkgtransport.TrustRootImportRequest
 type TrustRootImportResponse = pkgtransport.TrustRootImportResponse

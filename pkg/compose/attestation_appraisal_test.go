@@ -125,6 +125,8 @@ func TestBuild_AppraiserClassesTheCAsEKPlatformRooted(t *testing.T) {
 		DAOs:    testutil.NewGuardedMemoryDAOFactory(t),
 		Storage: memoryStorage(t),
 		CA:      cfg,
+
+		CAUnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, st.CA, "%v", st.Disabled)
