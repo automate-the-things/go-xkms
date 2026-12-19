@@ -248,16 +248,12 @@ func (tpm *TPM2) approvedPolicySession(
 	if len(approvals) == 0 {
 		return nil, noopCloser, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "no branch approvals"}
 	}
-	positions, err := approvalPositions(approvals)
-	if err != nil {
-		return nil, noopCloser, err
-	}
 	hashAlg := tpm2.TPMAlgID(binding.HashAlg)
 	refusals := make([]error, 0, len(approvals))
-	for k, approval := range approvals {
-		// A revoked branch has no approval; each refusal names its branch
-		// by position.
-		i := positions[k]
+	for i, approval := range approvals {
+		if approval == nil {
+			return nil, noopCloser, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "nil approval"}
+		}
 		if err := validateApproval(approval, binding, hashAlg); err != nil {
 			return nil, noopCloser, err
 		}
@@ -286,33 +282,6 @@ func (tpm *TPM2) approvedPolicySession(
 // must be non-nil: its Position, or, when every Position is 0 (a resolver
 // that answers one approval per branch), its index. Positions must
 // increase, as the branches they name are in order.
-func approvalPositions(approvals []*PolicyApproval) ([]int, error) {
-	positions := make([]int, len(approvals))
-	unset := true
-	for k, approval := range approvals {
-		if approval == nil {
-			return nil, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "nil approval"}
-		}
-		if approval.Position < 0 {
-			return nil, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "negative branch position"}
-		}
-		positions[k] = approval.Position
-		unset = unset && approval.Position == 0
-	}
-	if unset {
-		for k := range positions {
-			positions[k] = k
-		}
-		return positions, nil
-	}
-	for k := 1; k < len(positions); k++ {
-		if positions[k] <= positions[k-1] {
-			return nil, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "branch positions out of order"}
-		}
-	}
-	return positions, nil
-}
-
 // isBranchRefusal reports whether err is the TPM refusing one branch --
 // its locality, its PCRs, or its epoch -- rather than a failure the next
 // branch would meet too.

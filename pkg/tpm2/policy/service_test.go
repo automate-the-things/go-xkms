@@ -341,15 +341,13 @@ func TestService_ResolverReadsTheRegistry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, approvals, 1, "a revoked branch has no entry, never a nil one")
 	assert.Equal(t, pkgtpm2.PolicyConditionPCR, approvals[0].Branch.Conditions[0].Type)
-	assert.Equal(t, 0, approvals[0].Position)
 
 	policy.Approvals[0], policy.Approvals[1] = nil, policy.Approvals[0]
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))
 	approvals, err = svc.Approvals("acme", "boot")
 	require.NoError(t, err)
 	require.Len(t, approvals, 1)
-	assert.True(t, approvals[0].Branch.HasAuthValue())
-	assert.Equal(t, 1, approvals[0].Position, "the approval names its branch position")
+	assert.True(t, approvals[0].Branch.HasAuthValue(), "the approval names the branch it approves")
 
 	policy.revoke()
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))

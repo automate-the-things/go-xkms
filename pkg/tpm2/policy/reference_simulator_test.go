@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 )
 
 // referenceImages are the digests of the image a platform boots into the
@@ -303,10 +304,39 @@ func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	require.Error(t, f.sign("acme", key), "recovery stays revoked")
 }
 
-// TestService_PartialApprovalReportsTheTPMBranchIndex proves a refusal names
-// a branch by its position in the policy while an earlier branch is
-// revoked, through the registry and through the key's offline record.
-func TestService_PartialApprovalReportsTheTPMBranchIndex(t *testing.T) {
+// TestService_ReapproveRestoresARevokedRecoveryBranch proves revoking a
+// mixed policy does not disable its password recovery branch for good:
+// ReapprovePolicy re-approves the branches without a pcr condition, the pcr
+// branch stays revoked until a signed update names it, and a policy of pcr
+// branches alone is still refused.
+func TestService_ReapproveRestoresARevokedRecoveryBranch(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", named(pcrBranch(), "current"), named(authValueBranch(), "recovery"))
+	key := f.createKey("acme", "signer", "boot", []byte("recovery-pin"))
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.Error(t, f.sign("acme", key), "the revoked policy authorizes nothing")
+
+	restored, err := f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.Len(t, restored.Approvals, 2)
+	assert.Nil(t, restored.Approvals[0], "the pcr branch stays revoked")
+	assert.NotNil(t, restored.Approvals[1], "the recovery branch is re-approved")
+	require.NoError(t, f.sign("acme", key), "the recovery branch authorizes the key again")
+
+	f.createComposite("acme", "measured", named(pcrBranch(), "current"), named(pcrBranch(), "next"))
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "measured")
+	require.NoError(t, err)
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "measured")
+	require.ErrorIs(t, err, ErrPCRConditionNeedsReference)
+}
+
+// TestService_PartialApprovalAuthorizesALaterBranch proves a policy whose
+// earlier branch stays revoked authorizes through its restored later branch,
+// through the registry and through the key's offline record, which stays at
+// the binding record version every deployed reader takes.
+func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
 	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
@@ -319,16 +349,15 @@ func TestService_PartialApprovalReportsTheTPMBranchIndex(t *testing.T) {
 	approvals, err := f.svc.Approvals("acme", "boot")
 	require.NoError(t, err)
 	require.Len(t, approvals, 1, "only branch-2 is approved, and no entry is nil")
-	assert.Equal(t, 1, approvals[0].Position, "the approval names branch-2 by its position")
 
 	record := f.bindingRecord("acme", key)
+	assert.Equal(t, store.TPMPolicyBindingVersion, record[4], "a version 3 reader takes the record")
 	for name, sign := range map[string]func() error{
 		"registry": func() error { return f.sign("acme", key) },
 		"offline":  func() error { return f.signOffline("acme", key, record) },
 	} {
 		var mismatch *pkgtpm2.PolicyPCRMismatchError
 		require.ErrorAs(t, sign(), &mismatch, name)
-		assert.Equal(t, 1, mismatch.Branch, "%s: the refusal names branch-2 by its position", name)
 	}
 	boot(t, f.tpm.Transport(), registeredImage[:])
 	require.NoError(t, f.signOffline("acme", key, record), "the offline record authorizes through branch-2")
