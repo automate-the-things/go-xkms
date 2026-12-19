@@ -1290,12 +1290,42 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	sinkErr := errors.New("audit store down")
 	f.sink.err = sinkErr
 	req, _ := f.request(t)
+	req.Record.Policy.MaxUsageCount = 1
+	stored, err := f.records.CompareAndPut(context.Background(), testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, stored)
 
 	rel, err := f.r.ReleaseKey(context.Background(), req)
 	assert.Nil(t, rel)
 	var auditErr *AuditError
 	require.True(t, errors.As(err, &auditErr))
 	assert.ErrorIs(t, err, sinkErr)
+	assert.Zero(t, req.Record.Usage.Uses, "a withheld release is not a use")
+	assert.Zero(t, f.records.load(t, testTenant, testKeyID).Usage.Uses, "the stored use is given back")
+
+	// The audit store is back: the one permitted use still releases.
+	f.sink.err = nil
+	next, _ := f.request(t)
+	next.Record = req.Record
+	rel, err = f.r.ReleaseKey(context.Background(), next)
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
+}
+
+func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
+	f := newFixture(t)
+	req, _ := f.request(t)
+	req.KeyVersion = 3
+
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, f.sink.events, 1)
+	ev := f.sink.events[0]
+	assert.Equal(t, 1, ev.RecordVersion)
+	assert.Equal(t, uint32(3), ev.KeyVersion)
+	assert.Equal(t, classCVM, ev.PlatformClass)
+	assert.Equal(t, refValues, ev.ReferenceValues)
+	assert.Equal(t, VerdictReleased, ev.Verdict)
 }
 
 // A refusal the audit sink cannot record still refuses, and reports both.
