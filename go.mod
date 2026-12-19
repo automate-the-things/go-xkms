@@ -37,8 +37,8 @@ require (
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-frost v0.3.1-alpha
 	github.com/jeremyhahn/go-luks2 v1.0.3-rc.1
-	github.com/jeremyhahn/go-qrdb v0.59.0-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.0-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0
