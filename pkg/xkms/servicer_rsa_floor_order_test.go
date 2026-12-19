@@ -148,7 +148,6 @@ func TestImportKeyReportsMalformedTPMDuplicateAsValidation(t *testing.T) {
 	assert.Contains(t, err.Error(), "declares 2048 bits")
 }
 
-
 // getKeyCountingStore is a mock backend that counts the key reads it serves.
 type getKeyCountingStore struct {
 	*mockKeyStore
