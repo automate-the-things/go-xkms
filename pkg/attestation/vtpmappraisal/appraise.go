@@ -231,11 +231,15 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// The platform trust-root store's withdrawals, read afresh for this
 	// appraisal, apply to every certificate the steps below trust: an
 	// anchor, the endorsement intermediate or a delivered intermediate it
-	// holds in quarantine or has removed establishes nothing.
-	withdrawn, err := withdrawals.PlatformRoots(a.Quotes)
+	// holds in quarantine or has removed establishes nothing. The VM
+	// quote of step 5 is judged by this same read, and its appraisal
+	// reports the list positions it was taken with.
+	snap, err := withdrawals.PlatformRoots(a.Quotes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
+	withdrawn := snap.Withdrawn
+	ctx = withdrawals.WithSnapshot(ctx, snap)
 	ekRoots, err := a.anchors(ctx, tenant, appraisal.EndorsementEKRoot, withdrawn)
 	if err != nil {
 		return nil, err
