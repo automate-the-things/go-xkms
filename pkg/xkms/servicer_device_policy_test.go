@@ -270,6 +270,29 @@ func TestDeviceSharePolicy_EmbeddedAPIRefusesReservedKey(t *testing.T) {
 	}
 }
 
+// TestDeviceSharePolicy_EmbeddedTLSAndDeleteRefuseReservedKey holds that the
+// package-level TLS certificate helpers and deletion functions refuse the
+// policy key by name, so it is neither reachable as a TLS private key nor
+// removed under its provisioning record.
+func TestDeviceSharePolicy_EmbeddedTLSAndDeleteRefuseReservedKey(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+
+	attrs := &types.KeyAttributes{CN: deviceSharePolicyKeyID, KeyAlgorithm: x509.Ed25519}
+	_, err = TLSCertificate(ctx, attrs)
+	assert.ErrorIs(t, err, errReservedKey, "TLSCertificate")
+	assert.ErrorIs(t, DeleteKey(ctx, attrs), errReservedKey, "DeleteKey")
+	for _, kid := range []string{deviceSharePolicyKeyID, "software:signing:ed25519:" + deviceSharePolicyKeyID} {
+		_, err = TLSCertificateByID(ctx, kid)
+		assert.ErrorIs(t, err, errReservedKey, "TLSCertificateByID %s", kid)
+		assert.ErrorIs(t, DeleteKeyByID(ctx, kid), errReservedKey, "DeleteKeyByID %s", kid)
+	}
+	// The key is still there: a later write signs with it.
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
+	require.NoError(t, err)
+}
+
 // TestDeviceSharePolicy_ConcurrentWritersLeaveOne holds that writers at once
 // leave one policy and one serial: each write either wins or is refused as
 // lost, and the serial counts the winners.

@@ -1270,6 +1270,9 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1375,6 +1378,9 @@ func TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (tls.Certif
 	if err := validateTenantAccess(attrs); err != nil {
 		return tls.Certificate{}, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1451,6 +1457,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 func DeleteKeyByID(ctx context.Context, kid string) error {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -2146,6 +2155,9 @@ func CertificateExistsByID(ctx context.Context, kid string) (bool, error) {
 func TLSCertificateByID(ctx context.Context, kid string) (tls.Certificate, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return tls.Certificate{}, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return tls.Certificate{}, err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
