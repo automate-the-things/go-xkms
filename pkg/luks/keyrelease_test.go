@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 )
@@ -63,6 +64,9 @@ func (a *krAppraisal) PolicyExceptions() []string                            { r
 func (a *krAppraisal) EvidenceTime() time.Time                               { return krNow.Add(-time.Minute) }
 func (a *krAppraisal) BoundKey() []byte                                      { return a.pub }
 func (a *krAppraisal) KeyBinding() []byte                                    { s := sha512.Sum512(a.pub); return s[:] }
+func (a *krAppraisal) RootClass() string                                     { return string(claims.RootPlatformRooted) }
+func (a *krAppraisal) VTPMBoundary() string                                  { return "" }
+func (a *krAppraisal) HostResult() (string, bool)                            { return "", false }
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
 type krSink struct{}
