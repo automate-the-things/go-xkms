@@ -14,7 +14,9 @@
 package truststore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -55,7 +57,7 @@ func TestLockWrites_DelayedWriteAfterTakeoverCommitsNothing(t *testing.T) {
 	// storage ignores the guard.
 	restored := *tombstone
 	restored.Removed = false
-	judged, err := expectStored(store.dao, tombstone)
+	judged, err := expectStored(ctx, store, store.dao, tombstone)
 	require.NoError(t, err)
 	applied, err := saveGuarded(context.WithoutCancel(guarded), store, store.dao, []qrdbsdk.KVGuard{judged}, &restored)
 	require.ErrorIs(t, err, ErrStoreConflict)
@@ -64,4 +66,49 @@ func TestLockWrites_DelayedWriteAfterTakeoverCommitsNothing(t *testing.T) {
 	record, err := store.dao.Get(ctx, store.computeID(fp))
 	require.NoError(t, err)
 	require.True(t, isTombstone(record), "a holder past its lease cleared a tombstone")
+}
+
+
+// A record whose stored bytes are not the re-encoding of the record they
+// decode to (a field a newer node writes) is still changed and removed:
+// the write is guarded on the bytes as stored.
+func TestExpectStored_GuardsOnTheStoredBytesNotTheReencoding(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	cert := generateTestCert(t, "Newer Encoder CA")
+	fp := Fingerprint(cert)
+	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
+
+	extend := func() {
+		t.Helper()
+		entity, err := store.dao.Get(ctx, store.computeID(fp))
+		require.NoError(t, err)
+		key, err := entityKey(store.dao, entity)
+		require.NoError(t, err)
+		raw, err := store.batch.Get(ctx, key)
+		require.NoError(t, err)
+		// Numbers are kept as written: a record ID is a uint64.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var fields map[string]any
+		require.NoError(t, decoder.Decode(&fields), "the record is stored as JSON")
+		fields["fieldOfANewerNode"] = "kept"
+		extended, err := json.Marshal(fields)
+		require.NoError(t, err)
+		require.NoError(t, store.batch.Put(ctx, key, extended))
+		reencoded, err := entityKV(store.dao, entity)
+		require.NoError(t, err)
+		require.NotEqual(t, reencoded.Value, extended, "the stored bytes must differ from the re-encoding")
+	}
+
+	extend()
+	meta, err := store.SetPurpose(ctx, fp, PurposeUserCA)
+	require.NoError(t, err)
+	require.Equal(t, PurposeUserCA, meta.Purpose)
+
+	extend()
+	require.NoError(t, store.Delete(ctx, fp))
+	record, err := store.dao.Get(ctx, store.computeID(fp))
+	require.NoError(t, err)
+	require.True(t, isTombstone(record))
 }

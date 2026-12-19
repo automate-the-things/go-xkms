@@ -56,6 +56,17 @@ func TestDAOStore_NewDAOStore_NilFactory(t *testing.T) {
 	assert.Nil(t, store)
 }
 
+
+// A storage that cannot write a record and the store revision in one
+// guarded batch is refused when the store is built, not at its first write.
+func TestDAOStore_NewDAOStore_RefusesAStorageWithoutGuardedBatches(t *testing.T) {
+	store, err := NewDAOStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	var creation ErrDAOCreation
+	require.ErrorAs(t, err, &creation)
+	require.ErrorIs(t, err, errNoGuardedBatch)
+	assert.Nil(t, store)
+}
+
 func TestDAOStore_AddAndGet(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()

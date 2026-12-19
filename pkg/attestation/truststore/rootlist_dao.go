@@ -166,7 +166,7 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		if current == nil {
 			judged, err = expectAbsent(s.lists, next)
 		} else {
-			judged, err = expectStored(s.lists, current)
+			judged, err = expectStored(ctx, s, s.lists, current)
 		}
 		if err != nil {
 			return RootListPosition{}, err

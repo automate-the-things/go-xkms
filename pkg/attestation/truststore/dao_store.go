@@ -114,7 +114,14 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 	if err != nil {
 		return nil, ErrDAOCreation{Cause: err}
 	}
-	batch, _ := factory.KVStoreForPartition(DatabaseName, 0).(qrdbsdk.MultiGuardedBatchKVStore)
+	// The DAOs write to partition 0 of the database (pkg/dao.New): the
+	// guarded batches go to the same store, and a store without them
+	// could take no write, so it is refused here rather than at the first
+	// write.
+	batch, guarded := factory.KVStoreForPartition(DatabaseName, 0).(qrdbsdk.MultiGuardedBatchKVStore)
+	if !guarded || batch == nil {
+		return nil, ErrDAOCreation{Cause: errNoGuardedBatch}
+	}
 
 	return &DAOStore{
 		dao:        trustDAO,
@@ -230,7 +237,7 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 			next := *entity
 			next.ConfigSeeded = existing.ConfigSeeded
 			write = &next
-			judged, err = expectStored(s.dao, existing)
+			judged, err = expectStored(ctx, s, s.dao, existing)
 		}
 		if err != nil {
 			return err
@@ -365,7 +372,7 @@ func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, p
 	}
 	// A live root keeps its record; it is recorded as a config root, so
 	// removing it leaves a tombstone.
-	judged, err := expectStored(s.dao, existing)
+	judged, err := expectStored(ctx, s, s.dao, existing)
 	if err != nil {
 		return nil, qrdbsdk.KVGuard{}, err
 	}
@@ -394,6 +401,10 @@ var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compa
 // refused because the writer's write guard had passed to another writer;
 // nothing was written.
 var ErrStoreConflict = errors.New("truststore: write lost every compare-and-swap")
+
+// errNoGuardedBatch reports a storage that cannot write a root record and
+// the store revision in one guarded batch (qrdbsdk.MultiGuardedBatchKVStore).
+var errNoGuardedBatch = errors.New("truststore: the trust-root storage has no guarded batches")
 
 // daoImporter adapts DAOStore.Add to the context-free certificateImporter
 // importPEM drives, binding the import's context.
@@ -514,7 +525,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 				}
 			}
 		}
-		judged, err := expectStored(s.dao, entity)
+		judged, err := expectStored(ctx, s, s.dao, entity)
 		if err != nil {
 			return nil, err
 		}

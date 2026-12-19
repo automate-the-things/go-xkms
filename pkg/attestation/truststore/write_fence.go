@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -93,13 +94,31 @@ func entityKey[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (string, err
 }
 
 // expectStored guards a write on the record judged: the batch applies only
-// while the record is stored exactly as read.
-func expectStored[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], judged E) (qrdbsdk.KVGuard, error) {
+// while the record is stored exactly as read. The guard is the bytes read
+// back from the storage, not a re-encoding of the record: a record another
+// encoder wrote (a newer node with more fields, another field order) is
+// matched as stored.
+func expectStored[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.GenericDAO[E], judged E) (qrdbsdk.KVGuard, error) {
 	kv, err := entityKV(d, judged)
 	if err != nil {
 		return qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
 	}
-	return qrdbsdk.KVGuard{Key: kv.Key, Value: kv.Value}, nil
+	if s.batch == nil {
+		return qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: errGuardNotHeld}
+	}
+	stored, err := s.batch.Get(ctx, kv.Key)
+	if err != nil {
+		return qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust-root record: %w", err)}
+	}
+	// The record read again after its bytes shows the bytes are still the
+	// record judged. A record that changed in between is guarded on the
+	// re-encoding of the record judged instead: only bytes that decode to
+	// that record match it, so the write is refused and judged again.
+	current, err := d.Get(ctx, judged.EntityID())
+	if err != nil || stored == nil || !reflect.DeepEqual(current, judged) {
+		return qrdbsdk.KVGuard{Key: kv.Key, Value: kv.Value}, nil
+	}
+	return qrdbsdk.KVGuard{Key: kv.Key, Value: stored}, nil
 }
 
 // expectAbsent guards the write of a new record: the batch applies only
