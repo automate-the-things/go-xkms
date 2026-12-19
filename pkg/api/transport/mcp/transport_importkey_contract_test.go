@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -39,18 +40,20 @@ import (
 // rather than against a JSON blob: what matters is that what this transport
 // sends is what the server-side struct actually receives.
 func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
-	var captured xkmsmcp.ImportKeyParams
+	var captured pb.ImportKeyRequest
 
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		if req.Method == "health" {
 			data, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: data}
 		}
-		if err := json.Unmarshal(req.Params, &captured); err != nil {
+		if req.Method != "ImportKey" {
+			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+		}
+		if err := protoParams(req, &captured); err != nil {
 			return jsonrpcResponse{ErrorText: err.Error()}
 		}
-		data, _ := json.Marshal(transport.ImportKeyResponse{Success: true, KeyID: captured.KeyID})
-		return jsonrpcResponse{Result: data}
+		return protoResult(&pb.ImportKeyResponse{Success: true, KeyId: captured.GetKeyId()})
 	})
 	defer cleanup()
 
@@ -81,26 +84,27 @@ func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	require.True(t, resp.Success)
 
 	// The fatal one: without the key material the import cannot do anything.
-	assert.Equal(t, material, captured.WrappedKey,
-		"the wrapped key material must reach the handler's params struct")
+	assert.Equal(t, material, captured.GetWrappedKey(),
+		"the wrapped key material must reach the ImportKey request")
 
-	// The fields the mismatch silently dropped alongside it.
-	assert.Equal(t, 256, captured.AESKeySize, "aes_key_size must survive the hop")
-	assert.Equal(t, "SHA-256", captured.Hash, "hash must survive the hop")
-	assert.Equal(t, "p1", captured.Partition, "partition must survive the hop")
+	// The fields the mismatch silently dropped alongside it. aes_key_size
+	// has no ImportKeyRequest field: KeystoreService carries the size in
+	// key_size.
+	assert.Equal(t, "SHA-256", captured.GetHash(), "hash must survive the hop")
+	assert.Equal(t, "p1", captured.GetPartition(), "partition must survive the hop")
 	require.NotNil(t, captured.Exportable, "exportable must survive the hop, or the control is present in the contract and unreachable")
-	assert.False(t, *captured.Exportable)
-	assert.True(t, captured.Sensitive, "sensitive must survive the hop")
+	assert.False(t, captured.GetExportable())
+	assert.True(t, captured.GetSensitive(), "sensitive must survive the hop")
 
 	// And the fields that already worked must keep working.
-	assert.Equal(t, "software", captured.Backend)
-	assert.Equal(t, "imported.example", captured.KeyID)
-	assert.Equal(t, "symmetric", captured.KeyType)
-	assert.Equal(t, 256, captured.KeySize)
-	assert.Equal(t, "P-256", captured.Curve)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.Algorithm)
-	assert.Equal(t, []byte("token"), captured.ImportToken)
-	assert.Equal(t, map[string]string{"origin": "test"}, captured.Metadata)
+	assert.Equal(t, "software", captured.GetBackend())
+	assert.Equal(t, "imported.example", captured.GetKeyId())
+	assert.Equal(t, "symmetric", captured.GetKeyType())
+	assert.Equal(t, int32(256), captured.GetKeySize())
+	assert.Equal(t, "P-256", captured.GetCurve())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.GetAlgorithm())
+	assert.Equal(t, []byte("token"), captured.GetImportToken())
+	assert.Equal(t, map[string]string{"origin": "test"}, captured.GetMetadata())
 }
 
 // TestImportKey_ParamsAndRequestAgreeOnFieldNames locks the contract go-xkms

@@ -158,7 +158,6 @@ func (c *replyConn) last() (string, proto.Message) {
 	return c.rpc, c.req
 }
 
-
 // protoResult is a mock tool's answer carrying reply m in the protojson a
 // derived KeystoreService tool answers with.
 func protoResult(m proto.Message) jsonrpcResponse {

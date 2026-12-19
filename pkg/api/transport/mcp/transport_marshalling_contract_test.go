@@ -25,7 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
@@ -67,7 +70,7 @@ func requirePEMCarriesDER(t *testing.T, pemText string, wantDER []byte) {
 
 // captureParams runs fn against a mock MCP server and returns the raw params
 // JSON the transport put on the wire.
-func captureParams(t *testing.T, result interface{}, fn func(tr *Transport) error) json.RawMessage {
+func captureParams(t *testing.T, result proto.Message, fn func(tr *Transport) error) json.RawMessage {
 	t.Helper()
 
 	var captured json.RawMessage
@@ -77,8 +80,7 @@ func captureParams(t *testing.T, result interface{}, fn func(tr *Transport) erro
 			return jsonrpcResponse{Result: data}
 		}
 		captured = req.Params
-		data, _ := json.Marshal(result)
-		return jsonrpcResponse{Result: data}
+		return protoResult(result)
 	})
 	defer cleanup()
 
@@ -101,7 +103,7 @@ func TestWrapKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	der := wrappingKeyDER(t)
 	material := []byte{0x01, 0x02, 0x03, 0x04}
 
-	raw := captureParams(t, xkmsmcp.WrapKeyResult{WrappedKey: []byte("w")}, func(tr *Transport) error {
+	raw := captureParams(t, &pb.WrapKeyResponse{WrappedKey: []byte("w")}, func(tr *Transport) error {
 		_, err := tr.WrapKey(context.Background(), &transport.WrapKeyRequest{
 			Backend:           "software",
 			KeyMaterial:       material,
@@ -113,15 +115,15 @@ func TestWrapKey_ParamsReachTheHandlerStruct(t *testing.T) {
 		return err
 	})
 
-	var params xkmsmcp.WrapKeyParams
-	require.NoError(t, json.Unmarshal(raw, &params))
+	var params pb.WrapKeyRequest
+	require.NoError(t, protojson.Unmarshal(raw, &params))
 
-	requirePEMCarriesDER(t, params.WrappingPublicKeyPEM, der)
-	assert.Equal(t, material, params.KeyMaterial)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", params.Algorithm)
-	assert.Equal(t, []byte("token"), params.ImportToken)
-	assert.Equal(t, "software", params.Backend, "backend must reach the handler so it does not silently use the default")
-	assert.Equal(t, "RSA_2048", params.KeySpec, "key_spec is load-bearing for key-spec aware backends such as AWS KMS")
+	assert.Equal(t, der, params.GetWrappingPublicKey(), "the DER wrapping key must reach the handler")
+	assert.Equal(t, material, params.GetKeyMaterial())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", params.GetAlgorithm())
+	assert.Equal(t, []byte("token"), params.GetImportToken())
+	assert.Equal(t, "software", params.GetBackend(), "backend must reach the handler so it does not silently use the default")
+	assert.Equal(t, "RSA_2048", params.GetKeySpec(), "key_spec is load-bearing for key-spec aware backends such as AWS KMS")
 }
 
 // TestUnwrapKey_ParamsReachTheHandlerStruct is the regression for the
@@ -133,7 +135,7 @@ func TestUnwrapKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	der := wrappingKeyDER(t)
 	wrappedMaterial := []byte{0xAA, 0xBB, 0xCC}
 
-	raw := captureParams(t, xkmsmcp.UnwrapKeyResult{KeyMaterial: []byte("k")}, func(tr *Transport) error {
+	raw := captureParams(t, &pb.UnwrapKeyResponse{KeyMaterial: []byte("k")}, func(tr *Transport) error {
 		_, err := tr.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
 			Backend:            "software",
 			WrappedKeyMaterial: wrappedMaterial,
@@ -146,23 +148,23 @@ func TestUnwrapKey_ParamsReachTheHandlerStruct(t *testing.T) {
 		return err
 	})
 
-	var params xkmsmcp.UnwrapKeyParams
-	require.NoError(t, json.Unmarshal(raw, &params))
+	var params pb.UnwrapKeyRequest
+	require.NoError(t, protojson.Unmarshal(raw, &params))
 
-	assert.Equal(t, wrappedMaterial, params.WrappedKey,
+	assert.Equal(t, wrappedMaterial, params.GetWrappedKey(),
 		"the wrapped key material must reach the handler; this is the go-xkms#159 bug repeated")
-	requirePEMCarriesDER(t, params.WrappingPublicKey, der)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", params.Algorithm)
-	assert.Equal(t, []byte("token"), params.ImportToken)
-	assert.Equal(t, map[string]string{"origin": "test"}, params.Metadata)
-	assert.Equal(t, "software", params.Backend)
-	assert.Equal(t, "RSA_2048", params.KeySpec)
+	assert.Equal(t, der, params.GetWrappingPublicKey())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", params.GetAlgorithm())
+	assert.Equal(t, []byte("token"), params.GetImportToken())
+	assert.Equal(t, map[string]string{"origin": "test"}, params.GetMetadata())
+	assert.Equal(t, "software", params.GetBackend())
+	assert.Equal(t, "RSA_2048", params.GetKeySpec())
 }
 
 // TestExportKey_ParamsReachTheHandlerStruct covers the one op the audit found
 // already sound, so that a later edit cannot quietly break it.
 func TestExportKey_ParamsReachTheHandlerStruct(t *testing.T) {
-	raw := captureParams(t, xkmsmcp.ExportKeyResult{WrappedKey: []byte("w")}, func(tr *Transport) error {
+	raw := captureParams(t, &pb.ExportKeyResponse{WrappedKey: []byte("w")}, func(tr *Transport) error {
 		_, err := tr.ExportKey(context.Background(), &transport.ExportKeyRequest{
 			Backend:   "software",
 			KeyID:     "exported.example",
@@ -171,12 +173,12 @@ func TestExportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 		return err
 	})
 
-	var params xkmsmcp.ExportKeyParams
-	require.NoError(t, json.Unmarshal(raw, &params))
+	var params pb.ExportKeyRequest
+	require.NoError(t, protojson.Unmarshal(raw, &params))
 
-	assert.Equal(t, "software", params.Backend)
-	assert.Equal(t, "exported.example", params.KeyID)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", params.Algorithm)
+	assert.Equal(t, "software", params.GetBackend())
+	assert.Equal(t, "exported.example", params.GetKeyId())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", params.GetWrappingAlgorithm())
 }
 
 // TestCopyKey_ParamsReachTheHandlerStruct covers copy. Every field the request
@@ -186,7 +188,7 @@ func TestExportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 // removed from both structs because the service ignores them outright
 // (go-xkms#1223), so there is nothing left for this test to assert about them.
 func TestCopyKey_ParamsReachTheHandlerStruct(t *testing.T) {
-	raw := captureParams(t, xkmsmcp.CopyKeyResult{Success: true}, func(tr *Transport) error {
+	raw := captureParams(t, &pb.CopyKeyResponse{Success: true}, func(tr *Transport) error {
 		_, err := tr.CopyKey(context.Background(), &transport.CopyKeyRequest{
 			SourceBackend: "software",
 			SourceKeyID:   "src.example",
@@ -197,12 +199,12 @@ func TestCopyKey_ParamsReachTheHandlerStruct(t *testing.T) {
 		return err
 	})
 
-	var params xkmsmcp.CopyKeyParams
-	require.NoError(t, json.Unmarshal(raw, &params))
+	var params pb.CopyKeyRequest
+	require.NoError(t, protojson.Unmarshal(raw, &params))
 
-	assert.Equal(t, "software", params.SourceBackend)
-	assert.Equal(t, "src.example", params.SourceKeyID)
-	assert.Equal(t, "pkcs11", params.DestBackend)
-	assert.Equal(t, "dst.example", params.DestKeyID)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", params.Algorithm)
+	assert.Equal(t, "software", params.GetSourceBackend())
+	assert.Equal(t, "src.example", params.GetSourceKeyId())
+	assert.Equal(t, "pkcs11", params.GetDestBackend())
+	assert.Equal(t, "dst.example", params.GetDestKeyId())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", params.GetWrappingAlgorithm())
 }

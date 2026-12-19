@@ -828,6 +828,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		WrappingPublicKey: resp.WrappingPublicKey,
 		ImportToken:       resp.ImportToken,
 		Algorithm:         resp.Algorithm,
+		KeySpec:           resp.KeySpec,
 		ExpiresAt:         expiresAt,
 	}, nil
 }
@@ -844,6 +845,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		Algorithm:         req.Algorithm,
 		ImportToken:       req.ImportToken,
 		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
 	}
 
 	resp, err := t.client.WrapKey(ctx, pbReq)
@@ -864,10 +866,13 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	}
 
 	pbReq := &pb.UnwrapKeyRequest{
-		Backend:     req.Backend,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
+		Backend:           req.Backend,
+		WrappedKey:        req.WrappedKeyMaterial,
+		Algorithm:         req.Algorithm,
+		ImportToken:       req.ImportToken,
+		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
+		Metadata:          req.Metadata,
 	}
 
 	resp, err := t.client.UnwrapKey(ctx, pbReq)

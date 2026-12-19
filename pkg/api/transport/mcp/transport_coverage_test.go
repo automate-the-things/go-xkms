@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
@@ -94,7 +95,10 @@ func newCatchAllMCPServer(t *testing.T) (string, func()) {
 			if err := protoParams(req, &in); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			return protoResult(&pb.TPMPolicy{Name: in.GetName(), TenantId: in.GetTenantId(), Approved: true})
+			return protoResult(pbconv.TPMPolicyToProto(&transport.TPMPolicy{
+				Name: in.GetName(), TenantID: in.GetTenantId(), Approved: true,
+				Branches: []transport.TPMPolicyBranch{transport.TPMPolicyPCRBranch("sha256", []uint{7})},
+			}))
 		case "TenantVTPMStatus":
 			var in pb.TenantVTPMRequest
 			if err := protoParams(req, &in); err != nil {
