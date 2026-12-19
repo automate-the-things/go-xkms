@@ -245,6 +245,8 @@ func (s *XKMSService) ListTenants(ctx context.Context) (*transport.ListTenantsRe
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]transport.TenantDetail, error) {
+	// A context with no identity is refused outright (#2664), never answered
+	// with an empty list.
 	if err := requireIdentity(ctx, "list tenant details"); err != nil {
 		return nil, err
 	}
@@ -255,12 +257,6 @@ func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]t
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
 	}
-	// A context with no identity is refused outright (#2664), never answered
-	// with an empty list.
-	if err := requireIdentity(ctx, "list tenants"); err != nil {
-		return nil, err
-	}
-
 	infos, err := s.tenantService.ListTenants(ctx)
 	if err != nil {
 		return nil, err

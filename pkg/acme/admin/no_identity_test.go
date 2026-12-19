@@ -52,6 +52,22 @@ func TestTenantAwareAdmin_NoIdentityRefused(t *testing.T) {
 	require.ErrorIs(t, admitTenant(ctx, "op", boundTenantB), auth.ErrUnauthenticated, "admitTenant")
 }
 
+// TestTenantAwareAdmin_ListRefusalsNameTheOperation proves the tenant
+// intermediate CA and EAB listings refuse a context with no identity and name
+// their operation in the refusal.
+func TestTenantAwareAdmin_ListRefusalsNameTheOperation(t *testing.T) {
+	f := newBindingFixture(t)
+	ctx := context.Background()
+
+	_, err := f.svc.ListTenantIntermediateCAs(ctx, boundTenantB)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated, "ListTenantIntermediateCAs")
+	assert.Contains(t, err.Error(), "list tenant intermediate CAs")
+
+	_, _, err = f.svc.ListTenantEABs(ctx, boundTenantB, ListEABRequest{})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated, "ListTenantEABs")
+	assert.Contains(t, err.Error(), "list tenant EABs")
+}
+
 // TestAdminService_NoIdentityRefused proves the ACME account, order and
 // certificate views refuse a context with no identity instead of listing
 // every tenant's records.
