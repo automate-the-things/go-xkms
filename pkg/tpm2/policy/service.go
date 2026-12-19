@@ -435,22 +435,26 @@ func (s *Service) lockPolicy(ctx context.Context, tenant, name string) (*scopeSt
 // scope's counter moves to its next epoch and every other policy is
 // re-signed at it. The policy's objects then answer only to their outer
 // password branch, when they have one, until it is updated. Revoking a
-// revoked policy changes nothing.
+// revoked policy leaves it revoked and moves the counter again, which
+// finishes a revoke interrupted before the counter moved.
 func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if !p.approved() {
-		return p, nil
-	}
 	// The revocation is stored before the counter moves, so a crash in
-	// between cannot let reconcile re-sign the revoked policy.
-	p.revoke()
-	p.UpdatedAt = s.clock()
-	if err := s.registry.UpdatePolicy(ctx, st.name, p); err != nil {
-		return nil, err
+	// between cannot let reconcile re-sign the revoked policy. A policy
+	// already stored revoked may be such an interrupted revoke, whose
+	// approvals, held offline, still match the counter: the counter moves
+	// on every revoke, so a retry never reports a revoke done while an
+	// approval of the policy stays redeemable.
+	if p.approved() {
+		p.revoke()
+		p.UpdatedAt = s.clock()
+		if err := s.registry.UpdatePolicy(ctx, st.name, p); err != nil {
+			return nil, err
+		}
 	}
 	epoch, err := s.incrementCounter(st, scope)
 	if err != nil {
