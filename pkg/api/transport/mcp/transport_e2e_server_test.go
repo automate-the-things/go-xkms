@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
@@ -34,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/derivedmcp"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
@@ -57,7 +59,7 @@ import (
 // deterministically unregistered -- exercising the tenant gate's
 // ErrCodeForbidden path (qrdbsdk.MCPCodePermissionDenied) without the weight of a
 // real qrdb node.
-func newE2EBackendWithBarrier(t *testing.T) *xkmsmcp.Server {
+func newE2EBackendWithBarrier(t *testing.T) (*xkmsmcp.Server, *seal.BarrierRegistry) {
 	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -96,7 +98,7 @@ func newE2EBackendWithBarrier(t *testing.T) *xkmsmcp.Server {
 		BarrierRegistry: registry,
 	})
 	require.NoError(t, err)
-	return srv
+	return srv, registry
 }
 
 // connectInProcessToModule registers backend's real MCP tool surface on a
@@ -105,15 +107,25 @@ func newE2EBackendWithBarrier(t *testing.T) *xkmsmcp.Server {
 // mcp-go's in-process client transport, so a call through tr.* exercises
 // exactly the client code path a network caller uses, with no HTTP loopback
 // (which would drop the request-scoped auth.Identity these tests inject).
-func connectInProcessToModule(t *testing.T, backend *xkmsmcp.Server) *Transport {
+func connectInProcessToModule(t *testing.T, backend *xkmsmcp.Server, registry *seal.BarrierRegistry) *Transport {
 	t.Helper()
 
-	m, err := apimodule.NewModule(func() *xkms.XKMSService { return nil },
+	// The module serves what xkmsd's go-qrdb v0.59 host serves: its public
+	// hand tools and one derived tool per KeystoreService RPC
+	// (xkms_v1_KeystoreService_<Rpc>), the calls this transport makes. The
+	// derived tools run on the same XKMSService the backend wraps, behind
+	// the tenant gate every gRPC-shaped listener chains in front of the
+	// KeystoreService (pkg/api/grpc TenantUnaryInterceptor) over registry.
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	m, err := apimodule.NewModule(func() *xkms.XKMSService { return svc },
 		apimodule.WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("xkms-mcp-e2e-test", "0.0.0", mcpserver.WithToolCapabilities(true))
 	m.RegisterMCP(srv)
+	derivedmcp.Register(srv, m.RegisterGRPC,
+		grpcapi.TenantUnaryInterceptor(registry, slog.New(slog.NewTextHandler(io.Discard, nil))))
 
 	client, err := mcpclient.NewInProcessClient(srv)
 	require.NoError(t, err)
@@ -142,8 +154,8 @@ func connectInProcessToModule(t *testing.T, backend *xkmsmcp.Server) *Transport 
 // -- and reaches this SDK's caller as an *RPCError classified
 // ErrCodeMethodNotFound, go-qrdb's qrdbsdk.MCPCodeUnimplemented reconstituted.
 func TestE2E_CapabilityBoundaryIsUnimplemented(t *testing.T) {
-	backend := newE2EBackendWithBarrier(t)
-	tr := connectInProcessToModule(t, backend)
+	backend, registry := newE2EBackendWithBarrier(t)
+	tr := connectInProcessToModule(t, backend, registry)
 
 	_, err := tr.AttestKey(context.Background(), &transport.AttestKeyRequest{
 		Backend: "software",
@@ -163,8 +175,8 @@ func TestE2E_CapabilityBoundaryIsUnimplemented(t *testing.T) {
 // (qrdbsdk.MCPCodeInvalidArgument on the wire), and this SDK reconstitutes it as
 // an *RPCError carrying that same code -- go-xkms#797.
 func TestE2E_ValidationFailureIsInvalidArgument(t *testing.T) {
-	backend := newE2EBackendWithBarrier(t)
-	tr := connectInProcessToModule(t, backend)
+	backend, registry := newE2EBackendWithBarrier(t)
+	tr := connectInProcessToModule(t, backend, registry)
 	ctx := context.Background()
 
 	genResp, err := tr.GenerateKey(ctx, &transport.GenerateKeyRequest{
@@ -197,8 +209,8 @@ func TestE2E_ValidationFailureIsInvalidArgument(t *testing.T) {
 // as ErrCodeForbidden (qrdbsdk.MCPCodePermissionDenied on the wire), and this SDK
 // reconstitutes it as an *RPCError carrying ErrCodeForbidden.
 func TestE2E_UnregisteredTenantIsPermissionDenied(t *testing.T) {
-	backend := newE2EBackendWithBarrier(t)
-	tr := connectInProcessToModule(t, backend)
+	backend, registry := newE2EBackendWithBarrier(t)
+	tr := connectInProcessToModule(t, backend, registry)
 
 	identity := &auth.Identity{
 		Subject:  "tester",
@@ -230,7 +242,9 @@ func TestE2E_UnregisteredTenantIsPermissionDenied(t *testing.T) {
 // isolation could be exercised).
 func TestE2E_NotFoundIsClassifiedByCode(t *testing.T) {
 	srv := mcpserver.NewMCPServer("xkms-mcp-e2e-notfound-test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	const toolName = "xkms_getKey"
+	// The tool GetKey calls: the go-qrdb v0.59 derived tool of
+	// KeystoreService/GetKey.
+	const toolName = "xkms_v1_KeystoreService_GetKey"
 	srv.AddTool(mcpgo.Tool{Name: toolName}, func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		res := mcpgo.NewToolResultError("key not found: does-not-exist")
 		res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(toolName, qrdbsdk.MCPCodeNotFound, "key not found: does-not-exist")
@@ -272,8 +286,8 @@ func TestE2E_NotFoundIsClassifiedByCode(t *testing.T) {
 // wire, via pkg/apimodule's keyOpCodeToWire), and this SDK reconstitutes it
 // as an *RPCError carrying that same Code and WireCode -- go-xkms#814.
 func TestE2E_MissingKeyIsClassifiedNotFound(t *testing.T) {
-	backend := newE2EBackendWithBarrier(t)
-	tr := connectInProcessToModule(t, backend)
+	backend, registry := newE2EBackendWithBarrier(t)
+	tr := connectInProcessToModule(t, backend, registry)
 
 	_, err := tr.GetKey(context.Background(), "software", "does-not-exist")
 	require.Error(t, err)

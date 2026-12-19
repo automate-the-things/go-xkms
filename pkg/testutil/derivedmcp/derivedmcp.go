@@ -56,13 +56,38 @@ func ToolName(fullMethod string) string {
 
 // Register adds to srv one derived tool per unary method of every service
 // register registers (a module's RegisterGRPC). Streaming methods get no
-// tool, as in go-qrdb.
-func Register(srv *mcpserver.MCPServer, register func(grpc.ServiceRegistrar)) {
-	register(&registrar{srv: srv})
+// tool, as in go-qrdb. Each call runs through interceptors, first to last,
+// as a gRPC server chains its unary interceptors: a test passes the gates
+// the host puts in front of the module (the tenant gate, say) here.
+func Register(srv *mcpserver.MCPServer, register func(grpc.ServiceRegistrar), interceptors ...grpc.UnaryServerInterceptor) {
+	register(&registrar{srv: srv, interceptor: chainUnary(interceptors)})
+}
+
+// chainUnary composes interceptors into one, the first outermost; none
+// composes to nil, which a generated method handler reads as "call the
+// method directly".
+func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
+	switch len(interceptors) {
+	case 0:
+		return nil
+	case 1:
+		return interceptors[0]
+	}
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		next := handler
+		for i := len(interceptors) - 1; i >= 0; i-- {
+			icpt, inner := interceptors[i], next
+			next = func(ctx context.Context, req any) (any, error) {
+				return icpt(ctx, req, info, inner)
+			}
+		}
+		return next(ctx, req)
+	}
 }
 
 type registrar struct {
-	srv *mcpserver.MCPServer
+	srv         *mcpserver.MCPServer
+	interceptor grpc.UnaryServerInterceptor
 }
 
 // RegisterService adds the derived tools of desc's unary methods.
@@ -72,13 +97,13 @@ func (r *registrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
 		name := ToolName("/" + desc.ServiceName + "/" + md.MethodName)
 		r.srv.AddTool(
 			mcpgo.NewTool(name, mcpgo.WithDescription(desc.ServiceName+"."+md.MethodName)),
-			toolHandler(name, impl, md.Handler),
+			toolHandler(name, impl, md.Handler, r.interceptor),
 		)
 	}
 }
 
 // toolHandler runs one unary gRPC handler as a derived MCP tool.
-func toolHandler(name string, impl any, handler grpc.MethodHandler) mcpserver.ToolHandlerFunc {
+func toolHandler(name string, impl any, handler grpc.MethodHandler, interceptor grpc.UnaryServerInterceptor) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		args, err := json.Marshal(req.GetArguments())
 		if err != nil {
@@ -94,7 +119,7 @@ func toolHandler(name string, impl any, handler grpc.MethodHandler) mcpserver.To
 			}
 			return nil
 		}
-		out, err := handler(impl, ctx, dec, nil)
+		out, err := handler(impl, ctx, dec, interceptor)
 		if err != nil {
 			st := status.Convert(err)
 			return codedResult(name, st.Code(), st.Message()), nil
