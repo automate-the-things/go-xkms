@@ -63,7 +63,8 @@ const DefaultMaxEvidenceAge = 5 * time.Minute
 const VerdictReleased = "released"
 
 // verdictError is the audit verdict of a call that neither released nor
-// refused: the nonce store failed.
+// refused: the nonce store failed, or a passed decision could not be
+// wrapped.
 const verdictError = "error"
 
 // Appraisal is the Verifier's result for one workload's evidence. The
@@ -127,7 +128,8 @@ type AuditEvent struct {
 	ResultID string
 	Format   EvidenceFormat
 	// Verdict is VerdictReleased, the refusal's section 10 error name, or
-	// "error" for a nonce store failure.
+	// "error" for a nonce store failure or a release that could not be
+	// wrapped.
 	Verdict string
 	At      time.Time
 }
@@ -249,10 +251,11 @@ func NewReleaser(registry *Registry, nonces Nonces, audit AuditSink, opts ...Opt
 // ReleaseKey releases req.Material wrapped to req.RecipientPublicKey when
 // the decision of section 7 passes. A refusal returns a *RefusalError
 // wrapping its section 10 error and no Release. Every call that reaches the
-// decision is recorded to the audit sink once, a nonce store failure under
-// the verdict "error"; a release the sink cannot record is withheld with an
-// *AuditError. A release counts one use on req.Record, which the caller
-// stores.
+// decision is recorded to the audit sink once, a nonce store failure or a
+// release that could not be wrapped under the verdict "error", and returns
+// no Release unless it released; a release the sink cannot record is
+// withheld with an *AuditError. A release counts one use on req.Record,
+// which the caller stores.
 func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error) {
 	switch {
 	case req.Record == nil:
@@ -269,27 +272,31 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now,
 	}
 
+	// fail audits a call that releases nothing under verdict and returns
+	// err, joined with the audit sink's failure when it has one.
+	fail := func(verdict string, err error) (*Release, error) {
+		ev.Verdict = verdict
+		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
+			return nil, errors.Join(err, &AuditError{Err: aerr})
+		}
+		return nil, err
+	}
+
 	d, err := r.judge(req, now)
 	if err != nil {
 		var refusal *RefusalError
 		if !errors.As(err, &refusal) {
-			ev.Verdict = verdictError
-			if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
-				return nil, errors.Join(err, &AuditError{Err: aerr})
-			}
-			return nil, err
+			return fail(verdictError, err)
 		}
 		refusal.KeyID, refusal.ResultID = ev.KeyID, ev.ResultID
-		ev.Verdict = ErrorName(refusal.Err)
-		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
-			return nil, errors.Join(refusal, &AuditError{Err: aerr})
-		}
-		return nil, refusal
+		return fail(ErrorName(refusal.Err), refusal)
 	}
 
+	// A decision that passed but could not be wrapped releases nothing,
+	// and is audited as an error.
 	rel, err := seal(d, req.Record.KeyID, ev.ResultID, req.Material)
 	if err != nil {
-		return nil, err
+		return fail(verdictError, err)
 	}
 	ev.Verdict = VerdictReleased
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
