@@ -81,7 +81,7 @@ func TestProvisioningTenantService_CancelledCreateRollsBackForRetry(t *testing.T
 	// the serving nodes have acknowledged the cleanup, or, once the embedded
 	// node has acknowledged it, re-creates the tenant under the same ID. It is
 	// never told that the ID can no longer be used.
-	retry, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
+	retry, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "", testutil.NoFirstAdmin())
 	var pending *qrdbsdk.TenantUndoPendingError
 	if errors.As(err, &pending) {
 		require.Equal(t, "tenant-a", pending.TenantID)
@@ -238,11 +238,11 @@ func TestProvisioningTenantService_UndoFencesIDUntilCACleanup(t *testing.T) {
 	keys := &pausingTenantCAKeys{}
 	var retryErr error
 	keys.onRemove = func(id string) {
-		_, retryErr = svc.CreateTenant(context.Background(), id, "Tenant A retry", "")
+		_, retryErr = svc.CreateTenant(context.Background(), id, "Tenant A retry", "", testutil.NoFirstAdmin())
 	}
 	p := newProvisioningTenantService(svc, keys)
 
-	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
+	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "", testutil.NoFirstAdmin())
 	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	require.Equal(t, []string{"tenant-a"}, keys.removed)
@@ -260,7 +260,7 @@ func TestProvisioningTenantService_UndoKeepsTenantWhenCACleanupFails(t *testing.
 	keys := &pausingTenantCAKeys{removeErr: errors.New("login CA key delete failed")}
 	p := newProvisioningTenantService(newRealTenantService(t), keys)
 
-	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
+	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "", testutil.NoFirstAdmin())
 	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	require.ErrorIs(t, err, keys.removeErr)

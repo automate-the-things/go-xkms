@@ -1167,6 +1167,9 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
 			svc.SetCeremonyUsers(s.ceremonyUsers())
+			if node := s.qrdbNode; node != nil {
+				svc.SetFirstAdminUsers(nodeFirstAdminUsers(node))
+			}
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -2044,6 +2047,21 @@ func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) fun
 			}
 			return users
 		}, fallback)
+	}
+}
+
+
+// nodeFirstAdminUsers returns the embedded node's user service, read at each
+// tenant create, as the one a new tenant's first admin is created through;
+// it gives nil while the node has not published the service. The node is
+// captured at wiring, as ceremonyUsers captures it.
+func nodeFirstAdminUsers(node *qrdbnode.Node) func() xkms.FirstAdminUserService {
+	return func() xkms.FirstAdminUserService {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
 }
 

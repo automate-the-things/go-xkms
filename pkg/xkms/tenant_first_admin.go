@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -96,11 +97,39 @@ func (s *XKMSService) FirstAdminBinder(username, keyFingerprint string) qrdbsdk.
 	return s.firstAdminBinder(TenantFirstAdmin{Username: username, KeyFingerprint: keyFingerprint})
 }
 
+// FirstAdminUserService is the slice of the embedded node's user service a
+// new tenant's first admin is created through. It is the node's own service,
+// not a caller's client: the caller was authorized to create the tenant, and
+// the admin is part of that create (go-qrdb binds it inside CreateTenant).
+type FirstAdminUserService interface {
+	CreateUser(ctx context.Context, req *qrdbsdk.CreateUserRequest) (*qrdbsdk.User, error)
+	AddCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbsdk.User, error)
+	DeleteUser(ctx context.Context, id uint64) error
+}
+
+// SetFirstAdminUsers wires the node user service a new tenant's first admin
+// is created through; node is read at each create and may return nil while
+// the node is not serving, which refuses the create.
+func (s *XKMSService) SetFirstAdminUsers(node func() FirstAdminUserService) {
+	s.firstAdminUsers = node
+}
+
 // firstAdminBinder is the binder go-qrdb runs inside CreateTenant: it creates
 // the admin user in the new tenant with the Admin role and binds the admin's
-// key fingerprint to it. ctx is bound to the new tenant by go-qrdb.
+// key fingerprint to it. ctx is bound to the new tenant by go-qrdb. A failed
+// binding removes the user it created, so the undone create leaves nothing.
 func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdminBinder {
 	return qrdbsdk.FirstAdminBinderFunc(func(ctx context.Context, info *qrdbsdk.ServiceTenantInfo) error {
+		if info == nil {
+			return ErrNilRequest
+		}
+		if err := admin.validate(info.ID); err != nil {
+			return err
+		}
+		roleIDs := []string{qrdbsdk.SystemRoleID(info.ID, qrdbsdk.PermissionRoleAdmin)}
+		if s.firstAdminUsers != nil {
+			return bindFirstAdminOnNode(ctx, s.firstAdminUsers(), info.ID, admin, roleIDs)
+		}
 		if s.users == nil {
 			return ErrNotConfigured
 		}
@@ -108,7 +137,7 @@ func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdmi
 			Username:             admin.Username,
 			WithoutEmailLoginKey: true,
 			TenantID:             info.ID,
-			RoleIDs:              []string{qrdbsdk.SystemRoleID(info.ID, qrdbsdk.PermissionRoleAdmin)},
+			RoleIDs:              roleIDs,
 		})
 		if err != nil {
 			return &ErrUserOperation{Operation: "create first admin", Err: err}
@@ -119,4 +148,28 @@ func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdmi
 		}
 		return nil
 	})
+}
+
+// bindFirstAdminOnNode creates the first admin through the node user service
+// users and binds its key; a nil users (node not serving) refuses.
+func bindFirstAdminOnNode(ctx context.Context, users FirstAdminUserService, tenantID string, admin TenantFirstAdmin, roleIDs []string) error {
+	if users == nil {
+		return ErrNotConfigured
+	}
+	u, err := users.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username:             admin.Username,
+		WithoutEmailLoginKey: true,
+		TenantID:             tenantID,
+		RoleIDs:              roleIDs,
+	})
+	if err != nil {
+		return &ErrUserOperation{Operation: "create first admin", Err: err}
+	}
+	if _, err := users.AddCertBinding(ctx, u.ID, admin.KeyFingerprint, 0); err != nil {
+		if delErr := users.DeleteUser(ctx, u.ID); delErr != nil {
+			log.Printf("xkms: rollback of first admin %d of tenant %q failed: %v", u.ID, tenantID, delErr)
+		}
+		return &ErrUserOperation{Operation: "bind first admin key", Err: err}
+	}
+	return nil
 }

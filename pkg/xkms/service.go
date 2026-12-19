@@ -117,6 +117,10 @@ type XKMSService struct {
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
 	users qrdbtransport.UserClient
+	// firstAdminUsers returns the embedded node's user service a new
+	// tenant's first admin is created through (SetFirstAdminUsers); nil when
+	// none is wired, and then the admin goes through users.
+	firstAdminUsers func() FirstAdminUserService
 	// ceremonyUsers returns the tenant-confined user client of invitation
 	// redemption; nil uses users.
 	ceremonyUsers func(tenantID string) qrdbtransport.UserClient

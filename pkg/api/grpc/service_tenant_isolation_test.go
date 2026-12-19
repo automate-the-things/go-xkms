@@ -64,6 +64,8 @@ func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 	svc.SetTenantService(tenantSvc)
+	admins := testutil.NewFirstAdminUsers()
+	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 	t.Cleanup(func() { xkms.Reset() })
 	return svc
 }
