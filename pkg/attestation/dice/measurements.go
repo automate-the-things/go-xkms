@@ -93,6 +93,22 @@ type hashEntry struct {
 	Value     []byte
 }
 
+// decodeHashEntry reads raw, what's hash-entry, and refuses a digest that is
+// not a byte string: an array of integers decodes to the same bytes, and is
+// another encoding of the entry, which the shape does not have.
+func decodeHashEntry(raw cbor.RawMessage, what string) (hashEntry, error) {
+	var hash hashEntry
+	if err := measurementsDecMode.Unmarshal(raw, &hash); err != nil {
+		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
+	}
+	var fields []cbor.RawMessage
+	err := measurementsDecMode.Unmarshal(raw, &fields)
+	if err != nil || len(fields) != 2 || len(fields[1]) == 0 || fields[1][0]>>cborMajorTypeShift != cborMajorTypeByteString {
+		return hashEntry{}, measurementsShapeError(what+"'s digest is not a byte string", err)
+	}
+	return hash, nil
+}
+
 // measurementsDecMode refuses what the shape's encoding never contains: a key
 // twice, an indefinite length, a tag, invalid UTF-8.
 var measurementsDecMode = mustMeasurementsDecMode(cbor.DecOptions{
@@ -158,6 +174,12 @@ func measurementsCoSWID(measurements []byte) (map[int64]cbor.RawMessage, error) 
 	var format measurementsFormat
 	if err := measurementsDecMode.Unmarshal(entries[0], &format); err != nil {
 		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
+	}
+	// An array of integers decodes to the same bytes as the byte string, and
+	// is another encoding of the entry, which the shape does not have.
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(entries[0], &pair); err != nil || len(pair) != 2 || len(pair[1]) == 0 || pair[1][0]>>cborMajorTypeShift != cborMajorTypeByteString {
+		return nil, measurementsShapeError("the payload is not a byte string", err)
 	}
 	if format.ContentType != coapContentFormatCoSWID {
 		return nil, measurementsShapeError("the content-type is "+strconv.FormatUint(format.ContentType, 10)+", not CoSWID's 258", nil)
@@ -335,9 +357,9 @@ func fileEvidence(file map[int64]cbor.RawMessage) ([]byte, error) {
 	if name != applicationFileName {
 		return nil, measurementsShapeError("the file's fs-name is not \""+applicationFileName+"\"", nil)
 	}
-	var hash hashEntry
-	if err := measurementsDecMode.Unmarshal(file[coswidHash], &hash); err != nil {
-		return nil, measurementsShapeError("the file's hash is not a hash-entry", err)
+	hash, err := decodeHashEntry(file[coswidHash], "the file's hash")
+	if err != nil {
+		return nil, err
 	}
 	if hash.Algorithm != hashAlgSHA256 {
 		return nil, measurementsShapeError("the file's hash algorithm is not sha-256", nil)
