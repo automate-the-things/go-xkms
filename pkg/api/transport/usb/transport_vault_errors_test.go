@@ -8,6 +8,7 @@ package usb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/token"
 	"reflect"
 	"testing"
@@ -130,10 +131,6 @@ func TestRequestUnknownCodeStaysGeneric(t *testing.T) {
 	assert.False(t, errors.As(err, &vaultErr), "a non-vault code must not be a *VaultError")
 }
 
-// TestRequestMapsPhoneErrorCodes proves each phone-only code, and each code
-// the phone reuses from local.verifyUser, reaches the caller as its
-// pairingproto sentinel and still as ErrRequestFailed, not as a bare
-// ErrRequestFailed.
 // TestRequestOtherKnownCodesStayGeneric proves a code pairingproto knows
 // but outside the verify-user, vault and phone-only blocks (-32041 to
 // -32065) keeps the answer it had before those blocks were mapped: a
@@ -165,6 +162,43 @@ func TestRequestOtherKnownCodesStayGeneric(t *testing.T) {
 	}
 }
 
+// TestRequestReusedCodesKeepDetail proves a reused verify-user code
+// (-32041 to -32043) keeps the *errs.Detail it carried before the phone-only
+// block was mapped, with the phone's code and message, beside its
+// pairingproto sentinel.
+func TestRequestReusedCodesKeepDetail(t *testing.T) {
+	cases := []struct {
+		code  int
+		proto error
+	}{
+		{pairingproto.ErrorCodeVerifyUserNotEnrolled, pairingproto.ErrUserVerificationNotEnrolled},
+		{pairingproto.ErrorCodeVerifyUserLockout, pairingproto.ErrUserVerificationLockout},
+		{pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
+		{pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto.Error(), func(t *testing.T) {
+			tr, ok := newPairedTransport(t, phoneAnswering(tc.code))
+			if !ok {
+				return
+			}
+
+			err := tr.Request(context.Background(), "local.generateKey", nil, nil)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, tc.proto)
+			assert.ErrorIs(t, err, ErrRequestFailed)
+			var detail *errs.Detail
+			require.ErrorAs(t, err, &detail)
+			assert.Equal(t, ErrRequestFailed, detail.Err)
+			assert.Equal(t, fmt.Sprintf("[%d] refused by the phone", tc.code), detail.Detail)
+		})
+	}
+}
+
+// TestRequestMapsPhoneErrorCodes proves each phone-only code, and each code
+// the phone reuses from local.verifyUser, reaches the caller as its
+// pairingproto sentinel and still as ErrRequestFailed, not as a bare
+// ErrRequestFailed.
 func TestRequestMapsPhoneErrorCodes(t *testing.T) {
 	cases := []struct {
 		code  int
