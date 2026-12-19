@@ -337,6 +337,25 @@ func (b *SoftwareBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes,
 	return allKeys, nil
 }
 
+// ListDeletionRemnants lists what an interrupted delete left of an
+// asymmetric key whose key blob is gone (see
+// pkcs8.PKCS8Backend.ListDeletionRemnants). ListKeys lists none of it; a
+// purge of a key that ListKeys no longer finds lists it here and removes it
+// with DeleteKey.
+func (b *SoftwareBackend) ListDeletionRemnants(ctx context.Context) ([]*types.KeyAttributes, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	if b.closed {
+		return nil, ErrStorageClosed
+	}
+	remnants, err := b.pkcs8Backend.ListDeletionRemnants(ctx)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to list PKCS8 deletion remnants", Err: err}
+	}
+	return remnants, nil
+}
+
 // Signer creates a crypto.Signer for the given asymmetric key.
 // This operation is delegated to the appropriate backend.
 func (b *SoftwareBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {

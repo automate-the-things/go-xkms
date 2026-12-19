@@ -830,13 +830,20 @@ func (s *afterFirstDeleteStorage) Delete(ctx context.Context, key string) error 
 	return err
 }
 
-// CompareAndDelete forwards to the wrapped store's guarded delete.
+// CompareAndDelete forwards to the wrapped store's guarded delete, then runs
+// the hook the first time, so the hook follows the first removal whether
+// the delete takes the guarded path or the plain one.
 func (s *afterFirstDeleteStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	cad, ok := s.Backend.(storage.CompareAndDeleter)
 	if !ok {
 		return false, storage.ErrCompareAndDeleteUnsupported
 	}
-	return cad.CompareAndDelete(ctx, key, expected)
+	deleted, err := cad.CompareAndDelete(ctx, key, expected)
+	if !s.done {
+		s.done = true
+		s.hook()
+	}
+	return deleted, err
 }
 
 // blobDeleteFailStorage fails every delete except of a metadata record.
@@ -904,7 +911,13 @@ func purgeTenant(t *testing.T, be *PKCS8Backend, tenantID string) {
 	if err != nil {
 		t.Fatalf("ListKeys failed: %v", err)
 	}
-	for _, k := range listed {
+	// A purge also passes what a delete left of a key whose blob is gone to
+	// DeleteKey, as the service's purge does.
+	remnants, err := be.ListDeletionRemnants(ctx)
+	if err != nil {
+		t.Fatalf("ListDeletionRemnants failed: %v", err)
+	}
+	for _, k := range append(listed, remnants...) {
 		if k.TenantID != tenantID {
 			continue
 		}
@@ -1042,8 +1055,8 @@ func (s *markerDeleteFailStorage) CompareAndDelete(ctx context.Context, key stri
 
 // TestDeleteKey_MarkerLeftAfterBlobRemovalStaysReachable: a DeleteKey that
 // removes the key blob and then fails to remove its delete-intent marker must
-// leave the marker where a purge of the key's tenant -- which resolves keys
-// through the listing -- finds and removes it.
+// leave the marker where a purge of the key's tenant -- which lists the
+// deletion remnants beside the keys -- finds and removes it.
 func TestDeleteKey_MarkerLeftAfterBlobRemovalStaysReachable(t *testing.T) {
 	for _, guarded := range []bool{true, false} {
 		name := "unguarded store"
