@@ -69,6 +69,11 @@ const (
 	ReasonEvidenceStale   Reason = "evidence-too-old"
 	ReasonEvidenceFuture  Reason = "evidence-from-the-future"
 	ReasonKeyBinding      Reason = "key-binding-mismatch"
+
+	// ReasonNoAllowedAlgorithm is a binding hash this build does not
+	// compute, or a bound suite offer without the suite the release is
+	// wrapped with (contract §10, ErrNoAllowedAlgorithm).
+	ReasonNoAllowedAlgorithm Reason = "no-allowed-algorithm"
 )
 
 // RefusalError is a release refused because the attestation did not meet
@@ -89,11 +94,14 @@ func (e *RefusalError) Error() string {
 }
 
 // Unwrap returns ErrReleaseClassRefused for a refusal of the result's
-// platform class, root class or vTPM boundary, and nil otherwise.
+// platform class, root class or vTPM boundary, ErrNoAllowedAlgorithm for
+// ReasonNoAllowedAlgorithm, and nil otherwise.
 func (e *RefusalError) Unwrap() error {
 	switch e.Reason {
 	case ReasonPlatformClass, ReasonRootClassMissing, ReasonRootClassBelowMinimum, ReasonVTPMBoundary:
 		return ErrReleaseClassRefused
+	case ReasonNoAllowedAlgorithm:
+		return ErrNoAllowedAlgorithm
 	}
 	return nil
 }

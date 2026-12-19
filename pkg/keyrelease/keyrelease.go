@@ -100,21 +100,33 @@ type Appraisal interface {
 	HostResult() *HostAppraisal
 }
 
-// HostAppraisal is the host's appraisal result that a virtual TPM's signed
-// result carries. A hypervisor vTPM releases only when it is verified, names
-// an approved host class and is rooted no lower than the host minimum.
 // ProtocolBinding is implemented by an appraisal whose evidence binds the
 // recipient key as the protocol's report data does (contract §3): a
 // confidential VM's report data is BindingDigest over the challenge's
 // algorithm parameters, the nonce the evidence binds and the recipient key
 // as DER SubjectPublicKeyInfo. KeyBinding is then judged against that
-// digest, not against the SHA-512 digest of the raw key.
+// digest, not against the SHA-512 digest of the raw key. An appraisal of a
+// confidential-VM evidence format (protocolBoundFormats) must implement it:
+// one that does not releases nothing. The release is wrapped with a suite
+// the bound offer names, or refused.
 type ProtocolBinding interface {
 	// BindingParams are the algorithm parameters of the challenge the
 	// evidence answers.
 	BindingParams() Params
 }
 
+// protocolBoundFormats are the confidential-VM evidence formats whose
+// report data binds the recipient key by BindingDigest (contract §3). Their
+// binding is never judged as the SHA-512 digest of the raw key, which would
+// leave the nonce and the algorithm offer outside the binding.
+var protocolBoundFormats = map[EvidenceFormat]bool{
+	"sev-snp-report": true,
+	"tdx-quote":      true,
+}
+
+// HostAppraisal is the host's appraisal result that a virtual TPM's signed
+// result carries. A hypervisor vTPM releases only when it is verified, names
+// an approved host class and is rooted no lower than the host minimum.
 type HostAppraisal struct {
 	// ResultID names the host's appraisal result.
 	ResultID string
@@ -281,9 +293,9 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, nonce []byte, issue
 	// The binding is step 6 of the decision and the class policy step 7:
 	// a result that binds the wrong recipient key is refused as such, never
 	// masked by a class refusal.
-	pub, err := boundKey(a)
-	if err != nil {
-		return nil, ReasonKeyBinding, err.Error()
+	pub, reason, detail := boundKey(a)
+	if reason != "" {
+		return nil, reason, detail
 	}
 	// The issue time judged below is the presented nonce's, so it times
 	// this evidence only when the evidence binds that same nonce.
@@ -388,33 +400,49 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 // boundKey parses the evidence's bound key as P-256 and checks that the
 // evidence's binding is its digest: BindingDigest over the parameters, the
 // bound nonce and the DER key for a ProtocolBinding, otherwise the SHA-512
-// digest of the raw key.
-func boundKey(a Appraisal) (*ecdh.PublicKey, error) {
+// digest of the raw key, or the refusal reason and detail. A binding hash
+// this build does not compute, or a bound offer without the suite the
+// release is wrapped with, is ReasonNoAllowedAlgorithm, not a mismatch; a
+// confidential-VM format whose appraisal is not a ProtocolBinding is
+// ReasonKeyBinding.
+func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
 	if err != nil {
-		return nil, errors.New("bound key is not a P-256 public key")
+		return nil, ReasonKeyBinding, "bound key is not a P-256 public key"
 	}
 	pb, ok := a.(ProtocolBinding)
 	if !ok {
+		if protocolBoundFormats[a.Format()] {
+			return nil, ReasonKeyBinding, fmt.Sprintf("%s evidence is not judged by the protocol binding digest", a.Format())
+		}
 		sum := sha512.Sum512(raw)
 		if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
-			return nil, errors.New("binding is not the SHA-512 digest of the bound key")
+			return nil, ReasonKeyBinding, "binding is not the SHA-512 digest of the bound key"
 		}
-		return pub, nil
+		return pub, "", ""
 	}
 	spki, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
-		return nil, fmt.Errorf("bound key has no DER encoding: %w", err)
+		return nil, ReasonKeyBinding, fmt.Sprintf("bound key has no DER encoding: %v", err)
 	}
-	want, err := BindingDigest(pb.BindingParams(), a.Nonce(), spki)
+	params := pb.BindingParams()
+	want, err := BindingDigest(params, a.Nonce(), spki)
+	if errors.Is(err, ErrNoAllowedAlgorithm) {
+		return nil, ReasonNoAllowedAlgorithm, err.Error()
+	}
 	if err != nil {
-		return nil, fmt.Errorf("binding digest: %w", err)
+		return nil, ReasonKeyBinding, fmt.Sprintf("binding digest: %v", err)
 	}
 	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
-		return nil, errors.New("binding is not the protocol binding digest of the bound key")
+		return nil, ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
 	}
-	return pub, nil
+	// The release is wrapped with the one suite this build seals with, so
+	// the offer the evidence binds must name it.
+	if !slices.Contains(params.Suites, SuiteDHKEMP256HKDFSHA256AES256GCM) {
+		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("the bound offer does not name %s", SuiteDHKEMP256HKDFSHA256AES256GCM)
+	}
+	return pub, "", ""
 }
 
 func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Release, error) {

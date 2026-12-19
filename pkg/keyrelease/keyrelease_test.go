@@ -897,6 +897,84 @@ func TestReleaseKey_ProtocolBindingJudged(t *testing.T) {
 	}
 }
 
+
+// rebind returns a re-bound to its key by BindingDigest over params, so the
+// binding itself holds and only the parameters are judged.
+func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisal {
+	t.Helper()
+	pub, err := ecdh.P256().NewPublicKey(a.boundKey)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	a.params = params
+	if a.binding, err = BindingDigest(params, testNonce, spki); err != nil {
+		a.binding = make([]byte, ReportDataSize)
+	}
+	return a
+}
+
+// A binding hash this build does not compute is refused as no allowed
+// algorithm, never as a key-binding mismatch, and so is a bound offer that
+// does not name the suite the release is wrapped with: the release never
+// uses a suite the caller did not offer.
+func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		params Params
+	}{
+		{"unsupported binding hash", Params{BindingHash: "SHA3-512", Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}},
+		{"suite not offered", Params{BindingHash: DefaultBindingHash, Suites: []Suite{"DHKEM-X25519/HKDF-SHA-256/CHACHA20-POLY1305"}}},
+		{"no suite offered", Params{BindingHash: DefaultBindingHash}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingSink{}
+			r := newTestReleaser(t, sink)
+			a := rebind(t, protocolBound(t, workloadKey(t).PublicKey()), tc.params)
+			rel, err := r.ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, refusal.Reason)
+			assert.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+			require.Len(t, sink.events, 1)
+			assert.Equal(t, ReasonNoAllowedAlgorithm, sink.events[0].Reason)
+		})
+	}
+}
+
+// Confidential-VM evidence must bind the key by the protocol's binding
+// digest: an appraisal of an SEV-SNP report or a TDX quote that is not a
+// ProtocolBinding is refused, even when its binding is the SHA-512 digest
+// of the key, since that leaves the nonce and the offer unbound.
+func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
+	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+		t.Run(string(format), func(t *testing.T) {
+			reg := testRegistry(t)
+			require.NoError(t, reg.Register(format, classCVM))
+			sink := &recordingSink{}
+			r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = format
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
+			require.Len(t, sink.events, 1)
+			assert.False(t, sink.events[0].Released)
+
+			p := protocolBound(t, workloadKey(t).PublicKey())
+			p.format = format
+			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: p})
+			require.NoError(t, err, "the same format bound by the protocol digest releases")
+		})
+	}
+}
+
 // A release the audit sink cannot record is withheld.
 func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	sinkErr := errors.New("audit store down")

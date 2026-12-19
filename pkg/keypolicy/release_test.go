@@ -144,32 +144,41 @@ func TestReleaseCondition_InvalidConditionRefusedAtWrite(t *testing.T) {
 	}
 }
 
-// A policy write refuses only the root class and vTPM boundary rules and an
-// age that overflows a duration: a condition that omits the maximum evidence
-// age is written by both write paths and reads back without one, and the
-// release, not the write, judges it (#3447 applies the server's configured
-// maximum there).
-func TestReleaseCondition_OmittedAgeWrites(t *testing.T) {
+// A policy write refuses a condition that omits the maximum evidence age, as
+// the release refuses it: neither write path stores it, and a working
+// condition is never replaced by it, so a write never leaves the key
+// releasing nothing. A server-configured default age is #3447.
+func TestReleaseCondition_OmittedAgeRefusedAtWrite(t *testing.T) {
 	ctx := context.Background()
-	s, _ := newTestStore(t)
+	s, raw := newTestStore(t)
 	var c ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"]}`), &c))
 	require.Zero(t, c.MaxEvidenceAgeSeconds)
+	requireInvalidCondition(t, &c)
 
 	rec := Implicit("k", "software")
 	rec.Policy = &Policy{Version: 1, Release: &c}
-	require.NoError(t, s.Put(ctx, "acme", rec))
-	rec2 := Implicit("k2", "software")
-	rec2.Policy = &Policy{Version: 1, Release: &c}
-	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec2)
+	requireInvalidWrite(t, s.Put(ctx, "acme", rec))
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, rec)
+	requireInvalidWrite(t, err)
+	assert.False(t, swapped)
+	count, err := raw.Count(ctx)
 	require.NoError(t, err)
-	assert.True(t, swapped)
+	assert.Zero(t, count, "a refused write stores nothing")
 
+	// A working condition is never replaced by one that omits the age.
+	good := Implicit("k", "software")
+	good.Policy = &Policy{Version: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", good))
+	requireInvalidWrite(t, s.Put(ctx, "acme", rec))
+	swapped, err = s.CompareAndPut(ctx, "acme", good, rec)
+	requireInvalidWrite(t, err)
+	assert.False(t, swapped)
 	got, found, err := s.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
-	assert.Zero(t, got.Policy.Release.MaxEvidenceAgeSeconds)
-	requireInvalidCondition(t, got.Policy.Release)
+	assert.Equal(t, good.Policy, got.Policy, "the working condition is kept")
+	require.NoError(t, got.Policy.Release.Validate())
 }
 
 // A paravisor boundary must name its provider: a virtual condition whose
@@ -548,6 +557,32 @@ func TestReleaseCondition_PartialUpdateKeepsOmittedRestrictions(t *testing.T) {
 	update = *stored
 	require.NoError(t, json.Unmarshal([]byte(`null`), &update))
 	assert.Equal(t, *stored, update)
+}
+
+
+// A member given as null keeps the stored field, as the decoder keeps a
+// string given null: an update naming the minimum root class null never
+// lowers a hardware-rooted condition to platform-rooted, a null list never
+// drops the launch measurements it would replace, and a null age never
+// zeroes a working age.
+func TestReleaseCondition_NullMemberKeepsStoredField(t *testing.T) {
+	stored := validCondition()
+	stored.MinRootClass = claims.RootHardwareRooted
+	for _, body := range []string{
+		`{"min_root_class":null}`,
+		`{"MIN_ROOT_CLASS":null,"reference_values":["payments-cvm-2026-12"]}`,
+		`{"launch_measurements":null}`,
+		`{"max_evidence_age_seconds":null}`,
+		`{"platform_classes":null,"vtpm_boundaries":null}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			update := *stored
+			require.NoError(t, json.Unmarshal([]byte(body), &update))
+			assert.Equal(t, *stored, update)
+			assert.Equal(t, claims.RootHardwareRooted, update.EffectiveMinRootClass())
+			require.NoError(t, update.Validate())
+		})
+	}
 }
 
 func TestReleaseCondition_UnknownFieldRefused(t *testing.T) {
