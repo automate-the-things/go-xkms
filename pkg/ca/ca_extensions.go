@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -836,8 +837,10 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 // and is kept, and so is a key that cannot be opened to read its public
 // key (a password-protected one, whose password the issued-key record does
 // not keep): cleanup never deletes a key it cannot show is the revoked
-// certificate's. A key already gone is not an error; any other failure to
-// read the key is returned, so the cleanup stays pending.
+// certificate's. Such a key is reported (ErrKeyRetrievalFailed), so the
+// cleanup stays pending with the record that names it. A key already gone,
+// or confirmed destroyed by its backend, is not an error; any other failure
+// to read the key is returned, so the cleanup stays pending.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
 	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) {
 		slog.Info("ca: revoke delete-keys: a replacement certificate holds the name; keeping the key",
@@ -855,17 +858,22 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	}
 	signer, err := ca.keyStore.Signer(ctx, attrs)
 	if err != nil {
-		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		// A key already gone, or confirmed destroyed by its backend, is
+		// cleaned up.
+		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {
 			return nil
 		}
-		if !errors.Is(err, pkcs8.ErrKeyDecodingFailed) && !errors.Is(err, pkcs8.ErrInvalidPassword) {
-			// The key service failed: the cleanup stays pending for a
-			// retry rather than finishing with the key still stored.
-			return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
+		if errors.Is(err, pkcs8.ErrKeyDecodingFailed) || errors.Is(err, pkcs8.ErrInvalidPassword) {
+			// The key is kept, since it cannot be shown to be the
+			// certificate's; the cleanup is not done, so it stays pending
+			// with the record that names the key.
+			slog.Info("ca: revoke delete-keys: the stored key cannot be opened to match it to the certificate; keeping it",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
+			return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("the key of serial %s cannot be opened to match it to the certificate; it is kept and its cleanup stays pending: %v", cert.SerialNumber.Text(10), err)}
 		}
-		slog.Info("ca: revoke delete-keys: the stored key cannot be opened to match it to the certificate; keeping it",
-			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
-		return nil
+		// The key service failed: the cleanup stays pending for a
+		// retry rather than finishing with the key still stored.
+		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
 	}
 	if !samePublicKey(signer.Public(), cert.PublicKey) {
 		slog.Info("ca: revoke delete-keys: the stored key is not the certificate's key; keeping it",
@@ -873,7 +881,7 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 		return nil
 	}
 	if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
-		if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {
 			return nil
 		}
 		return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
