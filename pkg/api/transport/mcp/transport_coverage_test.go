@@ -25,14 +25,10 @@ func newCatchAllMCPServer(t *testing.T) (string, func()) {
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok", "version": "1.0.0"})
 			return jsonrpcResponse{Result: d}
-		case "xkms.listBackends":
-			d, _ := json.Marshal(map[string]interface{}{
-				"backends": []map[string]interface{}{{"id": "software", "type": "software"}},
-			})
-			return jsonrpcResponse{Result: d}
-		case "xkms.getBackend":
-			d, _ := json.Marshal(map[string]string{"id": "software", "type": "software"})
-			return jsonrpcResponse{Result: d}
+		case "ListBackends":
+			return jsonrpcResponse{Result: json.RawMessage(`{"backends":[{"name":"software","type":"software"}]}`)}
+		case "GetBackendInfo":
+			return jsonrpcResponse{Result: json.RawMessage(`{"backend":{"name":"software","type":"software"}}`)}
 		case "xkms.generateKey":
 			d, _ := json.Marshal(map[string]string{"key_id": "gen-key", "key_type": "ECDSA"})
 			return jsonrpcResponse{Result: d}

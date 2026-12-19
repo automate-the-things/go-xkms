@@ -17,6 +17,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -565,6 +566,36 @@ func startMockServer(t *testing.T, handler func(req jsonrpcRequest) jsonrpcRespo
 			case resp.ErrorText != "" && resp.Envelope != qrdbsdk.MCPCodeOK:
 				res := mcp.NewToolResultError(resp.ErrorText)
 				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(xkmsmcp.ToolName(method), resp.Envelope, resp.ErrorText)
+				return res, nil
+			case resp.ErrorText != "":
+				return mcp.NewToolResultError(resp.ErrorText), nil
+			default:
+				return mcp.NewToolResultText(string(resp.Result)), nil
+			}
+		})
+	}
+
+	// go-qrdb v0.59 serves the protected surface as the tools it derives
+	// from KeystoreService (xkms_v1_KeystoreService_<Rpc>), which is what
+	// the transport's keystore() calls. Each such tool hands handler the
+	// RPC name as Method and the request message's protojson as Params;
+	// the handler's Result is the reply message's protojson ("{}" is the
+	// empty reply).
+	for _, md := range pb.KeystoreService_ServiceDesc.Methods {
+		rpc := md.MethodName
+		tool := derivedToolName("/" + pb.KeystoreService_ServiceDesc.ServiceName + "/" + rpc)
+		srv.AddTool(mcp.Tool{Name: tool}, func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			params, err := json.Marshal(req.GetArguments())
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			resp := handler(jsonrpcRequest{Method: rpc, Params: params})
+			switch {
+			case resp.EmptyError:
+				return &mcp.CallToolResult{IsError: true}, nil
+			case resp.ErrorText != "" && resp.Envelope != qrdbsdk.MCPCodeOK:
+				res := mcp.NewToolResultError(resp.ErrorText)
+				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(tool, resp.Envelope, resp.ErrorText)
 				return res, nil
 			case resp.ErrorText != "":
 				return mcp.NewToolResultError(resp.ErrorText), nil
