@@ -33,9 +33,11 @@ The entry's measurement says where the event is and what it must be:
 
 Upload refuses an entry the Verifier cannot place: a measurement keyed by
 anything but a register or nothing (a file path, an OID or a UUID, say), an
-entry with no stage name (`model`), a position no event log can hold (at or
-past 65536), and two entries naming the same register and position, in one
-layer or two.
+entry with no stage name (`model`) or one longer than 128 bytes, an entry
+that does not carry exactly one measurement (a stage is one event or one
+stage the hardware root vouches for, never both), a position no event log
+can hold (at or past 65536), two entries naming the same register and
+position, in one layer or two, and a table of more than 1024 entries.
 
 The table must also carry the final PCR values, as every reference document
 does, in at least one bank that holds both the entries' digests and the
@@ -43,7 +45,9 @@ final value of every register they name; upload refuses a table no bank can
 appraise. The final values are compared whether or not the stages could be
 judged, so a table can only add reasons to refuse a quote, and a final
 value the quote proves wrong refuses it even without an event log, or when
-the quote lacks another register the table names.
+the quote lacks another register the table names. A document without stage
+entries is judged as before: a quote that lacks a register it names is
+`absent`.
 
 ## How the Verifier reads it
 
@@ -54,17 +58,22 @@ the quote lacks another register the table names.
    and order, not its text.
 3. An event whose digest differs from the signed one, or a named event the
    log lacks, refuses the quote (`baseline: forged`) and is named by its
-   stage.
+   stage. So does an EFI variable event on a replayed register whose data
+   is not one `UEFI_VARIABLE_DATA` structure, named by its register and
+   position: it makes no claim.
 4. When the baseline passes, every event of every replayed register makes
    one claim, in `firmware_stages` or `boot_stages`:
    - `measured`: an event the table names;
    - `unlisted`: an event no entry names, reported by register and
      position only, in the layer of the named event before it on its
      register. Its layer's result does not affirm (its executables warn).
-     A quoted register the boot log records events for, which the replay
-     left out only because the submitted launch log calls it a launch
-     register (the Verifier is not configured with it), is `unlisted` by
-     register alone, in the firmware layer.
+     A quoted register the replay left out only because the submitted
+     launch log calls it a launch register (the Verifier is not configured
+     with it) is `unlisted` by register alone, in the firmware layer,
+     whether or not the boot log records events for it.
+     Past 256 unlisted events, the unlisted events of each register and
+     layer make one claim by register alone, so the result stays small
+     enough for every transport to return.
      An unlisted event is a different answer from an altered one: the
      altered one refuses the quote.
    - `endorsed` or `absent`: a stage with no register, as above.
