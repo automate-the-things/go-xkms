@@ -286,15 +286,18 @@ func TestPurgeDueKeys_UnreadableRecordKeepsPolicy(t *testing.T) {
 			left := interruptedPurge(t, svc, faults, inner, "marker-unreadable")
 			require.True(t, hasPathUnder(left, "deleting/"), "the marker is left: %v", left)
 
+			// The marker is no key: one that cannot be read fails no purge
+			// and no listing, and is left for the next listing to remove.
 			faults.failReads = true
 			faults.armed.Store(true)
-			require.Error(t, purgeTick(svc), "an unreadable marker is reported")
+			require.NoError(t, purgeTick(svc), "an unreadable remnant marker fails no purge")
 			faults.armed.Store(false)
-			assert.True(t, policyFound(t, svc, "acme", "marker-unreadable"),
-				"the policy record stays while the marker cannot be read")
-			assert.True(t, hasPathUnder(storedPathsOf(t, inner, "marker-unreadable"), "deleting/"))
+			assert.True(t, hasPathUnder(storedPathsOf(t, inner, "marker-unreadable"), "deleting/"),
+				"the unreadable marker is left for the next listing")
 
-			requirePurgeFinished(t, svc, inner, "marker-unreadable")
+			assert.False(t, tenantSeesKey(t, svc, "acme", "marker-unreadable"))
+			assert.Empty(t, storedPathsOf(t, inner, "marker-unreadable"),
+				"the next listing removes the marker once it can be read")
 		})
 	})
 }
