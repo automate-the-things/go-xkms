@@ -49,11 +49,6 @@ const (
 	// tenant ID is reserved by it: a named instance never shares a tenant's
 	// state key or generation record.
 	instancePrefix = "instance:"
-	// legacyInstancePrefix and legacyGenerationsDir are the names earlier
-	// releases used; a tenant may now take them, so logCollisions names any
-	// left in StateDir.
-	legacyInstancePrefix = "_instance-"
-	legacyGenerationsDir = "_generations"
 
 	// ctrlGetCapability is swtpm's control-channel CMD_GET_CAPABILITY.
 	ctrlGetCapability = 1

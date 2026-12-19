@@ -23,11 +23,15 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -59,6 +63,8 @@ func tpmAppraisal() *appraisal.AttestationResult {
 		BaselineSource:  appraisal.BaselineSourceSigned,
 		TrustAnchor:     "ak-ca",
 		AppraisedAt:     fixedAt,
+		// The appraisal tied the AK to an EK under a TPM manufacturer.
+		RootClass: claims.RootHardwareRooted,
 	}
 }
 
@@ -503,5 +509,244 @@ func TestNewIssuer_RefusesKeyThatMisfitsAlgorithm(t *testing.T) {
 	}
 	if _, err := NewIssuer("v", p256, eddsa); !errors.Is(err, ErrInvalidIssuer) {
 		t.Fatalf("P-256 key under EdDSA: %v, want ErrInvalidIssuer", err)
+	}
+}
+
+// vmResult is the unsigned vm layer result of a vTPM on a hypervisor whose
+// host's stored result affirms.
+func vmResult() Result {
+	return Result{
+		AppraisedAt: fixedAt,
+		TrustVector: TrustVector{
+			InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Configuration: ValueAffirming,
+		},
+		RootClass:      claims.RootVirtual,
+		VTPMBoundary:   claims.BoundaryHypervisor,
+		VTPMGeneration: 3,
+		HostClass:      claims.HostClassNone,
+		HostResult:     TierAffirming,
+		Basis:          Basis{HostAppraisal: "host-appraisal-1"},
+	}
+}
+
+func TestVM_NeverAboveHost(t *testing.T) {
+	iss, key := newIssuer(t)
+	cases := []struct {
+		host     Tier
+		hardware Value
+	}{
+		{TierAffirming, ValueAffirming},
+		{TierWarning, ValueWarning},
+		{TierContraindicated, ValueContraindicated},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.host), func(t *testing.T) {
+			in := vmResult()
+			in.HostResult = tc.host
+			// A caller's own hardware claim and status never stand: both
+			// come from the host's result and the vector.
+			in.TrustVector.Hardware = ValueAffirming
+			in.Status = TierAffirming
+			r, token, err := iss.IssueVM("acme", "appraisal-1", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Layer != LayerVM || r.TrustVector.Hardware != tc.hardware {
+				t.Fatalf("layer %q hardware %d, want vm and %d (the host's status)", r.Layer, r.TrustVector.Hardware, tc.hardware)
+			}
+			if r.Status != tc.host || r.Status != r.TrustVector.Status() {
+				t.Fatalf("status = %s, want %s, the worst claim", r.Status, tc.host)
+			}
+			got, err := Verify(token, &key.PublicKey, es256, fixedAt.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != tc.host || got.RootClass != claims.RootVirtual || got.HostResult != tc.host ||
+				got.VTPMBoundary != claims.BoundaryHypervisor || got.VTPMGeneration != 3 || got.HostClass != claims.HostClassNone ||
+				got.Basis.HostAppraisal != "host-appraisal-1" {
+				t.Fatalf("signed vm result = %+v", got)
+			}
+		})
+	}
+}
+
+func TestVM_NoHardwareLayer(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	ar.ID = "appraisal-1"
+	ar.RootClass = claims.RootVirtual
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.Layer == LayerHardware {
+			t.Fatalf("a virtual appraisal yields a hardware layer result: %+v", r)
+		}
+	}
+	if len(rs) != 1 || rs[0].Layer != LayerBoot || rs[0].RootClass != claims.RootVirtual {
+		t.Fatalf("layers = %+v, want the boot layer only, root class virtual", rs)
+	}
+	vm, _, err := iss.IssueVM("acme", ar.ID, vmResult())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm.Layer != LayerVM || LayerVM != Layer(claims.LayerVM) {
+		t.Fatalf("vm layer = %q, want %q", vm.Layer, claims.LayerVM)
+	}
+}
+
+// A TPM hardware layer affirms its hardware claim only for an attestation
+// key whose root class the appraisal established from an EK certificate:
+// without one the claim is at most a warning.
+func TestResults_HardwareAffirmsOnlyWithRootClass(t *testing.T) {
+	iss, _ := newIssuer(t)
+	for _, tc := range []struct {
+		root claims.RootClass
+		want Value
+	}{
+		{"", ValueWarning},
+		{claims.RootPlatformRooted, ValueAffirming},
+		{claims.RootHardwareRooted, ValueAffirming},
+	} {
+		ar := tpmAppraisal()
+		ar.RootClass = tc.root
+		rs, err := iss.Results("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) == 0 || rs[0].Layer != LayerHardware {
+			t.Fatalf("root class %q: layers = %+v, want a hardware layer first", tc.root, rs)
+		}
+		if rs[0].TrustVector.Hardware != tc.want {
+			t.Fatalf("root class %q: hardware claim %d, want %d", tc.root, rs[0].TrustVector.Hardware, tc.want)
+		}
+	}
+}
+
+func TestVM_HostResultRequired(t *testing.T) {
+	iss, _ := newIssuer(t)
+	cases := map[string]func(*Result){
+		"no host result":           func(r *Result) { r.HostResult = "" },
+		"no host appraisal":        func(r *Result) { r.Basis.HostAppraisal = "" },
+		"unknown host result":      func(r *Result) { r.HostResult = "trusted" },
+		"no root class":            func(r *Result) { r.RootClass = "" },
+		"root class above virtual": func(r *Result) { r.RootClass = claims.RootHardwareRooted },
+		"unknown boundary":         func(r *Result) { r.VTPMBoundary = "cloud" },
+		"no boundary":              func(r *Result) { r.VTPMBoundary = "" },
+		"unknown host class":       func(r *Result) { r.HostClass = "sgx" },
+		"no generation":            func(r *Result) { r.VTPMGeneration = 0 },
+		"another layer":            func(r *Result) { r.Layer = LayerHardware },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := vmResult()
+			mutate(&in)
+			if _, _, err := iss.IssueVM("acme", "appraisal-1", in); !errors.Is(err, ErrInvalidResult) {
+				t.Fatalf("IssueVM err = %v, want ErrInvalidResult", err)
+			}
+		})
+	}
+	if _, _, err := iss.IssueVM("acme", "", vmResult()); !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("IssueVM without an appraisal identifier: err = %v, want ErrInvalidResult", err)
+	}
+	// A boundary other than the hypervisor's does not need the host.
+	in := vmResult()
+	in.VTPMBoundary, in.HostResult, in.Basis.HostAppraisal = claims.BoundaryInGuestSVSM, "", ""
+	if _, _, err := iss.IssueVM("acme", "appraisal-1", in); err != nil {
+		t.Fatalf("in-guest-svsm result without a host result: %v", err)
+	}
+}
+
+// A vm result that names no host result signs no hardware claim: the
+// caller's own claim does not stand for a host verdict the issuer never saw.
+func TestVM_NoHostResultMakesNoHardwareClaim(t *testing.T) {
+	iss, key := newIssuer(t)
+	for _, boundary := range []string{claims.BoundaryInGuestSVSM, claims.BoundaryInGuestSoftware} {
+		in := vmResult()
+		in.VTPMBoundary, in.HostResult, in.Basis.HostAppraisal = boundary, "", ""
+		in.TrustVector.Hardware = ValueAffirming
+		r, token, err := iss.IssueVM("acme", "appraisal-1", in)
+		if err != nil {
+			t.Fatalf("%s: %v", boundary, err)
+		}
+		if r.TrustVector.Hardware != ValueNoClaim {
+			t.Fatalf("%s: hardware claim %d, want no claim", boundary, r.TrustVector.Hardware)
+		}
+		got, err := Verify(token, &key.PublicKey, es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.TrustVector.Hardware != ValueNoClaim {
+			t.Fatalf("%s: signed hardware claim %d, want no claim", boundary, got.TrustVector.Hardware)
+		}
+	}
+}
+
+func TestResults_LayersShareTheAppraisalID(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	ar.ID = "0123456789abcdef0123456789abcdef"
+	ar.RootClass = claims.RootPlatformRooted
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 2 {
+		t.Fatalf("layers = %+v, want hardware and boot", rs)
+	}
+	for _, r := range rs {
+		if r.ID != ar.ID+"."+string(r.Layer) {
+			t.Fatalf("%s jti = %q, want %q", r.Layer, r.ID, ar.ID+"."+string(r.Layer))
+		}
+		if r.RootClass != claims.RootPlatformRooted {
+			t.Fatalf("%s root.class = %q, want %q", r.Layer, r.RootClass, claims.RootPlatformRooted)
+		}
+	}
+	vm, _, err := iss.IssueVM("acme", ar.ID, vmResult())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm.ID != ar.ID+".vm" {
+		t.Fatalf("vm jti = %q, want %q", vm.ID, ar.ID+".vm")
+	}
+
+	// An appraisal without an identifier gets one drawn for the call, shared
+	// by its layers and new on every call.
+	first, err := iss.Results("acme", tpmAppraisal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := iss.Results("acme", tpmAppraisal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := strings.CutSuffix(first[0].ID, "."+string(LayerHardware))
+	if !ok || id == "" || first[1].ID != id+"."+string(LayerBoot) {
+		t.Fatalf("jti = %q, %q; want one drawn identifier per call", first[0].ID, first[1].ID)
+	}
+	if second[0].ID == first[0].ID {
+		t.Fatal("two calls drew the same appraisal identifier")
+	}
+}
+
+func TestVerify_OldTokenStillReads(t *testing.T) {
+	_, key := newIssuer(t)
+	// The payload of a result signed before results carried root.class and
+	// the <appraisal identifier>.<layer> jti.
+	old := `{"jti":"00000000000000000000000000000001","iss":"xkms-verifier","tenant":"acme",` +
+		`"iat":` + strconv.FormatInt(fixedAt.Unix(), 10) + `,"exp":` + strconv.FormatInt(fixedAt.Add(DefaultLifetime).Unix(), 10) + `,` +
+		`"appraised-at":"2026-12-11T12:00:00Z","layer":"hardware","class":"tpm2","status":"affirming",` +
+		`"trust-vector":{"instance-identity":2,"hardware":2},"basis":{"checks":[{"name":"ak-certificate","outcome":"pass"}]}}`
+	token, err := signToken(key, jose.ES256, []byte(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Verify(token, &key.PublicKey, es256, fixedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("old token: %v", err)
+	}
+	if r.ID != "00000000000000000000000000000001" || r.Layer != LayerHardware || r.Status != TierAffirming || r.RootClass != "" {
+		t.Fatalf("old result = %+v", r)
 	}
 }
