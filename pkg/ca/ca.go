@@ -2863,6 +2863,18 @@ func (ca *CA) issueSignedSpec(
 	if publish {
 		if err := ca.certStore.StoreCertificate(cert); err != nil {
 			storeErr := &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+			// A store error does not show the certificate absent: a write
+			// that committed before failing leaves it published. The records
+			// are removed only once a read shows it is not stored; a stored
+			// certificate is published and keeps them, and an unreadable
+			// store leaves them in place rather than orphan a certificate.
+			stored, readErr := ca.storedCertificate(certstore.CertificateKey(cert))
+			if readErr != nil {
+				return nil, errors.Join(storeErr, readErr)
+			}
+			if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
+				return cert, nil
+			}
 			if keyRecord != nil {
 				if delErr := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); delErr != nil {
 					return nil, rollbackTenant(errors.Join(storeErr, delErr))

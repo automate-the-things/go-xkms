@@ -71,3 +71,35 @@ func TestSignCSR_FailedPublicationLeavesNoTenantRecord(t *testing.T) {
 		require.Equal(t, before, certTenantRecords(t, ca), "no tenant record is left")
 	})
 }
+
+// committedStoreCertStore stores every certificate and then reports the
+// write failed, as a store whose commit succeeds but whose reply is lost.
+type committedStoreCertStore struct {
+	*cleanupCertStore
+}
+
+func (f *committedStoreCertStore) StoreCertificate(cert *x509.Certificate) error {
+	if err := f.cleanupCertStore.StoreCertificate(cert); err != nil {
+		return err
+	}
+	return errStoreFailed
+}
+
+// TestSignCSR_CommittedPublicationKeepsRecords: a certificate store error
+// after the certificate was stored leaves it published, so the records
+// naming its tenant and key are kept and the certificate is handed out.
+func TestSignCSR_CommittedPublicationKeepsRecords(t *testing.T) {
+	ca := setupTestCA(t)
+	ctx := context.Background()
+	_, attrs := issueServerKeyedCert(t, ca, "committed-store-owner.example.com")
+	csrPEM := boundKeyCSR(t, ca, attrs, "committed-store-user.example.com")
+	before := certTenantRecords(t, ca)
+	ca.certStore = &committedStoreCertStore{&cleanupCertStore{CertStore: ca.certStore}}
+
+	cert, err := ca.SignCSR(ctx, csrPEM, &SignOptions{TenantID: testTenant, BoundKey: attrs})
+	require.NoError(t, err, "the published certificate is handed out")
+	require.Equal(t, before+1, certTenantRecords(t, ca), "its tenant record is kept")
+	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec, "its key record is kept")
+}
