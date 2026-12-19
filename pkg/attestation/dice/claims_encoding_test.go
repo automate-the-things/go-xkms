@@ -40,33 +40,41 @@ func TestParseClaimsSetRefusesATaggedClaimKey(t *testing.T) {
 	assert.Equal(t, nonce, claims.Nonce)
 }
 
-// A claims set whose eat_profile carries tag 111 is read by ParseClaimsSet,
-// so MarshalClaimsSet encodes it again unchanged (#3268).
-func TestMarshalClaimsSetKeepsATag111Profile(t *testing.T) {
-	claims := &ClaimsSet{
-		Nonce: bytes.Repeat([]byte{0x07}, 32),
-		Other: map[int64][]byte{ClaimEatProfile: taggedProfileClaim},
-	}
-	encoded, err := MarshalClaimsSet(claims)
-	require.NoError(t, err)
+// eat_profile's OID has one encoding, untagged, which is the one
+// ClaimsSetProfile reads: the codec neither emits nor reads it under tag 111
+// (#3268).
+func TestMarshalClaimsSetRefusesATag111Profile(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x07}, 32)
+	claims := &ClaimsSet{Nonce: nonce, Other: map[int64][]byte{ClaimEatProfile: taggedProfileClaim}}
+	_, err := MarshalClaimsSet(claims)
+	assert.ErrorIs(t, err, ErrMalformedEatProfile)
 
-	parsed, err := ParseClaimsSet(encoded)
-	require.NoError(t, err)
-	assert.Equal(t, taggedProfileClaim, parsed.Other[ClaimEatProfile])
+	t.Run("ParseClaimsSet refuses it as ClaimsSetProfile does", func(t *testing.T) {
+		untagged, err := MarshalClaimsSet(&ClaimsSet{Nonce: nonce, Other: map[int64][]byte{ClaimEatProfile: taggedProfileClaim[2:]}})
+		require.NoError(t, err)
+		// The untagged set with tag 111 put back around eat_profile's value.
+		at := bytes.Index(untagged, taggedProfileClaim[2:])
+		require.Positive(t, at)
+		tagged := append(append(bytes.Clone(untagged[:at]), 0xD8, 0x6F), untagged[at:]...)
+		_, err = ParseClaimsSet(tagged)
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
 
-	again, err := MarshalClaimsSet(parsed)
-	require.NoError(t, err)
-	assert.Equal(t, encoded, again)
+		parsed, err := ParseClaimsSet(untagged)
+		require.NoError(t, err)
+		version, err := ClaimsSetProfile(parsed)
+		require.NoError(t, err)
+		assert.Equal(t, ProfileTrustedFirmware, version)
+	})
 
 	t.Run("another tag on eat_profile", func(t *testing.T) {
 		other := bytes.Clone(taggedProfileClaim)
 		other[1] = 0x70 // tag 112
-		_, err := MarshalClaimsSet(&ClaimsSet{Nonce: claims.Nonce, Other: map[int64][]byte{ClaimEatProfile: other}})
-		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
+		_, err := MarshalClaimsSet(&ClaimsSet{Nonce: nonce, Other: map[int64][]byte{ClaimEatProfile: other}})
+		assert.ErrorIs(t, err, ErrMalformedEatProfile)
 	})
 
 	t.Run("a tag on another claim", func(t *testing.T) {
-		_, err := MarshalClaimsSet(&ClaimsSet{Nonce: claims.Nonce, Other: map[int64][]byte{ClaimUeid: taggedProfileClaim}})
+		_, err := MarshalClaimsSet(&ClaimsSet{Nonce: nonce, Other: map[int64][]byte{ClaimUeid: taggedProfileClaim}})
 		assert.ErrorIs(t, err, ErrMalformedClaimsSet)
 	})
 }
