@@ -1383,7 +1383,6 @@ func (b *Backend) GenerateEd25519(attrs *types.KeyAttributes) (crypto.Signer, er
 	return signer, nil
 }
 
-
 // ed25519PrivateKeyTemplate is the private-key template of a generated
 // Ed25519 key labelled label under CKA_ID id. CKA_EXTRACTABLE is set here,
 // never left to the token's default (see generatedKeySensitive).
