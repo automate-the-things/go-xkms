@@ -126,6 +126,15 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 	// from the certificates on the paths that verified to a trust anchor, so
 	// an unanchored chain reports unreported, and a software root -- notSecure
 	// or a software vendorInfo -- on any layer makes the result software.
+	//
+	// Layer references are a policy the caller set from its own record of
+	// the device: a statement whose format is not DICE never reaches the
+	// appraisal, so it cannot meet the policy and is refused.
+	if opts.DICELayerReferences != nil && Normalize(stmt.Format) != FormatDICE {
+		err := &errs.Detail{Err: dice.ErrLayerReferenceNotFound, Detail: "layer references are given and the statement is not dice evidence"}
+		result.Error = err
+		return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
+	}
 	if Normalize(stmt.Format) == FormatDICE {
 		rootType, err := dice.RootTypeFromPaths(paths)
 		if err != nil {
@@ -145,7 +154,7 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 				return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
 			}
 		}
-		if paths == nil && (len(opts.DICELayerReferences) > 0 || namesTFW) {
+		if paths == nil && (opts.DICELayerReferences != nil || namesTFW) {
 			err := &errs.Detail{Err: dice.ErrClaimsSetV2Unanchored, Detail: "a trusted-firmware set or layer references, and the chain verified to no trust anchor"}
 			result.Error = err
 			return result, &errs.Wrapped{Msg: "attestation: dice claims set", Err: err}
@@ -173,9 +182,10 @@ func (v *Verifier) Verify(stmt *AttestationStatement, opts *VerifyOptions) (*Res
 	result.SignatureValid = true
 
 	// Verify freshness if requested. A trusted-firmware set's freshness is
-	// its signed challenge, which dice.Verify held to opts.ExpectedNonce: the
-	// statement's unsigned nonce and creation time add nothing to it.
-	if opts.CheckFreshness && result.DICEClaimsTrustedFirmware != nil {
+	// its signed challenge, which dice.Verify always held to
+	// opts.ExpectedNonce, whatever CheckFreshness says: the result reports
+	// it, and the statement's unsigned nonce and creation time add nothing.
+	if result.DICEClaimsTrustedFirmware != nil {
 		result.FreshnessValid = true
 	} else if opts.CheckFreshness {
 		if err := v.verifyFreshness(stmt, opts); err != nil {
@@ -624,8 +634,9 @@ func bytesEqual(a, b []byte) bool {
 // chooses: a version-2 set with dice.VerifyClaimsSetV2, a trusted-firmware
 // set with dice.Verify over the anchors paths end in, with opts.ExpectedNonce
 // and opts.DICELayerReferences. A leaf with no claims set, or with a
-// version-1 set, yields nil. With opts.DICELayerReferences set, a leaf
-// carrying no trusted-firmware set (of either revision) is refused with
+// version-1 set, yields nil. With opts.DICELayerReferences set (non-nil, even
+// empty), a leaf carrying no trusted-firmware set (of either revision) is
+// refused with
 // dice.ErrLayerReferenceNotFound. The caller has verified the chain to a trust
 // anchor.
 func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, opts *VerifyOptions) (*dice.ClaimsSetV2, *dice.ClaimsSetTrustedFirmware, error) {
@@ -634,7 +645,7 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 	// trusted-firmware set cannot meet it, so it is refused, never passed
 	// unappraised.
 	noLayers := func() error {
-		if len(opts.DICELayerReferences) == 0 {
+		if opts.DICELayerReferences == nil {
 			return nil
 		}
 		return &errs.Detail{Err: dice.ErrLayerReferenceNotFound, Detail: "layer references are given and the dice leaf carries no trusted-firmware claims set"}

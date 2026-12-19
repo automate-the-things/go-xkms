@@ -192,7 +192,8 @@ type VerifyOptions struct {
 	// trusted-firmware claims set (eat_profile
 	// dice.OIDEATProfileTrustedFirmware or dice.OIDEATProfileTrustedFirmware2)
 	// is appraised against with
-	// dice.AppraiseModelLayers. The caller selects them from its own record
+	// dice.AppraiseModelLayers. A non-nil slice, even an empty one, is a
+	// policy: only nil means the caller set none. The caller selects them from its own record
 	// of the device, never from the device's claims. A trusted-firmware set
 	// is always appraised: with no reference, or none for its model and
 	// image, Verify fails with dice.ErrLayerReferenceNotFound, and, with
@@ -203,7 +204,9 @@ type VerifyOptions struct {
 	// statement's attested key must be the leaf's key (ErrKeyNotBound).
 	// References set, or a trusted-firmware set carried, by a chain that
 	// verifies to no trust anchor are refused with
-	// dice.ErrClaimsSetV2Unanchored.
+	// dice.ErrClaimsSetV2Unanchored, and references given for a statement
+	// whose format is not DICE are refused with dice.ErrLayerReferenceNotFound.
+	// A trusted-firmware set's verified challenge sets Result.FreshnessValid.
 	DICELayerReferences []dice.LayerReference
 }
 
