@@ -45,7 +45,7 @@ func TestKeyUsedByLiveCertificate_CNAddressedBackend(t *testing.T) {
 	require.NoError(t, ca.recordIssuedKey(ctx, revoked, attrs("tenant-a", types.KeyTypeTLS)))
 	require.NoError(t, ca.recordIssuedKey(ctx, other, attrs("tenant-b", types.KeyTypeSigning)))
 
-	used, err := ca.keyUsedByLiveCertificate(ctx, attrs("tenant-a", types.KeyTypeTLS), revoked)
+	used, err := ca.keyUsedByLiveCertificate(ctx, attrs("tenant-a", types.KeyTypeTLS), &x509.Certificate{SerialNumber: revoked})
 	require.NoError(t, err)
 	require.True(t, used, "the other certificate uses the same remote key")
 }
