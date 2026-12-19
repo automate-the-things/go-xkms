@@ -411,21 +411,89 @@ func currentPolicySerial(t *testing.T, svc *XKMSService, ctx context.Context) ui
 	return st.Serial
 }
 
-// TestDeviceSharePolicy_UnexplainedKeyIsRefused holds that a key already
-// under the policy key's name, which no provisioning record names, is
-// refused and not adopted: nothing is published.
-func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
+// TestDeviceSharePolicy_UnrecordedKeyIsAdopted holds that a key already
+// under the reserved policy key name, which no record names (an earlier
+// attempt created it and stopped before recording it), is adopted by the
+// next write: it becomes the recorded key and the pin, and no second key is
+// created. No caller can create a key under the reserved name.
+func TestDeviceSharePolicy_UnrecordedKeyIsAdopted(t *testing.T) {
 	svc, ctx := policyAuthzService(t, permDeviceShare)
-	plantKey(t, svc, ctx, deviceSharePolicyKeyID)
+	b, planted := plantKey(t, svc, ctx, deviceSharePolicyKeyID)
+	signer, err := b.Signer(ctx, planted)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	require.NoError(t, err)
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+	assert.Equal(t, signer.Public(), policyKeyOf(t, svc, ctx), "the unrecorded key is the pin")
+	rec, err := svc.devices.load().ProvisionedPolicyKey(ctx, "tenant-1")
+	require.NoError(t, err)
+	assert.Equal(t, der, rec.PublicKey)
+}
+
+// readBackFailingBackend fails the first Signer call after a key is
+// generated, as an interrupted first write does, and keeps the public key
+// of every key it generates.
+type readBackFailingBackend struct {
+	Backend
+	generated []crypto.PublicKey
+	failed    bool
+}
+
+func (b *readBackFailingBackend) GenerateEd25519(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	k, err := b.Backend.GenerateEd25519(ctx, attrs)
+	if err == nil {
+		if s, ok := k.(crypto.Signer); ok {
+			b.generated = append(b.generated, s.Public())
+		}
+	}
+	return k, err
+}
+
+func (b *readBackFailingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if len(b.generated) > 0 && !b.failed {
+		b.failed = true
+		return nil, errors.New("read-back interrupted")
+	}
+	return b.Backend.Signer(ctx, attrs)
+}
+
+// TestDeviceSharePolicy_InterruptedFirstWriteRetries holds that a first
+// write interrupted after the key was created (read-back failed) does not
+// block later writes: the retry succeeds with the same key, and no second
+// key is generated.
+func TestDeviceSharePolicy_InterruptedFirstWriteRetries(t *testing.T) {
+	fb := &readBackFailingBackend{}
+	svc, ctx := policyServiceOver(t, func(b Backend) Backend { fb.Backend = b; return fb })
 
 	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
-	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	require.Error(t, err, "the read-back failure fails the first write")
+	require.Len(t, fb.generated, 1)
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err, "the retry is not blocked by the unrecorded key")
+	require.Len(t, fb.generated, 1, "the retry creates no second key")
+	assert.Equal(t, fb.generated[0], policyKeyOf(t, svc, ctx), "the retry signs with the key the first attempt created")
+}
+
+// TestDeviceSharePolicy_AnotherNodesClaimCreatesNoKey holds that while
+// another node holds the tenant's provisioning claim, a write here is
+// refused with ErrPolicyConflict and creates no key, so a backend that keeps
+// two objects under one label (PKCS#11) never gets a second policy key.
+func TestDeviceSharePolicy_AnotherNodesClaimCreatesNoKey(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	_, err = svc.devices.load().ClaimPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), "tenant-1", backendName, deviceSharePolicyKeyID)
+	require.NoError(t, err)
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyConflict)
+	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	assert.ErrorIs(t, err, ErrKeyNotFound, "no key is created under another node's claim")
 	_, err = svc.FetchDeviceSharePolicy(ctx)
 	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
-	_, err = svc.DeviceSharePolicyKey(ctx)
-	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
-	_, err = svc.devices.load().ProvisionedPolicyKey(ctx, "tenant-1")
-	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyNotProvisioned, "the planted key is not recorded")
 }
 
 // An exportable key is never used as the tenant's policy key, even when a
@@ -447,7 +515,7 @@ func TestDeviceSharePolicy_ExportableRecordedKeyIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(signer.Public())
 	require.NoError(t, err)
-	require.NoError(t, svc.devices.load().RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), "tenant-1",
+	require.NoError(t, svc.devices.load().RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), "tenant-1", "",
 		&devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}))
 
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
