@@ -107,7 +107,6 @@ func testRecord() *keypolicy.Record {
 			PlatformClasses:       []string{classCVM},
 			ReferenceValues:       []string{refValues},
 			LaunchMeasurements:    [][]byte{launchDigest()},
-			ForbidExceptions:      true,
 			MinTCB:                map[string]keypolicy.TCB{classCVM: {"snp": 22}},
 			MaxEvidenceAgeSeconds: 300,
 		},
@@ -370,7 +369,7 @@ const bindingVector = "0d853a85aaa2b0b802da0aec15469f060ec331c899a8eab2453e7303a
 // a release opens only with the info of its own suite, result and key.
 func TestInfo_BindsSuiteResultAndKey(t *testing.T) {
 	info := mustInfo(t, SuiteDHKEMP256HKDFSHA256AES256GCM, resultName, testKeyID)
-	want := []byte("xkms-key-release-v1")
+	want := []byte("xkms-key-release-info-v1")
 	for _, v := range []string{string(SuiteDHKEMP256HKDFSHA256AES256GCM), resultName, testKeyID} {
 		want = binary.BigEndian.AppendUint16(want, uint16(len(v)))
 		want = append(want, v...)
@@ -453,21 +452,21 @@ func TestJudge_OrderOfRefusals(t *testing.T) {
 	}
 }
 
-// TestJudge_ExceptionsRefusedWhenForbidden: policy exceptions in the log
-// block a release only when the condition sets ForbidExceptions, and then
-// the log must replay to prove there are none.
-func TestJudge_ExceptionsRefusedWhenForbidden(t *testing.T) {
+// TestJudge_ExceptionsRefusedUnlessAllowed: policy exceptions in the log
+// block a release unless the condition sets AllowExceptions, so the log
+// must replay to prove there are none.
+func TestJudge_ExceptionsRefusedUnlessAllowed(t *testing.T) {
 	f := newFixture(t)
 	req, a := f.request(t)
-	req.Record.Policy.Release.ForbidExceptions = false
 	a.exceptions = []string{"secure-boot-disabled"}
 	_, err := f.r.ReleaseKey(context.Background(), req)
-	require.NoError(t, err, "exceptions do not block without ForbidExceptions")
+	assert.ErrorIs(t, err, ErrPolicyExceptionPresent, "exceptions block without AllowExceptions")
 
 	req, a = f.request(t)
+	req.Record.Policy.Release.AllowExceptions = true
 	a.exceptions = []string{"secure-boot-disabled"}
 	_, err = f.r.ReleaseKey(context.Background(), req)
-	assert.ErrorIs(t, err, ErrPolicyExceptionPresent)
+	require.NoError(t, err, "AllowExceptions lets exceptions through")
 
 	req, a = f.request(t)
 	req.Record.Policy.Release.LaunchMeasurements = nil
@@ -477,10 +476,26 @@ func TestJudge_ExceptionsRefusedWhenForbidden(t *testing.T) {
 
 	req, a = f.request(t)
 	req.Record.Policy.Release.LaunchMeasurements = nil
-	req.Record.Policy.Release.ForbidExceptions = false
+	req.Record.Policy.Release.AllowExceptions = true
 	a.replayed, a.entries = false, nil
 	_, err = f.r.ReleaseKey(context.Background(), req)
-	assert.NoError(t, err, "a node-level key without ForbidExceptions needs no log")
+	assert.NoError(t, err, "a node-level key that allows exceptions needs no log")
+}
+
+// A condition stored without the exceptions field, as every condition
+// written before AllowExceptions was, refuses a log holding an exception.
+func TestJudge_StoredConditionWithoutExceptionsFieldRefuses(t *testing.T) {
+	digest, err := json.Marshal(launchDigest())
+	require.NoError(t, err)
+	var cond keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
+		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300}`), &cond))
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &cond
+		a.exceptions = []string{"secure-boot-disabled"}
+	}, ErrPolicyExceptionPresent)
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &cond }, nil)
 }
 
 // assertRefused runs a passing request changed by change and checks that
@@ -519,6 +534,41 @@ func TestReleaseKey_ErrReleaseNotPermitted(t *testing.T) {
 			assertRefused(t, ErrReleaseNotPermitted, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { change(req) })
 		})
 	}
+}
+
+
+// A release counts as one use of the key (section 5): MaxUsageCount runs
+// out by releases, and a refused release uses nothing.
+func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {
+	f := newFixture(t)
+	req, _ := f.request(t)
+	rec := req.Record
+	rec.Policy.MaxUsageCount = 2
+
+	refused, a := f.request(t)
+	refused.Record = rec
+	a.exceptions = []string{"secure-boot-disabled"}
+	_, err := f.r.ReleaseKey(context.Background(), refused)
+	require.ErrorIs(t, err, ErrPolicyExceptionPresent)
+	assert.Zero(t, rec.Usage.Uses, "a refusal is not a use")
+
+	for i := range 2 {
+		next, _ := f.request(t)
+		next.Record = rec
+		_, err := f.r.ReleaseKey(context.Background(), next)
+		require.NoError(t, err, "release %d is within the limit", i+1)
+	}
+	assert.Equal(t, uint64(2), rec.Usage.Uses)
+	assert.Equal(t, uint64(2), rec.OperationCounts[keypolicy.OpReleaseKey])
+	assert.Equal(t, testNow.Unix(), rec.LastUsedAt)
+	assert.Zero(t, rec.Usage.Operations, "a release is not an AEAD invocation of the key")
+
+	last, _ := f.request(t)
+	last.Record = rec
+	rel, err := f.r.ReleaseKey(context.Background(), last)
+	assert.Nil(t, rel)
+	assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the release past the limit is refused")
+	assert.Equal(t, uint64(2), rec.Usage.Uses)
 }
 
 func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
@@ -726,25 +776,41 @@ func TestReleaseKey_ClassRefusalIsErrReleaseClassRefused(t *testing.T) {
 }
 
 // A condition stored before root classes existed, for TPM evidence, does
-// not release to a virtual TPM: its empty minimum is platform-rooted.
+// not release to a virtual TPM: its empty minimum is platform-rooted. It
+// decodes in either launch measurement form, the bare digests of now or
+// the {name, digest} objects stored before, and keeps its digests.
 func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
-	var cond keypolicy.ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
-		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300}`), &cond))
+	for form, launch := range map[string]string{
+		"bare digest":           string(digest),
+		"stored {name, digest}": `{"name":"launch","digest":` + string(digest) + `}`,
+	} {
+		t.Run(form, func(t *testing.T) {
+			var cond keypolicy.ReleaseCondition
+			require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["`+refValues+
+				`"],"launch_measurements":[`+launch+`],"max_evidence_age_seconds":300}`), &cond))
+			require.Equal(t, [][]byte{launchDigest()}, cond.LaunchMeasurements)
 
-	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
-		rec.Policy.Release = &cond
-		a.format = formatTPM
-		virtual(a, claims.BoundaryHypervisor)
-		a.hostID, a.hostAffirm = testHostResultID, true
-	}, ErrReleaseClassRefused)
+			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+				rec.Policy.Release = &cond
+				a.format = formatTPM
+				virtual(a, claims.BoundaryHypervisor)
+				a.hostID, a.hostAffirm = testHostResultID, true
+			}, ErrReleaseClassRefused)
 
-	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
-		rec.Policy.Release = &cond
-		a.format = formatTPM
-	}, nil)
+			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+				rec.Policy.Release = &cond
+				a.format = formatTPM
+			}, nil)
+
+			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+				rec.Policy.Release = &cond
+				a.format = formatTPM
+				a.entries = [][]byte{{0x01}}
+			}, ErrLaunchMeasurementAbsent)
+		})
+	}
 }
 
 // Every root class against every minimum: a result releases only at or
@@ -899,20 +965,30 @@ func TestErrorName(t *testing.T) {
 	assert.Empty(t, ErrorName(errors.New("other")))
 }
 
-// A nonce store failure that is not a refusal is returned as is and not
-// recorded as a refusal.
+// A nonce store failure that is not a refusal is returned as is, not as a
+// refusal, and is still audited, under the error verdict.
 func TestReleaseKeyNonceStoreFailure(t *testing.T) {
 	storeErr := errors.New("store down")
 	sink := &recordingSink{}
 	r, err := NewReleaser(testRegistry(t), failingNonces{storeErr}, sink, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 	f := newFixture(t)
-	req, _ := f.request(t)
-	_, err = r.ReleaseKey(context.Background(), req)
+	req, a := f.request(t)
+	rel, err := r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
 	assert.ErrorIs(t, err, storeErr)
 	var refusal *RefusalError
 	assert.False(t, errors.As(err, &refusal))
-	assert.Empty(t, sink.events)
+	require.Len(t, sink.events, 1, "the failed call is audited once")
+	assert.Equal(t, verdictError, sink.events[0].Verdict)
+	assert.Equal(t, req.Record.KeyID, sink.events[0].KeyID)
+	assert.Equal(t, a.resultID, sink.events[0].ResultID)
+
+	sink.err = errors.New("audit store down")
+	_, err = r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, storeErr)
+	var auditErr *AuditError
+	assert.True(t, errors.As(err, &auditErr), "an unrecorded failure reports both")
 }
 
 type failingNonces struct{ err error }

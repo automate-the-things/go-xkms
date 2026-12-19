@@ -31,6 +31,8 @@ import (
 const (
 	bindingDomainRelease = "xkms-key-release-v1"
 	bindingDomainVTPM    = "xkms-vtpm-binding-v1"
+	// infoDomain labels the HPKE info, apart from the binding digests.
+	infoDomain = "xkms-key-release-info-v1"
 )
 
 // ReportDataSize is the size of the report-data field a confidential VM
@@ -167,12 +169,12 @@ func bindingDigest(domain string, p Params, nonce, spki []byte) ([]byte, error) 
 var ErrInvalidInfo = errors.New("keyrelease: invalid release info")
 
 // Info returns the HPKE info a release is sealed with (section 8):
-// "xkms-key-release-v1" ‖ suite ‖ resultID ‖ keyID, each name preceded by
+// "xkms-key-release-info-v1" ‖ suite ‖ resultID ‖ keyID, each name preceded by
 // its 16-bit big-endian length as in the parameters' encoding P, so no two
 // releases share an info. The domain string is ASCII with no terminator. A
 // release opened with another suite, result or key fails to decrypt.
 func Info(suite Suite, resultID, keyID string) ([]byte, error) {
-	out := []byte(bindingDomainRelease)
+	out := []byte(infoDomain)
 	for _, f := range []struct{ what, v string }{{"suite", string(suite)}, {"result identifier", resultID}, {"key identifier", keyID}} {
 		if f.v == "" || len(f.v) > math.MaxUint16 {
 			return nil, fmt.Errorf("%w: %s of %d bytes", ErrInvalidInfo, f.what, len(f.v))
