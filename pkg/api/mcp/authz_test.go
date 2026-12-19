@@ -662,13 +662,15 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.wrapKeyByID":             "keys:wrap",
 
 	// Certificate authority — pkg/api/quic/handlers_ca.go.
-	"xkms.ca.bundle":      "certs:read",
-	"xkms.ca.certificate": "certs:read",
-	"xkms.ca.crl":         "certs:read",
-	"xkms.ca.is-revoked":  "certs:read",
-	"xkms.ca.issue":       "certs:issue",
-	"xkms.ca.revoke":      "certs:revoke",
-	"xkms.ca.sign-csr":    "certs:issue",
+	"xkms.ca.bundle":           "certs:read",
+	"xkms.ca.certificate":      "certs:read",
+	"xkms.ca.crl":              "certs:read",
+	"xkms.ca.is-revoked":       "certs:read",
+	"xkms.ca.issue":            "certs:issue",
+	"xkms.ca.offline-import":   "certs:issue",
+	"xkms.ca.offline-requests": "certs:read",
+	"xkms.ca.revoke":           "certs:revoke",
+	"xkms.ca.sign-csr":         "certs:issue",
 
 	// TCG certificate authority — pkg/api/quic/handlers_ca_tcg.go.
 	"xkms.ca.tcg.enroll":          "certs:issue",

@@ -246,6 +246,14 @@ func (m *mockService) GenerateCRL(ctx context.Context, req *GenerateCRLRequest) 
 	return nil, nil
 }
 
+func (m *mockService) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockService) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockService) IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error) {
 	return nil, nil
 }

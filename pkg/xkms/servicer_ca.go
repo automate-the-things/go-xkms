@@ -226,13 +226,12 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 		Bytes: cert.Raw,
 	})
 
-	// Get CA certificate for chain.
-	var chainPEM []byte
-	if caCert, caErr := ca.CACertificate(); caErr == nil {
-		chainPEM = pem.EncodeToMemory(&pem.Block{
-			Type:  "CERTIFICATE",
-			Bytes: caCert.Raw,
-		})
+	// The chain is the issuer's whole path to the root (#3413): a client
+	// that installs the leaf and ChainPEM verifies against a root-only pool
+	// however deep the offline hierarchy is.
+	chainPEM, err := ca.CABundle()
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "get ca bundle", Err: err}
 	}
 
 	return &transport.SignCSRResponse{
