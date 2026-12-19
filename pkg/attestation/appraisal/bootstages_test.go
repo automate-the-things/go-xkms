@@ -16,6 +16,7 @@ package appraisal
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -714,18 +715,16 @@ func variableData(nameChars int, data []byte) []byte {
 }
 
 func TestComponents_MalformedVariableEventMakesNoClaim(t *testing.T) {
-	digest := stageDigest(crypto.SHA256, 0x07)
+	whole := variableData(10, []byte{1})
+	sum := sha256.Sum256(whole)
+	digest := sum[:]
 	components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: digest, Stage: "secure-boot"}}
 	replayOf := func(data []byte) *bootReplay {
-		log := &evidence.EventLog{Events: []evidence.Event{{
-			PCR: 7, Type: evEFIVariableDriverConfig, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}, Data: data,
-		}}}
-		return &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{7: {}}}
+		return variableReplay(evEFIVariableDriverConfig, digest, data)
 	}
-	if got := compareComponents(components, replayOf(variableData(10, []byte{1}))); got.Outcome != AppraisalPass {
+	if got := compareComponents(components, replayOf(whole)); got.Outcome != AppraisalPass {
 		t.Fatalf("compareComponents of a well-formed variable = %+v, want pass", got)
 	}
-	whole := variableData(10, []byte{1})
 	for name, data := range map[string][]byte{
 		"Short":    whole[:20],
 		"Trailing": append(bytes.Clone(whole), 0),
@@ -735,6 +734,54 @@ func TestComponents_MalformedVariableEventMakesNoClaim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := compareComponents(components, replayOf(data))
 			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR 7 event 0 does not parse") {
+				t.Fatalf("compareComponents = %+v, want forged naming the variable event", got)
+			}
+		})
+	}
+}
+
+// variableReplay is a replay of one EFI variable event of eventType on
+// PCR 7, recorded with digest.
+func variableReplay(eventType uint32, digest, data []byte) *bootReplay {
+	log := &evidence.EventLog{Events: []evidence.Event{{
+		PCR: 7, Type: eventType, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}, Data: data,
+	}}}
+	return &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{7: {}}}
+}
+
+// A well-formed variable event whose data its recorded digest does not
+// bind is not the variable that was measured: the replay proves the digest
+// only. It fails the baseline by register and position, like one that does
+// not parse. EV_EFI_VARIABLE_BOOT may bind the variable's data alone.
+func TestComponents_VariableDataMustMatchItsDigest(t *testing.T) {
+	whole := variableData(10, []byte{1, 2, 3})
+	wholeSum, dataSum := sha256.Sum256(whole), sha256.Sum256([]byte{1, 2, 3})
+	other := sha256.Sum256(variableData(10, []byte{9}))
+	for name, tc := range map[string]struct {
+		eventType uint32
+		digest    []byte
+		pass      bool
+	}{
+		"DriverConfigWhole":    {evEFIVariableDriverConfig, wholeSum[:], true},
+		"AuthorityWhole":       {evEFIVariableAuthority, wholeSum[:], true},
+		"Boot2Whole":           {evEFIVariableBoot2, wholeSum[:], true},
+		"BootWhole":            {evEFIVariableBoot, wholeSum[:], true},
+		"BootDataOnly":         {evEFIVariableBoot, dataSum[:], true},
+		"DriverConfigOther":    {evEFIVariableDriverConfig, other[:], false},
+		"DriverConfigDataOnly": {evEFIVariableDriverConfig, dataSum[:], false},
+		"Boot2DataOnly":        {evEFIVariableBoot2, dataSum[:], false},
+		"BootOther":            {evEFIVariableBoot, other[:], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
+			got := compareComponents(components, variableReplay(tc.eventType, tc.digest, whole))
+			if tc.pass {
+				if got.Outcome != AppraisalPass {
+					t.Fatalf("compareComponents = %+v, want pass", got)
+				}
+				return
+			}
+			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR 7 event 0 does not match its recorded digest") {
 				t.Fatalf("compareComponents = %+v, want forged naming the variable event", got)
 			}
 		})
