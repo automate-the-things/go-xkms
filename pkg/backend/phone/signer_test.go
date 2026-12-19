@@ -131,6 +131,10 @@ func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
 		{"signing failed", pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
 		{"vault locked", pairingproto.ErrorCodeVaultLocked, pairingproto.ErrVaultLocked},
 		{"not paired", pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
+		{"biometric not enrolled", pairingproto.ErrorCodeVerifyUserNotEnrolled, pairingproto.ErrUserVerificationNotEnrolled},
+		{"biometric lockout", pairingproto.ErrorCodeVerifyUserLockout, pairingproto.ErrUserVerificationLockout},
+		{"vault not initialized", pairingproto.ErrorCodeVaultNotInitialized, pairingproto.ErrVaultNotInitialized},
+		{"vault credential rejected", pairingproto.ErrorCodeVaultCredentialRejected, pairingproto.ErrVaultCredentialRejected},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,6 +180,15 @@ func TestPhoneSigner_Sign_ExistingCodesStaySigningFailed(t *testing.T) {
 		{"internal error", pairingproto.ErrorCodeInternalError, ErrInvalidResponse},
 		{"invalid params", pairingproto.ErrorCodeInvalidParams, ErrProtocolError},
 		{"unknown code", -31999, ErrProtocolError},
+		// The vault-only codes the phone does not reuse (-32046 to -32053).
+		{"vault invalid credential", pairingproto.ErrorCodeVaultInvalidCredential, pairingproto.ErrVaultInvalidCredential},
+		{"vault factor not found", pairingproto.ErrorCodeVaultFactorNotFound, pairingproto.ErrVaultFactorNotFound},
+		{"vault last factor", pairingproto.ErrorCodeVaultLastFactor, pairingproto.ErrVaultLastFactor},
+		{"vault recovery factor", pairingproto.ErrorCodeVaultRecoveryFactor, pairingproto.ErrVaultRecoveryFactor},
+		{"vault passkey exists", pairingproto.ErrorCodeVaultPasskeyExists, pairingproto.ErrVaultPasskeyExists},
+		{"vault key exists", pairingproto.ErrorCodeVaultKeyExists, pairingproto.ErrVaultKeyExists},
+		{"vault relying party mismatch", pairingproto.ErrorCodeVaultRelyingPartyMismatch, pairingproto.ErrVaultRelyingPartyMismatch},
+		{"vault passkey unavailable", pairingproto.ErrorCodeVaultPasskeyUnavailable, pairingproto.ErrVaultPasskeyUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
