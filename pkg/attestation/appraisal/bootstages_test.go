@@ -184,6 +184,29 @@ func assertVerifiedBoot(t *testing.T, result *AttestationResult) {
 	}
 }
 
+// assertUnaffirmedBoot fails unless the log and the stage table's events
+// replayed and matched, yet the result is not verified: its baseline is
+// absent, not forged, for a reason naming every one of names. A caller that
+// admits on Verified alone must not admit a boot whose stages do not affirm.
+func assertUnaffirmedBoot(t *testing.T, result *AttestationResult, names ...string) {
+	t.Helper()
+	if result.Verified || result.CryptographicFailure {
+		t.Fatalf("result = %+v, want unverified without a cryptographic failure", result.Checks)
+	}
+	if check := checkOf(t, result, AppraisalCheckEventLog); check.Outcome != AppraisalPass {
+		t.Fatalf("event log = %+v, want pass", check)
+	}
+	baseline := checkOf(t, result, AppraisalCheckBaseline)
+	if baseline.Outcome != AppraisalAbsent || !strings.Contains(baseline.Reason, "does not affirm") {
+		t.Fatalf("baseline = %+v, want absent: the stages do not affirm", baseline)
+	}
+	for _, name := range names {
+		if !strings.Contains(baseline.Reason, name) {
+			t.Fatalf("baseline reason %q does not name %q", baseline.Reason, name)
+		}
+	}
+}
+
 // assertStageRefused fails unless the log replayed and the baseline is
 // forged for a reason naming every one of names.
 func assertStageRefused(t *testing.T, result *AttestationResult, names ...string) {
@@ -470,7 +493,7 @@ func TestStages_UnlistedEventDoesNotAffirm(t *testing.T) {
 	w.putStageTableOf(t, "stages", sha256Only, boot, stageEntries(sha256Only, genuineBoot))
 
 	result := w.appraiseBoot(t, crypto.SHA256, boot, "stages")
-	assertVerifiedBoot(t, result)
+	assertUnaffirmedBoot(t, result, "PCR 0 event 2 is unlisted")
 	assertStages(t, "firmware", result.FirmwareStages, StageList{
 		measuredStage(crypto.SHA256, genuineBoot[0], 0),
 		measuredStage(crypto.SHA256, genuineBoot[1], 1),
@@ -504,7 +527,7 @@ func TestStages_CoveredByReportIsNeverMeasured(t *testing.T) {
 	w.putStageTable(t, "stages", sha256Only, append([]appraisaltest.StageEntry{rom}, stageEntries(sha256Only, genuineBoot)...))
 
 	result := w.appraiseBoot(t, crypto.SHA256, genuineBoot, "stages")
-	assertVerifiedBoot(t, result)
+	assertUnaffirmedBoot(t, result, `stage "boot-rom" is absent`)
 	if check := checkOf(t, result, AppraisalCheckAKCertificate); check.Outcome != AppraisalPass {
 		t.Fatalf("ak certificate = %+v, want pass: the AK chain alone must not endorse", check)
 	}
@@ -559,7 +582,7 @@ func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
 		boot := append(append([]bootStage{}, genuineBoot...), impostor)
 		w.putStageTableOf(t, "impostor", sha256Only, boot, stageEntries(sha256Only, genuineBoot))
 		result := w.appraiseBoot(t, crypto.SHA256, boot, "impostor")
-		assertVerifiedBoot(t, result)
+		assertUnaffirmedBoot(t, result, "PCR 7 event 1 is unlisted")
 		assertStages(t, "firmware", result.FirmwareStages, append(want,
 			StageClaim{Class: StageUnlisted, Register: u32(7), Position: u32(1), Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, impostor.fill)}))
 	})
@@ -837,5 +860,24 @@ func TestStages_ResultSizeIsBounded(t *testing.T) {
 	}
 	if len(firmware) != 2 || firmware[0].Class != StageMeasured || firmware[1].Class != StageUnlisted || firmware[1].Position != nil || firmware[1].Digest != nil {
 		t.Fatalf("firmware stages = %+v, want the measured stage, then PCR 0 unlisted by register alone", firmware)
+	}
+}
+
+// Each claim that keeps a layer from affirming is named in the baseline's
+// reason, a claim by register alone by its register.
+func TestUnaffirmedStages(t *testing.T) {
+	firmware := StageList{
+		{Stage: "boot-rom", Class: StageAbsent},
+		measuredStage(crypto.SHA256, genuineBoot[0], 0),
+		{Class: StageUnlisted, Register: u32(4)},
+	}
+	boot := StageList{{Class: StageUnlisted, Register: u32(9), Position: u32(3)}}
+	got := unaffirmedStages(firmware, boot)
+	want := []string{`stage "boot-rom" is absent`, "events on PCR 4 are unlisted", "the event at PCR 9 event 3 is unlisted"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unaffirmedStages = %q, want %q", got, want)
+	}
+	if got := unaffirmedStages(firmware[1:2], nil); got != nil {
+		t.Fatalf("unaffirmedStages of measured stages = %q, want none", got)
 	}
 }

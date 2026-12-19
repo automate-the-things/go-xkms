@@ -369,7 +369,9 @@ type AttestationResult struct {
 
 	// FirmwareStages and BootStages are the stages a stage table names, one
 	// claim per stage, in the layer the table puts it in (see StageList).
-	// They are made only when the quote, the replay and the baseline pass.
+	// They are made only when the quote, the replay, the stage table's
+	// events and the final values pass; stages that do not affirm leave the
+	// baseline absent, with their claims kept to name them.
 	FirmwareStages StageList `json:"firmware_stages,omitempty"`
 	BootStages     StageList `json:"boot_stages,omitempty"`
 
@@ -1125,9 +1127,6 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	if baseline.Outcome != AppraisalPass {
-		result.FirmwareStages, result.BootStages = nil, nil
-	}
 	result.Checks = append(result.Checks, baseline)
 
 	// The launch-log verdict is part of the result before it is recorded:
@@ -1595,7 +1594,11 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	// log holds at their positions, and the final values with the quote,
 	// each on its own: an event that differs is reported by its stage, and a
 	// final value the quote proves wrong is forged even when the components
-	// cannot be judged. Stage claims are made only when both pass.
+	// cannot be judged. Stage claims are made only when both pass, and a
+	// stage list that does not affirm (an unlisted event, a stage no report
+	// binds) leaves the baseline absent: a caller that admits on Verified
+	// alone never admits a boot whose stages the signed results do not
+	// affirm. Its claims are kept, so the result says which stage it was.
 	stages := carriesComponents(manifest)
 	components := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
 	if stages {
@@ -1605,6 +1608,9 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	check := mergeBaseline(components, final)
 	if stages && check.Outcome == AppraisalPass {
 		result.FirmwareStages, result.BootStages = judgeStages(manifest, bankHash, replay)
+		if unaffirmed := unaffirmedStages(result.FirmwareStages, result.BootStages); len(unaffirmed) > 0 {
+			check = absentCheck(AppraisalCheckBaseline, "the stage table does not affirm the boot: "+joinStages(unaffirmed))
+		}
 	}
 	return check, divergences, nil
 }
