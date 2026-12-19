@@ -48,8 +48,12 @@ func (h *CryptoPolicyHandlers) GetHandler(w http.ResponseWriter, r *http.Request
 
 // SetHandler handles PUT /crypto-policy.
 func (h *CryptoPolicyHandlers) SetHandler(w http.ResponseWriter, r *http.Request) {
+	// An unknown field is refused: a misspelled allow-list would otherwise
+	// be dropped, and an empty one allows every supported name.
 	var req transport.CryptoPolicySetRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
