@@ -52,12 +52,10 @@ func newSharedTrustStores(t *testing.T) (*DAOStore, *DAOStore) {
 
 // A list replaces the roots of its own purpose only: a root held one by one
 // as user-ca and also carried by the TPM list keeps both grants. Its
-// quarantine and its removal by fingerprint are refused (docs/SPEC.md
-// trust-root-list-sync): the fingerprint names the root the effective set
-// lists with the TPM list's purpose, so a removal that tombstoned the
-// user-ca record would report the root removed while the TPM list keeps
-// granting it.
-func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testing.T) {
+// quarantine by fingerprint is refused (docs/SPEC.md trust-root-list-sync):
+// it would withdraw the TPM list's grant too. Its removal withdraws the
+// user-ca grant only: the TPM list keeps granting it.
+func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
@@ -71,22 +69,20 @@ func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testin
 	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
-	require.ErrorIs(t, store.Delete(ctx, Fingerprint(both)), errRootListManaged, "removal of a root the TPM list carries")
+	require.NoError(t, store.Delete(ctx, Fingerprint(both)), "the TPM list blocked the removal of the user-ca grant")
 
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
-	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(anchors))
+	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(anchors), "the removal withdrew the TPM list's grant")
 	userCA, err := store.GetByPurpose(ctx, PurposeUserCA)
 	require.NoError(t, err)
-	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(userCA), "the refused removal left the user-ca grant")
+	assert.Empty(t, userCA, "the user-ca grant survived its removal")
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
 	assert.NotContains(t, removed, Fingerprint(both))
 	snap, err = store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
-	_, _, err = store.Get(ctx, Fingerprint(both))
-	require.NoError(t, err, "the refused removal left the root")
 }
 
 // A list of one purpose speaks for that purpose only (docs/SPEC.md
