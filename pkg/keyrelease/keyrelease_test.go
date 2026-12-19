@@ -636,6 +636,38 @@ func TestReleaseKey_ErrEvidenceStale(t *testing.T) {
 	})
 }
 
+
+// slowNonces consumes from the fixture's ChallengeStore after advancing
+// its clock by delay, as a nonce store slow to answer does.
+type slowNonces struct {
+	f     *fixture
+	delay time.Duration
+}
+
+func (n slowNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	n.f.mu.Lock()
+	n.f.clock = n.f.clock.Add(n.delay)
+	n.f.mu.Unlock()
+	return n.f.nonces.Consume(tenant, caller, keyID, nonce)
+}
+
+// Evidence age is measured when the nonce has been consumed: evidence
+// fresh when the call began but stale once a slow nonce store answered is
+// refused.
+func TestReleaseKey_EvidenceAgeAfterNonceConsumed(t *testing.T) {
+	f := newFixture(t)
+	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
+	r, err := NewReleaser(testRegistry(t), slowNonces{f: f, delay: 2 * time.Minute}, f.sink, WithClock(now))
+	require.NoError(t, err)
+	f.r = r
+	req, a := f.request(t)
+	req.Nonce = f.issue(t, testKeyID, testNow.Add(-4*time.Minute))
+	bind(t, req, a)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, ErrEvidenceStale, "evidence older than the maximum once the nonce is consumed")
+}
+
 func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
 	assertRefused(t, ErrReleaseClassUnsupported, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.format = "test/unknown"
