@@ -123,6 +123,11 @@ func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
 		code int
 		want error
 	}{
+		{"key generation failed", pairingproto.ErrorCodeKeyGenerationFailed, pairingproto.ErrKeyGenerationFailed},
+		{"encryption failed", pairingproto.ErrorCodeEncryptionFailed, pairingproto.ErrEncryptionFailed},
+		{"strongbox unavailable", pairingproto.ErrorCodeStrongBoxUnavailable, pairingproto.ErrStrongBoxUnavailable},
+		{"export failed", pairingproto.ErrorCodeExportFailed, pairingproto.ErrExportFailed},
+		{"device attestation required", pairingproto.ErrorCodeDeviceAttestationRequired, pairingproto.ErrDeviceAttestationRequired},
 		{"pin required", pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
 		{"pin incorrect", pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
 		{"pin locked", pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
