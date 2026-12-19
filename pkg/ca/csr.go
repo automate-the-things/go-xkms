@@ -112,13 +112,22 @@ import (
 //	}
 //	csrPEM, err := ca.CreateCSR(ctx, request)
 func (ca *CA) CreateCSR(ctx context.Context, request *CertificateRequest) ([]byte, error) {
+	csrPEM, _, err := ca.createCSR(ctx, request)
+	return csrPEM, err
+}
+
+// createCSR is CreateCSR, also reporting whether this call generated the
+// request's key in the CA keystore (false for a key that already existed
+// or a caller-supplied Signer).
+func (ca *CA) createCSR(ctx context.Context, request *CertificateRequest) ([]byte, bool, error) {
 	// Validate the request
 	if err := validateCSRRequest(request); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Get or create the signer
 	var signer crypto.Signer
+	var generated bool
 	var err error
 
 	if request.Signer != nil {
@@ -126,14 +135,15 @@ func (ca *CA) CreateCSR(ctx context.Context, request *CertificateRequest) ([]byt
 		signer = request.Signer
 	} else {
 		// Get or generate key from keystore
-		signer, err = ca.getOrGenerateKey(ctx, request)
+		signer, generated, err = ca.getOrGenerateKeyOwned(ctx, request)
 		if err != nil {
-			return nil, &errs.Detail{Err: ErrCSRGenerationFailed, Detail: fmt.Sprintf("%v", err)}
+			return nil, false, &errs.Detail{Err: ErrCSRGenerationFailed, Detail: fmt.Sprintf("%v", err)}
 		}
 	}
 
 	// Build and sign the CSR
-	return createAndSignCSR(request, signer)
+	csrPEM, err := createAndSignCSR(request, signer)
+	return csrPEM, generated, err
 }
 
 // CreateCSRWithKey creates a certificate signing request using an externally provided signer.
@@ -174,6 +184,14 @@ func CreateCSRWithKey(request *CertificateRequest, signer crypto.Signer) ([]byte
 
 // getOrGenerateKey retrieves an existing key or generates a new one based on the request's KeyAttributes.
 func (ca *CA) getOrGenerateKey(ctx context.Context, request *CertificateRequest) (crypto.Signer, error) {
+	signer, _, err := ca.getOrGenerateKeyOwned(ctx, request)
+	return signer, err
+}
+
+// getOrGenerateKeyOwned is getOrGenerateKey, also reporting whether this
+// call generated the key: false for a key that already existed, including
+// one a sibling node generated first.
+func (ca *CA) getOrGenerateKeyOwned(ctx context.Context, request *CertificateRequest) (crypto.Signer, bool, error) {
 	attrs := request.KeyAttributes
 	if attrs == nil {
 		// Create default key attributes using ECDSA P-256
@@ -198,7 +216,7 @@ func (ca *CA) getOrGenerateKey(ctx context.Context, request *CertificateRequest)
 	// Try to get existing key first
 	signer, err := ca.keyStore.Signer(ctx, attrs)
 	if err == nil {
-		return signer, nil
+		return signer, false, nil
 	}
 
 	// Key doesn't exist, generate a new one
@@ -226,19 +244,19 @@ func (ca *CA) getOrGenerateKey(ctx context.Context, request *CertificateRequest)
 		// key is the key — fetch its signer.
 		if errors.Is(err, backendpkg.ErrKeyAlreadyExists) {
 			if racedSigner, sigErr := ca.keyStore.Signer(ctx, attrs); sigErr == nil {
-				return racedSigner, nil
+				return racedSigner, false, nil
 			}
 		}
-		return nil, &errs.Wrapped{Msg: "key generation failed", Err: err}
+		return nil, false, &errs.Wrapped{Msg: "key generation failed", Err: err}
 	}
 
 	// Return as signer
 	signer, ok := privKey.(crypto.Signer)
 	if !ok {
-		return nil, &errs.Message{Msg: "generated key does not implement crypto.Signer"}
+		return nil, true, &errs.Message{Msg: "generated key does not implement crypto.Signer"}
 	}
 
-	return signer, nil
+	return signer, true, nil
 }
 
 // createAndSignCSR builds and signs the CSR using the provided signer.

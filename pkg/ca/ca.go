@@ -1945,6 +1945,11 @@ func (ca *CA) initSecondaryKeys(ctx context.Context, identity *Identity) error {
 // createRootCertificate generates a self-signed root CA certificate.
 // Must be called with mu held (write lock).
 func (ca *CA) createRootCertificate(ctx context.Context) error {
+	// No CA key or serial is created for a certificate this CA could not
+	// log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return err
+	}
 	rootIdentity := ca.config.RootIdentity()
 	if rootIdentity == nil {
 		return ErrInvalidConfig
@@ -2018,6 +2023,11 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	})
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to create root certificate", Err: err}
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned: a certificate whose entry could not be written is refused.
+	if err := ca.logIssued(ctx, cert, caProfile, ""); err != nil {
+		return err
 	}
 
 	// CA_INITIALIZED is SeveritySecurity (docs/audit-log/engineering.md): the
@@ -2271,6 +2281,11 @@ func (ca *CA) createSingleIntermediateCertificate(
 	parentCert *x509.Certificate,
 	parentSigner crypto.Signer,
 ) (*x509.Certificate, error) {
+	// No CA key or serial is created for a certificate this CA could not
+	// log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	// Get key attributes for the intermediate CA
 	attrs, err := ca.getCAKeyAttributes(ctx, identity)
 	if err != nil {
@@ -2340,6 +2355,11 @@ func (ca *CA) createSingleIntermediateCertificate(
 	})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create intermediate certificate", Err: err}
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned: a certificate whose entry could not be written is refused.
+	if err := ca.logIssued(ctx, cert, caProfile, ""); err != nil {
+		return nil, err
 	}
 
 	return cert, nil
@@ -2756,6 +2776,10 @@ func (ca *CA) signRawSubjectCSR(
 // anything is signed with it, so a crash between reservation and signing
 // can never hand the same serial to two certificates (RFC 5280 §4.1.2.2).
 func (ca *CA) ReserveSerial(ctx context.Context) (*big.Int, error) {
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: err.Error()}
@@ -2957,8 +2981,14 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, ErrCertificateAlreadyExists
 	}
 
+	// No key is generated and no serial reserved for a certificate this CA
+	// could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
+
 	// Create CSR using the method from csr.go
-	csrPEM, err := ca.CreateCSR(ctx, request)
+	csrPEM, generatedKey, err := ca.createCSR(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -2984,6 +3014,14 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	// caller's full issuance context.
 	cert, err := ca.signCSR(ctx, csrPEM, opts, request)
 	if err != nil {
+		// A key this call generated for a certificate whose transparency
+		// log entry could not be written is removed again; a key that
+		// existed before the call is never touched.
+		if generatedKey && errors.Is(err, ErrIssuanceLogFailed) {
+			if delErr := ca.keyStore.DeleteKey(ctx, request.KeyAttributes); delErr != nil {
+				return nil, errors.Join(err, delErr)
+			}
+		}
 		return nil, err
 	}
 
