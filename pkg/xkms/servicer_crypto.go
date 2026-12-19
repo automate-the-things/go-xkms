@@ -333,7 +333,8 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
-	if err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, false); err != nil {
+	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, false)
+	if err != nil {
 		return nil, err
 	}
 	// The version and scheme the caller checked are checked before the use
@@ -349,9 +350,15 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	// can hold a key of another family or curve than the attributes it
 	// listed, and a refusal after the charge would spend a use (a
 	// MaxUsageCount's last) on a request that signs nothing.
-	var signer crypto.Signer
-	var signerVersion uint32
-	if req.SignatureAlgorithm != "" {
+	// A call the policy governs signs with the signer the policy judged
+	// (permitSignature), so a backend that resolves another key for a
+	// later Signer call cannot sign outside the approved scheme.
+	signer, signerVersion := judged.signer, judged.version
+	if signer != nil && req.SignatureAlgorithm != "" {
+		if err := checkPinnedKey(req, signer); err != nil {
+			return nil, err
+		}
+	} else if req.SignatureAlgorithm != "" {
 		cur, err := k.current()
 		if err != nil {
 			return nil, err
@@ -813,7 +820,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, true); err != nil {
+	if _, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, true); err != nil {
 		return nil, err
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {

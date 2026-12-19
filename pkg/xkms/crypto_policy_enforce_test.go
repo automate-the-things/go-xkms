@@ -14,6 +14,8 @@ package xkms
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"testing"
 	"time"
@@ -391,6 +393,27 @@ func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
 
 	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "p256b", KeyType: "signing", Algorithm: "ecdsa"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key has no ECDSA-SHA384 signature")
+}
+
+
+// TestEnforce_SignUsesTheJudgedSigner: a governed Sign signs with the signer
+// the policy judged. A backend that resolves another key (here Ed25519, a
+// family the policy excludes) for a later Signer call signs nothing.
+func TestEnforce_SignUsesTheJudgedSigner(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "p256", "ecdsa", 0)
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	wrapped := &recreatedCurveBackend{Backend: e.svc.backends["software"], key: other}
+	e.svc.backends["software"] = wrapped
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+
+	testHookSignBeforeAdmit = func() { wrapped.swapped = true }
+	t.Cleanup(func() { testHookSignBeforeAdmit = nil })
+	resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-256"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.Signature)
+	assert.Zero(t, wrapped.signs.Load(), "a signer the policy never judged signed")
 }
 
 func TestCryptoPolicyCache_ClearDuringLoadIsNotUndone(t *testing.T) {
