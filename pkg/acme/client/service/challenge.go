@@ -227,8 +227,7 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 
 // writeHTTP01TokenFile is the webroot setup every path goes through: the
 // public write (managed false) and managed certificate requests (managed
-// true). It refuses an empty webroot and a webroot with a ".." element (see
-// newHTTP01TokenKey). It reserves the webroot/token pair before the file is
+// true). It refuses an empty webroot (see newHTTP01TokenKey). It reserves the webroot/token pair before the file is
 // created, and the pair stays reserved until cleanup removes the file: an
 // overlapping setup is refused, so it can never take over the first setup's
 // registration. Pending removals in the same webroot are retried first
@@ -339,21 +338,30 @@ type http01TokenKey struct {
 }
 
 // newHTTP01TokenKey keys webroot and token for the registry. An empty
-// webroot is refused (it would name the working directory), and so is one
-// with a ".." element: after a symlink, ".." names the parent of the link's
-// target, which lexical cleaning would replace by the link's parent. Without
+// webroot is refused (it would name the working directory). A webroot with a
+// ".." element is made absolute but never cleaned: after a symlink, ".."
+// names the parent of the link's target, which lexical cleaning would replace
+// by the link's parent, so the path is left for the filesystem to resolve and
+// the file is created in the directory the configured path names. Without
 // "..", making the path absolute and cleaning it only drops "." elements and
-// repeated or trailing separators, which never change the directory the
-// path names: equivalent spellings ("/srv/www/", "/srv/www", "/srv/./www")
-// name one registration, and the file is created in the directory the
-// configured path names.
+// repeated or trailing separators, which never change the directory the path
+// names: equivalent spellings ("/srv/www/", "/srv/www", "/srv/./www") name
+// one registration.
 func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
 	if webroot == "" {
 		return http01TokenKey{}, caerrors.StorageFailureError("http-01 webroot is empty")
 	}
 	for _, el := range strings.Split(filepath.ToSlash(webroot), "/") {
 		if el == ".." {
-			return http01TokenKey{}, caerrors.StorageFailureError("http-01 webroot %q has a \"..\" element, whose directory depends on symlinks; configure the resolved path", webroot)
+			abs := webroot
+			if !filepath.IsAbs(abs) {
+				cwd, err := os.Getwd()
+				if err != nil {
+					return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
+				}
+				abs = cwd + string(filepath.Separator) + webroot
+			}
+			return http01TokenKey{webroot: abs, token: token}, nil
 		}
 	}
 	abs, err := filepath.Abs(webroot)
