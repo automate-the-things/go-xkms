@@ -86,7 +86,10 @@ func mapTenantError(err error, operation string) error {
 	// go-qrdb tenant entitlement / barrier-mode / quota denials → precise gRPC
 	// codes instead of a generic Internal, so operators see the actual denial.
 	var entErr *qrdbsdk.EntitlementError
+	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
+	case errors.As(err, &firstAdminErr):
+		return status.Errorf(codes.InvalidArgument, "%s: %v", operation, err)
 	case errors.As(err, &entErr):
 		// Plan does not entitle the requested isolation/barrier mode or feature.
 		return status.Errorf(codes.PermissionDenied, "%s: %v", operation, err)
@@ -128,12 +131,13 @@ func (s *Service) CreateTenant(ctx context.Context, req *pb.CreateTenantRequest)
 	}
 
 	if svc := s.xkmsService; svc != nil {
-		createResp, err := svc.CreateTenant(ctx, &transport.CreateTenantRequest{
+		createResp, err := svc.CreateTenantWithAdmin(ctx, &transport.CreateTenantRequest{
 			ID:                tenantID,
 			Name:              name,
 			IsolationType:     transport.TenantIsolationType(req.GetIsolationType()),
 			BarrierAutoUnseal: req.GetBarrierAutoUnseal(),
-		})
+			AdminUsername:     req.GetAdminUsername(),
+		}, xkms.TenantFirstAdmin{Username: req.GetAdminUsername(), KeyFingerprint: req.GetAdminKeyFingerprint()}, nil)
 		if err != nil {
 			return nil, mapTenantError(err, "create tenant")
 		}

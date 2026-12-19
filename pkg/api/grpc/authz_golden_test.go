@@ -329,20 +329,20 @@ var disabledRPCs = map[string]struct{}{
 // invitation redemption). go-qrdb refuses to start a module that leaves an
 // RPC unannotated, so each one names a permission in the keys family.
 var interceptorOnlyRPCs = map[string]string{
-	"Health": "keys:get",
-	"DeriveKeyECDHSecure": "keys:derive",
-	"UseResidentKey": "keys:derive",
-	"DestroyResidentKey": "keys:delete",
-	"GenerateEphemeralECDH": "keys:derive",
-	"Algorithms": "keys:list",
-	"BeginRegistration": "keys:create",
-	"FinishRegistration": "keys:create",
-	"BeginAuthentication": "keys:verify",
-	"FinishAuthentication": "keys:verify",
-	"GetInvite": "keys:get",
-	"BeginInviteRegistration": "keys:create",
+	"Health":                   "keys:get",
+	"DeriveKeyECDHSecure":      "keys:derive",
+	"UseResidentKey":           "keys:derive",
+	"DestroyResidentKey":       "keys:delete",
+	"GenerateEphemeralECDH":    "keys:derive",
+	"Algorithms":               "keys:list",
+	"BeginRegistration":        "keys:create",
+	"FinishRegistration":       "keys:create",
+	"BeginAuthentication":      "keys:verify",
+	"FinishAuthentication":     "keys:verify",
+	"GetInvite":                "keys:get",
+	"BeginInviteRegistration":  "keys:create",
 	"FinishInviteRegistration": "keys:create",
-	"ActivateInvitePIV": "keys:create",
+	"ActivateInvitePIV":        "keys:create",
 }
 
 // TestRPCPermissions_MatchWireContract pins the resource:action pair of EVERY

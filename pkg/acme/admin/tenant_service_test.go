@@ -110,7 +110,7 @@ func TestTenantAwareAdminService_CreateTenant_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	req := CreateTenantRequest{
+	req := CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "",
 		Name: "Test Tenant",
 	}
@@ -126,7 +126,7 @@ func TestTenantAwareAdminService_CreateTenant_EmptyName(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	req := CreateTenantRequest{
+	req := CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-123",
 		Name: "",
 	}
@@ -155,7 +155,7 @@ func TestTenantAwareAdminService_GetTenant_Success(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create a tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-get-test",
 		Name: "Get Test Tenant",
 	})
@@ -196,7 +196,7 @@ func TestTenantAwareAdminService_UpdateTenant_Success(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-update-test",
 		Name: "Original Name",
 	})
@@ -224,7 +224,7 @@ func TestTenantAwareAdminService_UpdateTenant_PartialUpdate(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-partial-update",
 		Name: "Original Name",
 	})
@@ -311,7 +311,7 @@ func markTenantDeleted(t *testing.T, service *TenantAwareAdminService, tenantID 
 func TestValidTenantStatuses(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	ctx := context.Background()
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-123", Name: "Tenant 123"})
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-123", Name: "Tenant 123"})
 	require.NoError(t, err)
 
 	// Every go-qrdb status is accepted, each move through active.
@@ -2156,7 +2156,7 @@ func TestTenantAwareAdminService_ImplementsInterface(t *testing.T) {
 // ============================================================================
 
 func TestCreateTenantRequest_Fields(t *testing.T) {
-	req := CreateTenantRequest{
+	req := CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-123",
 		Name: "Test Tenant",
 	}
@@ -2234,7 +2234,7 @@ func TestTenantAwareAdminService_ListTenants_WithTenantDAO(t *testing.T) {
 
 	// Create multiple tenants
 	for i := 0; i < 5; i++ {
-		_, err := service.CreateTenant(ctx, CreateTenantRequest{
+		_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 			ID:   fmt.Sprintf("list-tenant-%d", i),
 			Name: fmt.Sprintf("Tenant %d", i),
 		})
@@ -2285,7 +2285,7 @@ func TestTenantAwareAdminService_ListTenants_Pagination(t *testing.T) {
 
 	// Create 5 tenants
 	for i := 0; i < 5; i++ {
-		_, err := service.CreateTenant(ctx, CreateTenantRequest{
+		_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 			ID:   fmt.Sprintf("page-tenant-%d", i),
 			Name: fmt.Sprintf("Page Tenant %d", i),
 		})
@@ -2333,7 +2333,7 @@ func TestTenantAwareAdminService_GetTenant_DeletedTenantReturnsNotFound(t *testi
 	ctx := context.Background()
 
 	// Create and then soft-delete a tenant
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-soft-deleted",
 		Name: "Soft Deleted",
 	})
@@ -2350,7 +2350,7 @@ func TestTenantAwareAdminService_GetTenant_SuccessWithDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	ctx := context.Background()
 
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-dao-get",
 		Name: "DAO Get Tenant",
 	})
@@ -2368,7 +2368,7 @@ func TestTenantAwareAdminService_DeleteTenant_SuccessWithDAO(t *testing.T) {
 	ctx := context.Background()
 
 	// Create tenant
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-dao-delete",
 		Name: "DAO Delete Tenant",
 	})
@@ -2402,7 +2402,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_MovesGoQRDBStatus(t *testing
 	fake := service.tenantSvc.(*fakeTenantServicer)
 	ctx := context.Background()
 
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-status-update",
 		Name: "Status Update Tenant",
 	})
@@ -2429,7 +2429,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TenantScopedCallerRefused(t 
 	fake := service.tenantSvc.(*fakeTenantServicer)
 	ctx := context.Background()
 
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-self", Name: "Self"})
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-self", Name: "Self"})
 	require.NoError(t, err)
 	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-self", string(qrdbsdk.TenantStatusSuspended)))
 
@@ -2460,7 +2460,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing
 			service := newTenantAwareTestService(t)
 			fake := service.tenantSvc.(*fakeTenantServicer)
 			ctx := context.Background()
-			_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-move", Name: "Move"})
+			_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-move", Name: "Move"})
 			require.NoError(t, err)
 			fake.tenants["tenant-move"].Status = from
 
@@ -2498,7 +2498,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"tenant-a", "tenant-b", "tenant-c"} {
-		_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
+		_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: id})
 		require.NoError(t, err)
 	}
 	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-b", string(qrdbsdk.TenantStatusSuspended)))
@@ -2563,7 +2563,7 @@ func TestTenantAwareAdminService_DeleteTenant_WithRBACAndKVCleanup(t *testing.T)
 	ctx := context.Background()
 
 	// Create tenant (which also creates default RBAC roles)
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-full-delete",
 		Name: "Full Delete Tenant",
 	})
@@ -2612,7 +2612,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilterInvalid(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	ctx := context.Background()
 
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-filter-invalid",
 		Name: "Filter Invalid Tenant",
 	})
@@ -2636,7 +2636,7 @@ func TestTenantAwareAdminService_UpdateIntermediateCAStatus_WithTenantDAO(t *tes
 	ctx := context.Background()
 
 	// Create tenant
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-intca-status",
 		Name: "IntCA Status Tenant",
 	})
@@ -2672,7 +2672,7 @@ func TestTenantAwareAdminService_SetDefaultIntermediateCA_WithTenantDAO(t *testi
 	ctx := context.Background()
 
 	// Create tenant
-	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-default-intca",
 		Name: "Default IntCA Tenant",
 	})

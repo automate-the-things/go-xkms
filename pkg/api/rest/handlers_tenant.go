@@ -44,6 +44,11 @@ type createTenantRequest struct {
 	IsolationType     string                        `json:"isolation_type,omitempty"`
 	BarrierAutoUnseal bool                          `json:"barrier_auto_unseal,omitempty"`
 	Settings          *transport.TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername and AdminKeyFingerprint name the tenant's first admin
+	// (required): the key fingerprint is the hex SHA-256 of the admin key's
+	// DER SubjectPublicKeyInfo.
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint"`
 }
 
 // tenantInfoResponse represents tenant information.
@@ -123,12 +128,13 @@ func (h *TenantHandlers) CreateTenantHandler(w http.ResponseWriter, r *http.Requ
 	// TenantService so the requested isolation mode and the system-managed
 	// auto-unseal key-management mode are entitlement-gated and the per-tenant
 	// barrier is sealed by the composed hardware strategies.
-	detail, err := h.xkmsService.CreateTenantDetail(r.Context(), &transport.CreateTenantRequest{
+	detail, err := h.xkmsService.CreateTenantWithAdmin(r.Context(), &transport.CreateTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,
 		IsolationType:     transport.TenantIsolationType(req.IsolationType),
 		BarrierAutoUnseal: req.BarrierAutoUnseal,
-	}, req.Settings)
+		AdminUsername:     req.AdminUsername,
+	}, xkms.TenantFirstAdmin{Username: req.AdminUsername, KeyFingerprint: req.AdminKeyFingerprint}, req.Settings)
 	if err != nil {
 		handleTenantError(w, err)
 		return
@@ -317,7 +323,11 @@ func (h *TenantHandlers) UpdateTenantQuotasHandler(w http.ResponseWriter, r *htt
 // handleTenantError maps seal package errors to HTTP status codes and writes
 // the appropriate error response.
 func handleTenantError(w http.ResponseWriter, err error) {
+	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
+	case errors.As(err, &firstAdminErr),
+		errors.Is(err, xkms.ErrFirstAdminCertInvalid):
+		writeError(w, err, http.StatusBadRequest)
 	case errors.Is(err, xkms.ErrTenantStatusInvalid),
 		errors.Is(err, xkms.ErrInvalidTenantID):
 		writeError(w, err, http.StatusBadRequest)
