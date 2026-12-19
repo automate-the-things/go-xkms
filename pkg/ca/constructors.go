@@ -387,7 +387,14 @@ func initializeAsIntermediate(ctx context.Context, caInstance *CA, identity Iden
 		return &errs.Message{Msg: fmt.Sprintf("ca: parent %T does not implement crypto.Signer", parent)}
 	}
 
-	cert, err := caInstance.createSingleIntermediateCertificate(ctx, &identity, parentCert, parentSigner)
+	// The parent issues this certificate, so the parent's transparency log
+	// policy applies to it; the child's applies to what it issues later.
+	issuing, ok := parent.(*CA)
+	if !ok {
+		return &errs.Joined{Lead: ErrIssuanceLogRequired, Detail: fmt.Sprintf("parent %T has no issuance log policy", parent)}
+	}
+
+	cert, err := caInstance.createSingleIntermediateCertificate(ctx, &identity, parentCert, parentSigner, issuing)
 	if err != nil {
 		return &errs.Wrapped{Msg: "ca: create intermediate certificate", Err: err}
 	}

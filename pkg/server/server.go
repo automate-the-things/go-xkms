@@ -2644,6 +2644,8 @@ func (s *Server) initializeCA() error {
 	}
 
 	s.ca = trustedCA
+	s.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
+		"spec_row", "transparency-log")
 
 	// The node was built before the CA, whose stores live in it: bind the
 	// TrustedCA as go-qrdb's cluster CA (Key A) now.

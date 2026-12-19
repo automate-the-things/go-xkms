@@ -869,17 +869,18 @@ func (ca *CA) issueTCGCertificate(
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
-	if !ownSigner {
-		return cert, nil
-	}
 	tenantID := ""
 	if spec.Request != nil {
 		tenantID = spec.Request.TenantID
 	}
 	// The cert-issued entry is written before the certificate is stored or
-	// returned: a certificate whose entry could not be written is refused.
+	// returned, whichever signer issued it: a certificate whose entry could
+	// not be written is refused.
 	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
 		return nil, err
+	}
+	if !ownSigner {
+		return cert, nil
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err

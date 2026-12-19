@@ -206,9 +206,15 @@ func TestIssuanceLog_RefusalSignsNothing(t *testing.T) {
 	issuerCert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
 
+	// A serial already reserved in the CA's generator passes serial
+	// reservation, so the refusal tested is the one before signing.
+	serial, err := ca.serialGen.Generate(context.Background())
+	require.NoError(t, err)
+
 	signer := &issuanceLogCountingSigner{Signer: key}
 	cert, err := ca.SignCSR(context.Background(), issuanceLogTestCSR(t), &SignOptions{
 		TenantID:   testTenant,
+		Serial:     serial,
 		Signer:     signer,
 		IssuerCert: issuerCert,
 	})
@@ -237,8 +243,7 @@ func TestIssuanceLog_WritesCertIssuedEntry(t *testing.T) {
 }
 
 // A log that refuses the append refuses the issuance: the certificate is
-// neither returned nor stored, and the key the call generated for it is
-// removed again.
+// neither returned nor stored. The key is kept, and a retry reuses it.
 func TestIssuanceLog_AppendFailureRefusesIssuance(t *testing.T) {
 	cause := errors.New("log unavailable")
 	ca := newIssuanceLogTestCA(t, &recordingIssuanceLog{err: cause})
@@ -253,8 +258,54 @@ func TestIssuanceLog_AppendFailureRefusesIssuance(t *testing.T) {
 	assert.Error(t, err, "a certificate whose log entry failed must not be stored")
 
 	require.NotNil(t, req.KeyAttributes)
-	_, err = ca.keyStore.Signer(context.Background(), req.KeyAttributes)
-	assert.Error(t, err, "the key generated for a refused certificate must not be kept")
+	signer, err := ca.keyStore.Signer(context.Background(), req.KeyAttributes)
+	require.NoError(t, err, "a failed append must not delete the key")
+
+	ca.issuanceLog = &recordingIssuanceLog{}
+	issued, err = ca.IssueCertificate(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, issued.Certificate.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(signer.Public()),
+		"the retry reuses the key the failed attempt left")
+}
+
+// reentrantIssuanceLog refuses its first append, after first letting a
+// second request for the same subject complete inside it: the second
+// request reuses the key the first generated and stores its certificate.
+type reentrantIssuanceLog struct {
+	ca     *CA
+	second *IssuedCertificate
+	calls  atomic.Int32
+}
+
+func (l *reentrantIssuanceLog) AppendIssued(ctx context.Context, _ *IssuedEntry) error {
+	if l.calls.Add(1) > 1 {
+		return nil
+	}
+	issued, err := l.ca.IssueCertificate(ctx, issuanceLogTestRequest())
+	if err != nil {
+		return err
+	}
+	l.second = issued
+	return errors.New("log unavailable")
+}
+
+// Two requests for one subject share its key: the request whose append
+// fails must not delete the key of the certificate the other stored.
+func TestIssuanceLog_AppendFailureKeepsSharedKey(t *testing.T) {
+	log := &reentrantIssuanceLog{}
+	ca := newIssuanceLogTestCA(t, log)
+	log.ca = ca
+
+	req := issuanceLogTestRequest()
+	_, err := ca.IssueCertificate(context.Background(), req)
+	require.ErrorIs(t, err, ErrIssuanceLogFailed)
+	require.NotNil(t, log.second, "the second request must have issued")
+
+	stored, err := ca.certStore.GetCertificate("logged.example.com")
+	require.NoError(t, err)
+	signer, err := ca.keyStore.Signer(context.Background(), req.KeyAttributes)
+	require.NoError(t, err, "the stored certificate's key must survive the other request's failed append")
+	assert.True(t, stored.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(signer.Public()))
 }
 
 // A key that existed before the call is never removed when the append
@@ -414,4 +465,96 @@ func TestIssuanceLog_TCGEndorsementCertificate(t *testing.T) {
 		_, err := issue(t, newCA(t, &recordingIssuanceLog{err: errors.New("log unavailable")}))
 		require.ErrorIs(t, err, ErrIssuanceLogFailed)
 	})
+}
+
+// A TCG certificate signed with a caller-supplied signer is issued by this
+// CA too: a failed append refuses it before it is stored.
+func TestIssuanceLog_TCGExternalSignerLogged(t *testing.T) {
+	params := newIssuanceLogTestParams(t)
+	withTestEndorsementIdentity(params.Config)
+	ca := newIssuanceLogTestCAFrom(t, params, nil)
+	ctx := context.Background()
+	signer, signingCert, _, err := ca.resolveEndorsementSigner(ctx)
+	require.NoError(t, err)
+
+	cause := errors.New("log unavailable")
+	ca.issuanceLog = &recordingIssuanceLog{err: cause}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, err = ca.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+		TenantID:    testTenant,
+		Subject:     Subject{CommonName: "tpm-ek-external", Organization: "Test Organization"},
+		ProdModel:   "model-1",
+		ProdSerial:  "serial-1",
+		PermanentID: "perm-1",
+		Signer:      signer,
+		IssuerCert:  signingCert,
+	}), &key.PublicKey)
+	require.ErrorIs(t, err, ErrIssuanceLogFailed)
+	require.ErrorIs(t, err, cause)
+
+	_, err = ca.certStore.GetCertificate("tpm-ek-external")
+	assert.Error(t, err, "an externally signed certificate whose log entry failed must not be stored")
+}
+
+// LAK issuance keeps the typed log failure and its cause.
+func TestIssuanceLog_LAKKeepsTypedLogFailure(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	issuerCert := createSelfSignedCACert(t, signerKey)
+	iakKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	iakCert := issueTestIAKCertificate(t, ca, signerKey, issuerCert, iakKey)
+
+	lakKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	lakPubArea := lakFixturePublicArea(t, &lakKey.PublicKey)
+	nonce := []byte("nonce-TestIssuanceLog_LAKKeepsTypedLogFailure")
+	certifyInfo, sig := buildLAKCertifyEvidence(t, iakKey, lakPubArea, nonce)
+
+	cause := errors.New("log unavailable")
+	ca.unloggedIssuance = false
+	ca.issuanceLog = &recordingIssuanceLog{err: cause}
+	_, err = ca.IssueLAKCertificate(context.Background(), lakTestRequest(t, signerKey, issuerCert), &LAKCertificationEvidence{
+		CertifyInfo:        certifyInfo,
+		Signature:          sig,
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		IAKCertificate:     iakCert,
+		LAKPublicArea:      lakPubArea,
+		Nonce:              nonce,
+	})
+	require.ErrorIs(t, err, ErrTCGCertIssuanceFailed)
+	require.ErrorIs(t, err, ErrIssuanceLogFailed)
+	require.ErrorIs(t, err, cause)
+}
+
+// An intermediate built over a separately constructed parent is issued by
+// the parent: its entry goes to the parent's log, whatever the child's own
+// policy for the certificates it issues later.
+func TestIssuanceLog_IntermediateUsesParentPolicy(t *testing.T) {
+	parentLog := &recordingIssuanceLog{}
+	params := &Params{
+		Identity: []Identity{
+			rootIdentity("Logged Parent"),
+			intermediateIdentity("Unlogged Child", "Logged Parent"),
+		},
+		KeyStore:        newInMemoryBackend(t),
+		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore: storage.NewMemory(),
+		IssuanceLog:     parentLog,
+		CertStore:       newInMemoryCertStore(t),
+	}
+	root, err := NewParentCA(params)
+	require.NoError(t, err)
+	require.NoError(t, root.Init(context.Background()))
+
+	childParams := *params
+	childParams.IssuanceLog = nil
+	childParams.UnloggedIssuance = true
+	child, err := NewIntermediateCA(context.Background(), &childParams, root)
+	require.NoError(t, err)
+
+	cert := child.(*CA).intermediateCert
+	require.NotNil(t, cert)
+	assert.True(t, parentLog.loggedSerial(cert), "the parent-signed intermediate must have its entry in the parent's log")
 }

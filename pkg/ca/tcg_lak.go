@@ -185,7 +185,7 @@ func (ca *CA) IssueLAKCertificate(
 		DirectoryNames:     directoryNames,
 	})
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("lak: %v", err)}
+		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Detail: "lak", Cause: err}
 	}
 
 	if ca.certStore != nil {

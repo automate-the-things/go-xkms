@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"log/slog"
 	"math/big"
-	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -95,20 +93,4 @@ func (ca *CA) logIssued(ctx context.Context, cert *x509.Certificate, profile Pro
 		return &errs.Joined{Lead: ErrIssuanceLogFailed, Cause: err}
 	}
 	return nil
-}
-
-// unloggedIssuanceWarning is the start-up warning that names the
-// unlogged-issuance opt-out.
-const unloggedIssuanceWarning = "ca: certificates are issued without a transparency log entry until the verifiable log is connected"
-
-// unloggedIssuanceWarnOnce limits the unlogged-issuance warning to one per
-// process, however many CAs are built with the opt-out.
-var unloggedIssuanceWarnOnce = new(sync.Once)
-
-// warnUnloggedIssuance logs the unlogged-issuance start-up warning once per
-// process.
-func warnUnloggedIssuance() {
-	unloggedIssuanceWarnOnce.Do(func() {
-		slog.Warn(unloggedIssuanceWarning, "spec_row", "transparency-log", "issue", 2661)
-	})
 }

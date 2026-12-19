@@ -226,8 +226,8 @@ type Params struct {
 	// the CA issues with no log entry. It is internal: no configuration
 	// setting, file key, flag or environment variable reaches it. It exists
 	// for the node's CAs until the verifiable log is connected as their
-	// IssuanceLog, and for tests. Building a CA with it logs one start-up
-	// warning per process. The default (false) refuses to issue without a
+	// IssuanceLog, and for tests. Building a CA with it logs nothing: the
+	// node says so at start-up. The default (false) refuses to issue without a
 	// log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
@@ -635,9 +635,6 @@ func New(params *Params) (TrustedCA, error) {
 		issuanceLog:      params.IssuanceLog,
 		unloggedIssuance: params.UnloggedIssuance,
 	}
-	if ca.unloggedIssuance {
-		warnUnloggedIssuance()
-	}
 
 	// Set up serial generator (use memory storage if not provided)
 	if params.SerialGen != nil {
@@ -714,8 +711,8 @@ type MultiIdentityParams struct {
 	// the CA issues with no log entry. It is internal: no configuration
 	// setting, file key, flag or environment variable reaches it. It exists
 	// for the node's CAs until the verifiable log is connected as their
-	// IssuanceLog, and for tests. Building a CA with it logs one start-up
-	// warning per process. The default (false) refuses to issue without a
+	// IssuanceLog, and for tests. Building a CA with it logs nothing: the
+	// node says so at start-up. The default (false) refuses to issue without a
 	// log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
@@ -884,9 +881,6 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		unloggedIssuance: mp.UnloggedIssuance,
 
 		identityKeystores: identityKeystores,
-	}
-	if instance.unloggedIssuance {
-		warnUnloggedIssuance()
 	}
 	if mp.SerialGen != nil {
 		instance.serialGen = mp.SerialGen
@@ -2114,7 +2108,7 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 			issuer = named
 		}
 
-		cert, err := ca.createSingleIntermediateCertificate(ctx, &identity, issuer.cert, issuer.signer)
+		cert, err := ca.createSingleIntermediateCertificate(ctx, &identity, issuer.cert, issuer.signer, ca)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("failed to create intermediate CA %d", i+1), Err: err}
 		}
@@ -2217,7 +2211,7 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get root signer", Err: err}
 		}
-		cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner)
+		cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner, ca)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("failed to provision tpm endorsement intermediate %q", cn), Err: err}
 		}
@@ -2274,16 +2268,20 @@ func verifyEndorsementIssuer(root, cert *x509.Certificate, pub crypto.PublicKey)
 	return nil
 }
 
-// createSingleIntermediateCertificate creates a single intermediate CA certificate.
+// createSingleIntermediateCertificate creates a single intermediate CA
+// certificate. issuing is the CA that signs it, whose transparency log
+// policy applies to it: ca itself within one hierarchy, the parent for an
+// intermediate built over a separately constructed parent.
 func (ca *CA) createSingleIntermediateCertificate(
 	ctx context.Context,
 	identity *Identity,
 	parentCert *x509.Certificate,
 	parentSigner crypto.Signer,
+	issuing *CA,
 ) (*x509.Certificate, error) {
-	// No CA key or serial is created for a certificate this CA could not
-	// log (#2661).
-	if err := ca.checkIssuanceLog(); err != nil {
+	// No CA key or serial is created for a certificate the issuing CA could
+	// not log (#2661).
+	if err := issuing.checkIssuanceLog(); err != nil {
 		return nil, err
 	}
 	// Get key attributes for the intermediate CA
@@ -2356,9 +2354,10 @@ func (ca *CA) createSingleIntermediateCertificate(
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create intermediate certificate", Err: err}
 	}
-	// The cert-issued entry is written before the certificate is stored or
-	// returned: a certificate whose entry could not be written is refused.
-	if err := ca.logIssued(ctx, cert, caProfile, ""); err != nil {
+	// The cert-issued entry is written to the issuing CA's log before the
+	// certificate is stored or returned: a certificate whose entry could not
+	// be written is refused.
+	if err := issuing.logIssued(ctx, cert, caProfile, ""); err != nil {
 		return nil, err
 	}
 
@@ -3019,7 +3018,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	}
 
 	// Create CSR using the method from csr.go
-	csrPEM, generatedKey, err := ca.createCSR(ctx, request)
+	csrPEM, err := ca.CreateCSR(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -3046,14 +3045,10 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	// caller's full issuance context.
 	cert, err := ca.signCSR(ctx, csrPEM, opts, request)
 	if err != nil {
-		// A key this call generated for a certificate whose transparency
-		// log entry could not be written is removed again; a key that
-		// existed before the call is never touched.
-		if generatedKey && errors.Is(err, ErrIssuanceLogFailed) {
-			if delErr := ca.keyStore.DeleteKey(ctx, request.KeyAttributes); delErr != nil {
-				return nil, errors.Join(err, delErr)
-			}
-		}
+		// The key is left in place when the transparency log entry could
+		// not be written: another request, on this node or another, may
+		// already hold the same key for a certificate it stored, and a
+		// retry of this one reuses it.
 		return nil, err
 	}
 
