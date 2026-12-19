@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 var testDigest = strings.Repeat("ab", 32)
@@ -128,17 +129,41 @@ func TestReplacePolicyAndVerify(t *testing.T) {
 	if string(got.Statement) != string(second.Statement) {
 		t.Fatalf("CurrentPolicy is not the exact bytes signed")
 	}
-	st, err := VerifyPolicy(pub, got, "acme", 1)
+	st, err := VerifyPolicy(pub, got, "acme", 1, nil)
 	if err != nil || st.Serial != 2 || st.Policy.Applications[0] != "app" {
 		t.Fatalf("VerifyPolicy = %+v, %v; want serial 2", st, err)
 	}
 	// A host that accepted serial 2 refuses serial 1.
-	if _, err := VerifyPolicy(pub, first, "acme", 2); !errors.Is(err, ErrPolicyRollback) {
+	if _, err := VerifyPolicy(pub, first, "acme", 2, nil); !errors.Is(err, ErrPolicyRollback) {
 		t.Fatalf("VerifyPolicy(lower serial) = %v; want ErrPolicyRollback", err)
 	}
 	// Another tenant has none.
 	if _, err := r.CurrentPolicy(ctx, "other"); !errors.Is(err, ErrPolicyNotFound) {
 		t.Fatalf("CurrentPolicy(other) = %v; want ErrPolicyNotFound", err)
+	}
+}
+
+// A verifier whose allowed set for signed documents excludes the
+// statement's algorithm refuses a statement whose signature verifies.
+func TestVerifyPolicyAppliesTheAllowedSet(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRegistry(t)
+	pub, priv := testPolicyKey(t)
+	provision(t, r, "acme", pub)
+	signed, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyPolicy(pub, signed, "acme", 0, cryptoagility.NewSet(cryptoagility.Name(PolicyAlgorithmEd25519))); err != nil {
+		t.Fatalf("VerifyPolicy(Ed25519 allowed) = %v", err)
+	}
+	for name, allowed := range map[string]cryptoagility.Set{
+		"Ed25519 excluded": cryptoagility.NewSet(cryptoagility.Name(types.SigECDSAWithSHA256)),
+		"nothing allowed":  cryptoagility.NewSet(),
+	} {
+		if _, err := VerifyPolicy(pub, signed, "acme", 0, allowed); !errors.Is(err, ErrPolicySignature) {
+			t.Errorf("%s: VerifyPolicy = %v; want ErrPolicySignature", name, err)
+		}
 	}
 }
 
@@ -175,7 +200,7 @@ func TestVerifyPolicyRefusals(t *testing.T) {
 		"other algorithm":   {pub, &SignedPolicy{Statement: wrongAlgBytes, Signature: ed25519.Sign(priv, wrongAlgBytes)}, ErrPolicySignature},
 		"garbage":           {pub, &SignedPolicy{Statement: []byte("{}x"), Signature: []byte{1}}, ErrInvalidPolicy},
 	} {
-		if _, err := VerifyPolicy(tc.pub, tc.signed, "acme", 0); !errors.Is(err, tc.want) {
+		if _, err := VerifyPolicy(tc.pub, tc.signed, "acme", 0, nil); !errors.Is(err, tc.want) {
 			t.Errorf("%s: VerifyPolicy = %v; want %v", name, err, tc.want)
 		}
 	}
@@ -263,7 +288,7 @@ func TestReplacePolicyConcurrentLeavesOne(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st, err := VerifyPolicy(pub, got, "acme", 0)
+		st, err := VerifyPolicy(pub, got, "acme", 0, nil)
 		want := uint64(1)
 		if existing {
 			want = 2
@@ -391,7 +416,7 @@ func TestPolicyKeyRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err := VerifyPolicy(pub, current, "acme", 0); err != nil || st.Serial != 1 || st.Policy.AllowSecretExport {
+	if st, err := VerifyPolicy(pub, current, "acme", 0, nil); err != nil || st.Serial != 1 || st.Policy.AllowSecretExport {
 		t.Fatalf("current = %+v, %v; want serial 1 unchanged", st, err)
 	}
 }
