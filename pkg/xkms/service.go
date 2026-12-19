@@ -1216,6 +1216,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1231,6 +1234,9 @@ func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, err
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1244,6 +1250,9 @@ func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, err
 // This is the primary method - use DecrypterByID for string-based lookups.
 func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
@@ -1386,6 +1395,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1402,6 +1414,9 @@ func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1417,6 +1432,9 @@ func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, _, err := getBackendForKID(kid)
@@ -1893,6 +1911,9 @@ type SignOptions struct {
 func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]byte, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
