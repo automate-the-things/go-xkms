@@ -613,6 +613,12 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 	if err != nil {
 		return nil, err
 	}
+	// A rotation creates a new version of the key's algorithm: it is new
+	// use, refused as GenerateKey refuses a key the policies allow none of
+	// the names of.
+	if err := s.permitKeyRotation(ctx, b, backendName, req.KeyID); err != nil {
+		return nil, err
+	}
 
 	// A certificate stays on the version it certifies, so the caller is told
 	// to re-issue it. The certificates are read before the rotation, so a
@@ -643,6 +649,25 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 		resp.PublicKeyPEM = pemStr
 	}
 	return resp, nil
+}
+
+// permitKeyRotation refuses the rotation of a key the caller's policies
+// would refuse to create (permitKeyCreation), judged on its current
+// version, before any version is made. With no policy store wired there is
+// nothing to judge and the key is not read.
+func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
+	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+		return nil
+	}
+	k, err := s.resolveKey(ctx, b, backendName, keyID)
+	if err != nil {
+		return err
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	return s.permitKeyCreation(ctx, b, cur.attrs)
 }
 
 // GetImportParameters retrieves the parameters needed to import a key into a backend.
@@ -1064,6 +1089,12 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
 		return nil, err
 	}
+	// The wrapping key of a by-value wrap is the caller's public key, never
+	// an AES key: a size-named AES wrap or AES_GCM names a key the call does
+	// not have, and is refused as the ByID verbs refuse a wrong-sized key.
+	if err := checkWrapKeySize(req.Algorithm, nil); err != nil {
+		return nil, err
+	}
 
 	backendName := req.Backend
 	if backendName == "" {
@@ -1126,6 +1157,11 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 		return nil, ErrNilConfig
 	}
 	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
+	// The unwrapping key is the backend's import key pair, never an AES
+	// key: see WrapKey.
+	if err := checkWrapKeySize(req.Algorithm, nil); err != nil {
 		return nil, err
 	}
 

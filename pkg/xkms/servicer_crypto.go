@@ -834,15 +834,25 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	}
 
 	var first *transport.VerifyResponse
+	var refused error
 	judged := signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}
 	for _, v := range versions {
-		// Each version is judged by the public key it verifies with.
+		// Each version is judged by the public key it verifies with. A
+		// version the policies refuse is not tried, so a signature by a
+		// permitted version still verifies; the call fails with the
+		// refusal only when no version is permitted.
 		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.permitVerifyKey(ctx, v.attrs, pubKey, judged); err != nil {
-			return nil, err
+			if !isPolicyRefusal(err) {
+				return nil, err
+			}
+			if refused == nil {
+				refused = err
+			}
+			continue
 		}
 		result, err := verifyWith(k.backend, v.attrs, pubKey, req)
 		if err != nil {
@@ -855,6 +865,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		if first == nil {
 			first = result
 		}
+	}
+	if first == nil && refused != nil {
+		return nil, refused
 	}
 	return first, nil
 }
@@ -1245,20 +1258,26 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
+	// Each version is judged by its own AEAD: one the policies now refuse
+	// is not tried, and the call is refused when they refuse every one.
+	if err := s.permitSomeDecryptVersion(ctx, k, req.Mode); err != nil {
 		return nil, err
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
 		return nil, err
 	}
-	return decryptVersioned(ctx, k, req)
+	return decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
 }
 
-// decryptVersioned decrypts req with the resolved key's selected versions and
-// reports the version that succeeded.
-func decryptVersioned(ctx context.Context, k *versionedKey, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+// decryptVersioned decrypts req with the resolved key's selected versions
+// that permit allows (permittedVersions) and reports the version that
+// succeeded.
+func decryptVersioned(ctx context.Context, k *versionedKey, req *transport.DecryptRequest, permit func(keyVersion) error) (*transport.DecryptResponse, error) {
 	versions, err := k.selectVersions(req.KeyVersion, decryptionAuthenticated(k.representative(), req))
 	if err != nil {
+		return nil, err
+	}
+	if versions, err = permittedVersions(versions, permit); err != nil {
 		return nil, err
 	}
 

@@ -19,7 +19,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -104,6 +106,13 @@ func (c *cryptoPolicyCache) clear() {
 // caller's tenant from the cache, loading them when the cache has none.
 // With no policy store wired both are nil and limit nothing; a store that
 // was configured but failed to build (SetCryptoPolicyStoreFailed) refuses.
+//
+// The tenant is the caller's own (policyTenant), which is also the tenant
+// its keys resolve in (scopedTenantIDFromContext): both are read from the
+// caller's identity, and a system-tenant caller resolves the system
+// tenant's keys and is judged by the system tenant's policy. No request
+// names another tenant's keys, so a key is always judged by the policy of
+// the tenant that owns it.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	if fault := s.cryptoPolicyFault.Load(); fault != nil {
 		return nil, nil, *fault
@@ -245,10 +254,11 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	if err != nil {
 		return err
 	}
-	if err := policyRefusal(cryptoagility.PermitAny(use, names, operator, tenant)); err != nil {
+	nameOperator, nameTenant := keyRatedPolicies(use, attrs, operator, tenant)
+	if err := policyRefusal(cryptoagility.PermitAny(use, names, nameOperator, nameTenant)); err != nil {
 		return err
 	}
-	return ecdsaCurveRefusal(use, attrs, operator, tenant)
+	return keyStrengthRefusal(use, attrs, operator, tenant)
 }
 
 // backendType is the type of a backend's key provider; empty when it has
@@ -406,18 +416,14 @@ func ecdsaCurveHash(attrs *types.KeyAttributes) crypto.Hash {
 	return crypto.SHA256
 }
 
-// ecdsaCurveRefusal refuses an ECDSA key whose curve is weaker than a
-// minimum strength a policy sets for the use. A signature is named by the
-// hash it is made with; its strength is bounded by the key's curve, which
-// is rated as the signature its curve names.
-func ecdsaCurveRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) error {
-	if attrs == nil || attrs.KeyAlgorithm != x509.ECDSA || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
+// keyStrengthRefusal refuses a key weaker than a minimum strength a policy
+// sets for the use. A signature is named by its hash, and the name does not
+// carry the key's strength, so the key is rated on its own (keyStrength):
+// an ECDSA key by its curve, an RSA key by its modulus.
+func keyStrengthRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) error {
+	bits, rated := keyStrength(use, attrs)
+	if !rated {
 		return nil
-	}
-	rated := cryptoagility.Name(ecdsaSignatureNames[ecdsaCurveHash(attrs)])
-	bits := 0
-	if kind, err := use.KindOf(rated); err == nil {
-		bits, _ = cryptoagility.Strength(kind, rated)
 	}
 	for _, p := range []*cryptoagility.Policy{operator, tenant} {
 		if p == nil {
@@ -425,11 +431,96 @@ func ecdsaCurveRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operat
 		}
 		for _, up := range p.Uses {
 			if up.Use == use && up.MinStrength > 0 && bits < up.MinStrength {
-				return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s: the key's curve rates at %d bits, below the policy's minimum of %d", use, bits, up.MinStrength)}
+				return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s: the key's %s rates at %d bits, below the policy's minimum of %d", use, keyStrengthBasis(attrs), bits, up.MinStrength)}
 			}
 		}
 	}
 	return nil
+}
+
+// keyStrength rates a classical ECDSA or RSA key for a use. An ECDSA key is
+// rated as the signature its curve names. An RSA key is rated by its modulus
+// (rsaModulusStrength); a key that names no size is rated as RSA-2048, the
+// smallest size a key is created with (types.ValidateRSAKeySize). rated is
+// false for any other key, which its names alone rate.
+func keyStrength(use cryptoagility.Use, attrs *types.KeyAttributes) (bits int, rated bool) {
+	if attrs == nil || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
+		return 0, false
+	}
+	switch attrs.KeyAlgorithm {
+	case x509.ECDSA:
+		name := cryptoagility.Name(ecdsaSignatureNames[ecdsaCurveHash(attrs)])
+		if kind, err := use.KindOf(name); err == nil {
+			bits, _ = cryptoagility.Strength(kind, name)
+		}
+		return bits, true
+	case x509.RSA:
+		size := types.RSAKeySize2048
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
+			size = attrs.RSAAttributes.KeySize
+		}
+		return rsaModulusStrength(size), true
+	}
+	return 0, false
+}
+
+// keyStrengthBasis names what keyStrength rates a key by.
+func keyStrengthBasis(attrs *types.KeyAttributes) string {
+	if attrs.KeyAlgorithm == x509.RSA {
+		return "modulus"
+	}
+	return "curve"
+}
+
+// rsaModulusStrength is the security strength in bits of an RSA modulus
+// (NIST SP 800-57 Part 1, table 2); zero below 1024 bits.
+func rsaModulusStrength(modulusBits int) int {
+	switch {
+	case modulusBits >= 15360:
+		return 256
+	case modulusBits >= 7680:
+		return 192
+	case modulusBits >= 3072:
+		return 128
+	case modulusBits >= 2048:
+		return 112
+	case modulusBits >= 1024:
+		return 80
+	}
+	return 0
+}
+
+// keyRatedPolicies returns the policies a key's signature names are judged
+// under. An RSA signature name carries no modulus size, so the name table
+// rates it as the smallest modulus, RSA-2048 (112 bits): judged by its
+// name, a 128-bit minimum would refuse RSA-3072 and RSA-4096 too. For a
+// classical RSA key the use's minimum strength is judged on the key's
+// modulus instead (keyStrengthRefusal, which the caller runs with the
+// policies as they are) and left out of the name check. An RSA modulus is
+// at most 4096 bits (types.ValidateRSAKeySize), rated at most 128 bits, so
+// every hash an RSA name carries (SHA-256 and up) is as strong as the key.
+// Any other key is judged under the policies as they are.
+func keyRatedPolicies(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) (*cryptoagility.Policy, *cryptoagility.Policy) {
+	if attrs == nil || attrs.KeyAlgorithm != x509.RSA || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
+		return operator, tenant
+	}
+	return withoutMinStrength(operator, use), withoutMinStrength(tenant, use)
+}
+
+// withoutMinStrength returns a copy of p whose policy for use sets no
+// minimum strength; p itself is not changed.
+func withoutMinStrength(p *cryptoagility.Policy, use cryptoagility.Use) *cryptoagility.Policy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Uses = slices.Clone(p.Uses)
+	for i := range cp.Uses {
+		if cp.Uses[i].Use == use {
+			cp.Uses[i].MinStrength = 0
+		}
+	}
+	return &cp
 }
 
 // chooseSignatureHash picks the hash of a sign request that names none
@@ -538,9 +629,6 @@ type judgedSigner struct {
 // request returns the signer it judged (nil when no policy governs the
 // call, or for a key the signer's public key cannot name).
 func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest) (judgedSigner, error) {
-	if k.representative() == nil {
-		return judgedSigner{}, nil
-	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
 		return judgedSigner{}, err
@@ -548,32 +636,37 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
 		return judgedSigner{}, nil
 	}
-	// A signature is made by the current version: judge that one.
+	// A signature is made by the current version: judge that one. A key
+	// with no current version is refused, never run unjudged.
 	cur, err := k.current()
 	if err != nil {
 		return judgedSigner{}, err
+	}
+	if cur.attrs == nil {
+		return judgedSigner{}, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("key %q has no version the policy can judge", k.keyID)}
 	}
 	version := cur.number
 	attrs, signer, err := signerAttributes(ctx, k.backend, cur.attrs)
 	if err != nil {
 		return judgedSigner{}, err
 	}
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
 	var chosen string
 	if r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
 		// An omitted hash takes the policies' choice for the key, not a
 		// fixed default the policies may exclude.
 		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
-			if h, ok := chooseSignatureHash(attrs, pss, operator, tenant); ok {
+			if h, ok := chooseSignatureHash(attrs, pss, nameOperator, nameTenant); ok {
 				chosen = h.String()
 				r.hash = chosen
 			}
 		}
 	}
-	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+	if err := keyStrengthRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
 		return judgedSigner{}, err
 	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, name); err != nil {
+	if err := policyRefusal(cryptoagility.Permit(cryptoagility.UseSignedDocument, name, nameOperator, nameTenant)); err != nil {
 		return judgedSigner{}, err
 	}
 	if signer == nil {
@@ -600,17 +693,18 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 			return err
 		}
 	}
-	if err := ecdsaCurveRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+	if err := keyStrengthRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
 		return err
 	}
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
-	return s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
+	return policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseSignedDocument, name, nameOperator, nameTenant, cryptoPolicyNow()))
 }
 
 // signerAttributes returns the attributes of the key the backend's signer
 // actually holds, and that signer: a classical signer whose family differs
 // from the listed one is refused, and an ECDSA signer's curve, which rates
-// its curve (ecdsaCurveRefusal), is taken from its public key, not from the
+// its curve (keyStrengthRefusal), is taken from its public key, not from the
 // listing. A quantum key is named by its listed parameter set and returns
 // no signer.
 func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*types.KeyAttributes, crypto.Signer, error) {
@@ -630,7 +724,8 @@ func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes
 
 // publicKeyAttributes returns attrs as pub, the key's actual public key,
 // describes it: a classical key whose family differs from the listed one
-// is refused, and an ECDSA key's curve is taken from pub.
+// is refused, an ECDSA key's curve is taken from pub, and an RSA key's
+// modulus size from pub's modulus.
 func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*types.KeyAttributes, error) {
 	var family x509.PublicKeyAlgorithm
 	resolved := *attrs
@@ -642,6 +737,9 @@ func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*typ
 		family = x509.Ed25519
 	case *rsa.PublicKey:
 		family = x509.RSA
+		if pub.N != nil {
+			resolved.RSAAttributes = &types.RSAAttributes{KeySize: pub.N.BitLen()}
+		}
 	default:
 		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key holds a %T, which names no scheme the policy can judge", pub)}
 	}
@@ -660,6 +758,82 @@ func storedSecretName(k *versionedKey, mode string) cryptoagility.Name {
 	}
 	name, _ := aeadName(k.representative().SymmetricAlgorithm)
 	return name
+}
+
+// isPolicyRefusal reports whether err is a policy's refusal of a name, as
+// opposed to a fault reading the policies, which refuses every version.
+func isPolicyRefusal(err error) bool {
+	return errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) || errors.Is(err, cryptoagility.ErrAlgorithmRetired)
+}
+
+// permittedVersions returns the versions check permits, in order. A version
+// the policy refuses is skipped, so a key whose older version the policy
+// now refuses still serves its permitted ones; when it refuses every
+// version, the refusal of the first is returned. Any other error of check
+// is returned as it is.
+func permittedVersions(versions []keyVersion, check func(keyVersion) error) ([]keyVersion, error) {
+	permitted := make([]keyVersion, 0, len(versions))
+	var refused error
+	for _, v := range versions {
+		err := check(v)
+		if err == nil {
+			permitted = append(permitted, v)
+			continue
+		}
+		if !isPolicyRefusal(err) {
+			return nil, err
+		}
+		if refused == nil {
+			refused = err
+		}
+	}
+	if len(permitted) == 0 && refused != nil {
+		return nil, refused
+	}
+	return permitted, nil
+}
+
+// storedSecretVersionName names the AEAD a decryption by one key version
+// runs, as storedSecretName does for the key: the version's own AEAD, so a
+// version is judged by the algorithm that decrypts.
+func storedSecretVersionName(attrs *types.KeyAttributes, mode string) cryptoagility.Name {
+	if attrs == nil || attrs.KeyType == types.KeyTypeHMAC || nonAEADMode(mode) {
+		return ""
+	}
+	if _, aead := symmetricKeyAlgorithms[attrs.SymmetricAlgorithm]; !aead {
+		return ""
+	}
+	name, _ := aeadName(attrs.SymmetricAlgorithm)
+	return name
+}
+
+// permitDecryptVersion refuses a version whose AEAD the caller's policies
+// no longer let decrypt (storedSecretVersionName).
+func (s *XKMSService) permitDecryptVersion(ctx context.Context, mode string) func(keyVersion) error {
+	return func(v keyVersion) error {
+		return s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretVersionName(v.attrs, mode))
+	}
+}
+
+// permitSomeDecryptVersion refuses a decryption, before the key is
+// admitted, when the policies let none of the key's versions decrypt.
+func (s *XKMSService) permitSomeDecryptVersion(ctx context.Context, k *versionedKey, mode string) error {
+	numbers := make([]uint32, 0, len(k.present))
+	for n := range k.present {
+		numbers = append(numbers, n)
+	}
+	// Newest first, so the refusal reported is the newest version's.
+	slices.Sort(numbers)
+	slices.Reverse(numbers)
+	versions := make([]keyVersion, 0, len(numbers))
+	for _, n := range numbers {
+		versions = append(versions, keyVersion{number: n, attrs: k.present[n]})
+	}
+	if len(versions) == 0 {
+		return s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, "")
+	}
+	_, err := permittedVersions(versions, s.permitDecryptVersion(ctx, mode))
+	return err
 }
 
 // wrapNamedAESBits is the AES key size a size-named key wrap names.

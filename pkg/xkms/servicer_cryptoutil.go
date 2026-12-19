@@ -145,7 +145,8 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	if err != nil {
 		return nil, err
 	}
-	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, "")); err != nil {
+	// Each version is judged by its own AEAD, as Decrypt judges it.
+	if err := s.permitSomeDecryptVersion(ctx, k, ""); err != nil {
 		return nil, err
 	}
 	// Each ciphertext is one decryption.
@@ -164,7 +165,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			Tag:            item.Tag,
 			GCMNonceMode:   item.GCMNonceMode,
 			KeyVersion:     item.KeyVersion,
-		})
+		}, s.permitDecryptVersion(ctx, ""))
 		if err != nil {
 			results[i].Error = err.Error()
 			continue
