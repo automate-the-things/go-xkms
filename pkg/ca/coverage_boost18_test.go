@@ -42,7 +42,7 @@ func TestNewHierarchicalCA_NilParams_B18(t *testing.T) {
 func TestNewHierarchicalCA_NilConfig_B18(t *testing.T) {
 	t.Parallel()
 	backend, cs := newB9Backend(t)
-	_, err := NewHierarchicalCA(&MultiIdentityParams{KeyStore: backend, CertStore: cs})
+	_, err := NewHierarchicalCA(&MultiIdentityParams{UnloggedIssuance: true, KeyStore: backend, CertStore: cs})
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
 

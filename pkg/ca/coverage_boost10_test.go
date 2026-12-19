@@ -58,13 +58,14 @@ func TestCreateIntermediateCertificates_NoSelectedCA_B10(t *testing.T) {
 	config.SelectedCA = 0
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	// SelectedCA 0 keeps the root as the issuing certificate; the
@@ -137,7 +138,7 @@ func TestNewFromMultiIdentityConfig_NilConfig_B10(t *testing.T) {
 // TestNewFromMultiIdentityConfig_NilConfigField_B10 exercises the nil mp.Config guard.
 func TestNewFromMultiIdentityConfig_NilConfigField_B10(t *testing.T) {
 	t.Parallel()
-	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{})
+	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{UnloggedIssuance: true})
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
 
@@ -427,7 +428,7 @@ func TestParams_Validate_NilConfig_B10(t *testing.T) {
 // TestSigner_NotInitialized_B10 exercises ErrNotInitialized in Signer.
 func TestSigner_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Signer(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -544,7 +545,7 @@ func TestGetXSignedCertificates_InvalidPEM_B10(t *testing.T) {
 // TestCACertificate_NotInitialized_B10 exercises ErrNotInitialized in CACertificate.
 func TestCACertificate_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CACertificate()
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -579,7 +580,7 @@ func TestMergeSubjects_PartialOverride_B10(t *testing.T) {
 // TestCABundleFiltered_NotInitialized_B10 exercises ErrNotInitialized guard.
 func TestCABundleFiltered_NotInitialized_B10(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	_, err := ca.CABundleFiltered(types.StoreSoftware, x509.ECDSA)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

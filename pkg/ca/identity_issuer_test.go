@@ -190,7 +190,7 @@ func TestIssuerForIdentity_Errors(t *testing.T) {
 	assert.Equal(t, "No Such CA", notFound.CommonName)
 
 	// Uninitialized CA.
-	uninitialized := &CA{config: clusterTestConfig()}
+	uninitialized := &CA{unloggedIssuance: true, config: clusterTestConfig()}
 	_, _, err = uninitialized.IssuerForIdentity(context.Background(), "Test Cluster CA")
 	require.ErrorIs(t, err, ErrNotInitialized)
 }

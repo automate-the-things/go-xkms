@@ -267,6 +267,7 @@ func TestRootCertificate_SwitchFallback_B13(t *testing.T) {
 	require.NoError(t, err)
 
 	ca := &CA{
+		unloggedIssuance: true,
 		rootCert:         rootCert,
 		intermediateCert: intCert,
 		certStore:        cs, // certStore exists but has NO certs stored

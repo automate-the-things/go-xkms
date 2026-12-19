@@ -33,7 +33,7 @@ func TestCA_IsInitialized(t *testing.T) {
 }
 
 func TestCA_IsInitialized_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	assert.False(t, ca.IsInitialized())
 }
 
@@ -46,7 +46,7 @@ func TestCA_Public(t *testing.T) {
 }
 
 func TestCA_Public_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	pub := ca.Public()
 	assert.Nil(t, pub)
 }
@@ -78,7 +78,7 @@ func TestCA_Identity(t *testing.T) {
 }
 
 func TestCA_Identity_NilConfig(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	id := ca.Identity()
 	assert.Empty(t, id)
 }
@@ -100,7 +100,7 @@ func TestCA_Sign(t *testing.T) {
 }
 
 func TestCA_Sign_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	digest := sha256.Sum256([]byte("test"))
 	_, err := ca.Sign(rand.Reader, digest[:], crypto.SHA256)
 	assert.ErrorIs(t, err, ErrNotInitialized)
@@ -160,7 +160,7 @@ func TestCA_Revoke_AlreadyRevoked(t *testing.T) {
 }
 
 func TestCA_Revoke_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.Revoke(context.Background(), big.NewInt(1), 1)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -184,7 +184,7 @@ func TestCA_GenerateCRL(t *testing.T) {
 }
 
 func TestCA_GenerateCRL_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.GenerateCRL(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -225,7 +225,7 @@ func TestCA_IssueCertificate(t *testing.T) {
 }
 
 func TestCA_IssueCertificate_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	request := &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "test"},
@@ -265,7 +265,7 @@ func TestCA_IssueCertificateForKey_Errors(t *testing.T) {
 	require.NoError(t, err)
 	valid := &CertificateRequest{Subject: Subject{CommonName: "ceremony-admin"}, Valid: 30}
 
-	_, err = (&CA{}).IssueCertificateForKey(context.Background(), valid, &subjectKey.PublicKey)
+	_, err = (&CA{unloggedIssuance: true}).IssueCertificateForKey(context.Background(), valid, &subjectKey.PublicKey)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 
 	ca := setupTestCA(t)
@@ -343,7 +343,7 @@ func TestCA_CACertificate(t *testing.T) {
 }
 
 func TestCA_CACertificate_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CACertificate()
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -356,7 +356,7 @@ func TestCA_CABundle(t *testing.T) {
 }
 
 func TestCA_CABundle_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundle()
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

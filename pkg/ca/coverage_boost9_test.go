@@ -110,7 +110,7 @@ func setupEd25519CA(t *testing.T) *CA {
 // TestSign_NotInitialized exercises the ErrNotInitialized guard at the top of Sign.
 func TestSign_NotInitialized_B9(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Sign(nil, []byte("digest"), nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -133,7 +133,7 @@ func TestSign_Success_B9(t *testing.T) {
 // force-marked initialized but has no issuing identity configured.
 func TestSign_GetSignerError_B9(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	ca.initialized.Store(true)
 	_, err := ca.Sign(rand.Reader, []byte("payload"), nil)
 	require.Error(t, err)
@@ -246,26 +246,28 @@ func TestLoad_RootKeyNotFound_B9(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	initCA := &CA{
-		config:      config,
-		keyStore:    initBackend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: initBackend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         initBackend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: initBackend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, initCA.Init(context.Background()))
 
 	// Use a fresh empty backend (no keys) but same certstore (cert exists).
 	emptyBackend, _ := newB9Backend(t)
 	loadCA := &CA{
-		config:      config,
-		keyStore:    emptyBackend, // keys missing here
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: emptyBackend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         emptyBackend, // keys missing here
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: emptyBackend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	err := loadCA.Load(context.Background())
 	require.Error(t, err)
@@ -338,13 +340,14 @@ func TestCreateRootCertificate_WithSANsAndURLs_B9(t *testing.T) {
 	// Use the direct CA struct with the multi-identity config so that
 	// createRootCertificate reads SANS and URL fields from rootIdentity.
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 
@@ -930,13 +933,14 @@ func TestCreateIntermediateCertificates_WithSANsAndURLs_B9(t *testing.T) {
 	config.Identity[1].IssuingCertificateURLs = []string{"http://aia.example.com/int.crt"}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	require.NotNil(t, ca.intermediateCert)

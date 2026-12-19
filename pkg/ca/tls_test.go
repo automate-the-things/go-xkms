@@ -481,7 +481,7 @@ func setupTLSTestCA(t *testing.T) *CA {
 }
 
 func TestCA_TLSCertificate_NotInitialized(t *testing.T) {
-	ca := &CA{} // not initialized
+	ca := &CA{unloggedIssuance: true} // not initialized
 	_, err := ca.TLSCertificate(context.Background(), &types.KeyAttributes{CN: "test"})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -493,13 +493,13 @@ func TestCA_TLSCertificate_NilAttrs(t *testing.T) {
 }
 
 func TestCA_TLSConfig_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TLSConfig(context.Background(), &types.KeyAttributes{CN: "test"})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
 func TestCA_TLSConfigWithOptions_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TLSConfigWithOptions(context.Background(), &types.KeyAttributes{CN: "test"}, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -515,19 +515,19 @@ func TestCA_TLSConfigWithOptions_InvalidOptions(t *testing.T) {
 }
 
 func TestCA_ServerTLSConfig_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.ServerTLSConfig(context.Background(), &types.KeyAttributes{CN: "test"}, false)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
 func TestCA_ClientTLSConfig_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.ClientTLSConfig(context.Background(), &types.KeyAttributes{CN: "test"}, "example.com")
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
 func TestCA_MutualTLSConfig_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.MutualTLSConfig(context.Background(), &types.KeyAttributes{CN: "test"})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
