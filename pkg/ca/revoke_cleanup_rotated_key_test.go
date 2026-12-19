@@ -22,7 +22,8 @@ import (
 // TestRevokeCert_KeepsKeyRotatedBeforeReissuance: the key a certificate was
 // issued with is rotated under the same attributes before any certificate
 // for the new key exists. Revoking the old certificate with DeleteKeys keeps
-// the rotated key: it is not the key the revoked certificate certifies.
+// the rotated key: it is not the key the revoked certificate certifies. The
+// revocation reports the kept key and leaves its record in place.
 func TestRevokeCert_KeepsKeyRotatedBeforeReissuance(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
@@ -35,7 +36,11 @@ func TestRevokeCert_KeepsKeyRotatedBeforeReissuance(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, samePublicKey(rotated.Public(), cert.PublicKey), "rotation replaced the key")
 
-	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
+	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true})
+	require.ErrorIs(t, err, ErrKeyCertMismatch, "a key not shown to be the certificate's is reported kept")
+	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec, "the record of the kept key stays")
 
 	kept, err := ca.keyStore.Signer(ctx, sharedKeyAttrs(keyCN))
 	require.NoError(t, err, "the rotated key is kept")

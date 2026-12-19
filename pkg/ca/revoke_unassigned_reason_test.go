@@ -101,7 +101,7 @@ func TestRevokeCert_KeepsReplacementCertificate(t *testing.T) {
 // TestRevokeCert_KeepsReplacementKey: when the revoked certificate's key
 // was deleted and a new key generated since under the same attributes, the
 // cleanup keeps the new key: it deletes a key only while it is still the
-// revoked certificate's.
+// revoked certificate's, and reports the kept key with its record in place.
 func TestRevokeCert_KeepsReplacementKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
@@ -114,7 +114,11 @@ func TestRevokeCert_KeepsReplacementKey(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, pubA.Equal(certB.PublicKey), "the replacement has a new key")
 
-	require.NoError(t, ca.RevokeCert(ctx, certA, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
+	err := ca.RevokeCert(ctx, certA, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true})
+	require.ErrorIs(t, err, ErrKeyCertMismatch, "the key under the revoked certificate's attributes is another key: it is kept and reported")
+	rec, err := ca.readIssuedKeyRecord(ctx, certA.SerialNumber)
+	require.NoError(t, err)
+	require.NotNil(t, rec, "the record of the kept key stays")
 
 	revoked, err := ca.IsRevoked(certA.SerialNumber)
 	require.NoError(t, err)
