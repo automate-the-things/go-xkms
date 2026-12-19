@@ -77,7 +77,6 @@ type ReleaseCondition struct {
 	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
 }
 
-
 // UnmarshalJSON decodes a condition with its launch measurements in either
 // stored form: the bare base64 digests written now, or the {name, digest}
 // objects written before, whose digests it keeps. A policy record stored in

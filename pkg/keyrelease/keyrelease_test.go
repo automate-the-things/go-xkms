@@ -536,7 +536,6 @@ func TestReleaseKey_ErrReleaseNotPermitted(t *testing.T) {
 	}
 }
 
-
 // A release counts as one use of the key (section 5): MaxUsageCount runs
 // out by releases, and a refused release uses nothing.
 func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {
