@@ -742,7 +742,6 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	}
 }
 
-
 // A launch log submitted with a quote takes its register out of the boot
 // replay; through AppraiseQuote, that register is an unlisted firmware
 // claim by register alone, the baseline is absent and the result is not
