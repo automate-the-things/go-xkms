@@ -3430,9 +3430,11 @@ jobs:
         # #3475 (the race detector runs once): race-rest runs every package
         # of the module no shard runs (make coverage-race-rest: internal/...,
         # test/..., scripts/..., examples/..., the mocks and helpers,
-        # pkg/tpm2) under -race with the shards' tags; stubs runs the
-        # packages holding a `!<backend tag>` file under -race without the
-        # backend tags (make test-backend-stubs). Neither writes a profile.
+        # pkg/tpm2) under -race with the shards' tags, with no profile;
+        # stubs runs the packages holding a `!<backend tag>` file, and the
+        # coverage-scope packages importing them, under -race without the
+        # backend tags (make test-backend-stubs) and writes the profile
+        # coverage-total merges with the shards' (COVERAGE_STUB_PROFILE=given).
         part: ['1', '2', '3', '4', extras, lanes, race-rest, stubs]
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
@@ -3656,7 +3658,7 @@ jobs:
           # The container works on a copy of the checkout: copy the shard's
           # profile and package lists (the lanes part: its two profiles) back
           # for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ matrix.part == 'lanes' && 'build/coverage' || contains(fromJSON('["1","2","3","4"]'), matrix.part) && 'build/coverage/shards' || '' }}
+          IN_IMAGE_COPY_OUT: ${{ contains(fromJSON('["lanes","stubs"]'), matrix.part) && 'build/coverage' || contains(fromJSON('["1","2","3","4"]'), matrix.part) && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
         # suite, or its other lanes; the threshold is coverage-total's. The
@@ -3694,6 +3696,18 @@ jobs:
             build/coverage/shards/shard-${{ matrix.part }}.out
             build/coverage/shards/shard-${{ matrix.part }}.pkgs
             build/coverage/shards/all-${{ matrix.part }}.pkgs
+          if-no-files-found: error
+          retention-days: 3
+
+      # CUSTOMIZE (go-xkms, #3475): the stubs part's profile
+      # (BACKEND_STUB_PROFILE in the Makefile), which coverage-total merges
+      # with the shards' before it judges the threshold.
+      - name: Upload the backend stub builds' coverprofile
+        if: ${{ !cancelled() && matrix.part == 'stubs' && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-stubs
+          path: build/coverage/backend-stubs.out
           if-no-files-found: error
           retention-days: 3
 
@@ -3939,9 +3953,23 @@ jobs:
           name: coverage-lanes
           path: build/coverage
 
+      - name: Download the backend stub builds' coverprofile (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-stubs
+          path: build/coverage
+
+      - name: Download the backend stub builds' coverprofile (Gitea, LAN)
+        if: github.server_url != 'https://github.com'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-stubs
+          path: build/coverage
+
       - name: make coverage-total (merge and the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given COVERAGE_STUB_PROFILE=given"
 
       - name: Tear down
         if: always()
