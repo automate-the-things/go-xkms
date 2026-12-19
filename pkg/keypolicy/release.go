@@ -14,11 +14,8 @@
 package keypolicy
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
-	"reflect"
 	"strings"
 	"time"
 
@@ -63,118 +60,6 @@ type ReleaseCondition struct {
 type LaunchMeasurement struct {
 	Name   string `json:"name"`
 	Digest []byte `json:"digest"`
-}
-
-// releaseConditionFields and launchMeasurementFields are the decoded types
-// without their UnmarshalJSON methods.
-type (
-	releaseConditionFields  ReleaseCondition
-	launchMeasurementFields LaunchMeasurement
-)
-
-// UnmarshalJSON sets the fields of c that data gives and keeps every field
-// data omits, as the decoder does for any struct, so an update decoded onto
-// a stored condition never drops a restriction it does not name. A whole
-// replacement decodes into a fresh ReleaseCondition. A list data gives is
-// decoded into fresh storage: a list c shares with another condition is
-// never written into, and [null] never keeps the entry it would overwrite.
-// A member given as null keeps the field (fieldGiven).
-// A field the condition does not define is refused, whatever decoder calls
-// this, so an unknown restriction is never ignored, and so is a member data
-// names twice (objectMembers). A null data leaves c as it was.
-func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
-	var given releaseConditionFields
-	if err := decodeStrict(data, &given); err != nil {
-		return err
-	}
-	keys, err := objectMembers(data)
-	if err != nil {
-		return err
-	}
-	merged := releaseConditionFields(*c)
-	dst := reflect.ValueOf(&merged).Elem()
-	src := reflect.ValueOf(given)
-	for i := range dst.NumField() {
-		if fieldGiven(keys, dst.Type().Field(i)) {
-			dst.Field(i).Set(src.Field(i))
-		}
-	}
-	*c = ReleaseCondition(merged)
-	return nil
-}
-
-// fieldGiven reports whether keys, the object members of the decoded data,
-// name f, matching its JSON name case-insensitively as the decoder does,
-// with a value other than null. A null member keeps the field of the
-// condition decoded onto, as the decoder keeps a string it is given null
-// for: an update never lowers a stored minimum root class, drops a list of
-// restrictions or zeroes the age by naming it null.
-// objectMembers returns the members of the JSON object data, or nil for a
-// null data. A member named twice, matching case-insensitively as the
-// decoder does, is refused: the decoder takes the last value given and keeps
-// the field for a null one, so a repeated name could set a field one way and
-// have it judged as given another, and a null after an explicit minimum
-// root class would keep the lower one stored.
-func objectMembers(data []byte) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	if tok == nil {
-		return nil, nil
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return nil, fmt.Errorf("release condition is not a JSON object")
-	}
-	members := make(map[string]json.RawMessage)
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, _ := tok.(string)
-		for k := range members {
-			if strings.EqualFold(k, name) {
-				return nil, fmt.Errorf("release condition member %q is given more than once", name)
-			}
-		}
-		var v json.RawMessage
-		if err := dec.Decode(&v); err != nil {
-			return nil, err
-		}
-		members[name] = v
-	}
-	return members, nil
-}
-
-func fieldGiven(keys map[string]json.RawMessage, f reflect.StructField) bool {
-	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	for k, v := range keys {
-		if strings.EqualFold(k, name) {
-			return !bytes.Equal(bytes.TrimSpace(v), []byte("null"))
-		}
-	}
-	return false
-}
-
-// UnmarshalJSON replaces m with the launch measurement data gives, refusing
-// a field it does not define.
-func (m *LaunchMeasurement) UnmarshalJSON(data []byte) error {
-	var f launchMeasurementFields
-	if err := decodeStrict(data, &f); err != nil {
-		return err
-	}
-	*m = LaunchMeasurement(f)
-	return nil
-}
-
-// decodeStrict decodes the JSON value data into v, refusing a field v does
-// not define.
-func decodeStrict(data []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
 }
 
 // MaxEvidenceAge returns MaxEvidenceAgeSeconds as a duration.

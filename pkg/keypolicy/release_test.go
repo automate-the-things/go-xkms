@@ -18,10 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,19 +76,59 @@ func TestReleaseCondition_RootClassFieldsRoundTripThroughStore(t *testing.T) {
 	virtual.MinRootClass = claims.RootVirtual
 	virtual.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM, "paravisor:openhcl"}
 
-	for keyID, cond := range map[string]*ReleaseCondition{"hw": hardware, "vtpm": virtual} {
-		rec := Implicit(keyID, "software")
-		rec.Policy = &Policy{Version: 1, Release: cond}
-		require.NoError(t, s.Put(ctx, "acme", rec), keyID)
-
+	load := func(keyID string) *ReleaseCondition {
+		t.Helper()
 		got, found, err := s.Load(ctx, "acme", "software", keyID)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.NotNil(t, got.Policy)
 		require.NotNil(t, got.Policy.Release)
-		assert.Equal(t, cond.MinRootClass, got.Policy.Release.MinRootClass, keyID)
-		assert.Equal(t, cond.VTPMBoundaries, got.Policy.Release.VTPMBoundaries, keyID)
-		assert.Equal(t, cond.EffectiveMinRootClass(), got.Policy.Release.EffectiveMinRootClass(), keyID)
+		return got.Policy.Release
+	}
+
+	for keyID, cond := range map[string]*ReleaseCondition{"hw": hardware, "vtpm": virtual} {
+		rec := Implicit(keyID, "software")
+		rec.Policy = &Policy{Version: 1, Release: cond}
+		require.NoError(t, s.Put(ctx, "acme", rec), keyID)
+
+		got := load(keyID)
+		assert.Equal(t, cond.MinRootClass, got.MinRootClass, keyID)
+		assert.Equal(t, cond.VTPMBoundaries, got.VTPMBoundaries, keyID)
+		assert.Equal(t, cond.EffectiveMinRootClass(), got.EffectiveMinRootClass(), keyID)
+	}
+
+	// CompareAndPut creates a record with its class and boundaries, changes
+	// the boundaries and their order, and drops them for a hardware minimum.
+	virtualWith := func(boundaries ...string) *ReleaseCondition {
+		c := validCondition()
+		c.MinRootClass = claims.RootVirtual
+		c.VTPMBoundaries = boundaries
+		return c
+	}
+	created := Implicit("cas", "software")
+	created.Policy = &Policy{Version: 1, Release: virtualWith(claims.BoundaryInGuestSVSM)}
+	swapped, err := s.CompareAndPut(ctx, "acme", nil, created)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	got := load("cas")
+	assert.Equal(t, claims.RootVirtual, got.MinRootClass)
+	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, got.VTPMBoundaries)
+
+	for version, next := range []*ReleaseCondition{
+		virtualWith(claims.BoundaryHypervisor, claims.BoundaryInGuestSVSM),
+		hardware,
+	} {
+		stored, found, err := s.Load(ctx, "acme", "software", "cas")
+		require.NoError(t, err)
+		require.True(t, found)
+		updated := *stored
+		updated.Policy = &Policy{Version: uint64(version) + 2, Release: next}
+		swapped, err := s.CompareAndPut(ctx, "acme", stored, &updated)
+		require.NoError(t, err)
+		require.True(t, swapped)
+		got := load("cas")
+		assert.Equal(t, next.MinRootClass, got.MinRootClass)
+		assert.Equal(t, next.VTPMBoundaries, got.VTPMBoundaries, "an update replaces the boundaries, or drops them")
 	}
 }
 
@@ -442,29 +479,6 @@ func TestReleaseCondition_StoredRepeatedBoundaryStillReleases(t *testing.T) {
 	require.NoError(t, s.Put(ctx, "acme", next), "a Put that keeps the stored condition lands")
 }
 
-// A condition that names a member twice is refused, whatever case either
-// name is in and whichever value is null: a null after an explicit minimum
-// root class never keeps the lower stored one.
-func TestReleaseCondition_RepeatedMemberRefused(t *testing.T) {
-	stored := validCondition()
-	for _, body := range []string{
-		`{"min_root_class":"hardware-rooted","MIN_ROOT_CLASS":null}`,
-		`{"MIN_ROOT_CLASS":null,"min_root_class":"hardware-rooted"}`,
-		`{"min_root_class":"hardware-rooted","min_root_class":null}`,
-		`{"min_root_class":"hardware-rooted","min_root_class":"platform-rooted"}`,
-		`{"launch_measurements":[],"Launch_Measurements":null}`,
-	} {
-		t.Run(body, func(t *testing.T) {
-			update := *stored
-			assert.Error(t, json.Unmarshal([]byte(body), &update))
-			assert.Equal(t, *stored, update, "a refused update leaves the condition as it was")
-		})
-	}
-	update := *stored
-	require.NoError(t, json.Unmarshal([]byte(`{"min_root_class":"hardware-rooted"}`), &update))
-	assert.Equal(t, claims.RootHardwareRooted, update.EffectiveMinRootClass())
-}
-
 // TestStoreCountsUsesUnderAStoredInvalidCondition: a record stored before
 // Put refused invalid release conditions still has its uses counted, so its
 // usage-count limit still refuses the use past it.
@@ -601,148 +615,44 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	return out
 }
 
-func TestReleaseCondition_RefusedUpdateKeepsLaunchDigest(t *testing.T) {
-	stored := validCondition()
-	stored.MinRootClass = claims.RootVirtual
-	stored.VTPMBoundaries = []string{claims.BoundaryInGuestSVSM}
-	want := slices.Clone(stored.LaunchMeasurements[0].Digest)
-	name := stored.LaunchMeasurements[0].Name
-
-	// The update is decoded onto a copy that shares the stored condition's
-	// lists, then refused.
-	update := *stored
-	body := fmt.Sprintf(`{"platform_classes":["confidential-vm"],"reference_values":["payments-cvm-2026-12"],`+
-		`"launch_measurements":[{"name":%q,"digest":[9,9,9]}],"max_evidence_age_seconds":-1}`, name)
-	require.NoError(t, json.Unmarshal([]byte(body), &update))
-	requireInvalidCondition(t, &update)
-	assert.Equal(t, []byte{9, 9, 9}, update.LaunchMeasurements[0].Digest)
-	assert.Equal(t, want, stored.LaunchMeasurements[0].Digest, "the refused update changed the stored digest")
-
-	// A field the update omits is kept from the condition it decoded onto.
-	assert.Equal(t, claims.RootVirtual, update.MinRootClass)
-	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, update.VTPMBoundaries)
-	assert.Equal(t, claims.RootVirtual, stored.MinRootClass)
-	assert.Equal(t, []string{claims.BoundaryInGuestSVSM}, stored.VTPMBoundaries)
-}
-
-// Decoding onto a populated condition keeps every restriction the input
-// omits: an update naming the classes, reference values and age keeps the
-// required launch measurement, so it never releases without it. A whole
-// replacement decodes into a fresh condition and keeps nothing.
-func TestReleaseCondition_PartialUpdateKeepsOmittedRestrictions(t *testing.T) {
-	stored := validCondition()
-	want := slices.Clone(stored.LaunchMeasurements)
-	body := `{"PLATFORM_CLASSES":["tpm"],"reference_values":["golden-2"],"max_evidence_age_seconds":120}`
-
-	update := *stored
-	require.NoError(t, json.Unmarshal([]byte(body), &update))
-	require.NoError(t, update.Validate())
-	assert.Equal(t, []string{"tpm"}, update.PlatformClasses, "the case-insensitive name is given")
-	assert.Equal(t, []string{"golden-2"}, update.ReferenceValues)
-	assert.Equal(t, int64(120), update.MaxEvidenceAgeSeconds)
-	assert.Equal(t, want, update.LaunchMeasurements, "the omitted launch measurement is kept")
-
-	var fresh ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(body), &fresh))
-	assert.Empty(t, fresh.LaunchMeasurements, "a fresh decode replaces the whole condition")
-
-	// A given list replaces the stored one in fresh storage: [null] is a
-	// zero entry, refused, and the stored entry is untouched.
-	update = *stored
-	require.NoError(t, json.Unmarshal([]byte(`{"launch_measurements":[null]}`), &update))
-	requireInvalidCondition(t, &update)
-	assert.Equal(t, want, stored.LaunchMeasurements)
-
-	// A null condition leaves the populated one as it was.
-	update = *stored
-	require.NoError(t, json.Unmarshal([]byte(`null`), &update))
-	assert.Equal(t, *stored, update)
-}
-
-// A member given as null keeps the stored field, as the decoder keeps a
-// string given null: an update naming the minimum root class null never
-// lowers a hardware-rooted condition to platform-rooted, a null list never
-// drops the launch measurements it would replace, and a null age never
-// zeroes a working age.
-func TestReleaseCondition_NullMemberKeepsStoredField(t *testing.T) {
-	stored := validCondition()
-	stored.MinRootClass = claims.RootHardwareRooted
+// A release condition decodes as any struct does: the condition has no
+// decode of its own, so a stored record whose condition carries a member a
+// later version adds still loads, and an omitted, null or repeated member
+// is decoded as the decoder decodes it for a struct without methods.
+func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
+	type plain ReleaseCondition
+	populated := func() *ReleaseCondition {
+		c := validCondition()
+		c.MinRootClass = claims.RootVirtual
+		c.VTPMBoundaries = []string{claims.BoundaryHypervisor}
+		return c
+	}
 	for _, body := range []string{
-		`{"min_root_class":null}`,
-		`{"MIN_ROOT_CLASS":null,"reference_values":["payments-cvm-2026-12"]}`,
+		`{"platform_classes":["confidential-vm"]}`,
+		`{"vtpm_boundaries":null,"min_root_class":null}`,
 		`{"launch_measurements":null}`,
-		`{"max_evidence_age_seconds":null}`,
-		`{"platform_classes":null,"vtpm_boundaries":null}`,
+		`{"a_later_field":true,"platform_classes":["tpm"]}`,
+		`{"min_root_class":"hardware-rooted","MIN_ROOT_CLASS":"virtual"}`,
+		`{"launch_measurements":[{"name":"kernel","digest":"AQI=","later":1}]}`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			update := *stored
-			require.NoError(t, json.Unmarshal([]byte(body), &update))
-			assert.Equal(t, *stored, update)
-			assert.Equal(t, claims.RootHardwareRooted, update.EffectiveMinRootClass())
-			require.NoError(t, update.Validate())
-		})
-	}
-}
-
-func TestReleaseCondition_UnknownFieldRefused(t *testing.T) {
-	for name, body := range map[string]string{
-		"unknown restriction":       `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,"min_tcb_version":7}`,
-		"misspelled restriction":    `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age":60}`,
-		"unknown measurement field": `{"platform_classes":["tpm"],"reference_values":["golden"],"max_evidence_age_seconds":60,"launch_measurements":[{"name":"m","digest":"AQI=","pcr":7}]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var c ReleaseCondition
-			assert.Error(t, json.Unmarshal([]byte(body), &c), "json.Unmarshal")
-
-			var rec Record
-			assert.Error(t, json.Unmarshal([]byte(`{"key_id":"k","policy":{"release":`+body+`}}`), &rec), "record")
-
-			strict := json.NewDecoder(strings.NewReader(`{"key_id":"k","policy":{"release":` + body + `}}`))
-			strict.DisallowUnknownFields()
-			assert.Error(t, strict.Decode(&rec), "strict decoder")
+			got := populated()
+			want := plain(*populated())
+			require.NoError(t, json.Unmarshal([]byte(body), &want))
+			require.NoError(t, json.Unmarshal([]byte(body), got))
+			assert.Equal(t, ReleaseCondition(want), *got)
 		})
 	}
 
-	// Every known field still decodes.
-	var c ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
-		`"launch_measurements":[{"name":"m","digest":"AQI="}],"max_evidence_age_seconds":60,`+
-		`"min_root_class":"virtual","vtpm_boundaries":["in-guest-svsm"]}`), &c))
-	require.NoError(t, c.Validate())
-	assert.Equal(t, []byte{1, 2}, c.LaunchMeasurements[0].Digest)
+	later, err := json.Marshal(validCondition())
+	require.NoError(t, err)
+	later = append(later[:len(later)-1], []byte(`,"a_later_field":true}`)...)
+	s, _ := storeWithStoredRelease(t, later)
+	got, found, err := s.Load(context.Background(), "acme", "software", "k")
+	require.NoError(t, err, "a record a later version wrote still loads")
+	require.True(t, found)
+	assert.Equal(t, validCondition(), got.Policy.Release)
 }
-
-// A stored record keeps whether its maximum evidence age was given: an
-// omitted age reads back as omitted and is written back without the field,
-// while an explicit zero, which a store could hold before the field became
-// optional, reads back as zero and is still invalid, so it releases nothing.
-// An explicit null maximum evidence age is given and empty: it is refused
-// by Validate and at write, never read as an omitted age that the server's
-// configured maximum would then judge.
-// The decoder matches the age's name case-insensitively, as it matches
-// every field's: a zero or null age under any capitalisation is given and
-// empty, refused by Validate and at write, never read as an omitted age.
-// Decoding onto a populated condition keeps every field the input omits, as
-// the decoder does for any struct: an update naming only the platform
-// classes and reference values keeps the launch measurements and the short
-// age, and decoding never writes into the slices of the condition it read.
-// An update decoded onto a copy of a condition, then refused, leaves the
-// condition it copied as it was: decoding a launch digest given as a list of
-// numbers never writes into the digest the copy shares with it.
-// A partial update that gives a list decodes it into fresh storage: [null]
-// never keeps the stored entry it would overwrite, and is refused as it is
-// on a fresh condition. An omitted list keeps the stored one (#3434).
-// cloneCondition copies c with its lists, as a stored condition is copied
-// before an update is decoded onto it.
-// Release restrictions decode strictly: a field the condition or a launch
-// measurement does not define is refused, whether or not the caller's
-// decoder refuses unknown fields, so no restriction is silently dropped.
-// A maximum evidence age too large to be a time.Duration is refused by
-// Validate and at write with an *InvalidReleaseConditionError; the largest
-// age that fits is accepted.
-// The maximum evidence age keeps the Go types existing callers compile
-// against: an int64 field of seconds and a method returning the duration,
-// zero when the condition omits the age.
 
 // A record stored with a release condition that no longer validates can
 // still be revoked or disabled: a write that keeps the stored condition
