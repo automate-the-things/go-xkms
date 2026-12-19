@@ -413,9 +413,8 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 // this build does not compute, or a bound offer without the suite the
 // release is wrapped with, is ReasonNoAllowedAlgorithm, not a mismatch; a
 // confidential-VM format whose appraisal is not a ProtocolBinding is
-// ReasonKeyBinding, unless the appraisal names the boundary of a bound vTPM,
-// which certifies the recipient key as a TPM does. An absent suite offer is
-// the default suite (contract §6).
+// ReasonKeyBinding, whatever vTPM boundary it names. An absent suite offer
+// is the default suite (contract §6).
 func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
@@ -424,10 +423,11 @@ func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	}
 	pb, ok := a.(ProtocolBinding)
 	if !ok {
-		// A confidential VM with a bound vTPM: its report data binds the
-		// vTPM's attestation key, and the recipient key is certified by
-		// that key as for a TPM (contract §2), so it is judged as a TPM's.
-		if protocolBoundFormats[a.Format()] && a.VTPMBoundary() == "" {
+		// A confidential VM's report data binds the nonce, the offer and a
+		// key by a binding digest (contract §3), whatever vTPM boundary the
+		// appraisal names: the SHA-512 digest of the raw key leaves the
+		// nonce and the offer outside the binding, so it never judges one.
+		if protocolBoundFormats[a.Format()] {
 			return nil, ReasonKeyBinding, fmt.Sprintf("%s evidence is not judged by the protocol binding digest", a.Format())
 		}
 		sum := sha512.Sum512(raw)
