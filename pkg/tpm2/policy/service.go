@@ -462,6 +462,14 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 			return nil, err
 		}
 	case counter >= p.revokeEpoch:
+		// The counter moved for this revoke. When the scope has not
+		// recorded the move, as when the increment's result was lost, the
+		// other policies are re-signed at it.
+		if counter > scope.Epoch {
+			if _, err := s.resignAll(ctx, st, scope, counter, nil, nil); err != nil {
+				return nil, err
+			}
+		}
 		return p, nil
 	}
 	epoch, err := s.incrementCounter(st, scope)
