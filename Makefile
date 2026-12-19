@@ -2837,7 +2837,10 @@ endif
 # backslash-continued shell chain with $(ci_sync_devcontainer_workspace).
 ci_sync_devcontainer_workspace = if [ "$(COMPOSE_RUN_ID)" != "local" ] && ! $(DOCKER_COMPOSE) exec -T devcontainer test -f /workspace/go.mod >/dev/null 2>&1; then echo "$(CYAN)$(BOLD)→ Populating devcontainer /workspace from this job's checkout (CI)...$(RESET)"; tar -cf - . | $(DOCKER_COMPOSE) exec -T devcontainer tar -xf - --no-same-owner -C /workspace; fi
 
-# Helper to run command in devcontainer (auto-starts if needed)
+# Helper to run command in devcontainer (auto-starts if needed). An optional
+# third argument is a shell step run once the devcontainer is up, before the
+# command; it may set exec_user, the --user the command is exec'd as, and
+# exits the recipe when it fails.
 define run_in_devcontainer
 	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
@@ -2845,9 +2848,9 @@ define run_in_devcontainer
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth; \
 		$(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; \
-		$(ci_sync_devcontainer_workspace); \
+		$(ci_sync_devcontainer_workspace); exec_user=; $(if $(3),$(3);) \
 		echo "$(CYAN)$(BOLD)→ Running in devcontainer: $(2)$(RESET)"; \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && $(1)"; \
+		$(DOCKER_COMPOSE) exec -T $${exec_user:+--user "$$exec_user"} devcontainer bash -c "cd $(DEVCONTAINER_REPO) && $(1)"; \
 	fi
 endef
 
@@ -5455,9 +5458,16 @@ integration-test-initceremony:
 # a job cancelled before that leaves them to clean-test-containers and, for
 # those its still-running go test starts later, devcontainer-clean, both of
 # which CI's teardown runs if: always().
+#
+# The suite calls docker on the host's socket, bind-mounted into the
+# devcontainer, which keeps the host's docker group id; the devcontainer's user
+# is not in that group. kubernetes_docker_user runs this one go test as the
+# same user with the socket's group as its group (exec --user uid:gid), and
+# refuses a socket owned by group 0, which would hand it root's group.
+kubernetes_docker_user = exec_user=$$($(DOCKER_COMPOSE) exec -T devcontainer sh -c 'gid=$$(stat -c %g /var/run/docker.sock) && [ "$$gid" -ne 0 ] && echo "$$(id -u):$$gid"') && [ -n "$$exec_user" ] || { echo "✗ The docker socket group in the devcontainer is unreadable or root"; exit 1; }
 integration-test-kubernetes:
 	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
-	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes); rc=$$?; $(clean_kubernetes_harness); exit $$rc
+	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes,$(kubernetes_docker_user)); rc=$$?; $(clean_kubernetes_harness); exit $$rc
 	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote

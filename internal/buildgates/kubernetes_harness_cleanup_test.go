@@ -73,6 +73,86 @@ func TestKubernetesIntegrationTargetRemovesHarnessAfterFailedGoTest(t *testing.T
 	assertHarnessRemoved(t, log, out)
 }
 
+// kubernetesDockerUserFake is a docker CLI for the integration target run
+// from the host: it runs the devcontainer's `sh -c` step itself, with stat
+// printing $FAKE_SOCK_GID as the socket's group and id printing 1000, and
+// answers every other call with success.
+const kubernetesDockerUserFake = `#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+for last; do :; done
+case "$*" in
+"ps "*) echo c0ffee ;;
+*" devcontainer sh -c "*) PATH="$FAKE_TOOLS:$PATH" sh -c "$last"; exit $? ;;
+esac
+exit 0
+`
+
+// runKubernetesTargetFromHost runs integration-test-kubernetes outside the
+// devcontainer against kubernetesDockerUserFake with the socket owned by gid,
+// and returns make's output, its error and the docker calls.
+func runKubernetesTargetFromHost(t *testing.T, gid string) (out, calls string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	tools := filepath.Join(dir, "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(dir, "docker"): kubernetesDockerUserFake,
+		filepath.Join(tools, "stat"): "#!/bin/sh\necho \"$FAKE_SOCK_GID\"\n",
+		filepath.Join(tools, "id"):   "#!/bin/sh\necho 1000\n",
+	}
+	for path, body := range files {
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(dir, "docker.log")
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "XKMS_DEVCONTAINER=") && !strings.HasPrefix(kv, "exec_user=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL=", "FAKE_LOG="+log, "FAKE_TOOLS="+tools, "FAKE_SOCK_GID="+gid,
+		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err = runMakeReal(t, env, "integration-test-kubernetes", "IT_PROJECT="+harnessCleanupProject,
+		"GOMODAUTH_FILE="+filepath.Join(dir, "gomodauth.env"))
+	logged, _ := os.ReadFile(log)
+	return out, string(logged), err
+}
+
+// TestKubernetesIntegrationTargetRunsGoTestWithSocketGroup: the suite's go
+// test calls docker on the host's socket, whose group the devcontainer's user
+// is not in; the target execs that one command as the same user with the
+// socket's group, and refuses a socket of group 0 without running it.
+func TestKubernetesIntegrationTargetRunsGoTestWithSocketGroup(t *testing.T) {
+	out, calls, err := runKubernetesTargetFromHost(t, "998")
+	if err != nil {
+		t.Fatalf("integration-test-kubernetes failed:\n%s\ndocker calls:\n%s", out, calls)
+	}
+	var goTest string
+	for _, c := range strings.Split(calls, "\n") {
+		if strings.Contains(c, " bash -c ") && strings.Contains(c, "./test/integration/kubernetes/") {
+			goTest = c
+		}
+	}
+	if !strings.Contains(goTest, " exec -T --user 1000:998 devcontainer bash -c ") {
+		t.Fatalf("the go test exec %q does not run as uid 1000 with the socket's group 998; docker calls:\n%s", goTest, calls)
+	}
+
+	out, calls, err = runKubernetesTargetFromHost(t, "0")
+	if err == nil {
+		t.Fatalf("integration-test-kubernetes ran with a socket of group 0:\n%s", out)
+	}
+	if strings.Contains(calls, " bash -c ") {
+		t.Fatalf("the go test ran although the socket's group is 0; docker calls:\n%s", calls)
+	}
+	if !strings.Contains(out, "docker socket group in the devcontainer is unreadable or root") {
+		t.Fatalf("no refusal message:\n%s", out)
+	}
+}
+
 // TestCleanTestContainersRemovesKubernetesHarnessOfRun holds that
 // clean-test-containers, which CI's teardown runs if: always(), removes the
 // harness containers of a cancelled job's run.
