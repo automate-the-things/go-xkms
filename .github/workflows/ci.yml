@@ -4747,7 +4747,7 @@ jobs:
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils
+            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
           - shard: 2
             suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
           - shard: 3
@@ -4764,6 +4764,8 @@ jobs:
             suites: integration-test-awskms integration-test-frost integration-test-initceremony
           - shard: 9
             suites: integration-test-cli
+          - shard: 10
+            suites: integration-test-kubernetes
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.

@@ -26,17 +26,22 @@ import (
 
 // The appraiser and its options.
 type (
-	Appraiser = xkmsappraisal.Appraiser
-	Option    = xkmsappraisal.Option
+	Appraiser                      = xkmsappraisal.Appraiser
+	Option                         = xkmsappraisal.Option
+	TenantEndorsementIntermediates = xkmsappraisal.TenantEndorsementIntermediates
 )
 
 var (
-	NewAppraiser         = xkmsappraisal.NewAppraiser
-	WithClock            = xkmsappraisal.WithClock
-	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
-	WithResultIssuer     = xkmsappraisal.WithResultIssuer
-	WithResults          = xkmsappraisal.WithResults
-	WithSigningKeySource = xkmsappraisal.WithSigningKeySource
+	NewAppraiser                = xkmsappraisal.NewAppraiser
+	WithClock                   = xkmsappraisal.WithClock
+	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
+	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
+	WithResultIssuer            = xkmsappraisal.WithResultIssuer
+	WithResults                 = xkmsappraisal.WithResults
+	WithSigningKeySource        = xkmsappraisal.WithSigningKeySource
+
+	WithTenantEndorsementIntermediates = xkmsappraisal.WithTenantEndorsementIntermediates
 )
 
 // The appraisal store: endorsements, reference values and signing-key
@@ -70,6 +75,7 @@ type (
 )
 
 var (
+	LayerResultID      = xkmsappraisal.LayerResultID
 	NewStore           = xkmsappraisal.NewStore
 	ValidateName       = xkmsappraisal.ValidateName
 	ValidateRepository = xkmsappraisal.ValidateRepository
@@ -94,6 +100,8 @@ type (
 	HostAppraisal        = xkmsappraisal.HostAppraisal
 	ContainerEvidence    = xkmsappraisal.ContainerEvidence
 	PCRDivergence        = xkmsappraisal.PCRDivergence
+	StageClaim           = xkmsappraisal.StageClaim
+	StageList            = xkmsappraisal.StageList
 )
 
 const (
@@ -109,6 +117,12 @@ const (
 	AppraisalCheckAndroidKey    = xkmsappraisal.AppraisalCheckAndroidKey
 	AppraisalCheckEKCertificate = xkmsappraisal.AppraisalCheckEKCertificate
 	AppraisalCheckLaunchLog     = xkmsappraisal.AppraisalCheckLaunchLog
+
+	// The classes of a boot-stage claim.
+	StageMeasured = xkmsappraisal.StageMeasured
+	StageEndorsed = xkmsappraisal.StageEndorsed
+	StageAbsent   = xkmsappraisal.StageAbsent
+	StageUnlisted = xkmsappraisal.StageUnlisted
 
 	BaselineSourceSigned = xkmsappraisal.BaselineSourceSigned
 	EvidenceRefusedCode  = xkmsappraisal.EvidenceRefusedCode
@@ -155,11 +169,23 @@ type (
 	QuoteClock        = xkmsappraisal.QuoteClock
 	ResultStore       = xkmsappraisal.ResultStore
 	AtomicResultStore = xkmsappraisal.AtomicResultStore
+	DAOResultStore    = xkmsappraisal.DAOResultStore
+	LaunchEntry       = xkmsappraisal.LaunchEntry
+	PolicyException   = xkmsappraisal.PolicyException
 )
 
 var (
 	NewResults         = xkmsappraisal.NewResults
+	NewDAOResultStore  = xkmsappraisal.NewDAOResultStore
 	AttestationSubject = xkmsappraisal.AttestationSubject
+)
+
+// The result format this code writes, the platform class of a TPM quote
+// appraisal and the policy exception of an allow-unsigned launch.
+const (
+	ResultFormatVersion          = xkmsappraisal.ResultFormatVersion
+	PlatformClassTPM             = xkmsappraisal.PlatformClassTPM
+	PolicyExceptionAllowUnsigned = xkmsappraisal.PolicyExceptionAllowUnsigned
 )
 
 // Typed errors.
@@ -210,4 +236,6 @@ var (
 	ErrResultsConfig               = xkmsappraisal.ErrResultsConfig
 	ErrResultContended             = xkmsappraisal.ErrResultContended
 	ErrMeasurementRegisterNotReset = xkmsappraisal.ErrMeasurementRegisterNotReset
+	ErrResultExists                = xkmsappraisal.ErrResultExists
+	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
 )

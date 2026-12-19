@@ -173,10 +173,12 @@ In a handler:
 
 ```go
 identity := auth.GetIdentity(r.Context())
-if err := authorizer.Authorize(r.Context(), identity, auth.ResourceKeys, auth.ActionList); err != nil {
+if err := authorizer.Authorize(r.Context(), identity, auth.ResourceBackends, auth.ActionList); err != nil {
     // 403
 }
 ```
 
-`auth.ResourceKeys` is defined at `pkg/auth/permissions.go:40` and
-`auth.ActionList` at `:135`.
+`auth.ResourceBackends` is defined at `pkg/auth/permissions.go:51` and
+`auth.ActionList` at `:191`. Families go-qrdb's SDK re-exports (keys,
+certs, users, ...) have no `auth.Resource*` constant: their gates name the
+SDK's `qrdbsdk.Permission*` constant.
