@@ -68,7 +68,6 @@ func TestLockWrites_DelayedWriteAfterTakeoverCommitsNothing(t *testing.T) {
 	require.True(t, isTombstone(record), "a holder past its lease cleared a tombstone")
 }
 
-
 // A record whose stored bytes are not the re-encoding of the record they
 // decode to (a field a newer node writes) is still changed and removed:
 // the write is guarded on the bytes as stored.

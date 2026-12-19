@@ -56,7 +56,6 @@ func TestDAOStore_NewDAOStore_NilFactory(t *testing.T) {
 	assert.Nil(t, store)
 }
 
-
 // A storage that cannot write a record and the store revision in one
 // guarded batch is refused when the store is built, not at its first write.
 func TestDAOStore_NewDAOStore_RefusesAStorageWithoutGuardedBatches(t *testing.T) {

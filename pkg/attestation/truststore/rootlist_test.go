@@ -265,12 +265,11 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	_, _, err = store.Get(ctx, Fingerprint(superseded))
 	require.ErrorIs(t, err, ErrCertificateNotFound)
 
-	// A root held one by one beside a list keeps both grants: see
-	// TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant.
+	// A root held one by one beside a list keeps the list's grant when its
+	// own is removed: see
+	// TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly.
 	for name, fp := range map[string]string{"listed": Fingerprint(listed), "superseded": Fingerprint(superseded)} {
 		require.ErrorIs(t, store.Delete(ctx, fp), errRootListManaged, "remove %s", name)
-		_, err = store.SetPurpose(ctx, fp, PurposeSynced)
-		require.ErrorIs(t, err, errRootListManaged, "quarantine %s", name)
 	}
 	_, err = store.SetPurpose(ctx, Fingerprint(other), PurposeTPMManufacturer)
 	require.ErrorIs(t, err, errRootListManaged, "a move into a list-managed purpose")
@@ -282,6 +281,15 @@ func TestRootListAdministration_ReflectsTheEffectiveSet(t *testing.T) {
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
 	assert.NotContains(t, removed, Fingerprint(both))
+
+	// A quarantine is never refused: the listed root stops anchoring.
+	for name, fp := range map[string]string{"listed": Fingerprint(listed), "superseded": Fingerprint(superseded)} {
+		_, err = store.SetPurpose(ctx, fp, PurposeSynced)
+		require.NoError(t, err, "quarantine %s", name)
+	}
+	anchors, err = store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(anchors))
 
 	// A root no list manages is still removed and quarantined as before.
 	_, err = store.SetPurpose(ctx, Fingerprint(other), PurposeSynced)

@@ -64,11 +64,6 @@ func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testi
 	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, both))
 	require.NoError(t, err)
 
-	_, err = store.SetPurpose(ctx, Fingerprint(both), PurposeSynced)
-	require.ErrorIs(t, err, errRootListManaged, "quarantine of a root the TPM list carries")
-	snap, err := store.platformRootSnapshot(context.Background())
-	require.NoError(t, err)
-	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
 	require.NoError(t, store.Delete(ctx, Fingerprint(both)), "the TPM list blocked the removal of the user-ca grant")
 
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
@@ -80,7 +75,7 @@ func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testi
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
 	assert.NotContains(t, removed, Fingerprint(both))
-	snap, err = store.platformRootSnapshot(context.Background())
+	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
 }

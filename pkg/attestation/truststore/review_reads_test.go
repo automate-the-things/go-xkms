@@ -42,10 +42,10 @@ func TestCertificatesByPurpose_QuarantineDuringTheReadIsNotCorrupt(t *testing.T)
 	assert.Contains(t, fingerprints(certs), fingerprint)
 }
 
-// A quarantine of a root an image-signer list carries is refused, though
-// the root also has an individual tpm-manufacturer record: the list's grant
-// would keep the certificate usable for image verification.
-func TestQuarantine_RefusedWhileAnyListCarriesTheRoot(t *testing.T) {
+// A quarantine of a root an image-signer list carries, beside an individual
+// tpm-manufacturer record, succeeds and takes effect for image verification
+// too: the list's grant does not keep the certificate in use.
+func TestQuarantine_WithdrawsTheRootFromEveryListThatCarriesIt(t *testing.T) {
 	store, _ := newSharedTrustStores(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
@@ -56,8 +56,8 @@ func TestQuarantine_RefusedWhileAnyListCarriesTheRoot(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.SetPurpose(ctx, fingerprint, PurposeSynced)
-	require.ErrorIs(t, err, errRootListManaged, "a quarantine left the image-signer list's grant standing")
+	require.NoError(t, err)
 	signers, err := store.CertificatesByPurpose(PurposeImageSigner)
 	require.NoError(t, err)
-	assert.Contains(t, fingerprints(signers), fingerprint)
+	assert.NotContains(t, fingerprints(signers), fingerprint, "a quarantine left the image-signer list's grant standing")
 }

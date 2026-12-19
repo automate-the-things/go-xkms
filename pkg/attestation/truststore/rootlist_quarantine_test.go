@@ -14,6 +14,7 @@ package truststore
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/pem"
 	"testing"
 
@@ -93,4 +94,81 @@ func TestDelete_QuarantinedRootNoTPMListCarriesIsRemoved(t *testing.T) {
 	snap, err := store.platformRootSnapshot(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, snap.Removed, Fingerprint(held))
+}
+
+// A quarantine is never refused: a root a held tpm-manufacturer list
+// carries and one a held image-signer list carries are both quarantined,
+// also while a quarantine list is held, and then anchor nothing for any
+// reader of any purpose.
+func TestSetPurpose_QuarantineOfAListCarriedRootSucceedsAndAnchorsNothing(t *testing.T) {
+	store, _ := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	akRoot := generateTestCert(t, "Compromised AK Root")
+	signer := generateTestCert(t, "Compromised Image Signer")
+	keptAK := generateTestCert(t, "Kept AK Root")
+	keptSigner := generateTestCert(t, "Kept Image Signer")
+	other := generateTestCert(t, "Quarantine Listed Root")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, akRoot, keptAK))
+	require.NoError(t, err)
+	_, err = store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, signer, keptSigner))
+	require.NoError(t, err)
+	holdQuarantineList(t, store, other)
+
+	meta, err := store.SetPurpose(ctx, Fingerprint(akRoot), PurposeSynced)
+	require.NoError(t, err, "the quarantine of a root a tpm-manufacturer list carries was refused")
+	assert.Equal(t, PurposeSynced, meta.Purpose)
+	meta, err = store.SetPurpose(ctx, Fingerprint(signer), PurposeSynced)
+	require.NoError(t, err, "the quarantine of a root an image-signer list carries was refused")
+	assert.Equal(t, PurposeSynced, meta.Purpose)
+
+	tpm, err := store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.Equal(t, []string{Fingerprint(keptAK)}, fingerprints(tpm))
+	images, err := store.CertificatesByPurpose(PurposeImageSigner)
+	require.NoError(t, err)
+	assert.Equal(t, []string{Fingerprint(keptSigner)}, fingerprints(images))
+	snap, err := store.platformRootSnapshot(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, snap.Quarantined, Fingerprint(akRoot))
+	quarantined, err := store.CertificatesByPurpose(PurposeSynced)
+	require.NoError(t, err)
+	assert.Subset(t, fingerprints(quarantined), []string{Fingerprint(akRoot), Fingerprint(signer), Fingerprint(other)})
+}
+
+// A root imported straight into quarantine is not refused because a list
+// carries it or a quarantine list is held.
+func TestAdd_QuarantineIsNotRefusedBesideHeldLists(t *testing.T) {
+	store, _ := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	signer := generateTestCert(t, "Compromised Image Signer")
+	fresh := generateTestCert(t, "Compromised Unlisted Root")
+	other := generateTestCert(t, "Quarantine Listed Root")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, signer))
+	require.NoError(t, err)
+	holdQuarantineList(t, store, other)
+
+	require.NoError(t, store.Add(ctx, signer, purposeOpts(PurposeSynced)))
+	require.NoError(t, store.Add(ctx, fresh, purposeOpts(PurposeSynced)))
+
+	images, err := store.Anchors(ctx, PurposeImageSigner)
+	require.NoError(t, err)
+	assert.Empty(t, images)
+	quarantined, err := store.CertificatesByPurpose(PurposeSynced)
+	require.NoError(t, err)
+	assert.Subset(t, fingerprints(quarantined), []string{Fingerprint(signer), Fingerprint(fresh), Fingerprint(other)})
+}
+
+// holdQuarantineList stores a held quarantine list carrying roots.
+func holdQuarantineList(t *testing.T, store *DAOStore, roots ...*x509.Certificate) {
+	t.Helper()
+	list := &TrustRootListEntity{Purpose: string(PurposeSynced), Sequence: 1}
+	for _, root := range roots {
+		list.Roots = append(list.Roots, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})))
+	}
+	list.SetEntityID(store.rootListID(PurposeSynced))
+	saved, err := store.lists.SaveIfAbsent(context.Background(), list)
+	require.NoError(t, err)
+	require.True(t, saved)
 }

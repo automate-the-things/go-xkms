@@ -23,10 +23,9 @@ import (
 )
 
 // Quarantining a root by its fingerprint while a held list of another
-// purpose carries the same certificate would leave the list's grant in
-// place: the root would keep anchoring chains after a reported success, so
-// the quarantine is refused and nothing changes.
-func TestSetPurpose_QuarantineOfAListCarriedRootIsRefused(t *testing.T) {
+// purpose carries the same certificate succeeds, and the list's grant does
+// not keep the root anchoring chains.
+func TestSetPurpose_QuarantineOfAListCarriedRootWithdrawsTheListGrant(t *testing.T) {
 	store, _ := newSharedTrustStores(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
@@ -36,11 +35,14 @@ func TestSetPurpose_QuarantineOfAListCarriedRootIsRefused(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
-	require.ErrorIs(t, err, errRootListManaged)
+	require.NoError(t, err)
 
 	anchors, err := store.Anchors(ctx, PurposeImageSigner)
 	require.NoError(t, err)
-	assert.Equal(t, []string{Fingerprint(root)}, fingerprints(anchors), "a refused quarantine changed the record")
+	assert.Empty(t, anchors)
+	anchors, err = store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.Empty(t, anchors, "the tpm-manufacturer list kept a quarantined root in use")
 }
 
 // A config root a held list already carries is held: startup seeding
