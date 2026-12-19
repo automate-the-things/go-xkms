@@ -618,13 +618,16 @@ var vaultErrors = map[int]error{
 }
 
 // rpcRefusal is a phone's refusal with a verify-user or phone-only code. It
-// matches ErrRequestFailed and the pairingproto sentinel of its code. The
-// type is not exported: callers match the refusal with errors.Is on those
-// sentinels. A vault code is a VaultError instead.
+// matches the *errs.Detail of ErrRequestFailed this transport has always
+// returned for a refusal (the phone's code and message) and the pairingproto
+// sentinel of its code. The type is not exported: callers match the refusal
+// with errors.Is on those sentinels, or errors.As on *errs.Detail. A vault
+// code is a VaultError instead.
 type rpcRefusal struct {
 	code    int
 	message string
-	// causes holds ErrRequestFailed, then the pairingproto sentinel.
+	// causes holds the *errs.Detail of ErrRequestFailed, then the
+	// pairingproto sentinel.
 	causes []error
 }
 
@@ -633,7 +636,8 @@ func (e *rpcRefusal) Error() string {
 	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, e.causes[len(e.causes)-1], e.code, e.message)
 }
 
-// Unwrap returns ErrRequestFailed and the pairingproto sentinel.
+// Unwrap returns the *errs.Detail of ErrRequestFailed and the pairingproto
+// sentinel.
 func (e *rpcRefusal) Unwrap() []error {
 	return e.causes
 }
@@ -658,7 +662,11 @@ func rpcError(rpcErr *pairingproto.RPCError) error {
 	if _, ok := vaultErrors[rpcErr.Code]; ok {
 		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
 	}
-	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: []error{ErrRequestFailed, mapped}}
+	detail := &errs.Detail{
+		Err:    ErrRequestFailed,
+		Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+	}
+	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: []error{detail, mapped}}
 }
 
 // VaultError is a phone's password-vault refusal (a code of the vault block,
