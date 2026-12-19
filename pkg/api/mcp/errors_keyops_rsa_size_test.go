@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,4 +47,22 @@ func TestMapKeyOpError_RSAWrappingKeySizeIsInvalidParams(t *testing.T) {
 			assert.False(t, keyErr.Internal())
 		})
 	}
+}
+
+// TestHandleExportKey_RSAWrappingKeySizeIsInvalidParams proves the registered
+// xkms.exportKey handler reports a backend export refused for its wrapping
+// key's RSA size as Invalid params, as REST and gRPC do, not an internal
+// error.
+func TestHandleExportKey_RSAWrappingKeySizeIsInvalidParams(t *testing.T) {
+	provider := newMCPExportOnlyProvider()
+	provider.exportErr = &errs.Detail{Err: &types.RSAKeySizeError{Requested: 1024}, Detail: "wrapping key"}
+	server := setupCapabilitySplitServer(t, "export-only", provider)
+
+	_, err := server.handleExportKey(context.Background(), mcpRPC(t, "xkms.exportKey", ExportKeyParams{
+		KeyID: "export-me", Backend: "export-only", Algorithm: "RSAES_OAEP_SHA_256",
+	}))
+	var keyErr *KeyOpError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, ErrCodeInvalidParams, keyErr.Code)
+	assert.False(t, keyErr.Internal())
 }
