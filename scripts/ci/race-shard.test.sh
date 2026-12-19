@@ -65,12 +65,15 @@ case "$*" in
 esac
 EOF
 chmod +x "$tmp/fakego"
+# scripts/unit-test-pkgs.sh runs a bare go: the fake answers it on PATH too.
+mkdir -p "$tmp/bin"
+ln -s "$tmp/fakego" "$tmp/bin/go"
 
 module="example.com/m/internal/x example.com/m/pkg/a example.com/m/pkg/b example.com/m/pkg/tpm2"
 scope="example.com/m/pkg/a example.com/m/pkg/b example.com/m/pkg/tpm2"
 
 rest() {
-	make --no-print-directory race-rest-pkgs GO="$tmp/fakego" COVERAGE_DIR="$tmp/cov" \
+	PATH="$tmp/bin:$PATH" make --no-print-directory race-rest-pkgs GO="$tmp/fakego" COVERAGE_DIR="$tmp/cov" \
 		FAKE_MODULE="$module" FAKE_SCOPE="$scope" "$@" >"$tmp/out" 2>"$tmp/err"
 }
 

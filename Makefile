@@ -945,6 +945,7 @@ test-scripts:
 	@bash test/scripts/touched-packages.test.sh
 	@bash test/scripts/lint-scope.test.sh
 	@bash scripts/ci/race-shard.test.sh
+	@bash test/scripts/unit-test-pkgs.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
@@ -983,14 +984,14 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # The coverage gates (coverage, coverage-unit-shard, coverage-total) never
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
-# unit_test_list is the shell pipeline printing the unit-test packages of the
+# unit_test_list is the shell command printing the unit-test packages of the
 # patterns $(1) under the build tags $(2), less UNIT_TEST_EXCLUDE. Discovery
 # takes the tags the tests then run with: an untagged go list leaves out a
 # package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
 # kubernetes), so it never reached the test command at all.
-# The list is captured before it is filtered, so a go list that fails stops
-# the recipe instead of handing a partial list on (no pipefail in sh).
-unit_test_list = { _utl_pkgs=$$($(GO) list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null) || { echo "go list $(1) failed" >&2; exit 1; }; printf "%s\n" "$$_utl_pkgs" | grep -v -E "$(UNIT_TEST_EXCLUDE)"; }
+# scripts/unit-test-pkgs.sh keeps go list's errors: it prints them and exits
+# non-zero on a failure, retrying a module-fetch error once (go-xkms#3191).
+unit_test_list = bash scripts/unit-test-pkgs.sh "$(UNIT_TEST_EXCLUDE)" -tags="$(call go_tags,$(2))" $(1)
 unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
@@ -1041,7 +1042,7 @@ test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
-	pkgs=$$($(unit_test_pkg_list)); \
+	pkgs=$$($(unit_test_pkg_list)) || exit $$?; \
 	if [ -z "$$pkgs" ]; then \
 		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
 		exit 1; \
