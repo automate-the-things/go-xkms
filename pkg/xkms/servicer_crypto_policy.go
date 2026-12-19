@@ -67,6 +67,9 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	if err := s.authorizeAudited(ctx, "", auth.ResourceCryptoPolicy, auth.ActionGet); err != nil {
+		return nil, err
+	}
 	store := s.cryptoPolicies.load()
 	switch req.Scope {
 	case transport.CryptoPolicyScopeOperator:
@@ -103,6 +106,9 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
 	if req == nil {
 		return nil, ErrNilRequest
+	}
+	if err := s.authorizeAudited(ctx, "", auth.ResourceCryptoPolicy, auth.ActionUpdate); err != nil {
+		return nil, err
 	}
 	store := s.cryptoPolicies.load()
 	switch req.Scope {

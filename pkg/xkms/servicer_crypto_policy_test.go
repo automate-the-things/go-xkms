@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
@@ -146,6 +147,37 @@ func TestCryptoPolicy_TenantCannotWriteTheOperatorPolicy(t *testing.T) {
 	got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
 	require.NoError(t, err)
 	assert.Zero(t, got.Revision)
+}
+
+
+// TestCryptoPolicy_ServiceDecidesThePermission holds that the service itself
+// decides crypto_policy:get and crypto_policy:update, so an embedded caller
+// (no transport in front) without the grant is refused, and a refused write
+// leaves the revision as it was.
+func TestCryptoPolicy_ServiceDecidesThePermission(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	svc.SetAuthorizer(auth.NewAuthorizer(&grantSetRBAC{grants: map[string]bool{"crypto_policy:get": true}}))
+
+	for _, tc := range []struct {
+		ctx   context.Context
+		scope string
+	}{
+		{tenantCtx("tenant-a"), transport.CryptoPolicyScopeTenant},
+		{systemCtx(), transport.CryptoPolicyScopeOperator},
+		{systemCtx(), transport.CryptoPolicyScopeTenant},
+	} {
+		_, err := setCryptoPolicy(tc.ctx, svc, tc.scope, 0, digestPolicy(types.HashSHA256))
+		requireDenied(t, err)
+		got, err := svc.CryptoPolicyGet(tc.ctx, &transport.CryptoPolicyRequest{Scope: tc.scope})
+		require.NoError(t, err)
+		assert.Zero(t, got.Revision, "a refused write changes nothing")
+	}
+
+	svc.SetAuthorizer(auth.NewAuthorizer(&grantSetRBAC{grants: map[string]bool{"crypto_policy:update": true}}))
+	_, err := svc.CryptoPolicyGet(tenantCtx("tenant-a"), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+	requireDenied(t, err)
+	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, digestPolicy(types.HashSHA256))
+	require.NoError(t, err)
 }
 
 func TestCryptoPolicy_AnotherTenantRefused(t *testing.T) {
