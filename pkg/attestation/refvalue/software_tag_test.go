@@ -104,12 +104,17 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 		16: []any{map[int]any{24: "lib", 26: map[int]any{17: []any{payloadFile("app", 0x33)}}}},
 	})
 	flat := payloadTag(t, map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}})
+	flatTag, err := SoftwareTagFromCoSWID(flat)
+	if err != nil {
+		t.Fatalf("SoftwareTagFromCoSWID: %v", err)
+	}
 	for name, tc := range map[string]struct {
-		body []byte
-		tags int
+		body  []byte
+		tags  int
+		files int
 	}{
-		"a nested file":   {nested, 1},
-		"top-level files": {flat, 1},
+		"a nested file":   {nested, 1, 0},
+		"top-level files": {flat, 1, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := newKey(t, elliptic.P256())
@@ -123,6 +128,16 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 			}
 			if len(m.SoftwareTags) != tc.tags {
 				t.Fatalf("software tags = %d, want %d", len(m.SoftwareTags), tc.tags)
+			}
+			// The tag keeps its tag-id, so a reference sharing it stays
+			// ambiguous, and a nested tag keeps none of its top-level files,
+			// so evidence naming them finds no reference.
+			tag := m.SoftwareTags[0]
+			if !bytes.Equal(tag.TagID, flatTag.TagID) {
+				t.Fatalf("tag-id = %x, want %x", tag.TagID, flatTag.TagID)
+			}
+			if len(tag.Files) != tc.files {
+				t.Fatalf("files = %d, want %d", len(tag.Files), tc.files)
 			}
 		})
 	}
