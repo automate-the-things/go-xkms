@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -95,8 +96,22 @@ func iakCertDERFromCSR(packedCSR []byte) ([]byte, error) {
 // resolving against server and a single device spec named "dev1", TPM left
 // nil so it opens and provisions the in-process simulator exactly as
 // production configuration with no TPM section would.
-func deviceHandlerRouter(t *testing.T, server *testutil.FakeACMEDirectory, port string) http.Handler {
+// freeChallengePort returns a loopback TCP port nothing listens on, so
+// tests in parallel packages never bind the same fixed challenge port.
+func freeChallengePort(t *testing.T) string {
 	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, l.Close())
+	return port
+}
+
+func deviceHandlerRouter(t *testing.T, server *testutil.FakeACMEDirectory) http.Handler {
+	t.Helper()
+
+	port := freeChallengePort(t)
 
 	cfg := svc.DefaultConfig()
 	cfg.Storage.Options["path"] = t.TempDir()
@@ -142,7 +157,7 @@ func TestDeviceEnroll_Success(t *testing.T) {
 		return [][]byte{iakDER, idevid}, nil
 	})
 
-	router := deviceHandlerRouter(t, server, "19811")
+	router := deviceHandlerRouter(t, server)
 
 	rec := doRequest(router, http.MethodPost, "/api/v1/device/enroll", jsonBody(t, map[string]string{"name": "dev1"}))
 	if rec.Code != http.StatusOK {
@@ -166,7 +181,7 @@ func TestDeviceAttest_Success(t *testing.T) {
 		[]string{"http-01", "enroll-01", "device-attest-01"},
 		[][]byte{attestCert})
 
-	router := deviceHandlerRouter(t, server, "19812")
+	router := deviceHandlerRouter(t, server)
 
 	rec := doRequest(router, http.MethodPost, "/api/v1/device/attest", jsonBody(t, map[string]string{"name": "dev1"}))
 	if rec.Code != http.StatusOK {
