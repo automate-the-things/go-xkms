@@ -195,10 +195,11 @@ func (r *approvalReader) condition() (PolicyCondition, error) {
 
 // bindingApprovals returns the scope authority and the encoded approvals a
 // binding record for scope's policy name carries: none for a revoked policy.
-// The approvals keep their branch positions; a revoked branch's entry is
-// empty, and a policy approved in part has no entry for its revoked
-// branches after the last approved one. Approvals signed by different authorities (a key created while the
-// scope's authority rotates) are also left out; finishing the rotation
+// A policy approved in part carries its approved branches' approvals
+// alone, each naming the branch it approves, so the record stays at
+// store.TPMPolicyBindingVersion, which every reader takes. Approvals signed
+// by different authorities (a key created while the scope's authority
+// rotates) are also left out; finishing the rotation
 // refreshes every record of the scope.
 func bindingApprovals(r PolicyBindingResolver, scope, name string) ([]byte, [][]byte, error) {
 	approvals, err := r.Approvals(scope, name)
@@ -208,16 +209,11 @@ func bindingApprovals(r PolicyBindingResolver, scope, name string) ([]byte, [][]
 	if err != nil {
 		return nil, nil, err
 	}
-	positions, err := approvalPositions(approvals)
-	if err != nil {
-		return nil, nil, err
-	}
 	var authority []byte
 	encoded := make([][]byte, 0, len(approvals))
-	for k, approval := range approvals {
-		for len(encoded) < positions[k] {
-			// A revoked branch: an empty entry keeps the next one's position.
-			encoded = append(encoded, []byte{})
+	for _, approval := range approvals {
+		if approval == nil {
+			return nil, nil, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "nil approval"}
 		}
 		public := tpm2.Marshal(approval.AuthorityPublic)
 		if authority == nil {
@@ -231,7 +227,7 @@ func bindingApprovals(r PolicyBindingResolver, scope, name string) ([]byte, [][]
 		}
 		encoded = append(encoded, approval)
 	}
-	if authority == nil {
+	if len(encoded) == 0 {
 		return nil, nil, nil
 	}
 	return authority, encoded, nil
@@ -328,15 +324,10 @@ func NewStaticPolicyResolver(records ...[]byte) (*StaticPolicyResolver, error) {
 	return r, nil
 }
 
-// staticApprovals decodes and checks binding's approvals. An empty entry is
-// a revoked branch and has no approval; each other approval carries its
-// entry's position.
+// staticApprovals decodes and checks binding's approvals.
 func staticApprovals(binding *store.TPMPolicyBinding) ([]*PolicyApproval, error) {
 	approvals := make([]*PolicyApproval, 0, len(binding.Approvals))
-	for i, encoded := range binding.Approvals {
-		if len(encoded) == 0 {
-			continue
-		}
+	for _, encoded := range binding.Approvals {
 		approval, err := unmarshalPolicyApproval(encoded)
 		if err != nil {
 			return nil, err
@@ -347,7 +338,6 @@ func staticApprovals(binding *store.TPMPolicyBinding) ([]*PolicyApproval, error)
 		if err := validateApproval(approval, binding, tpm2.TPMAlgID(binding.HashAlg)); err != nil {
 			return nil, err
 		}
-		approval.Position = i
 		approvals = append(approvals, approval)
 	}
 	return approvals, nil
@@ -373,8 +363,8 @@ func (r *StaticPolicyResolver) PolicyIndex(scope, name string) (PolicyIndexInfo,
 }
 
 // Approvals returns the approvals the binding record of scope's policy name
-// carries, one per approved branch with its Position (none for a revoked
-// branch), or ErrPolicyRevoked when it carries none.
+// carries, one per approved branch (none for a revoked branch), or
+// ErrPolicyRevoked when it carries none.
 func (r *StaticPolicyResolver) Approvals(scope, name string) ([]*PolicyApproval, error) {
 	b, err := r.binding(scope, name)
 	if err != nil {

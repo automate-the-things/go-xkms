@@ -25,7 +25,7 @@ import (
 //
 //	offset  size  field
 //	     0     4  magic ("XTPB")
-//	     4     1  version (3, or 4 for a policy approved in part)
+//	     4     1  version (3)
 //	     5     4  policy NV index handle, big endian
 //	     9     2  policy hash TPM_ALG_ID, big endian
 //	    11     1  flags
@@ -39,8 +39,7 @@ import (
 //	           a  scope authority public area (TPM2B_PUBLIC)
 //	           1  approval count
 //	              per approval: 2-byte big-endian length, then the approval
-//	              as pkg/tpm2 encodes it; in version 4 a zero length is a
-//	              revoked branch, which version 3 never holds
+//	              as pkg/tpm2 encodes it
 //
 // The authority and approvals let a node authorize the policy offline,
 // without the policy registry. A record written while the policy is revoked
@@ -53,15 +52,8 @@ import (
 // the session still has to reach the authPolicy sealed into the object's
 // TPM-protected public area.
 const (
-	// TPMPolicyBindingVersion is the version of a binding record whose
-	// approvals are all present, or absent for a revoked policy.
+	// TPMPolicyBindingVersion is the version of the binding record format.
 	TPMPolicyBindingVersion uint8 = 3
-
-	// TPMPolicyBindingPartialVersion is the version of a binding record of
-	// a policy approved in part: an empty approval entry is a revoked
-	// branch. A version 3 reader refuses it by its version instead of
-	// misreading the empty entry.
-	TPMPolicyBindingPartialVersion uint8 = 4
 
 	tpmPolicyBindingMagic     = "XTPB"
 	tpmPolicyBindingHeaderLen = 14
@@ -121,9 +113,8 @@ type TPMPolicyBinding struct {
 	// record carries no approvals.
 	Authority []byte
 
-	// Approvals are the policy's approvals, one per branch in branch order,
-	// each encoded by pkg/tpm2; a zero-length entry is a revoked branch.
-	// Empty when the policy was revoked as the record was written.
+	// Approvals are the policy's approvals, one per branch, each encoded by
+	// pkg/tpm2. Empty when the policy was revoked as the record was written.
 	Approvals [][]byte
 }
 
@@ -153,17 +144,12 @@ func (b *TPMPolicyBinding) validate() error {
 	case len(b.Approvals) > 0 && len(b.Authority) == 0:
 		return &TPMPolicyBindingFormatError{Reason: "approvals without an authority"}
 	}
-	approved := len(b.Approvals) == 0
 	for i, approval := range b.Approvals {
-		if len(approval) > tpmPolicyBindingMaxBlob {
+		if len(approval) == 0 || len(approval) > tpmPolicyBindingMaxBlob {
 			return &TPMPolicyBindingFormatError{
 				Reason: "invalid approval " + strconv.Itoa(i) + " length: " + strconv.Itoa(len(approval)),
 			}
 		}
-		approved = approved || len(approval) > 0
-	}
-	if !approved {
-		return &TPMPolicyBindingFormatError{Reason: "approvals of revoked branches only"}
 	}
 	return nil
 }
@@ -180,7 +166,7 @@ func (b *TPMPolicyBinding) MarshalBinary() ([]byte, error) {
 	}
 	out := make([]byte, 0, size)
 	out = append(out, tpmPolicyBindingMagic...)
-	out = append(out, b.version())
+	out = append(out, TPMPolicyBindingVersion)
 	out = binary.BigEndian.AppendUint32(out, b.Index)
 	out = binary.BigEndian.AppendUint16(out, b.HashAlg)
 	var flags uint8
@@ -210,7 +196,7 @@ func appendBindingBytes(out, v []byte) []byte {
 
 // UnmarshalTPMPolicyBinding decodes a binding record. It returns a
 // *TPMPolicyBindingVersionError for a version other than
-// TPMPolicyBindingVersion or TPMPolicyBindingPartialVersion and a *TPMPolicyBindingFormatError for any other
+// TPMPolicyBindingVersion and a *TPMPolicyBindingFormatError for any other
 // malformed record.
 func UnmarshalTPMPolicyBinding(data []byte) (*TPMPolicyBinding, error) {
 	if len(data) < tpmPolicyBindingHeaderLen {
@@ -221,9 +207,8 @@ func UnmarshalTPMPolicyBinding(data []byte) (*TPMPolicyBinding, error) {
 	if string(data[0:4]) != tpmPolicyBindingMagic {
 		return nil, &TPMPolicyBindingFormatError{Reason: "bad magic"}
 	}
-	version := data[4]
-	if version != TPMPolicyBindingVersion && version != TPMPolicyBindingPartialVersion {
-		return nil, &TPMPolicyBindingVersionError{Version: version}
+	if data[4] != TPMPolicyBindingVersion {
+		return nil, &TPMPolicyBindingVersionError{Version: data[4]}
 	}
 	flags := data[11]
 	if flags&^tpmPolicyBindingFlags != 0 {
@@ -273,34 +258,7 @@ func UnmarshalTPMPolicyBinding(data []byte) (*TPMPolicyBinding, error) {
 	if err := binding.validate(); err != nil {
 		return nil, err
 	}
-	if binding.version() != version {
-		return nil, &TPMPolicyBindingFormatError{
-			Reason: "record version " + strconv.Itoa(int(version)) + " does not match its approvals",
-		}
-	}
 	return binding, nil
-}
-
-// partial reports whether b is of a policy approved in part: one of its
-// approvals is an empty entry, a revoked branch.
-func (b *TPMPolicyBinding) partial() bool {
-	for _, approval := range b.Approvals {
-		if len(approval) == 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// version returns the record version b is written at:
-// TPMPolicyBindingPartialVersion for a policy approved in part, so a reader
-// of version 3 records never sees an empty entry, and
-// TPMPolicyBindingVersion otherwise.
-func (b *TPMPolicyBinding) version() uint8 {
-	if b.partial() {
-		return TPMPolicyBindingPartialVersion
-	}
-	return TPMPolicyBindingVersion
 }
 
 // readBindingString reads a 2-byte big-endian length followed by a non-empty

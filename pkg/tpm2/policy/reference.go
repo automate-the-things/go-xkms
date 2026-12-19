@@ -83,29 +83,38 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return i == idx })
 }
 
-// ReapprovePolicy re-approves a policy none of whose branches holds a pcr
+// ReapprovePolicy re-approves every branch of a policy that holds no pcr
 // condition (only auth_value or locality conditions), for instance after a
 // revoke: the scope's counter moves to its next epoch and every policy of
 // the scope is re-signed at it, as UpdateBranch does after its CoRIM step.
-// A policy with a pcr condition is refused with ErrPCRConditionNeedsReference
-// in an InvalidBranchError: its values change only through UpdateBranch, so
-// live PCR capture stays unreachable.
+// A branch with a pcr condition keeps its state: it is re-approved only by
+// UpdateBranch, so live PCR capture stays unreachable, while a revoked
+// policy's password or locality recovery branch is restored here. A policy
+// every branch of which has a pcr condition is refused with
+// ErrPCRConditionNeedsReference in an InvalidBranchError.
 func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	noPCR := func(i int) bool { return branchPCRCondition(&p.Branches[i]) == nil }
+	restorable := false
 	for i := range p.Branches {
-		if branchPCRCondition(&p.Branches[i]) != nil {
-			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
+		restorable = restorable || noPCR(i)
+	}
+	if !restorable {
+		branch := ""
+		if len(p.Branches) > 0 {
+			branch = p.Branches[0].Name
 		}
+		return nil, &InvalidBranchError{Branch: branch, Err: ErrPCRConditionNeedsReference}
 	}
 	epoch, err := s.incrementCounter(st, scope)
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p, allBranches)
+	return s.resignAll(ctx, st, scope, epoch, p, noPCR)
 }
 
 // branchPCRCondition returns b's pcr condition, or nil when it has none.
