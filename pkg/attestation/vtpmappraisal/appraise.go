@@ -239,6 +239,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
 	withdrawn := snap.Withdrawn
+	positions, _ := snap.Positions.([]truststore.RootListPosition)
 	ctx = withdrawals.WithSnapshot(ctx, snap)
 	ekRoots, err := a.anchors(ctx, tenant, appraisal.EndorsementEKRoot, withdrawn)
 	if err != nil {
@@ -336,6 +337,9 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		ReferenceValues: ev.ReferenceValues,
 		AppraisedAt:     now,
 		Results:         []string{token},
+		// The positions of the lists the host checks and the VM quote
+		// were judged by (docs/SPEC.md trust-root-list-sync).
+		TrustRootLists: positions,
 	}); err != nil {
 		return nil, fmt.Errorf("vtpm appraisal: keep the vm result: %w", err)
 	}
