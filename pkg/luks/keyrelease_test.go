@@ -89,6 +89,14 @@ func (a *krAppraisal) KeyBinding() []byte {
 }
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
+// krRecords stores each counted use: every call here builds its key's
+// record afresh, as a server loads it, so the guarded write always holds.
+type krRecords struct{}
+
+func (krRecords) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
+	return true, nil
+}
+
 type krSink struct{}
 
 // krService is an in-process key service: attested-key-release over a set
@@ -108,7 +116,7 @@ func newKRService(t *testing.T) *krService {
 	require.NoError(t, reg.Register(krFormat, krClass))
 	clock := func() time.Time { return krNow }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
-	r, err := keyrelease.NewReleaser(reg, nonces, &krSink{}, keyrelease.WithClock(clock))
+	r, err := keyrelease.NewReleaser(reg, nonces, krRecords{}, &krSink{}, keyrelease.WithClock(clock))
 	require.NoError(t, err)
 	return &krService{t: t, releaser: r, nonces: nonces, keys: map[string][]byte{}}
 }

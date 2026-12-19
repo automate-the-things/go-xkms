@@ -30,6 +30,9 @@ var (
 
 	// ErrNilAuditSink is returned by NewReleaser without an audit sink.
 	ErrNilAuditSink = errors.New("keyrelease: nil audit sink")
+	// ErrNilRecords is returned by NewReleaser without a policy record
+	// store.
+	ErrNilRecords = errors.New("keyrelease: nil policy record store")
 
 	// ErrInvalidRegistration is returned for a blank format or class.
 	ErrInvalidRegistration = errors.New("keyrelease: evidence format and platform class must be named")

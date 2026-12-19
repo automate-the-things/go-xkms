@@ -141,6 +141,16 @@ type AuditSink interface {
 	RecordRelease(ctx context.Context, ev AuditEvent) error
 }
 
+// Records stores keys' policy records: keypolicy.Store is one.
+// CompareAndPut stores next only while the stored record still equals
+// expected, as one guarded write, and reports swapped false when another
+// writer changed it first. A release is counted through it, so the usage
+// limit it checked and the use it counts are one step across every server
+// sharing the store, not only within one Releaser.
+type Records interface {
+	CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (swapped bool, err error)
+}
+
 // Request asks for the key Record describes, whose Material is the key
 // to release, on Appraisal, the Verifier's result for the caller's
 // evidence.
@@ -184,6 +194,7 @@ const releaseLockStripes = 64
 type Releaser struct {
 	registry *Registry
 	nonces   Nonces
+	records  Records
 	audit    AuditSink
 	now      func() time.Time
 	maxAge   time.Duration
@@ -244,21 +255,25 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 }
 
 // NewReleaser returns a Releaser judging formats by registry, consuming
-// nonces from nonces and recording every decision to audit. The allowed
+// nonces from nonces, counting each release through records and recording
+// every decision to audit. The allowed
 // sets default to the contract's defaults for the key release wrap and the
 // evidence binding digest.
-func NewReleaser(registry *Registry, nonces Nonces, audit AuditSink, opts ...Option) (*Releaser, error) {
+func NewReleaser(registry *Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
 		return nil, ErrNilRegistry
 	case nonces == nil:
 		return nil, ErrNilNonces
+	case records == nil:
+		return nil, ErrNilRecords
 	case audit == nil:
 		return nil, ErrNilAuditSink
 	}
 	r := &Releaser{
 		registry: registry,
 		nonces:   nonces,
+		records:  records,
 		audit:    audit,
 		now:      time.Now,
 		maxAge:   DefaultMaxEvidenceAge,
@@ -289,8 +304,10 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	case len(req.Material) == 0:
 		return nil, ErrNoMaterial
 	}
-	// The usage limit checked at step 1 and the use counted below are one
-	// step: no other release of this key runs in between.
+	// No other release of this key by this Releaser runs in between the
+	// usage limit checked at step 1 and the use counted below; the guarded
+	// write of that use refuses a release whose record another server
+	// changed meanwhile.
 	defer r.lock(req.Tenant, req.Record.KeyID)()
 
 	now := r.now()
@@ -326,13 +343,29 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	if err != nil {
 		return fail(verdictError, err)
 	}
+	// A release counts as one use of the key (section 5). The use is stored
+	// with a guarded write of the record the decision read before any key
+	// leaves: a record changed since (a concurrent release that spent the
+	// last use, a disable, a policy change) releases nothing.
+	next := req.Record.Clone()
+	next.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
+	swapped, err := r.records.CompareAndPut(ctx, req.Tenant, req.Record, next)
+	if err != nil {
+		return fail(verdictError, fmt.Errorf("keyrelease: count release of key %q: %w", req.Record.KeyID, err))
+	}
+	if !swapped {
+		refusal := &RefusalError{
+			Err: ErrReleaseNotPermitted, Detail: "key policy record changed during release",
+			KeyID: ev.KeyID, ResultID: ev.ResultID,
+		}
+		return fail(ErrorName(ErrReleaseNotPermitted), refusal)
+	}
+	// The caller's record is now the one stored.
+	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	ev.Verdict = VerdictReleased
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
 		return nil, &AuditError{Err: err}
 	}
-	// A release counts as one use of the key (section 5); the caller
-	// stores the record, as for any use.
-	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	return rel, nil
 }
 
