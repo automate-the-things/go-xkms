@@ -20,11 +20,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func validAccountConfig() *AccountConfig {
@@ -404,4 +408,48 @@ func TestCreateStateBackend_FilesystemToLocal(t *testing.T) {
 		return
 	}
 	_ = backend.Close()
+}
+
+// TestCreateStateBackend_ForwardsCredentialFiles verifies the storage
+// credential files reach the object-store engine: the local provider reads no
+// credential, so go-qrdb refuses the files it was handed instead of silently
+// dropping them (issue #2597).
+func TestCreateStateBackend_ForwardsCredentialFiles(t *testing.T) {
+	secretFile := filepath.Join(t.TempDir(), "secret-key")
+	require.NoError(t, os.WriteFile(secretFile, []byte("example-secret"), 0o600))
+	storageCfg := StorageConfig{
+		Backend: "local",
+		Options: map[string]interface{}{"path": t.TempDir()},
+		CredentialFiles: StorageCredentialFiles{
+			SecretFile: secretFile,
+		},
+	}
+	backend, err := createStateBackend(storageCfg)
+	if backend != nil {
+		_ = backend.Close()
+	}
+	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
+	require.ErrorAs(t, err, &ignored)
+}
+
+// TestStateEngineConfig_ForwardsEachCredentialFile verifies the access-key
+// and secret-key paths of a loaded storage configuration each reach their own
+// engine field, so a bucket that needs the pair receives both (issue #2597).
+func TestStateEngineConfig_ForwardsEachCredentialFile(t *testing.T) {
+	const doc = `
+backend: s3
+options:
+  bucket: acme-state
+credential_files:
+  key_file: /run/secrets/acme-access-key
+  secret_file: /run/secrets/acme-secret-key
+`
+	var storageCfg StorageConfig
+	require.NoError(t, yaml.Unmarshal([]byte(doc), &storageCfg))
+
+	engineCfg := stateEngineConfig(storageCfg)
+	assert.Equal(t, "s3", engineCfg.Provider)
+	assert.Equal(t, "acme-state", engineCfg.Options["bucket"])
+	assert.Equal(t, "/run/secrets/acme-access-key", engineCfg.CredentialFiles.KeyFile)
+	assert.Equal(t, "/run/secrets/acme-secret-key", engineCfg.CredentialFiles.SecretFile)
 }
