@@ -286,6 +286,39 @@ func TestVerifyBindsTheTrustedFirmwareAttestedKeyToTheLeaf(t *testing.T) {
 	assert.Nil(t, result.DICEClaimsTrustedFirmware)
 }
 
+// A typed-nil attested key passes the statement's nil check; it is refused,
+// never compared.
+func TestVerifyRefusesATypedNilTrustedFirmwareAttestedKey(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	stmt.AttestedKeyPublic = (*ecdsa.PublicKey)(nil)
+
+	var result *Result
+	var err error
+	require.NotPanics(t, func() {
+		result, err = NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	})
+	assert.ErrorIs(t, err, ErrKeyNotBound)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+}
+
+// A version-2 claims set of any profile is read only from an anchored chain:
+// an unanchored leaf carrying one never verifies, references or not.
+func TestVerifyRefusesAnUnanchoredVersion2ClaimsSet(t *testing.T) {
+	for name, other := range map[string]map[int64][]byte{
+		"the uccs/2 profile": {dice.ClaimEatProfile: mustCBOR(t, dice.ProfileAliasClaimsSetV2)},
+		"submods alone":      {dice.ClaimSubmods: mustCBOR(t, map[string]any{"fw": map[int64]any{dice.ClaimUeid: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}}})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stmt := diceLeafStatement(t, elliptic.P256(), &dice.ClaimsSet{Nonce: make([]byte, 32), Other: other})
+			result, err := NewVerifier(nil).Verify(stmt, &VerifyOptions{AllowSelfSigned: true})
+			assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
+			require.NotNil(t, result)
+			assert.False(t, result.Valid)
+		})
+	}
+}
+
 // A trusted-firmware set is always appraised: a chain that verifies to no
 // trust anchor is refused with no references set too, not passed unread
 // (#3268).
