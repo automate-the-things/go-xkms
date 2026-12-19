@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -120,12 +121,17 @@ func (f *FirstAdminUsers) CreateUser(_ context.Context, req *qrdbsdk.CreateUserR
 	return u, nil
 }
 
-// AddCertBinding binds thumbprint to the user, or fails with BindErr.
+// AddCertBinding binds thumbprint to the user, or fails with BindErr. Like
+// the node's user service, it refuses a thumbprint that is not a base64url
+// (unpadded) SHA-256, the form qrdbsdk.ComputeSPKIThumbprint returns.
 func (f *FirstAdminUsers) AddCertBinding(_ context.Context, userID uint64, thumbprint string, _ int64) (*qrdbsdk.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.BindErr != nil {
 		return nil, f.BindErr
+	}
+	if sum, err := base64.RawURLEncoding.DecodeString(thumbprint); err != nil || len(sum) != sha256.Size {
+		return nil, errors.New("testutil: thumbprint is not a base64url SHA-256 SPKI thumbprint")
 	}
 	u, ok := f.users[userID]
 	if !ok {
