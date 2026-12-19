@@ -293,7 +293,7 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 		}
 		entity, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
 		if err != nil && !errors.Is(err, ErrCertificateExists) {
-			s.rollbackSeed(created)
+			s.rollbackSeed(ctx, created)
 			return err
 		}
 		if entity != nil {
@@ -304,10 +304,18 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 }
 
 // rollbackSeed removes the records a failed SeedConfig created, each only
-// while it is still exactly what the seed wrote.
-func (s *DAOStore) rollbackSeed(created []*TrustCertEntity) {
-	ctx := context.Background()
+// while it is still exactly what the seed wrote. guarded is the context
+// the seed's guarded writes ran under: the rollback outlives the caller's
+// cancellation but never the holder's lease (guardLeaseEnd), so a holder
+// whose lease has passed deletes nothing a writer that took the guard over
+// may already have judged by.
+func (s *DAOStore) rollbackSeed(guarded context.Context, created []*TrustCertEntity) {
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(guarded), guardLeaseEnd(guarded))
+	defer cancel()
 	for _, entity := range created {
+		if ctx.Err() != nil {
+			return
+		}
 		_, _ = s.dao.DeleteIfMatch(ctx, entity)
 	}
 }
@@ -473,11 +481,15 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 	if _, replaced := managed[into]; into != "" && replaced {
 		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
 	}
-	if into == PurposeSynced {
+	if into == PurposeSynced || into == "" {
 		// A quarantine withdraws the root by its fingerprint: while a held
 		// list carries the same certificate the list's grant stands, so a
 		// quarantine of the record alone would report a withdrawal that
-		// does not take effect.
+		// does not take effect. A removal names the root by the same
+		// fingerprint the effective root set lists it under, with the
+		// list's purpose: tombstoning a record of another purpose would
+		// report the root removed while the list keeps granting it, so it
+		// is refused too.
 		for _, root := range listed {
 			if root.Fingerprint == fingerprint {
 				list := managed[CertPurpose(root.Purpose)]
@@ -1085,11 +1097,12 @@ func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery
 // (docs/SPEC.md trust-roots: the store is authoritative). Every reader
 // skips tombstones; an operator Add over one re-imports the root.
 //
-// A record of a purpose a held signed list replaced, and a root only a
-// list holds, are refused with ErrRootListManaged: only a newer list
-// removes them. Removing a record of another purpose withdraws that grant
-// alone: a list of another purpose that carries the same certificate keeps
-// granting it.
+// A record of a purpose a held signed list replaced, and a root a held
+// list carries, are refused with ErrRootListManaged: only a newer list
+// removes them. That holds for a record of another purpose too: the
+// fingerprint names the root the effective set lists with the list's
+// purpose, so a removal that tombstoned the other record would report
+// success while the list keeps granting the root.
 func (s *DAOStore) Delete(ctx context.Context, fingerprint string) error {
 	if s.closed.Load() {
 		return ErrStoreClosed

@@ -51,12 +51,13 @@ func newSharedTrustStores(t *testing.T) (*DAOStore, *DAOStore) {
 }
 
 // A list replaces the roots of its own purpose only: a root held one by one
-// as user-ca and also carried by the TPM list can lose its user-ca grant
-// while the TPM list keeps carrying it, and that removal of the user-ca
-// grant withdraws nothing the TPM list grants (docs/SPEC.md
-// trust-root-list-sync). Its quarantine is refused: the TPM list's grant
-// would keep the root anchoring chains.
-func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
+// as user-ca and also carried by the TPM list keeps both grants. Its
+// quarantine and its removal by fingerprint are refused (docs/SPEC.md
+// trust-root-list-sync): the fingerprint names the root the effective set
+// lists with the TPM list's purpose, so a removal that tombstoned the
+// user-ca record would report the root removed while the TPM list keeps
+// granting it.
+func TestRootList_ListCarriedRootRemovalRefusedBesideAnIndividualGrant(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
@@ -70,23 +71,22 @@ func TestRootList_IndividualGrantBesideAListIsWithdrawable(t *testing.T) {
 	snap, err := store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Quarantined, Fingerprint(both), "the TPM list still carries it")
-	require.NoError(t, store.Delete(ctx, Fingerprint(both)), "removal of the individual grant")
+	require.ErrorIs(t, store.Delete(ctx, Fingerprint(both)), ErrRootListManaged, "removal of a root the TPM list carries")
 
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(anchors))
 	userCA, err := store.GetByPurpose(ctx, PurposeUserCA)
 	require.NoError(t, err)
-	assert.Empty(t, userCA)
+	assert.Equal(t, []string{Fingerprint(both)}, fingerprints(userCA), "the refused removal left the user-ca grant")
 	removed, err := store.RemovedFingerprints()
 	require.NoError(t, err)
 	assert.NotContains(t, removed, Fingerprint(both))
 	snap, err = store.platformRootSnapshot(context.Background())
 	require.NoError(t, err)
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
-	_, meta, err := store.Get(ctx, Fingerprint(both))
-	require.NoError(t, err)
-	assert.Equal(t, PurposeTPMManufacturer, meta.Purpose)
+	_, _, err = store.Get(ctx, Fingerprint(both))
+	require.NoError(t, err, "the refused removal left the root")
 }
 
 // An attestation-key appraisal judges by the PurposeTPMManufacturer
@@ -153,18 +153,18 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 			ctx := context.Background()
 			auth := newTestListAuthority(t, "authority")
 			root := generateTestCert(t, "AK root")
-			// The quarantine is held before the list is applied: a
-			// quarantine of a root a list carries is refused.
+			// The quarantine and the removal are made before the list is
+			// applied: either is refused for a root a list carries.
 			held := PurposeUserCA
 			if quarantine {
 				held = PurposeSynced
 			}
 			require.NoError(t, store.Add(ctx, root, purposeOpts(held)))
-			_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, root))
-			require.NoError(t, err)
 			if !quarantine {
 				require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 			}
+			_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, root))
+			require.NoError(t, err)
 			snap, err := store.platformRootSnapshot(context.Background())
 			require.NoError(t, err)
 			withdrawn := append(append([]string(nil), snap.Quarantined...), snap.Removed...)
@@ -173,8 +173,8 @@ func TestPlatformRootSnapshot_OtherPurposeListKeepsWithdrawal(t *testing.T) {
 	}
 }
 
-// A snapshot is judged as of one state of the lists: a TPM list granting an
-// individually held root and the removal of that record, both committed
+// A snapshot is judged as of one state of the lists: the removal of an
+// individually held root and a TPM list granting it again, both committed
 // between the snapshot's list read and its record read, never leave the
 // snapshot pairing the older list with the newer tombstone.
 func TestPlatformRootSnapshot_ListAndTombstoneBetweenReads(t *testing.T) {
@@ -186,9 +186,11 @@ func TestPlatformRootSnapshot_ListAndTombstoneBetweenReads(t *testing.T) {
 	var once sync.Once
 	store.snapshotRead = func() {
 		once.Do(func() {
+			// The removal comes first: a removal of a root a list carries
+			// is refused.
+			require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 			_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
 			require.NoError(t, err)
-			require.NoError(t, store.Delete(ctx, Fingerprint(root)))
 		})
 	}
 	snap, err := store.platformRootSnapshot(context.Background())
