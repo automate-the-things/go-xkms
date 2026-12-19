@@ -17,12 +17,15 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -272,7 +275,18 @@ func TestDeviceSharePolicy_EmbeddedAPIRefusesReservedKey(t *testing.T) {
 // lost, and the serial counts the winners.
 func TestDeviceSharePolicy_ConcurrentWritersLeaveOne(t *testing.T) {
 	svc, ctx := policyAuthzService(t, permDeviceShare)
-	const writers = 8
+	// The first write provisions the key; the race is on an update.
+	kv := &policyBarrierKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	reg, err := devicereg.NewRegistry(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reg)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	require.NoError(t, err)
+
+	// Each policy write waits for the other before it reaches the store,
+	// so both have read serial 1 when either writes.
+	const writers = 2
+	kv.arm(writers)
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -295,12 +309,56 @@ func TestDeviceSharePolicy_ConcurrentWritersLeaveOne(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	require.GreaterOrEqual(t, wins, 1)
-	got, err := svc.FetchDeviceSharePolicy(ctx)
-	require.NoError(t, err)
-	st, err := devicereg.VerifyPolicy(policyKeyOf(t, svc, ctx), asSigned(got), "tenant-1", 0)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(wins), st.Serial)
+	assert.Equal(t, 1, wins, "one of two overlapping writers wins")
+	assert.Equal(t, uint64(2), currentPolicySerial(t, svc, ctx), "the serial advances once")
+}
+
+// policyBarrierKV is a memory KV store that, once armed for n writers,
+// holds each policy write until n have arrived or a second has passed.
+type policyBarrierKV struct {
+	*qrdbsdk.MemoryKVStore
+	mu      sync.Mutex
+	waiting int
+	release chan struct{}
+}
+
+func (k *policyBarrierKV) arm(n int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.waiting = n
+	k.release = make(chan struct{})
+}
+
+func (k *policyBarrierKV) wait(value []byte) {
+	if !bytes.Contains(value, []byte(`"statement"`)) {
+		return
+	}
+	k.mu.Lock()
+	release := k.release
+	if release == nil {
+		k.mu.Unlock()
+		return
+	}
+	k.waiting--
+	if k.waiting == 0 {
+		close(release)
+		k.release = nil
+	}
+	k.mu.Unlock()
+	select {
+	case <-release:
+	case <-time.After(time.Second):
+	}
+}
+
+func (k *policyBarrierKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	k.wait(value)
+	return k.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (k *policyBarrierKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.wait(next)
+	return k.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
 // plantKey creates the Ed25519 key name in the caller's tenant's view of
@@ -407,6 +465,42 @@ func TestDeviceSharePolicy_AuditBeforeCommit(t *testing.T) {
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
 	assert.ErrorIs(t, err, errDeviceSharePolicyUnaudited)
 	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx), "an unaudited write is refused")
+}
+
+// TestDeviceSharePolicy_AuditCommitOnlyWhenWritten holds that a write whose
+// store write fails leaves an attempt on the audit chain and no commit, and
+// that a committed write records its commit tied to the statement served.
+func TestDeviceSharePolicy_AuditCommitOnlyWhenWritten(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	kv := &policyWriteFaultKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	reg, err := devicereg.NewRegistry(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reg)
+
+	kv.fail.Store(true)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.ErrorIs(t, err, errPolicyWriteFault)
+	var attempts int
+	for _, ev := range rec.Events() {
+		if ev.Action != auditActionSetDeviceSharePolicy {
+			continue
+		}
+		assert.Equal(t, deviceSharePolicyPhaseAttempt, ev.Details["phase"], "a write that never committed records no commit")
+		attempts++
+	}
+	assert.Equal(t, 1, attempts)
+
+	kv.fail.Store(false)
+	got, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+	ev := rec.LastEvent()
+	require.NotNil(t, ev)
+	assert.Equal(t, deviceSharePolicyPhaseCommit, ev.Details["phase"])
+	assert.Equal(t, "1", ev.Details["serial"])
+	digest := sha256.Sum256(got.Statement)
+	assert.Equal(t, hex.EncodeToString(digest[:]), ev.Details["statement"], "the commit names the statement that won")
 }
 
 // policyWriteFaultKV is a memory KV store that refuses, on demand, every
