@@ -45,7 +45,6 @@ func TestRootListDAO_DeclaresNoExportedConstantOrVariable(t *testing.T) {
 	assert.Empty(t, exported, "rootlist_dao.go exports names no SPEC row lists")
 }
 
-
 // TestRootList_ExportsOnlyTheListRefusals: rootlist.go exports, of its
 // errors, only the refusals of a list docs/SPEC.md trust-root-list-sync
 // names (unsigned, another authority, older, and a list that does not
