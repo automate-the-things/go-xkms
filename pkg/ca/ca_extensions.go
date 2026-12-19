@@ -664,8 +664,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// issued before this recording existed -- has no such record: the CA
 	// never held that key, so deletion is correctly a no-op rather than a
 	// failure.
-	attrs, attrsErr := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
-
+	//
 	// Hold the name and the key across the whole cleanup, the locks issuance
 	// and import take: an issuance under the same name or key either
 	// finishes (published and recorded) before the cleanup looks, or waits
@@ -673,11 +672,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate store indexes a certificate under its CertificateKey:
 	// the common name, or the SPKI thumbprint of one without.
 	name := certstore.CertificateKey(cert)
-	lockKeys := []string{nameLockKey(name)}
-	if attrs != nil {
-		lockKeys = append(lockKeys, keyLockKey(attrs.CN))
-	}
-	ctx, unlock := ca.issueLocks.lock(ctx, lockKeys...)
+	ctx, attrs, unlock, attrsErr := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
 	defer unlock()
 
 	// The certificate currently stored under the revoked certificate's
@@ -728,6 +723,30 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// lockRevokedCertificate takes the issuance locks of the certificate-store
+// name name and of the key the issued-key record of serial names, and reads
+// that record under them. The record is written by the issuance that holds
+// the name until it is written, so it is read again once the locks are
+// held; when it then names a key whose lock is not held, the locks are
+// released and taken again with that key's, keeping the fixed lock order.
+// It returns the locked context, the record's attributes (nil when there is
+// none), the release function and the error reading the record.
+func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *types.KeyAttributes, func(), error) {
+	attrs, attrsErr := ca.resolveIssuedKeyAttributes(ctx, serial)
+	for {
+		lockedCN := ""
+		if attrs != nil {
+			lockedCN = attrs.CN
+		}
+		lockedCtx, unlock := ca.issueLocks.lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
+		attrs, attrsErr = ca.resolveIssuedKeyAttributes(lockedCtx, serial)
+		if attrsErr != nil || attrs == nil || attrs.CN == lockedCN {
+			return lockedCtx, attrs, unlock, attrsErr
+		}
+		unlock()
+	}
 }
 
 // storedCertificate returns the certificate the certificate store holds
