@@ -41,7 +41,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
-	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -494,9 +493,10 @@ func (removedRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certi
 }
 
 // PlatformRootSnapshot reads the removals as one snapshot, as the
-// appraiser requires of a platform trust-root store.
-func (r removedRoots) PlatformRootSnapshot(context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
-	return rootsnapshot.Snapshot[truststore.RootListPosition]{Removed: r}, nil
+// appraiser requires of a platform trust-root store. It names public types
+// only, as a store outside this module implements it.
+func (r removedRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	return nil, r, nil, nil
 }
 
 // A vTPM endorsement intermediate the platform trust-root store has
@@ -533,8 +533,8 @@ func (failingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certi
 	return nil, errors.New("store down")
 }
 
-func (failingRoots) PlatformRootSnapshot(context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
-	return rootsnapshot.Snapshot[truststore.RootListPosition]{}, errors.New("store down")
+func (failingRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	return nil, nil, nil, errors.New("store down")
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {

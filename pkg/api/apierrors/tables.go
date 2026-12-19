@@ -142,6 +142,7 @@ var TrustRootSentinelClasses = []SentinelClass{
 	{truststore.ErrInvalidFingerprint, ClassInvalidArgument},
 	{truststore.ErrInvalidPurpose, ClassInvalidArgument},
 	{truststore.ErrStoreClosed, ClassUnavailable},
+	// A change to a root a signed trust-root list manages has no public class.
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel.

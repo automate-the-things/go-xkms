@@ -379,16 +379,16 @@ type listAfterSnapshotStore struct {
 	next uint64
 }
 
-func (s *listAfterSnapshotStore) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
+func (s *listAfterSnapshotStore) PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
 	snap, err := rootsnapshot.Read[truststore.RootListPosition](ctx, s.DAOStore)
 	if err != nil {
-		return snap, err
+		return nil, nil, nil, err
 	}
 	if _, err := s.ApplyRootList(ctx, s.auth.authority(), s.w.ekListOf(s.t, s.auth, s.next)); err != nil {
-		return snap, fmt.Errorf("apply list %d: %w", s.next, err)
+		return nil, nil, nil, fmt.Errorf("apply list %d: %w", s.next, err)
 	}
 	s.next++
-	return snap, nil
+	return snap.Quarantined, snap.Removed, snap.Positions, nil
 }
 
 // The root class is judged by the snapshot the result reports, whatever

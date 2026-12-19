@@ -277,12 +277,16 @@ func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
 
 // PlatformRootSnapshot reads the active store once, so one appraisal judges
 // by one store.
-func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
+func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
 	store := r.store()
 	if store == nil {
-		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, errTrustRootsUnwired
+		return nil, nil, nil, errTrustRootsUnwired
 	}
-	return rootsnapshot.Read[truststore.RootListPosition](ctx, store)
+	snap, err := rootsnapshot.Read[truststore.RootListPosition](ctx, store)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return snap.Quarantined, snap.Removed, snap.Positions, nil
 }
 
 // errTrustRootsUnwired is the error of a read of activeTrustRoots while no
