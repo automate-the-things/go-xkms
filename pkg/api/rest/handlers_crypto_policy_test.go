@@ -122,7 +122,7 @@ func TestCryptoPolicyREST_RoundTrip(t *testing.T) {
 func TestCryptoPolicyREST_RefusesUnknownFields(t *testing.T) {
 	svc := newCryptoPolicyRESTService(t)
 	sys := qrdbsdk.SystemTenantID
-	body := `{"scope":"operator","revision":0,"policy":{"uses":[{"use":"signed-document","alowed":["Ed25519"]}]}}`
+	body := `{"scope":"operator","revision":0,"policy":{"uses":[{"use":"signed-document","not_a_field":["Ed25519"]}]}}`
 	w := serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy", body)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
