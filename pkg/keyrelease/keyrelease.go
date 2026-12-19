@@ -124,11 +124,21 @@ type Nonces interface {
 
 // AuditEvent records one release decision.
 type AuditEvent struct {
-	Tenant   string
-	Caller   string
-	KeyID    string
-	ResultID string
-	Format   EvidenceFormat
+	// RecordVersion is the format version of the record (section 9).
+	RecordVersion int
+	Tenant        string
+	Caller        string
+	KeyID         string
+	// KeyVersion is the version of the key the request carries.
+	KeyVersion uint32
+	ResultID   string
+	Format     EvidenceFormat
+	// PlatformClass is the class Format is registered under, "" when
+	// this build registers none.
+	PlatformClass string
+	// ReferenceValues names the reference values the evidence was
+	// appraised against.
+	ReferenceValues string
 	// Verdict is VerdictReleased, the refusal's section 10 error name, or
 	// "error" for a nonce store failure or a release that could not be
 	// wrapped.
@@ -157,6 +167,9 @@ type Records interface {
 type Request struct {
 	Record   *keypolicy.Record
 	Material []byte
+	// KeyVersion is the version of the key Material is; the audit record
+	// names it.
+	KeyVersion uint32
 	// Tenant and Caller are the caller's authenticated tenant and identity.
 	Tenant string
 	Caller string
@@ -186,6 +199,8 @@ type Release struct {
 
 // releaseLockStripes is the number of locks the release decisions of a
 // Releaser are spread over by tenant and key.
+const auditRecordVersion = 1
+
 const releaseLockStripes = 64
 
 // Releaser decides releases. It is safe for concurrent use: the decisions
@@ -312,9 +327,13 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 
 	now := r.now()
 	a := req.Appraisal
+	class, _ := r.registry.Class(a.Format())
 	ev := AuditEvent{
-		Tenant: req.Tenant, Caller: req.Caller,
-		KeyID: req.Record.KeyID, ResultID: a.ResultID(), Format: a.Format(), At: now,
+		RecordVersion: auditRecordVersion,
+		Tenant:        req.Tenant, Caller: req.Caller,
+		KeyID: req.Record.KeyID, KeyVersion: req.KeyVersion,
+		ResultID: a.ResultID(), Format: a.Format(), PlatformClass: class,
+		ReferenceValues: a.ReferenceValues(), At: now,
 	}
 
 	// fail audits a call that releases nothing under verdict and returns
@@ -360,12 +379,18 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		}
 		return fail(ErrorName(ErrReleaseNotPermitted), refusal)
 	}
-	// The caller's record is now the one stored.
-	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	ev.Verdict = VerdictReleased
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
-		return nil, &AuditError{Err: err}
+		// A release that cannot be audited releases nothing, so it gives
+		// back the use it stored.
+		aerr := &AuditError{Err: err}
+		if _, rerr := r.records.CompareAndPut(ctx, req.Tenant, next, req.Record); rerr != nil {
+			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", req.Record.KeyID, rerr))
+		}
+		return nil, aerr
 	}
+	// The caller's record is now the one stored.
+	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	return rel, nil
 }
 
