@@ -40,22 +40,23 @@ type Snapshot struct {
 	Positions any
 }
 
-var reader func(appraiser any) (Snapshot, error)
+var reader func(ctx context.Context, appraiser any) (Snapshot, error)
 
 // Register sets the reader of an appraiser's withdrawals. The appraisal
 // package calls it once, at init.
-func Register(read func(appraiser any) (Snapshot, error)) {
+func Register(read func(ctx context.Context, appraiser any) (Snapshot, error)) {
 	reader = read
 }
 
 // PlatformRoots reads the platform trust-root store of appraiser afresh:
 // the certificates it holds in quarantine or has removed, with the list
-// positions they were read with.
-func PlatformRoots(appraiser any) (Snapshot, error) {
+// positions they were read with. The read runs under ctx, the appraisal's
+// context.
+func PlatformRoots(ctx context.Context, appraiser any) (Snapshot, error) {
 	if reader == nil {
 		return Snapshot{}, ErrNoReader
 	}
-	return reader(appraiser)
+	return reader(ctx, appraiser)
 }
 
 type snapshotKey struct{}

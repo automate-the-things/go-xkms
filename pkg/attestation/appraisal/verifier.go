@@ -1468,12 +1468,12 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 // an exported method: the SDK aliases Appraiser, and the SPEC names no
 // public operation that enumerates the withdrawn fingerprints.
 func init() {
-	withdrawals.Register(func(appraiser any) (withdrawals.Snapshot, error) {
+	withdrawals.Register(func(ctx context.Context, appraiser any) (withdrawals.Snapshot, error) {
 		a, ok := appraiser.(*Appraiser)
 		if !ok || a == nil {
 			return withdrawals.Snapshot{}, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
 		}
-		withdrawn, positions, err := a.withdrawnPlatformRoots(context.Background())
+		withdrawn, positions, err := a.withdrawnPlatformRoots(ctx)
 		if err != nil {
 			return withdrawals.Snapshot{}, err
 		}
