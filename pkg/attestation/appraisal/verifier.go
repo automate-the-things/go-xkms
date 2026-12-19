@@ -563,7 +563,18 @@ type Option func(*Appraiser)
 // the tenant's ak-root endorsements: an endorsed root the store holds in
 // quarantine (the synced purpose) or has removed (a tombstone that keeps its
 // fingerprint) anchors no attestation key, and a store error fails the
-// appraisal. Another store must have platformRootSnapshotter's method.
+// appraisal.
+//
+// A *truststore.DAOStore, or a store with a method
+//
+//	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
+//
+// is read as one snapshot, and the result names the signed trust-root
+// lists it was judged by. Any other PlatformRootLister is read as before,
+// its quarantine and removals apart (see listedWithdrawals), and the
+// result names no list. A store whose roots can move back and forth
+// between quarantine and removal while an appraisal reads them, or that
+// holds signed lists, adds the PlatformRootSnapshot method.
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
@@ -609,13 +620,6 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	a := &Appraiser{store: store, now: time.Now}
 	for _, opt := range opts {
 		opt(a)
-	}
-	// A platform store that cannot read its withdrawals as one snapshot
-	// would fail every appraisal: it is refused here, before it serves.
-	switch a.platformRoots.(type) {
-	case nil, *truststore.DAOStore, platformRootSnapshotter:
-	default:
-		return nil, &ConfigError{Field: "platform roots", Reason: errPlatformRootsNoSnapshot.Error()}
 	}
 	return a, nil
 }
@@ -1500,11 +1504,10 @@ func init() {
 // The positions must name the lists the withdrawals were taken from: a
 // newer list may restore a root an older one withdrew, so a position read
 // apart from the withdrawals could report a list the verdict was not
-// judged by. The store is read once, as one snapshot
-// (the trust-root store's own reader through rootsnapshot, or a store's own
-// platformRootSnapshotter). A store that only answers its quarantine and
-// removals apart is refused: a root that moves between the two on every
-// read is missed by every pair of reads, so no number of reads judges it.
+// judged by. A store that can is read once, as one snapshot (the
+// trust-root store's own reader through rootsnapshot, or a store's own
+// PlatformRootSnapshot method). A plain PlatformRootLister is read by
+// listedWithdrawals and reports no positions.
 func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
@@ -1528,10 +1531,7 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 	case platformRootSnapshotter:
 		quarantined, removed, positions, err = roots.PlatformRootSnapshot(ctx)
 	default:
-		// The quarantine and the removals read apart can each miss a
-		// root that moves between them on every read, so a store that
-		// cannot read them together is never judged by.
-		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: errPlatformRootsNoSnapshot}
+		quarantined, removed, err = listedWithdrawals(roots)
 	}
 	if err != nil {
 		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
@@ -1550,10 +1550,32 @@ type platformRootSnapshotter interface {
 	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
 }
 
-// errPlatformRootsNoSnapshot is the cause of the StoreError an appraisal
-// fails with when the platform trust-root store cannot read its
-// quarantine, removals and list positions as one snapshot.
-var errPlatformRootsNoSnapshot = errors.New("platform trust-root store reads no snapshot of its withdrawals")
+// listedWithdrawals reads the withdrawals of a store that has no snapshot
+// method: the quarantine, then the removals, then the quarantine again. A
+// root withdrawn throughout the read that moves once between the
+// quarantine and the removals is in one of the three reads, whichever way
+// it moves. A root moving back and forth during one read can still be
+// missed: a store whose roots can is read through PlatformRootSnapshot
+// instead.
+func listedWithdrawals(roots truststore.PlatformRootLister) (quarantined, removed []string, err error) {
+	before, err := roots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, nil, err
+	}
+	if removed, err = roots.RemovedFingerprints(); err != nil {
+		return nil, nil, err
+	}
+	after, err := roots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, cert := range append(before, after...) {
+		if cert != nil {
+			quarantined = append(quarantined, truststore.Fingerprint(cert))
+		}
+	}
+	return quarantined, removed, nil
+}
 
 // withdrawnSet returns the quarantined and the removed fingerprints as one
 // set.

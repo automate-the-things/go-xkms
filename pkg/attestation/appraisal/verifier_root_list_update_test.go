@@ -464,19 +464,47 @@ func TestVerifier_RemovingAQuarantinedListCarriedRootKeepsItRefused(t *testing.T
 	}
 }
 
-// A store that answers its quarantine and its removals only apart is never
-// judged by: a root it keeps withdrawn, moving between the two on every
-// read, would be missed by every pair of reads, so the appraiser is not
-// built on it: the store is refused before it serves an appraisal.
-func TestVerifier_StoreWithoutSnapshotFailsAppraisal(t *testing.T) {
-	w := newVerifierWorld(t)
-	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(w.kv)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := NewAppraiser(store, WithPlatformRoots(&movingWithdrawalRoots{root: w.akCA.Certificate}))
-	var cfgErr *ConfigError
-	if !errors.As(err, &cfgErr) || cfgErr.Field != "platform roots" || app != nil {
-		t.Fatalf("NewAppraiser = %v, %v; want the platform-roots configuration error", app, err)
+// A platform store that answers its quarantine and its removals only apart
+// (a plain PlatformRootLister) still builds an appraiser: a root it
+// quarantines, removes or moves into quarantine during the read anchors no
+// attestation key, and a root it leaves alone keeps the tenant's
+// endorsement.
+func TestVerifier_PlainListerPlatformStore(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		roots    func(w *verifierWorld) truststore.PlatformRootLister
+		verified bool
+	}{
+		{name: "quarantined", roots: func(w *verifierWorld) truststore.PlatformRootLister {
+			return plainLister{&platformRoots{byPurpose: map[truststore.CertPurpose][]*x509.Certificate{truststore.PurposeSynced: {w.akCA.Certificate}}}}
+		}},
+		{name: "removed", roots: func(w *verifierWorld) truststore.PlatformRootLister {
+			return plainLister{&platformRoots{removed: []string{truststore.Fingerprint(w.akCA.Certificate)}}}
+		}},
+		{name: "moved during the read", roots: func(w *verifierWorld) truststore.PlatformRootLister {
+			return &movingWithdrawalRoots{root: w.akCA.Certificate}
+		}},
+		{name: "untouched", verified: true, roots: func(w *verifierWorld) truststore.PlatformRootLister {
+			return plainLister{&platformRoots{}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newVerifierWorld(t)
+			w.endorse(t)
+			w.withPlatformRoots(t, tc.roots(w))
+			result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+			if result.Verified != tc.verified {
+				t.Fatalf("Verified = %v, want %v: %+v", result.Verified, tc.verified, result)
+			}
+		})
 	}
 }
+
+// plainLister is a platform store with the PlatformRootLister methods only.
+type plainLister struct{ roots *platformRoots }
+
+func (p plainLister) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return p.roots.CertificatesByPurpose(purpose)
+}
+
+func (p plainLister) RemovedFingerprints() ([]string, error) { return p.roots.RemovedFingerprints() }

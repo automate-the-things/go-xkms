@@ -16,7 +16,6 @@ package appraisal
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -47,20 +46,23 @@ func (m *movingWithdrawalRoots) RootListPositions() ([]truststore.RootListPositi
 }
 
 // A root withdrawn throughout the read, first removed and then quarantined
-// again, is missed by a read of the quarantine and a read of the removals
-// apart: the appraiser refuses a store that cannot read them together
-// rather than judge the root trusted.
-func TestWithdrawnPlatformRoots_StoreWithoutSnapshotIsRefused(t *testing.T) {
+// again, is missed by one read of the quarantine and one of the removals:
+// a store without a snapshot is read once more for its quarantine, so the
+// moved root stays withdrawn.
+func TestWithdrawnPlatformRoots_PlainListerKeepsARootMovedDuringTheRead(t *testing.T) {
 	authority, err := appraisaltest.NewAuthority("moving root")
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &Appraiser{platformRoots: &movingWithdrawalRoots{root: authority.Certificate}}
-	withdrawn, _, err := a.withdrawnPlatformRoots(context.Background())
-	if !errors.Is(err, errPlatformRootsNoSnapshot) {
-		t.Fatalf("withdrawnPlatformRoots error %v, want %v", err, errPlatformRootsNoSnapshot)
+	withdrawn, positions, err := a.withdrawnPlatformRoots(context.Background())
+	if err != nil {
+		t.Fatalf("withdrawnPlatformRoots: %v", err)
 	}
-	if withdrawn != nil {
-		t.Fatalf("a refused store returned withdrawals %v", withdrawn)
+	if _, ok := withdrawn[truststore.Fingerprint(authority.Certificate)]; !ok {
+		t.Fatalf("the root moved into quarantine during the read was missed: %v", withdrawn)
+	}
+	if positions != nil {
+		t.Fatalf("a plain lister reported list positions %v", positions)
 	}
 }
