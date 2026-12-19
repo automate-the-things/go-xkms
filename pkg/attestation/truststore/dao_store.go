@@ -487,17 +487,16 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
 	}
 	if into == PurposeSynced {
-		// A quarantine withdraws the root by its fingerprint: while a held
-		// list carries the same certificate the list's grant stands, so a
-		// quarantine of the record alone would report a withdrawal that
-		// does not take effect. Only the tpm-manufacturer list's grant is
-		// one a quarantine could touch (the attestation-key judgement
-		// reads both): a list of another purpose grants its own purpose
-		// only. A removal is judged on the record below: it withdraws the
-		// record's own grant, and a list carrying the same certificate
-		// keeps its grant (docs/SPEC.md trust-root-list-sync).
+		// A quarantine withdraws the root by its fingerprint: while any
+		// held list carries the same certificate the list's grant stands
+		// (an image-signer list keeps it usable for image verification),
+		// so a quarantine of the record alone would report a withdrawal
+		// that does not take effect. A removal is judged on the record
+		// below: it withdraws the record's own grant, and a list carrying
+		// the same certificate keeps its grant (docs/SPEC.md
+		// trust-root-list-sync).
 		for _, root := range listed {
-			if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
+			if root.Fingerprint == fingerprint {
 				list := managed[CertPurpose(root.Purpose)]
 				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
 			}
