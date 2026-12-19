@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -404,10 +405,11 @@ func TestInfo_BindsSuiteResultAndKey(t *testing.T) {
 // mends them one by one: each call is refused with the error of the first
 // step still broken, and the call with every step mended releases.
 func TestJudge_OrderOfRefusals(t *testing.T) {
-	steps := []struct {
+	type step struct {
 		err    error
 		break_ func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal)
-	}{
+	}
+	steps := []step{
 		{ErrReleaseNotPermitted, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { req.Caller = "" }},
 		{ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) { req.Record.Policy.Release = nil }},
 		{ErrReleaseNonceInvalid, func(t *testing.T, f *fixture, req *Request, _ *fakeAppraisal) {
@@ -431,15 +433,22 @@ func TestJudge_OrderOfRefusals(t *testing.T) {
 			a.exceptions = []string{"secure-boot-disabled"}
 		}},
 	}
+	notBound := slices.IndexFunc(steps, func(s step) bool { return s.err == ErrEvidenceNotBound })
+	require.GreaterOrEqual(t, notBound, 0)
 	for mended := 0; mended <= len(steps); mended++ {
 		f := newFixture(t)
 		req, a := f.request(t)
 		f.lastNonce = req.Nonce
 		for _, s := range steps[mended:] {
+			if s.err == ErrEvidenceNotBound {
+				// Bind what the earlier breaks changed, then break the
+				// binding, so it stays broken behind every earlier step.
+				bind(t, req, a)
+			}
 			s.break_(t, f, &req, a)
 		}
-		if mended <= 7 { // the binding step is mended or broken on its own
-			bind(t, req, a)
+		if mended <= notBound {
+			require.Equal(t, make([]byte, ReportDataSize), a.binding, "the binding step stays broken behind step %d", mended)
 		}
 		rel, err := f.r.ReleaseKey(context.Background(), req)
 		if mended == len(steps) {
