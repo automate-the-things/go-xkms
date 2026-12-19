@@ -101,7 +101,6 @@ func TestRegistry_StoresAPartialApproval(t *testing.T) {
 	assert.True(t, listed[0].partial())
 }
 
-
 // TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked proves an
 // approvals array holding a nil entry, which a service built before
 // branches could be approved in part reads as a revoked policy, is read as
