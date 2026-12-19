@@ -85,7 +85,6 @@ func TestCleanTestContainersRemovesKubernetesHarnessOfRun(t *testing.T) {
 	assertHarnessRemoved(t, log, out)
 }
 
-
 // TestKubernetesHarnessCleanupFailsWhenDockerCannotList holds that the
 // harness cleanup fails, not passes for a clean run, when docker cannot list
 // the run's containers: an unreachable daemon leaves them all behind.
