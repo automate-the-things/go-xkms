@@ -1856,7 +1856,7 @@ func RotateKey(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 		backendName = svc.defaultBackendName()
 	}
 
-	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN)
+	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN, nil)
 	if errors.Is(err, ErrKeyNotFound) {
 		// A kid operation reports a missing key as the backend sentinel,
 		// as loadStoredKeyAttrs does.

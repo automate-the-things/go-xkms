@@ -15,7 +15,6 @@ package pbconv
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -90,36 +90,58 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
 }
 
-// verifyingServer answers every appraisal verified and counts the calls.
+// verifyingServer answers every appraisal verified, judging a launch log
+// when one was sent as a current server does, and keeps the requests it
+// received, converted back as the server reads them.
 type verifyingServer struct {
 	pb.UnimplementedKeystoreServiceServer
-	calls atomic.Int32
+	calls    atomic.Int32
+	received chan *transport.AppraiseAttestationQuoteRequest
 }
 
-func (s *verifyingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+func (s *verifyingServer) AppraiseAttestationQuote(_ context.Context, r *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
 	s.calls.Add(1)
-	return &pb.AttestationResult{Verified: true}, nil
+	received := AppraiseAttestationQuoteRequestFromProto(r)
+	s.received <- received
+	result := &pb.AttestationResult{Verified: true}
+	if received.LaunchLog != nil {
+		result.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckLaunchLog, Outcome: string(appraisal.AppraisalPass)}}
+	}
+	return result, nil
 }
 
-// The gRPC request carries no launch log, so the client refuses a request
-// holding one, empty or not, before the server can judge the quote alone.
-func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
+// The gRPC request carries the PCR bank and the launch log: the server
+// reads the log the caller sent, and an absent log and an empty one stay
+// distinct across the wire.
+func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
 	ctx := context.Background()
-	server := &verifyingServer{}
+	server := &verifyingServer{received: make(chan *transport.AppraiseAttestationQuoteRequest, 1)}
 	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
 
-	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
-		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
-		// The refusal is the standard unsupported-operation error, so a
-		// caller matches it without importing pbconv.
-		require.ErrorIs(t, err, errors.ErrUnsupported)
+	recorded := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	logs := map[string][]appraisal.MeasurementLogEntry{
+		"absent": nil,
+		"empty":  {},
+		"entries": {
+			{Sequence: 0, Kind: appraisal.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", RecordedAt: recorded, Chain: "aa"},
+			{Sequence: 1, Kind: appraisal.MeasurementLogLaunch, Image: "registry/app", ImageDigest: "sha256:aa",
+				ConfigDigest: "sha256:bb", PolicyDigest: "sha256:cc", TrustLabel: "signed", AllowUnsigned: "grant-dev",
+				PCR: 16, Bank: "sha256", Measurement: []byte("measured"), RecordedAt: recorded, Chain: "bb"},
+		},
 	}
-	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
-
-	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
-	require.NoError(t, err)
-	assert.True(t, result.Verified)
-	assert.Equal(t, int32(1), server.calls.Load())
+	for name, log := range logs {
+		t.Run(name, func(t *testing.T) {
+			sent := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", PCRBank: "sha256", LaunchLog: log}
+			result, err := client.AppraiseAttestationQuote(ctx, sent)
+			require.NoError(t, err)
+			assert.True(t, result.Verified)
+			got := <-server.received
+			assert.Equal(t, "sha256", got.PCRBank)
+			assert.Equal(t, log == nil, got.LaunchLog == nil, "absent and empty logs must stay distinct")
+			assert.Equal(t, sent.LaunchLog, got.LaunchLog)
+		})
+	}
+	assert.Equal(t, int32(len(logs)), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
@@ -227,6 +249,53 @@ func TestAttestationResult_RoundTripKeepsSignedResults(t *testing.T) {
 	pbr := AttestationResultToProto(r)
 	assert.Equal(t, r.Results, pbr.GetResults())
 	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
+// A result's identifier, form, class, proven launches and policy exceptions
+// cross gRPC in both directions, so the appraise verb returns them on every
+// transport.
+func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:      true,
+		Checks:        []appraisal.AppraisalCheck{{Name: "launch-log", Outcome: appraisal.AppraisalPass}},
+		ID:            "0a1b2c",
+		FormatVersion: appraisal.ResultFormatVersion,
+		PlatformClass: appraisal.PlatformClassTPM,
+		LaunchEntries: []appraisal.LaunchEntry{
+			{ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb",
+				PolicyDigest: "sha256:cc", TrustLabel: "signed", PCR: 16, Bank: "sha256"},
+			{ImageDigest: "sha256:dd", ConfigDigest: "sha256:ee",
+				PolicyDigest: "sha256:ff", AllowUnsigned: "grant-dev", PCR: 16, Bank: "sha256"},
+		},
+		PolicyExceptions: []appraisal.PolicyException{
+			{Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
+		},
+	}
+	pbr := AttestationResultToProto(r)
+	assert.Equal(t, "0a1b2c", pbr.GetId())
+	assert.Len(t, pbr.GetLaunchEntries(), 2)
+	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
+// The EK certificate a quote is appraised with crosses gRPC, so a gRPC
+// caller's AK can be judged hardware-rooted or platform-rooted.
+func TestAppraiseAttestationQuoteRequest_RoundTripKeepsEKCertificate(t *testing.T) {
+	r := &transport.AppraiseAttestationQuoteRequest{
+		AKCertificatePEM: []byte("ak-pem"),
+		EKCertificatePEM: []byte("ek-pem"),
+		Quote:            []byte("quote"),
+	}
+	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(r)))
+}
+
+// The root class an appraisal reads from the AK crosses gRPC, so a gRPC
+// caller sees what the AK is rooted in.
+func TestAttestationResult_RoundTripKeepsRootClass(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:  true,
+		RootClass: claims.RootHardwareRooted,
+	}
+	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }
 
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each
