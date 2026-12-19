@@ -242,7 +242,8 @@ type QRDBNodeError struct {
 	Err   error
 	// Resealed is set only for StageBootAfterSealedWindow: true when qrdb
 	// re-sealed the barrier on the boot-completion failure (go-qrdb
-	// v0.51.0-alpha's completeClusteredBoot calls SealWholeNode).
+	// v0.51.0-alpha's completeClusteredBoot calls SealWholeNode; since v0.59 the
+	// standalone boot re-seals too).
 	Resealed bool
 	// node is the opened qrdb node a boot-completion failure hands to ServeBootFailure.
 	node *ownedNode
