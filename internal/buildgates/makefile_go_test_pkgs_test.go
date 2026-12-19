@@ -24,7 +24,13 @@ func envWithoutGoTestPkgs() []string {
 		// A parent make (make test-go GO_TEST_PKGS=...) hands its command-line
 		// variables to the child make through MAKEFLAGS, not the plain
 		// environment: drop them too, or the unset cases see the selection.
-		case "GO_TEST_PKGS", "GO_LINT_PKGS", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL":
+		// GO_BUILD_TAGS (ci-template's extra tag set) is appended by go_tags
+		// to the tags make lists under, but not to the go list these tests
+		// compare with: drop it so both sides list under the same tags.
+		// RACE_TAGS changes the tags unit-test-pkgs lists under; batch.yml's
+		// race job exports it.
+		case "GO_TEST_PKGS", "GO_LINT_PKGS", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL",
+			"GO_BUILD_TAGS", "RACE_TAGS":
 			continue
 		}
 		env = append(env, kv)
@@ -77,31 +83,17 @@ func unitTestExclude(t *testing.T) *regexp.Regexp {
 	return nil
 }
 
-// batchRaceTags returns the build tags batch.yml's race-full job tests
-// make unit-test-pkgs' packages with (its RACE_TAGS env line).
-func batchRaceTags(t *testing.T) []string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "batch.yml"))
-	if err != nil {
-		t.Fatalf("read batch.yml: %v", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "RACE_TAGS:"); ok {
-			return strings.Fields(strings.Trim(strings.TrimSpace(v), `'"`))
-		}
-	}
-	t.Fatal("batch.yml has no RACE_TAGS: line")
-	return nil
-}
-
 // goListPkgs runs go list -e on the patterns in the repository root.
 func goListPkgs(t *testing.T, patterns ...string) []string {
 	t.Helper()
-	// batch.yml's race-full tests make unit-test-pkgs' list with its own
-	// RACE_TAGS, so a package those tags do not build must not be listed:
-	// list with them too.
-	args := append([]string{"list", "-e", "-tags=" + strings.Join(batchRaceTags(t), ",")}, patterns...)
-	cmd := exec.Command("go", args...)
+	return goListPkgsTagged(t, "", patterns...)
+}
+
+// goListPkgsTagged runs go list -e under the build tags on the patterns in
+// the repository root.
+func goListPkgsTagged(t *testing.T, tags string, patterns ...string) []string {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"list", "-e", "-tags=" + tags}, patterns...)...)
 	cmd.Dir = repoRoot
 	cmd.Env = envWithoutGoTestPkgs()
 	out, err := cmd.Output()
@@ -111,10 +103,63 @@ func goListPkgs(t *testing.T, patterns ...string) []string {
 	return nonEmptyLines(string(out))
 }
 
+// unitPkgsUnder is go list of UNIT_TEST_SCOPE under tags, less
+// UNIT_TEST_EXCLUDE.
+func unitPkgsUnder(t *testing.T, tags string) []string {
+	t.Helper()
+	exclude := unitTestExclude(t)
+	var want []string
+	for _, p := range goListPkgsTagged(t, tags, "./pkg/...", "./cmd/...", "./sdk/...") {
+		if !exclude.MatchString(p) {
+			want = append(want, p)
+		}
+	}
+	return want
+}
+
+// TestUnitTestPkgsListUnderTheTestTags pins that discovery takes the tags the
+// tests run with: pkg/kubernetes/tokensigner, whose every file carries the
+// kubernetes tag, is listed under TEST_TAGS, and under batch.yml's RACE_TAGS
+// the list is the one those tags build, the tags the race job runs it under
+// (#3260, #3375).
+func TestUnitTestPkgsListUnderTheTestTags(t *testing.T) {
+	const tagged = "github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
+	testTags := makefileAssignment(t, "TEST_TAGS")
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
+	if want := unitPkgsUnder(t, testTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("make unit-test-pkgs listed %d packages, want the %d of go list -tags=%q", len(got), len(want), testTags)
+	}
+	if !containsField(got, tagged) {
+		t.Fatalf("make unit-test-pkgs leaves out %s, which builds only under the kubernetes tag", tagged)
+	}
+
+	// batch.yml's race job lists with RACE_TAGS in the environment and runs
+	// go test under the same RACE_TAGS: the list follows them.
+	raceTags := batchRaceTags(t)
+	got = nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	if want := unitPkgsUnder(t, raceTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("make unit-test-pkgs RACE_TAGS=%q listed %d packages, want the %d of go list -tags=%q", raceTags, len(got), len(want), raceTags)
+	}
+}
+
+// batchRaceTags is the RACE_TAGS batch.yml's race job runs go test under.
+func batchRaceTags(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "batch.yml"))
+	if err != nil {
+		t.Fatalf("read batch.yml: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^\s+RACE_TAGS:\s*'([^']*)'`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("batch.yml sets no RACE_TAGS")
+	}
+	return string(m[1])
+}
+
 func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	exclude := unitTestExclude(t)
 	var want []string
-	for _, p := range goListPkgs(t, "./pkg/...", "./cmd/...", "./sdk/...") {
+	for _, p := range goListPkgsTagged(t, makefileAssignment(t, "TEST_TAGS"), "./pkg/...", "./cmd/...", "./sdk/...") {
 		if !exclude.MatchString(p) {
 			want = append(want, p)
 		}
@@ -154,13 +199,14 @@ func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
 	}
 }
 
-// TestUnitTestPkgsBuildWithBatchRaceTags asserts make unit-test-pkgs lists no
-// package batch.yml's race-full cannot build with its RACE_TAGS: that job
+// TestUnitTestPkgsBuildWithBatchRaceTags asserts make unit-test-pkgs, under
+// batch.yml's RACE_TAGS as that job runs it, lists no package batch.yml's race-full cannot build with its RACE_TAGS: that job
 // passes the list to go test -tags="$RACE_TAGS", and a package whose files
 // all need a tag RACE_TAGS lacks fails the whole job.
 func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
-	tags := batchRaceTags(t)
-	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
+	raceTags := batchRaceTags(t)
+	tags := strings.Fields(raceTags)
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
 	if !containsField(tags, "kubernetes") {
 		for _, pkg := range kubernetesOnlyPkgs {
 			if slices.Contains(got, pkg) {
