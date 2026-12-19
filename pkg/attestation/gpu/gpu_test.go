@@ -23,8 +23,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
-	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math/big"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,16 +179,17 @@ func fixture(t *testing.T) (Evidence, [NonceSize]byte, chain) {
 	return Evidence{Request: req, Response: resp, CertChain: c.certs}, nonce, c
 }
 
-func vmReports(nonce [NonceSize]byte) map[string]VMReport {
+func vmReports(nonce [NonceSize]byte, ev Evidence) map[string]VMReport {
+	rd := boundReportData(nonce, ev)
 	return map[string]VMReport{
-		VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(nonce[:])},
-		VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(nonce[:])},
+		VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(rd[:])},
+		VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(rd[:])},
 	}
 }
 
 func TestVerifyBoundReportYieldsGPUMeasuredClaims(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	for name, vm := range vmReports(nonce) {
+	for name, vm := range vmReports(nonce, ev) {
 		t.Run(name, func(t *testing.T) {
 			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if err != nil {
@@ -220,7 +225,7 @@ func TestVerifyRefusesUnboundReport(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	other := nonce
 	other[0] ^= 0xFF
-	for name, vm := range vmReports(other) {
+	for name, vm := range vmReports(other, ev) {
 		t.Run(name, func(t *testing.T) {
 			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrUnbound) || claims != nil {
@@ -230,19 +235,24 @@ func TestVerifyRefusesUnboundReport(t *testing.T) {
 	}
 }
 
-func TestVerify_RefusesNonZeroTrailingReportData(t *testing.T) {
+func TestVerify_RefusesReportDataNotCommittingToTheEvidence(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	for _, off := range []int{NonceSize, 2*NonceSize - 1} {
-		data := make([]byte, 2*NonceSize)
-		copy(data, nonce[:])
-		data[off] = 0x01
+	bound := boundReportData(nonce, ev)
+	cases := map[string][]byte{
+		"nonce zero-padded, no evidence digest": append(append([]byte{}, nonce[:]...), make([]byte, NonceSize)...),
+		"first digest byte changed":             append([]byte{}, bound[:]...),
+		"last digest byte changed":              append([]byte{}, bound[:]...),
+	}
+	cases["first digest byte changed"][NonceSize] ^= 0x01
+	cases["last digest byte changed"][2*NonceSize-1] ^= 0x01
+	for name, data := range cases {
 		vms := map[string]VMReport{
 			VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(data)},
 			VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(data)},
 		}
-		for name, vm := range vms {
-			t.Run(fmt.Sprintf("%s/byte %d", name, off), func(t *testing.T) {
-				claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
+		for format, vm := range vms {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce, VerifyVMReport: func(VMReport) error { return nil }})
 				if !errors.Is(err, ErrUnbound) || claims != nil {
 					t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
 				}
@@ -251,9 +261,109 @@ func TestVerify_RefusesNonZeroTrailingReportData(t *testing.T) {
 	}
 }
 
+// TestVerify_RefusesGPUReportSubstitutedUnderTheSameNonce shows the VM
+// report binds one GPU report, not the challenge: another GPU report, valid
+// and signed for the same nonce, is refused against a VM report bound to the
+// first, even when the VM report verifies.
+func TestVerify_RefusesGPUReportSubstitutedUnderTheSameNonce(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	otherBlocks := testBlocks()
+	otherBlocks[0].value = append([]byte{}, otherBlocks[0].value...)
+	otherBlocks[0].value[0] ^= 0xFF
+	otherDevice := newChain(t)
+	cases := map[string]struct {
+		ev    Evidence
+		roots *x509.CertPool
+	}{
+		"same device, other measurements": {
+			ev:    Evidence{Request: ev.Request, Response: response(t, c.leafKey, ev.Request, otherBlocks, nil), CertChain: ev.CertChain},
+			roots: c.roots,
+		},
+		"another device": {
+			ev:    Evidence{Request: ev.Request, Response: response(t, otherDevice.leafKey, ev.Request, testBlocks(), nil), CertChain: otherDevice.certs},
+			roots: otherDevice.roots,
+		},
+	}
+	for name, tc := range cases {
+		// The substitute verifies on its own: it is a genuine GPU report
+		// for this challenge, bound to a VM report of its own.
+		if _, err := Verify(tc.ev, vmReports(nonce, tc.ev)[VMFormatSEVSNPReport], Options{Roots: tc.roots, Nonce: nonce}); err != nil {
+			t.Fatalf("%s: substitute does not verify bound to its own VM report: %v", name, err)
+		}
+		for format, vm := range vmReports(nonce, ev) {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				asked := 0
+				verify := func(VMReport) error { asked++; return nil }
+				claims, err := Verify(tc.ev, vm, Options{Roots: tc.roots, Nonce: nonce, VerifyVMReport: verify})
+				if !errors.Is(err, ErrUnbound) || claims != nil {
+					t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
+				}
+				if asked != 0 {
+					t.Fatalf("VM verifier asked %d times about a substituted GPU report, want 0", asked)
+				}
+			})
+		}
+	}
+}
+
+func TestEvidenceDigest_CommitsToEveryPart(t *testing.T) {
+	ev, _, _ := fixture(t)
+	base := evidenceDigest(ev)
+	flip := func(b []byte, i int) []byte {
+		b = append([]byte{}, b...)
+		b[i] ^= 0x01
+		return b
+	}
+	variants := map[string]Evidence{
+		"request":          {Request: flip(ev.Request, len(ev.Request)-1), Response: ev.Response, CertChain: ev.CertChain},
+		"response":         {Request: ev.Request, Response: flip(ev.Response, len(ev.Response)-1), CertChain: ev.CertChain},
+		"leaf certificate": {Request: ev.Request, Response: ev.Response, CertChain: [][]byte{flip(ev.CertChain[0], 10), ev.CertChain[1]}},
+		"chain truncated":  {Request: ev.Request, Response: ev.Response, CertChain: ev.CertChain[:1]},
+		"boundary shifted": {Request: append(append([]byte{}, ev.Request...), ev.Response[0]), Response: ev.Response[1:], CertChain: ev.CertChain},
+	}
+	for name, v := range variants {
+		if evidenceDigest(v) == base {
+			t.Errorf("%s changed, digest unchanged", name)
+		}
+	}
+	if evidenceDigest(ev) != base {
+		t.Fatal("digest not deterministic")
+	}
+}
+
+// TestPublicAPI_ExportsOnlyVerify shows the evidence digest and the report
+// data construction are no public API of their own (#3133): the package's
+// only exported function is Verify.
+func TestPublicAPI_ExportsOnlyVerify(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	var exported []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.IsExported() {
+				exported = append(exported, fn.Name.Name)
+			}
+		}
+	}
+	if len(exported) != 1 || exported[0] != "Verify" {
+		t.Fatalf("exported functions %v, want only Verify", exported)
+	}
+}
+
 func TestVerifyRefusesBrokenChain(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	vm := vmReports(nonce, ev)[VMFormatSEVSNPReport]
 	otherRoots := newChain(t).roots
 	cases := map[string]struct {
 		ev    Evidence
@@ -310,7 +420,7 @@ func TestVerify_RefusesUnfitLeaf(t *testing.T) {
 			req := request(nonce)
 			resp := response(t, leafKey, req, testBlocks(), []byte{0x03, 0x00, 0x02, 0x00, 'v', '1'})
 			ev := Evidence{Request: req, Response: resp, CertChain: [][]byte{leafDER}}
-			vm := vmReports(nonce)[VMFormatSEVSNPReport]
+			vm := vmReports(nonce, ev)[VMFormatSEVSNPReport]
 			claims, err := Verify(ev, vm, Options{Roots: roots, Nonce: nonce})
 			if !errors.Is(err, ErrChain) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want nil, ErrChain", claims, err)
@@ -321,7 +431,7 @@ func TestVerify_RefusesUnfitLeaf(t *testing.T) {
 
 func TestVerifyRefusesForgedReport(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	vm := vmReports(nonce, ev)[VMFormatSEVSNPReport]
 	otherKey := newChain(t).leafKey
 	cases := map[string]Evidence{
 		"measurement changed": func() Evidence {
@@ -346,7 +456,7 @@ func TestVerifyRefusesForgedReport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v := vm
 			if name == "request nonce changed" {
-				v = vmReports([NonceSize]byte(e.Request[4:36]))[VMFormatSEVSNPReport]
+				v = vmReports([NonceSize]byte(e.Request[4:36]), e)[VMFormatSEVSNPReport]
 			}
 			claims, err := Verify(e, v, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrSignature) || claims != nil {
@@ -358,7 +468,7 @@ func TestVerifyRefusesForgedReport(t *testing.T) {
 
 func TestVerifyRefusesMalformedReport(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	vm := vmReports(nonce, ev)[VMFormatSEVSNPReport]
 	resign := func(req, body []byte) []byte {
 		return append(append([]byte{}, body...), sign(t, c.leafKey, req, body)...)
 	}
@@ -416,16 +526,17 @@ func TestVerifyRefusesUnusableVMReport(t *testing.T) {
 
 // rawSNPReport hand-builds an unsigned 0x4A0-byte version-2 SNP report whose
 // report data carries the nonce: bytes anyone can make without a confidential VM.
-func rawSNPReport(nonce [NonceSize]byte) VMReport {
+func rawSNPReport(nonce [NonceSize]byte, ev Evidence) VMReport {
 	data := make([]byte, snpReportSize)
 	binary.LittleEndian.PutUint32(data, 2)
-	copy(data[snpReportDataOffset:], nonce[:])
+	rd := boundReportData(nonce, ev)
+	copy(data[snpReportDataOffset:], rd[:])
 	return VMReport{Format: VMFormatSEVSNPReport, Data: data}
 }
 
 func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	claims, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: nonce})
+	claims, err := Verify(ev, rawSNPReport(nonce, ev), Options{Roots: c.roots, Nonce: nonce})
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
@@ -441,7 +552,7 @@ func TestVerify_RawVMReportYieldsNoConfidentialProfile(t *testing.T) {
 // yields gpu-confidential claims; the verifier sees the VM report as given.
 func TestVerify_VerifiedVMReportYieldsConfidentialClaims(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	for name, vm := range vmReports(nonce) {
+	for name, vm := range vmReports(nonce, ev) {
 		t.Run(name, func(t *testing.T) {
 			var seen []VMReport
 			verify := func(r VMReport) error {
@@ -470,7 +581,7 @@ func TestVerify_VerifiedVMReportYieldsConfidentialClaims(t *testing.T) {
 func TestVerify_RefusesVMReportVerifierFailure(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	cause := errors.New("vcek chain does not reach the AMD root")
-	for name, vm := range vmReports(nonce) {
+	for name, vm := range vmReports(nonce, ev) {
 		t.Run(name, func(t *testing.T) {
 			verify := func(VMReport) error { return cause }
 			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce, VerifyVMReport: verify})
@@ -487,7 +598,7 @@ func TestVerify_RefusesUnboundReportWithVerifiedVMReport(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	other := nonce
 	other[0] ^= 0xFF
-	for name, vm := range vmReports(other) {
+	for name, vm := range vmReports(other, ev) {
 		t.Run(name, func(t *testing.T) {
 			called := false
 			verify := func(VMReport) error {
@@ -511,7 +622,7 @@ func TestVerify_RefusesAnotherChallengeNonce(t *testing.T) {
 	other[0] ^= 0xFF
 	// A recorded, validly signed and bound pair, replayed to a verifier
 	// whose own challenge differs.
-	_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: other})
+	_, err := Verify(ev, rawSNPReport(nonce, ev), Options{Roots: c.roots, Nonce: other})
 	if !errors.Is(err, ErrNonce) {
 		t.Fatalf("Verify with another challenge: %v, want ErrNonce", err)
 	}
@@ -519,7 +630,7 @@ func TestVerify_RefusesAnotherChallengeNonce(t *testing.T) {
 
 func TestVerify_RefusesEmptyExpectedNonce(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots})
+	_, err := Verify(ev, rawSNPReport(nonce, ev), Options{Roots: c.roots})
 	if !errors.Is(err, ErrNonce) {
 		t.Fatalf("Verify without an expected nonce: %v, want ErrNonce", err)
 	}
@@ -545,7 +656,7 @@ func TestVerify_RefusesIncompleteMeasurementSet(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			req := tc.req()
 			ev := Evidence{Request: req, Response: response(t, c.leafKey, req, tc.blocks, opaque), CertChain: c.certs}
-			_, err := Verify(ev, rawSNPReport(nonce), Options{Roots: c.roots, Nonce: nonce})
+			_, err := Verify(ev, rawSNPReport(nonce, ev), Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrMalformed) {
 				t.Fatalf("Verify: %v, want ErrMalformed", err)
 			}
