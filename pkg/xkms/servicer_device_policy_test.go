@@ -276,7 +276,6 @@ func TestDeviceSharePolicy_ConcurrentWritersLeaveOne(t *testing.T) {
 	assert.Equal(t, uint64(wins), st.Serial)
 }
 
-
 // plantKey creates the Ed25519 key name in the caller's tenant's view of
 // the default backend directly, as a key the policy service did not
 // provision.
