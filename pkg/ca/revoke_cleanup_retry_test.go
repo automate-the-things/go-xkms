@@ -15,6 +15,7 @@ package ca
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,15 @@ func TestRevokeCert_RetryFinishesUnfinishedCleanup(t *testing.T) {
 	require.NotNil(t, recorded, "the revocation is recorded before the cleanup")
 
 	store.failGet.Store(false)
-	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonSuperseded, DeleteKeys: true}),
+	// A retry that names another reason is refused with the recorded one,
+	// and leaves the cleanup pending.
+	err = ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonSuperseded, DeleteKeys: true})
+	require.True(t, errors.Is(err, ErrAlreadyRevoked), "a conflicting reason is refused: %v", err)
+	require.Contains(t, err.Error(), fmt.Sprintf("reason %d", ReasonKeyCompromise), "the refusal names the recorded reason")
+	_, err = ca.keyStore.Signer(ctx, attrs)
+	require.NoError(t, err, "a refused retry deletes nothing")
+
+	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}),
 		"a retry finishes the cleanup")
 
 	_, err = store.GetCertificate(cn)

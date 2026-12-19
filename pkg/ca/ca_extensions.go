@@ -1452,7 +1452,8 @@ func (ca *CA) deleteIssuedKeyRecord(ctx context.Context, serial *big.Int) error 
 // serial is already revoked and that revocation's own record says its
 // cleanup is pending, it returns nil without touching the record, so the
 // caller finishes that cleanup and the recorded reason and time stay --
-// only when the record names cert as the certificate of that cleanup. Any
+// only when the record names cert as the certificate of that cleanup and
+// reason is the recorded reason. Any
 // other recorded revocation -- one without DeleteKeys, or one whose cleanup
 // finished -- is reported as recordRevocation reports it, ErrAlreadyRevoked.
 func (ca *CA) beginRevocationCleanup(ctx context.Context, cert *x509.Certificate, reason int) error {
@@ -1466,7 +1467,7 @@ func (ca *CA) beginRevocationCleanup(ctx context.Context, cert *x509.Certificate
 	if readErr != nil {
 		return errors.Join(err, readErr)
 	}
-	if rec != nil && rec.DeletedKeys && rec.CleanupPending && rec.CleanupCert == fingerprint {
+	if rec != nil && rec.DeletedKeys && rec.CleanupPending && rec.CleanupCert == fingerprint && rec.Reason == reason {
 		return nil
 	}
 	return err
