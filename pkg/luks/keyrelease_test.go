@@ -91,7 +91,7 @@ type krService struct {
 func newKRService(t *testing.T) *krService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(krFormat, krClass, false))
+	require.NoError(t, reg.Register(krFormat, krClass))
 	r, err := keyrelease.NewReleaser(reg, &krSink{}, keyrelease.WithClock(func() time.Time { return krNow }))
 	require.NoError(t, err)
 	return &krService{t: t, releaser: r, keys: map[string][]byte{}}

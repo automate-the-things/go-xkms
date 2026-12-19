@@ -94,7 +94,7 @@ type keyService struct {
 func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(format, class, false))
+	require.NoError(t, reg.Register(format, class))
 	audit := &auditLog{}
 	r, err := keyrelease.NewReleaser(reg, audit, keyrelease.WithClock(func() time.Time { return now }))
 	require.NoError(t, err)
