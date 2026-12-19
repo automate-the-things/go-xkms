@@ -291,16 +291,16 @@ func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transpor
 	}
 
 	return &transport.BackendInfo{
-		ID:             resp.Backend.Name,
-		Type:           resp.Backend.Type,
-		HardwareBacked: resp.Backend.HardwareBacked,
+		ID:             resp.GetBackend().GetName(),
+		Type:           resp.GetBackend().GetType(),
+		HardwareBacked: resp.GetBackend().GetHardwareBacked(),
 		Capabilities: transport.BackendCapabilities{
 			Keys:                true,
-			HardwareBacked:      resp.Backend.HardwareBacked,
-			Signing:             resp.Backend.SupportsSigning,
-			Decryption:          resp.Backend.SupportsDecryption,
-			KeyRotation:         resp.Backend.SupportsRotation,
-			SymmetricEncryption: resp.Backend.SupportsSymmetricEncryption,
+			HardwareBacked:      resp.GetBackend().GetHardwareBacked(),
+			Signing:             resp.GetBackend().GetSupportsSigning(),
+			Decryption:          resp.GetBackend().GetSupportsDecryption(),
+			KeyRotation:         resp.GetBackend().GetSupportsRotation(),
+			SymmetricEncryption: resp.GetBackend().GetSupportsSymmetricEncryption(),
 		},
 	}, nil
 }
