@@ -294,6 +294,70 @@ func TestWrapKeyByIDFollowsWrappingKeyRotation(t *testing.T) {
 	assert.NotEmpty(t, resp.WrappedKey)
 }
 
+
+// TestWrapKeyByIDExportsTargetVersionAdmitted proves a target that rotates
+// while the wrapping key is checked is wrapped at the version its export
+// admission charged -- the current one -- and not at the version read
+// before the rotation.
+func TestWrapKeyByIDExportsTargetVersionAdmitted(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	newSoftware := func() Backend {
+		provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+		require.NoError(t, err)
+		b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+		require.NoError(t, err)
+		return b
+	}
+	kekStore := &rotateOnFirstRead{Backend: newSoftware(), fired: true}
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends:       map[string]Backend{"software": newSoftware(), "kekstore": kekStore},
+		DefaultBackend: "software",
+	}))
+	svc, err := Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "kekstore", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
+	})
+	require.NoError(t, err)
+	target := storeSymmetricKey(t, svc, "target")
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: target, Policy: &transport.KeyPolicy{MaxUsageCount: 10}})
+	require.NoError(t, err)
+
+	kekStore.rotate = func() {
+		_, rotErr := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: target})
+		require.NoError(t, rotErr)
+	}
+	kekStore.fired = false
+
+	resp, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+		WrappingKeyID: "kek", WrappingKeyBackend: "kekstore",
+		TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapRSAOAEPSHA256),
+	})
+	require.NoError(t, err)
+	require.True(t, kekStore.fired, "the target must rotate during the wrap")
+
+	_, err = svc.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{
+		WrappedKey: resp.WrappedKey, UnwrappingKeyID: "kek", UnwrappingKeyBackend: "kekstore",
+		Algorithm: string(types.WrapRSAOAEPSHA256), TargetKeyID: "recovered", TargetKeyBackend: "software",
+		TargetKeyType: "aes", TargetKeySize: 256, TargetExportable: true,
+	})
+	require.NoError(t, err)
+	recovered, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "recovered"})
+	require.NoError(t, err)
+	current, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: target})
+	require.NoError(t, err)
+	assert.Equal(t, current.KeyMaterial, recovered.KeyMaterial, "the wrap must carry the target version admitted")
+}
+
 // TestUnwrapKeyReportsMalformedTPMDuplicateAsValidation proves UnwrapKey maps
 // a TPM duplicate refused for its attributes as ImportKey does: a validation
 // error, not an internal fault.

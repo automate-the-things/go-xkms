@@ -1419,6 +1419,19 @@ func (s *XKMSService) wrapTargetKeyMaterialChecked(ctx context.Context, req *tra
 	if err := s.admitKey(ctx, targetKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
+	// The target may have rotated since it was read (during the wrapping
+	// key's check, say): export the version current after the admission,
+	// not the one read before it.
+	if targetKey, err = s.resolveKey(ctx, targetBackend, req.TargetKeyBackend, req.TargetKeyID); err != nil {
+		return nil, roleLookupError("target key", req.TargetKeyID, err)
+	}
+	targetVersion, err = targetKey.current()
+	if err != nil {
+		return nil, roleLookupError("target key", req.TargetKeyID, err)
+	}
+	if !targetVersion.attrs.IsSymmetric() {
+		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
+	}
 	keyMaterial, err := targetExporter.ExportKeyMaterial(ctx, targetVersion.attrs)
 	if err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Detail: "target key", Err: err}
