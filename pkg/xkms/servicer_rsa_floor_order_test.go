@@ -294,7 +294,6 @@ func TestWrapKeyByIDFollowsWrappingKeyRotation(t *testing.T) {
 	assert.NotEmpty(t, resp.WrappedKey)
 }
 
-
 // TestWrapKeyByIDExportsTargetVersionAdmitted proves a target that rotates
 // while the wrapping key is checked is wrapped at the version its export
 // admission charged -- the current one -- and not at the version read
