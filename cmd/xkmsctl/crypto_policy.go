@@ -145,7 +145,7 @@ func printCryptoPolicy(p *Printer, result any) {
 	if !ok || printJSONResult(p, result) {
 		return
 	}
-	header := fmt.Sprintf("%s crypto policy", resp.Scope)
+	header := escapeControl(resp.Scope) + " crypto policy"
 	if resp.Tenant != "" {
 		header += " of tenant " + escapeControl(resp.Tenant)
 	}
