@@ -306,7 +306,6 @@ func TestCryptoPolicy_OperatorCannotLockOutTheSealingKey(t *testing.T) {
 	require.NoError(t, err, "a policy keeping the sealing AEAD is written")
 }
 
-
 // tpm2Provider is a key provider that reports itself as a TPM 2.0, which
 // seals a keyed-hash object natively rather than under an AEAD.
 type tpm2Provider struct{ types.KeyProvider }

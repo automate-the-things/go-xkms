@@ -124,7 +124,6 @@ func TestEnforce_VerifyRefusedOutsidePolicy(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 }
 
-
 // swappedKeyBackend returns another key's private key from GetKey, while
 // its Signer still returns the listed key's.
 type swappedKeyBackend struct {
@@ -287,7 +286,6 @@ func TestEnforce_MLDSAVerifies(t *testing.T) {
 		require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 	})
 }
-
 
 // handleSigner is a signer whose public half is an opaque handle, as a
 // PKCS#11 token's ML-DSA key is.
@@ -532,7 +530,6 @@ func TestEnforce_SignOmittedHashTakesThePolicyChoice(t *testing.T) {
 	require.NoError(t, err, "the omitted hash was signed as SHA-384")
 }
 
-
 // TestEnforce_FailedStoreReplacementRefuses: a store that fails to open
 // after a working one replaces it; the key verbs refuse rather than run
 // under the previous store's policies, until a store is wired again.
@@ -632,7 +629,6 @@ func peWrap(svc *XKMSService, algorithm types.KeyWrapAlgorithm) (*transport.Wrap
 		Algorithm: string(algorithm),
 	})
 }
-
 
 // TestEnforce_WrapAESGCMNeedsAnAESGCMKey: an AES_GCM wrap runs the
 // wrapping key's own cipher, so a ChaCha20-Poly1305 key is refused rather
