@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -939,12 +940,30 @@ func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req 
 		valid := ecdsa.VerifyASN1(pub, digest, req.Signature)
 		return &transport.VerifyResponse{Valid: valid}, nil
 
+	case mldsaPublicKey:
+		// An ML-DSA signer (pkg/keyprovider/quantum) signs the digest Sign
+		// built as its message, with no context; verification takes the
+		// same message.
+		mpk, keyErr := pub.MLDSA()
+		if keyErr != nil {
+			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: keyErr}
+		}
+		valid := mldsa.Verify(mpk, digest, req.Signature, nil) == nil
+		return &transport.VerifyResponse{Valid: valid}, nil
+
 	default:
 		return nil, &ErrOperationWrap{
 			Sentinel: ErrVerificationFailed,
 			Detail:   fmt.Sprintf("unsupported public key type %T", pubKey),
 		}
 	}
+}
+
+
+// mldsaPublicKey is an ML-DSA public key a backend's signer returns
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
 }
 
 // Encrypt encrypts plaintext using the specified key.
