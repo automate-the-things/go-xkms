@@ -86,8 +86,8 @@ var (
 	// replay, or a required launch digest is not in it.
 	ErrLaunchMeasurementAbsent = errors.New("keyrelease: launch measurement absent")
 
-	// ErrPolicyExceptionPresent: step 9, the condition forbids exceptions
-	// and the log holds one.
+	// ErrPolicyExceptionPresent: step 9, the condition does not allow
+	// exceptions and the log holds one.
 	ErrPolicyExceptionPresent = errors.New("keyrelease: policy exception present")
 
 	// ErrEvidenceStale: the evidence is older than the maximum evidence

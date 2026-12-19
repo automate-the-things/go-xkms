@@ -15,6 +15,7 @@ package keypolicy
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,9 +49,12 @@ type ReleaseCondition struct {
 	// launch condition: a node-level key.
 	LaunchMeasurements [][]byte `json:"launch_measurements,omitempty"`
 
-	// ForbidExceptions refuses a release when the measurement log holds a
-	// policy-exception entry since boot. False: exceptions do not block.
-	ForbidExceptions bool `json:"forbid_exceptions,omitempty"`
+	// AllowExceptions lets a release through when the measurement log
+	// holds a policy-exception entry since boot. False, the zero value and
+	// the value of every condition stored before the field existed: a log
+	// holding an exception refuses the release, and the log must replay to
+	// prove it holds none.
+	AllowExceptions bool `json:"allow_exceptions,omitempty"`
 
 	// MinTCB is the lowest trusted computing base a class's evidence may
 	// report, by platform class. A class it does not name has no floor
@@ -71,6 +75,55 @@ type ReleaseCondition struct {
 	// result. They are named only when MinRootClass accepts virtual, and
 	// then at least one is required.
 	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
+}
+
+
+// UnmarshalJSON decodes a condition with its launch measurements in either
+// stored form: the bare base64 digests written now, or the {name, digest}
+// objects written before, whose digests it keeps. A policy record stored in
+// the old form still loads.
+func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
+	type plain ReleaseCondition
+	var doc struct {
+		*plain
+		LaunchMeasurements []json.RawMessage `json:"launch_measurements,omitempty"`
+	}
+	doc.plain = (*plain)(c)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	c.LaunchMeasurements = nil
+	if doc.LaunchMeasurements == nil {
+		return nil
+	}
+	c.LaunchMeasurements = make([][]byte, len(doc.LaunchMeasurements))
+	for i, raw := range doc.LaunchMeasurements {
+		d, err := decodeLaunchMeasurement(raw)
+		if err != nil {
+			return fmt.Errorf("keypolicy: launch measurement %d: %w", i, err)
+		}
+		c.LaunchMeasurements[i] = d
+	}
+	return nil
+}
+
+// decodeLaunchMeasurement decodes one launch measurement: a base64 digest,
+// or the old {name, digest} object.
+func decodeLaunchMeasurement(raw json.RawMessage) ([]byte, error) {
+	if trimmed := bytes.TrimLeft(raw, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
+		var old struct {
+			Digest []byte `json:"digest"`
+		}
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return nil, err
+		}
+		return old.Digest, nil
+	}
+	var d []byte
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // TCB is a class-specific trusted computing base level: the security

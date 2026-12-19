@@ -31,7 +31,6 @@ func validCondition() *ReleaseCondition {
 		PlatformClasses:       []string{"confidential-vm"},
 		ReferenceValues:       []string{"payments-cvm-2026-12"},
 		LaunchMeasurements:    [][]byte{{0x01, 0x02, 0x03}},
-		ForbidExceptions:      true,
 		MinTCB:                map[string]TCB{"confidential-vm": {"snp": 22, "microcode": 213}},
 		MaxEvidenceAgeSeconds: 300,
 	}
@@ -232,7 +231,7 @@ func TestReleaseCondition_Validate(t *testing.T) {
 	valid := map[string]func(c *ReleaseCondition){
 		"zero max age is the server maximum": func(c *ReleaseCondition) { c.MaxEvidenceAgeSeconds = 0 },
 		"no launch condition":                func(c *ReleaseCondition) { c.LaunchMeasurements = nil },
-		"exceptions do not block":            func(c *ReleaseCondition) { c.ForbidExceptions = false },
+		"exceptions allowed":                 func(c *ReleaseCondition) { c.AllowExceptions = true },
 		"no TCB floor":                       func(c *ReleaseCondition) { c.MinTCB = nil },
 	}
 	for name, mutate := range valid {

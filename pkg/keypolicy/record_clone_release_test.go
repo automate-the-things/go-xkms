@@ -28,7 +28,7 @@ func TestRecordClone_ReleaseIsDeepCopied(t *testing.T) {
 		PlatformClasses:       []string{"sev-snp"},
 		ReferenceValues:       []string{"golden"},
 		LaunchMeasurements:    [][]byte{{1, 2, 3}},
-		ForbidExceptions:      true,
+		AllowExceptions:       true,
 		MinTCB:                map[string]TCB{"sev-snp": {"snp": 22}},
 		MaxEvidenceAgeSeconds: 60,
 		MinRootClass:          "virtual",
@@ -45,7 +45,7 @@ func TestRecordClone_ReleaseIsDeepCopied(t *testing.T) {
 	c.Policy.Release.LaunchMeasurements[0][0] = 9
 	c.Policy.Release.MinTCB["sev-snp"]["snp"] = 1
 	c.Policy.Release.MinTCB["tdx"] = TCB{"tee": 1}
-	c.Policy.Release.ForbidExceptions = false
+	c.Policy.Release.AllowExceptions = false
 	c.Policy.Release.MaxEvidenceAgeSeconds = 5
 	c.Policy.Release.VTPMBoundaries[0] = "hypervisor"
 
@@ -54,7 +54,7 @@ func TestRecordClone_ReleaseIsDeepCopied(t *testing.T) {
 	assert.Equal(t, []string{"golden"}, r.ReferenceValues)
 	assert.Equal(t, [][]byte{{1, 2, 3}}, r.LaunchMeasurements)
 	assert.Equal(t, map[string]TCB{"sev-snp": {"snp": 22}}, r.MinTCB)
-	assert.True(t, r.ForbidExceptions)
+	assert.True(t, r.AllowExceptions)
 	assert.Equal(t, int64(60), r.MaxEvidenceAgeSeconds)
 	assert.Equal(t, []string{"in-guest-svsm"}, r.VTPMBoundaries)
 }

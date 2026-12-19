@@ -62,6 +62,10 @@ const DefaultMaxEvidenceAge = 5 * time.Minute
 // is its section 10 error name.
 const VerdictReleased = "released"
 
+// verdictError is the audit verdict of a call that neither released nor
+// refused: the nonce store failed.
+const verdictError = "error"
+
 // Appraisal is the Verifier's result for one workload's evidence. The
 // caller adapts its appraisal result to it; ReleaseKey trusts only what an
 // Appraisal reports, so an adapter must report the appraised evidence.
@@ -122,7 +126,8 @@ type AuditEvent struct {
 	KeyID    string
 	ResultID string
 	Format   EvidenceFormat
-	// Verdict is VerdictReleased or the refusal's section 10 error name.
+	// Verdict is VerdictReleased, the refusal's section 10 error name, or
+	// "error" for a nonce store failure.
 	Verdict string
 	At      time.Time
 }
@@ -243,9 +248,11 @@ func NewReleaser(registry *Registry, nonces Nonces, audit AuditSink, opts ...Opt
 
 // ReleaseKey releases req.Material wrapped to req.RecipientPublicKey when
 // the decision of section 7 passes. A refusal returns a *RefusalError
-// wrapping its section 10 error and no Release. Every decision is recorded
-// to the audit sink first; a release the sink cannot record is withheld
-// with an *AuditError.
+// wrapping its section 10 error and no Release. Every call that reaches the
+// decision is recorded to the audit sink once, a nonce store failure under
+// the verdict "error"; a release the sink cannot record is withheld with an
+// *AuditError. A release counts one use on req.Record, which the caller
+// stores.
 func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error) {
 	switch {
 	case req.Record == nil:
@@ -266,6 +273,10 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	if err != nil {
 		var refusal *RefusalError
 		if !errors.As(err, &refusal) {
+			ev.Verdict = verdictError
+			if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
+				return nil, errors.Join(err, &AuditError{Err: aerr})
+			}
 			return nil, err
 		}
 		refusal.KeyID, refusal.ResultID = ev.KeyID, ev.ResultID
@@ -284,6 +295,9 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
 		return nil, &AuditError{Err: err}
 	}
+	// A release counts as one use of the key (section 5); the caller
+	// stores the record, as for any use.
+	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	return rel, nil
 }
 
@@ -394,8 +408,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	}
 
 	// 8. The log replays and holds every required launch digest. A
-	// condition that forbids exceptions needs a replayed log too.
-	if len(cond.LaunchMeasurements) > 0 || cond.ForbidExceptions {
+	// condition that does not allow exceptions needs a replayed log too, to
+	// prove it holds none.
+	if len(cond.LaunchMeasurements) > 0 || !cond.AllowExceptions {
 		if !a.LogReplayed() {
 			return decision{}, refuse(ErrLaunchMeasurementAbsent, "log does not replay")
 		}
@@ -407,8 +422,8 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		}
 	}
 
-	// 9. With ForbidExceptions, the log holds no policy exception.
-	if cond.ForbidExceptions && len(a.PolicyExceptions()) > 0 {
+	// 9. Without AllowExceptions, the log holds no policy exception.
+	if !cond.AllowExceptions && len(a.PolicyExceptions()) > 0 {
 		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
 	return d, nil
