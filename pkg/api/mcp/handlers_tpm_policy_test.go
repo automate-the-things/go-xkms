@@ -120,7 +120,10 @@ func TestTPMPolicyTools_CarryBranchAndReferenceValues(t *testing.T) {
 		name, params, cause string
 		code                int
 	}{
-		{"branch without reference values", `{"name":"boot","branch":"next"}`, "", ErrCodeInvalidParams},
+		// A branch named alone reaches the policy service, which re-approves
+		// a branch with no pcr condition and refuses a pcr branch; the
+		// offline fixture has no TPM, so the service fails opening the scope.
+		{"branch without reference values reaches the service", `{"name":"boot","branch":"next"}`, `tpmpolicy: scope "acme"`, ErrCodeInternalError},
 		{"reference values without a branch", `{"name":"boot","reference_values":"0oRDoQEm"}`, "", ErrCodeInvalidParams},
 		{"branch and reference values without a signer", `{"name":"boot","branch":"next","reference_values":"0oRDoQEm"}`, "no reference-value signer", ErrCodeInternalError},
 	}
