@@ -40,8 +40,16 @@ func isShardStep(run string) bool {
 }
 
 // wantShards is the integration matrix, balanced by measured suite time
-// (#2525); five groups since #2961.
-var wantShards = []string{"1", "2", "3", "4", "5"}
+// (#2525); nine groups since #3012, none over 10 min with its setup.
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+
+// gatedSuites pins the integration-test shard of each suite a SPEC row names
+// as its gate: the generic checks hold every suite of integration-test in a
+// shard, but not that a row's suite is in integration-test at all.
+// #3089 slice 2: virtual-tpm-appraisal runs in "Integration [integration image] (1)".
+var gatedSuites = map[string]string{
+	"integration-test-virtual-tpm-appraisal": "1",
+}
 
 // integrationSuites returns the integration-test-* prerequisites of target.
 func integrationSuites(mk, target string) ([]string, bool) {
@@ -351,8 +359,11 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	if !slices.Contains([]string(img.Needs), "preflight") {
 		problems = append(problems, "ci.yml: "+imagesJob+" does not need preflight")
 	}
-	// v1.80: the images job's merge queue skip key is its own name.
-	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itIf {
+	// v1.80: the images job's merge queue skip key is its own name. v1.85:
+	// integration's !cancelled() hand-over prefix carries one more result
+	// term, for its integration-images need; the rest of the two match.
+	itOwn := strings.Replace(itIf, "needs."+imagesJob+".result == 'success' && ", "", 1)
+	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itOwn {
 		problems = append(problems, fmt.Sprintf("ci.yml: %s if %q, integration has %q", imagesJob, img.If, itIf))
 	}
 	if fmt.Sprint(img.RunsOn) != fmt.Sprint(itRunsOn) {
@@ -412,6 +423,15 @@ func TestIntegrationShardsCoverIntegrationTest(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^INTEGRATION_SHARDS[ \t]*:=[ \t]*` + strings.Join(wantShards, " ") + `[ \t]*$`).MatchString(mk) {
 		t.Errorf("Makefile must set INTEGRATION_SHARDS := %s", strings.Join(wantShards, " "))
+	}
+	full, _ := integrationSuites(mk, "integration-test")
+	for suite, n := range gatedSuites {
+		if !slices.Contains(full, suite) {
+			t.Errorf("integration-test does not run %s", suite)
+		}
+		if got, _ := integrationSuites(mk, "integration-test-shard-"+n); !slices.Contains(got, suite) {
+			t.Errorf("integration-test-shard-%s does not run %s; it runs %q", n, suite, got)
+		}
 	}
 }
 
@@ -533,6 +553,11 @@ var pushContext = map[string]any{
 	"github.repository":               "owner/repo",
 	"github.ref":                      "refs/heads/main",
 	"needs.preflight.outputs.verdict": "run",
+	// v1.85/v1.86: jobs gate on the !cancelled() hand-over prefix with a
+	// result term per need; a push run that reaches a job had its needs
+	// succeed.
+	"needs.preflight.result":          "success",
+	"needs.integration-images.result": "success",
 }
 
 // withContext returns ctx plus the extra entries.
@@ -832,6 +857,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		"github.event.pull_request.draft":         true,
 		"github.event.pull_request.labels.*.name": []string{"ci:full"},
 		"needs.preflight.outputs.verdict":         "run",
+		"needs.preflight.result":                  "success", // v1.85 hand-over prefix
 	}
 	if ok, err := evalCondition(img.If, draft); err != nil || ok {
 		t.Errorf("%s if on a draft ci:full PR = %v, %v; want false", imagesJob, ok, err)

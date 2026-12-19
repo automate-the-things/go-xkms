@@ -67,6 +67,13 @@ const (
 	// the object's blobs and shares their lifetime.
 	FSEXT_TPM_POLICY = ".tpmpolicy"
 
+	// FSEXT_PERSISTENT_HANDLE records the persistent handle a key was made
+	// persistent at and the TPM Name of the object put there, so deleting
+	// the key by name finds the handle, and evicts it only while the same
+	// object is there. It lives beside the object's blobs and shares their
+	// lifetime.
+	FSEXT_PERSISTENT_HANDLE = ".handle"
+
 	// FSEXT_LEGACY_PRIVATE_BLOB is the private-blob extension symmetric keys
 	// were written with before go-xkms#1148 moved them onto the Platform SRK
 	// seal path. Those blobs hold an AES key sealed with no authorization

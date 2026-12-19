@@ -123,14 +123,23 @@ type registry struct {
 }
 
 type registryFile struct {
-	Version int      `json:"version"`
-	Layers  []Layer  `json:"layers"`
-	Claims  *[]Claim `json:"claims"`
+	Version int           `json:"version"`
+	Layers  []Layer       `json:"layers"`
+	Claims  *[]claimEntry `json:"claims"`
+}
+
+// claimEntry is a claim as the registry file writes it. Mandatory is a
+// pointer so that an omitted or null member is told apart from an explicit
+// false: decoding into a bool would make a required claim silently optional.
+type claimEntry struct {
+	Claim
+	Mandatory *bool `json:"mandatory"`
 }
 
 // load parses and validates a registry file. It refuses a missing version,
 // a layer list that is not the known layers in order, a duplicate claim name,
-// an unknown layer, class, level or type, and a floor above the default.
+// an unknown layer, class, level or type, a claim without an explicit
+// mandatory boolean, and a floor above the default.
 func load(data []byte) (*registry, error) {
 	if err := rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidRegistry, err)
@@ -160,7 +169,12 @@ func load(data []byte) (*registry, error) {
 		byName:  make(map[string]int, len(list)),
 		byLayer: make(map[Layer][]int),
 	}
-	for _, c := range list {
+	for _, e := range list {
+		c := e.Claim
+		if e.Mandatory == nil {
+			return nil, &ClaimError{Name: c.Name, Err: fmt.Errorf("%w: mandatory is not an explicit boolean", ErrInvalidRegistry)}
+		}
+		c.Mandatory = *e.Mandatory
 		if err := validate(c); err != nil {
 			return nil, &ClaimError{Name: c.Name, Err: err}
 		}

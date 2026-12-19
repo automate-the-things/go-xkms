@@ -129,3 +129,7 @@ gomodauth.env
 # xkey ssh store written into the repo root by a manual run with the data
 # directory set to "ssh" (#453). Runtime state, never source.
 /ssh/
+
+# Python bytecode (from running the CI template tests)
+__pycache__/
+*.pyc

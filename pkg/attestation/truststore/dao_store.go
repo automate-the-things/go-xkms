@@ -42,6 +42,10 @@ type DAOStore struct {
 	closed atomic.Bool
 	dao    qrdbsdk.GenericDAO[*TrustCertEntity]
 	idGen  *qrdbsdk.FieldHashGenerator
+	// lists holds one signed root list record per purpose
+	// (docs/SPEC.md trust-root-list-sync).
+	lists     qrdbsdk.GenericDAO[*TrustRootListEntity]
+	listIDGen *qrdbsdk.FieldHashGenerator
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -56,9 +60,20 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 		return nil, ErrDAOCreation{Cause: err}
 	}
 
+	listIDGen := qrdbsdk.NewFieldHashGenerator("Purpose")
+	listDAO, err := dao.New(factory, DatabaseName, trustRootListEntityType,
+		func() *TrustRootListEntity { return &TrustRootListEntity{} },
+		qrdbsdk.WithIDGenerator(listIDGen),
+	)
+	if err != nil {
+		return nil, ErrDAOCreation{Cause: err}
+	}
+
 	return &DAOStore{
-		dao:   trustDAO,
-		idGen: idGen,
+		dao:       trustDAO,
+		idGen:     idGen,
+		lists:     listDAO,
+		listIDGen: listIDGen,
 	}, nil
 }
 
@@ -403,11 +418,24 @@ func (s *DAOStore) Get(ctx context.Context, fingerprint string) (*x509.Certifica
 }
 
 // GetByPurpose returns all trusted certificates matching the given purpose.
+// A purpose whose roots a signed list replaced (ApplyRootList) returns the
+// list's roots, and none added to it one by one.
 func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x509.Certificate, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
 	}
+	list, err := s.rootList(ctx, purpose)
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		return parseRootPEMs(list.Roots), nil
+	}
+	return s.storedByPurpose(ctx, purpose)
+}
 
+// storedByPurpose returns the certificates of purpose stored one by one.
+func (s *DAOStore) storedByPurpose(ctx context.Context, purpose CertPurpose) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 
 	err := s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
@@ -453,6 +481,14 @@ func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// The roots a signed list replaced are withdrawn as well.
+	lists, err := s.allRootLists(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	for _, list := range lists {
+		removed = append(removed, list.Withdrawn...)
 	}
 	return removed, nil
 }

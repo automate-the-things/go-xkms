@@ -25,6 +25,7 @@ clients only ever hard-code the directory URL.
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
 | Finalize | `POST /acme/order/{id}/finalize` | JWS, account key |
+| Device configuration (non-RFC 8555) | `POST /acme/order/{id}/device-configuration` | JWS, account key; payload `{"mac": "..."}`: 204 to a ready enroll-01 order whose device has a configuration, the template (`application/octet-stream`) once the order is valid, the `urn:go-xkms:acme:error:noDeviceConfiguration` problem (endorse-01) when it has none. xkmsd holds no configuration store yet, so it answers every device with that problem |
 | New authorization | `POST /acme/new-authz` | JWS, account key |
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
@@ -77,6 +78,13 @@ cluster enrollment config uses (`pkg/config/config.go:711`). Setting
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
+
+A new-order payload may carry the RFC 9773 `replaces` member. Its value is the
+certificate identifier `GET /acme/renewal-info/{certID}` takes, for a
+certificate this account was issued that the new order renews. The order
+object then carries `replaces` in canonical form. Once one order replacing a
+certificate is processing or valid, another new-order or finalize naming the
+same certificate answers 409 `alreadyReplaced`.
 
 ### JWS algorithms
 
@@ -518,14 +526,30 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/ca-status` | `GET` | `ca:read` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
-| `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_eab:create` |
+| `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_endorsements:approve` |
+| `/api/v1/tenants/{id}/device-configurations`, `/device-configurations/{configId}` | `POST` / `DELETE` | `acme_device_configurations:configure` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
-Resource names are `pkg/auth/permissions.go:45,109,116`. `acme_eab:create` is
-the endorser authority: a deployment that wants an endorse-only principal
-creates a qrdb role holding just that permission (the comment above the EAB
-routes in `RegisterRoutes`).
+Resource names are `pkg/auth/permissions.go:52,122,124,136`.
+`acme_endorsements:approve` is the endorse permission: who may approve a
+device's endorsement request, or accept a bootstrapped node's EK TOFU, so
+that the issued EK certificate names them. go-qrdb has no endorse permission,
+so xkms registers this one in go-qrdb's IAM registry (`pkg/apimodule`
+`endorsementPermissions`), self-scoped, and grants it to Admin; Owner holds it
+through registration and no other built-in role does. A deployment that wants
+an endorse-only principal creates a qrdb role holding just that permission.
+`acme_eab:create` mints account bindings and does not reach the approve
+route.
+`acme_device_configurations:configure` is the configure-devices permission
+(#2615): who may define (`POST`, body `mac`, `ek_public_key` (base64 PKIX DER)
+or `ek_sha256` (hex), and `template` (base64, at most 4 MiB)) or delete a
+device configuration, the template a device downloads over enroll-01 once
+its EK and MAC match. go-qrdb has no configure-devices permission, so xkms
+registers this one the same way (`pkg/apimodule`
+`deviceConfigurationPermissions`), self-scoped, granted to Admin; Owner holds
+it through registration and no other built-in role does. A configuration of
+another tenant is not found; a host with no configuration store answers 501.
 
 Request bodies (`pkg/acme/admin/types.go`):
 
@@ -570,6 +594,8 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
+| new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
+| new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
 Every response carries a fresh `Replay-Nonce` header — a client that does not
 read it will fail its next POST with `badNonce`.
