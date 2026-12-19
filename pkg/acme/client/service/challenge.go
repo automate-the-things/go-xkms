@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -314,9 +315,12 @@ type http01TokenFile struct {
 	// dir is the challenge directory the file was created in.
 	dir  *os.Root
 	path string
-	// file is the token file created, held open until removal: while it
-	// is open its inode stays allocated, so no file created at the token's
-	// name meanwhile can reuse it and pass the identity check.
+	// created is set once the token file is created.
+	created bool
+	// file is the token file created, held open until removal where
+	// http01HoldTokenFile is set: while it is open its inode stays
+	// allocated, so no file created at the token's name meanwhile can reuse
+	// it and pass the identity check. Elsewhere it is closed once written.
 	file *os.File
 	// info identifies the file created; nil until the stat of file has
 	// succeeded, which removal retries.
@@ -398,6 +402,14 @@ var (
 	http01RemoveTokenFile = func(dir *os.Root, name string) error { return dir.Remove(name) }
 )
 
+// http01HoldTokenFile reports whether the token file stays open until its
+// removal. Not on Windows: there a handle opened for writing refuses a web
+// server that opens the file for reading with read sharing only, and, as Go
+// opens files without delete sharing, it refuses the removal too. NTFS file
+// IDs carry a sequence number, so a file ID is not reused at once and the
+// identity check holds without the handle. Tests switch it off.
+var http01HoldTokenFile = runtime.GOOS != "windows"
+
 // create writes keyAuth to <webroot>/.well-known/acme-challenge/<token>.
 // Every path step below the webroot is resolved inside an os.Root opened on
 // the webroot, so a symlinked or swapped .well-known or acme-challenge
@@ -435,7 +447,7 @@ func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
 		_ = dir.Close()
 		return caerrors.StorageFailureError("failed to create token file: %v", err)
 	}
-	tf.dir, tf.file = dir, f
+	tf.dir, tf.file, tf.created = dir, f, true
 	// Without an identity the entry cannot be proved to be this file: a
 	// failed stat rolls back through removeOwned, which retries the stat
 	// on the held file before it touches the name.
@@ -447,10 +459,16 @@ func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
 	if err := http01WriteTokenFile(f, keyAuth); err != nil {
 		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
 	}
-	// The file stays open until removal (see http01TokenFile.file); Sync
-	// reports the write errors a close would.
+	// Where the file stays open until removal (see http01TokenFile.file),
+	// Sync reports the write errors a close would.
 	if err := f.Sync(); err != nil {
 		return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
+	}
+	if !http01HoldTokenFile {
+		tf.file = nil
+		if err := f.Close(); err != nil {
+			return tf.rollback(logger, caerrors.StorageFailureError("failed to write token file %s: %v", tf.path, err))
+		}
 	}
 
 	logger.Info("HTTP-01 challenge token file written",
@@ -468,10 +486,12 @@ func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
 // returns an error, and leaves the outcome open for a retry, when a step
 // fails. The caller holds tf.mu.
 func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
-	if tf.file == nil || tf.done {
+	if !tf.created || tf.done {
 		return nil
 	}
 	if tf.info == nil {
+		// The file is closed only after its stat succeeded, so it is held
+		// here.
 		info, err := http01StatTokenFile(tf.file)
 		if err != nil {
 			return fmt.Errorf("stat token file %s: %w", tf.path, err)
