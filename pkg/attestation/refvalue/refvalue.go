@@ -89,7 +89,9 @@ type Manifest struct {
 	ReferenceValues []ReferenceValue
 	// SoftwareTags lists every CoSWID tag whose payload lists files with
 	// their digests: an image's reference values by fs-name, looked up by
-	// tag-id (docs/dice-device-identity/eat-profile.md section 7).
+	// tag-id (docs/dice-device-identity/eat-profile.md section 7). A tag
+	// whose tag-id another CoSWID of the CoRIM also holds is left out, so
+	// the image naming it finds no reference.
 	SoftwareTags []SoftwareTag
 }
 
@@ -416,10 +418,6 @@ func decodeSoftwareTag(body []byte) (tag SoftwareTag, nested bool, err error) {
 // a file inside a directory, which no flat file list can carry.
 var errNestedFiles = errors.New("coswid: the payload holds a file inside a directory, and a reference names only top-level files")
 
-// errSharedTagID is buildManifest's refusal of a manifest in which a layer
-// reference's tag-id is also another CoSWID's.
-var errSharedTagID = errors.New("coswid: a software reference's tag-id is another CoSWID's too")
-
 // directoriesHoldFiles reports whether any directory, at any depth, holds a
 // file.
 func directoriesHoldFiles(directories *swid.Directories) bool {
@@ -685,12 +683,17 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 	}
 	// A layer reference is found by its tag-id: another CoSWID with that
 	// tag-id, even one that is no reference itself, makes the lookup
-	// ambiguous, so the manifest is refused rather than one of them chosen.
+	// ambiguous, so no CoSWID holding a shared tag-id is a layer reference.
+	// An image naming that tag-id finds none and is refused, never matched
+	// on one of them chosen; the rest of the signed CoRIM still serves its
+	// own appraisals.
+	unique := m.SoftwareTags[:0]
 	for _, software := range m.SoftwareTags {
-		if coswidIDs[string(software.TagID)] > 1 {
-			return nil, &errs.Joined{Lead: ErrMalformed, Cause: errSharedTagID}
+		if coswidIDs[string(software.TagID)] == 1 {
+			unique = append(unique, software)
 		}
 	}
+	m.SoftwareTags = unique
 	return m, nil
 }
 
