@@ -268,6 +268,13 @@ type PolicyApproval struct {
 
 	// Index is the policy NV index the approval redeems.
 	Index tpm2.TPMHandle
+
+	// Position is the approved branch's position among the policy's
+	// branches, counted from 0. A branch revoked while others stay approved
+	// has no approval, so the positions of a policy approved in part have a
+	// gap. A resolver that sets no position (every one 0) answers one
+	// approval per branch, in branch order.
+	Position int
 }
 
 // PolicyIndexInfo describes what a new object bound to a named policy commits
@@ -294,11 +301,10 @@ type PolicyBindingResolver interface {
 	// PolicyIndex returns what an object bound to a named policy commits to.
 	PolicyIndex(scope, name string) (PolicyIndexInfo, error)
 
-	// Approvals returns the current approval of every branch of a named
-	// policy, index-aligned with its branches, or an error wrapping
-	// ErrPolicyRevoked for a policy whose approval has been revoked. A nil
-	// entry is a revoked branch, which is never tried; the others keep the
-	// branch positions refusals report.
+	// Approvals returns the current approval of every approved branch of a
+	// named policy, in branch order and each with its Position, or an error
+	// wrapping ErrPolicyRevoked for a policy none of whose branches is
+	// approved. A revoked branch has no entry, and no entry is nil.
 	Approvals(scope, name string) ([]*PolicyApproval, error)
 }
 
