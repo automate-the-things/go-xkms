@@ -128,7 +128,6 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 	}
 }
 
-
 // A CoSWID that is no layer reference still holds its tag-id: a reference
 // sharing it is ambiguous, so VerifySigned refuses the manifest rather than
 // let the image's lookup find the reference alone.
