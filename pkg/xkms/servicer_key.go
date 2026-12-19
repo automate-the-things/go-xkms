@@ -1204,13 +1204,16 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	}
 	// An RSA-OAEP wrapping key outside the RSA size range is refused before
 	// either key is charged a use or the target's plaintext is exported, so
-	// the refusal costs the caller nothing a corrected retry needs. The wrap
-	// is bound to the version checked here.
-	rsaVersion, err := s.checkRSAOAEPWrappingKey(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	keyMaterial, err := s.wrapTargetKeyMaterial(ctx, req)
+	// the refusal costs the caller nothing a corrected retry needs. The check
+	// runs after the target request is validated, so a malformed or
+	// unsupported target is still reported first. The wrap is bound to the
+	// version checked here.
+	var rsaVersion uint32
+	keyMaterial, err := s.wrapTargetKeyMaterialChecked(ctx, req, func() error {
+		v, checkErr := s.checkRSAOAEPWrappingKey(ctx, req)
+		rsaVersion = v
+		return checkErr
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1314,6 +1317,13 @@ func (s *XKMSService) checkRSAOAEPWrappingKey(ctx context.Context, req *transpor
 // copied rather than aliased, so that wiping it cannot reach back into a
 // request the caller still holds.
 func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.WrapKeyByIDRequest) ([]byte, error) {
+	return s.wrapTargetKeyMaterialChecked(ctx, req, nil)
+}
+
+// wrapTargetKeyMaterialChecked is wrapTargetKeyMaterial with a check that runs
+// once the target request is validated and resolved, but before the target is
+// charged a use or its plaintext is exported. A nil check is skipped.
+func (s *XKMSService) wrapTargetKeyMaterialChecked(ctx context.Context, req *transport.WrapKeyByIDRequest, beforeRelease func() error) ([]byte, error) {
 	if req.TargetKeyID != "" && len(req.TargetKeyMaterial) > 0 {
 		return nil, &ErrValidation{
 			Sentinel: ErrInvalidKeyAttributes,
@@ -1322,6 +1332,11 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 	}
 
 	if len(req.TargetKeyMaterial) > 0 {
+		if beforeRelease != nil {
+			if err := beforeRelease(); err != nil {
+				return nil, err
+			}
+		}
 		owned := make([]byte, len(req.TargetKeyMaterial))
 		copy(owned, req.TargetKeyMaterial)
 		return owned, nil
@@ -1364,6 +1379,11 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 	// the keys this call does wrap.
 	if !targetVersion.attrs.IsSymmetric() {
 		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
+	}
+	if beforeRelease != nil {
+		if err := beforeRelease(); err != nil {
+			return nil, err
+		}
 	}
 	// The wrapped key's material leaves the keystore under the wrapping key.
 	if err := s.admitKey(ctx, targetKey, keypolicy.OpExportKey); err != nil {
