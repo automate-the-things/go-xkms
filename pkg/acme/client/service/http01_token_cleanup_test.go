@@ -3,7 +3,6 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 )
 
@@ -29,6 +27,7 @@ func restoreHTTP01Seams(t *testing.T) {
 	t.Helper()
 	write, stat, remove := http01WriteTokenFile, http01StatTokenFile, http01RemoveTokenFile
 	t.Cleanup(func() {
+		http01Retries.Wait()
 		http01WriteTokenFile, http01StatTokenFile, http01RemoveTokenFile = write, stat, remove
 	})
 }
@@ -104,6 +103,7 @@ func TestCleanupHTTP01TokenFile_BoundsPendingRemovals(t *testing.T) {
 	CleanupHTTP01TokenFile(webroots[0], "bounded-0", testLogger())
 	assert.True(t, http01Registered(webroots[0], "bounded-0"))
 
+	http01Retries.Wait()
 	http01RemoveTokenFile = real
 	for i, webroot := range webroots[:2] {
 		token := fmt.Sprintf("bounded-%d", i)
@@ -168,11 +168,8 @@ func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
 
 	req := &client.CertificateRequest{}
 	cm.serveHTTP01(req)
-	require.Error(t, req.ChallengeSetup("http-01", token, "managed"),
-		"a pending public removal keeps the pair reserved until its own cleanup")
-	assert.Equal(t, "public", readString(t, tokenPath))
-	CleanupHTTP01TokenFile(webroot, token, testLogger())
-	require.False(t, http01Registered(webroot, token))
+	// The public cleanup has run, so its pending removal is retried by the
+	// setup of the pair, which then takes it over.
 	require.NoError(t, req.ChallengeSetup("http-01", token, "managed"))
 	assert.Equal(t, "managed", readString(t, tokenPath))
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
@@ -181,6 +178,7 @@ func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
 	http01RemoveTokenFile = failRemoval
 	req.ChallengeCleanup("http-01")
 	require.True(t, http01Registered(webroot, token))
+	http01Retries.Wait()
 	http01RemoveTokenFile = real
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "public again", testLogger()))
 	req.ChallengeCleanup("http-01")
@@ -192,9 +190,9 @@ func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
 }
 
 // TestCleanupHTTP01TokenFile_SuccessivePublicOwners: a public write whose
-// removal is pending keeps the pair reserved, so a second public write of
-// the pair is refused until the first cleanup finishes, and the first
-// owner's retried cleanup can never remove the second owner's file.
+// cleanup ran but could not remove the file is retried on that write's own
+// registration, so a second public write of the pair succeeds without the
+// first owner calling cleanup again.
 func TestCleanupHTTP01TokenFile_SuccessivePublicOwners(t *testing.T) {
 	restoreHTTP01Seams(t)
 	webroot := t.TempDir()
@@ -207,20 +205,13 @@ func TestCleanupHTTP01TokenFile_SuccessivePublicOwners(t *testing.T) {
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	http01RemoveTokenFile = real
 
-	errSecond := WriteHTTP01TokenFile(webroot, token, "second", testLogger())
-	// The first owner retries its cleanup.
-	CleanupHTTP01TokenFile(webroot, token, testLogger())
-	if errSecond == nil {
-		assert.Equal(t, "second", readString(t, tokenPath),
-			"the first owner's retried cleanup must not remove the second owner's file")
-		return
-	}
-	_, err := os.Lstat(tokenPath)
-	assert.True(t, os.IsNotExist(err), "the first owner's retried cleanup removes its own file")
+	// The first owner does not call cleanup again: the second write's
+	// reservation retries the first registration's removal and takes the
+	// pair over.
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "second", testLogger()))
 	assert.Equal(t, "second", readString(t, tokenPath))
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
-	_, err = os.Lstat(tokenPath)
+	_, err := os.Lstat(tokenPath)
 	assert.True(t, os.IsNotExist(err))
 }
 
@@ -239,9 +230,7 @@ func TestWriteHTTP01TokenFile_PendingRetryScopedToPair(t *testing.T) {
 
 	require.NoError(t, WriteHTTP01TokenFile(other, "unrelated", "ka", testLogger()))
 	assert.Equal(t, 1, calls, "a setup of another pair must not retry this pending removal")
-	http01RemoveTokenFile = real
-	CleanupHTTP01TokenFile(other, "unrelated", testLogger())
-	require.False(t, http01Registered(other, "unrelated"))
+	t.Cleanup(func() { CleanupHTTP01TokenFile(other, "unrelated", testLogger()) })
 
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -386,30 +375,165 @@ func TestCertificateManager_HTTP01SharesReservation(t *testing.T) {
 }
 
 // TestCertificateManager_RetriesPendingTokenRemoval: a managed request
-// whose token removal failed leaves it pending, and the next request's
-// cleanup in the webroot finishes it.
+// whose token removal failed leaves it pending; a later request with
+// another token leaves that file in place at setup, and its cleanup starts
+// the retry that removes it.
 func TestCertificateManager_RetriesPendingTokenRemoval(t *testing.T) {
 	restoreHTTP01Seams(t)
-	fakeCert, _ := selfSignedCert(t, "example.com", 24*time.Hour)
-	server := testutil.NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{fakeCert.Raw})
-	cfg := certTestAccountAndSpec(server.DirectoryURL())
-	cfg.Challenge.HTTP01.WebRoot = t.TempDir()
-	dir := filepath.Join(cfg.Challenge.HTTP01.WebRoot, ".well-known", "acme-challenge")
+	webroot := t.TempDir()
+	cm := newWebrootTestManager(t, webroot)
+	firstPath := http01ChallengePath(webroot, "managed-first")
 
+	req1 := &client.CertificateRequest{}
+	cm.serveHTTP01(req1)
+	require.NoError(t, req1.ChallengeSetup("http-01", "managed-first", "ka"))
 	real := http01RemoveTokenFile
 	http01RemoveTokenFile = failRemoval
-	_, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
-	require.NoError(t, err)
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.NotEmpty(t, entries, "the failed removal leaves the token file")
-
+	req1.ChallengeCleanup("http-01")
+	require.True(t, http01Registered(webroot, "managed-first"))
+	http01Retries.Wait()
 	http01RemoveTokenFile = real
-	_, err = newCertTestManager(t, cfg).Request(context.Background(), "web")
-	require.NoError(t, err, "the next request's cleanup retries the pending removal")
-	entries, err = os.ReadDir(dir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the pending removal and the new request's file are both done")
+
+	req2 := &client.CertificateRequest{}
+	cm.serveHTTP01(req2)
+	require.NoError(t, req2.ChallengeSetup("http-01", "managed-second", "ka"))
+	_, err := os.Lstat(firstPath)
+	require.NoError(t, err, "a setup of another token leaves the pending removal")
+	req2.ChallengeCleanup("http-01")
+	http01Retries.Wait()
+	_, err = os.Lstat(firstPath)
+	assert.True(t, os.IsNotExist(err), "the second request's cleanup retries the first token's removal")
+	assert.False(t, http01Registered(webroot, "managed-first"))
+	_, err = os.Lstat(http01ChallengePath(webroot, "managed-second"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// newWebrootTestManager is a certificate manager serving HTTP-01 from
+// webroot.
+func newWebrootTestManager(t *testing.T, webroot string) *certificateManager {
+	t.Helper()
+	cfg := certTestAccountAndSpec("http://127.0.0.1:1/directory")
+	cfg.Challenge.HTTP01.WebRoot = webroot
+	return newCertTestManager(t, cfg).(*certificateManager)
+}
+
+// pendingManagedRemoval sets up token through a managed request in webroot
+// and fails its removal, leaving it pending.
+func pendingManagedRemoval(t *testing.T, cm *certificateManager, webroot, token string) {
+	t.Helper()
+	req := &client.CertificateRequest{}
+	cm.serveHTTP01(req)
+	require.NoError(t, req.ChallengeSetup("http-01", token, "ka"))
+	real := http01RemoveTokenFile
+	http01RemoveTokenFile = failRemoval
+	req.ChallengeCleanup("http-01")
+	http01Retries.Wait()
+	http01RemoveTokenFile = real
+	require.True(t, http01Registered(webroot, token))
+}
+
+// TestCertificateManager_RecoversAtPendingBound: once the pending removals
+// reach the bound and storage recovers, a setup with a fresh token is
+// refused but starts their retry, so a later setup succeeds.
+func TestCertificateManager_RecoversAtPendingBound(t *testing.T) {
+	restoreHTTP01Seams(t)
+	prevMax := maxPendingHTTP01TokenFiles
+	maxPendingHTTP01TokenFiles = http01PendingCount() + 1
+	t.Cleanup(func() { maxPendingHTTP01TokenFiles = prevMax })
+	webroot := t.TempDir()
+	cm := newWebrootTestManager(t, webroot)
+	pendingManagedRemoval(t, cm, webroot, "bound-first")
+
+	req := &client.CertificateRequest{}
+	cm.serveHTTP01(req)
+	require.Error(t, req.ChallengeSetup("http-01", "bound-fresh", "ka"), "a setup at the bound is refused")
+	http01Retries.Wait()
+	_, err := os.Lstat(http01ChallengePath(webroot, "bound-first"))
+	assert.True(t, os.IsNotExist(err), "the refusal retries the pending removal")
+	require.NoError(t, req.ChallengeSetup("http-01", "bound-fresh", "ka"), "a setup succeeds once storage recovers")
+	req.ChallengeCleanup("http-01")
+	_, err = os.Lstat(http01ChallengePath(webroot, "bound-fresh"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// TestCertificateManager_CleanupDoesNotWaitForOtherRemovals: a request's
+// cleanup removes its own file and returns while another token's retried
+// removal is stalled.
+func TestCertificateManager_CleanupDoesNotWaitForOtherRemovals(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	cm := newWebrootTestManager(t, webroot)
+	pendingManagedRemoval(t, cm, webroot, "stalled-other")
+
+	real := http01RemoveTokenFile
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	http01RemoveTokenFile = func(dir *os.Root, tok string) error {
+		if tok == "stalled-other" {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return real(dir, tok)
+	}
+	req := &client.CertificateRequest{}
+	cm.serveHTTP01(req)
+	require.NoError(t, req.ChallengeSetup("http-01", "own-token", "ka"))
+	done := make(chan struct{})
+	go func() { req.ChallengeCleanup("http-01"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("a request's cleanup waited for another token's stalled removal")
+	}
+	_, err := os.Lstat(http01ChallengePath(webroot, "own-token"))
+	assert.True(t, os.IsNotExist(err), "the request's own file is removed")
+	<-entered
+	close(release)
+	http01Retries.Wait()
+	_, err = os.Lstat(http01ChallengePath(webroot, "stalled-other"))
+	assert.True(t, os.IsNotExist(err), "the retry off the request's path finishes the other removal")
+}
+
+// TestCleanupHTTP01TokenFile_RetriedWithoutSecondCall: a public cleanup that
+// could not remove its file is finished by this process on that write's
+// registration, without its caller calling cleanup again.
+func TestCleanupHTTP01TokenFile_RetriedWithoutSecondCall(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	require.NoError(t, WriteHTTP01TokenFile(webroot, "public-pending", "ka", testLogger()))
+	real := http01RemoveTokenFile
+	http01RemoveTokenFile = failRemoval
+	CleanupHTTP01TokenFile(webroot, "public-pending", testLogger())
+	http01Retries.Wait()
+	http01RemoveTokenFile = real
+	require.True(t, http01Registered(webroot, "public-pending"))
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, "public-later", "ka", testLogger()))
+	CleanupHTTP01TokenFile(webroot, "public-later", testLogger())
+	http01Retries.Wait()
+	_, err := os.Lstat(http01ChallengePath(webroot, "public-pending"))
+	assert.True(t, os.IsNotExist(err), "a later cleanup retries the pending removal")
+	assert.False(t, http01Registered(webroot, "public-pending"))
+}
+
+// TestCleanupHTTP01TokenFile_ParentComponentOnSetupOnly: a webroot written
+// through an ordinary directory and ".." is cleaned up through its plain
+// spelling.
+func TestCleanupHTTP01TokenFile_ParentComponentOnSetupOnly(t *testing.T) {
+	restoreHTTP01Seams(t)
+	base := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "app"), 0o750))
+	sep := string(filepath.Separator)
+	const token = "parent-component"
+	require.NoError(t, WriteHTTP01TokenFile(base+sep+"app"+sep+".."+sep+"www", token, "ka", testLogger()))
+	webroot := filepath.Join(base, "www")
+	assert.Equal(t, "ka", readString(t, http01ChallengePath(webroot, token)))
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err := os.Lstat(http01ChallengePath(webroot, token))
+	assert.True(t, os.IsNotExist(err), "cleanup through the plain spelling removes the file")
+	assert.False(t, http01Registered(webroot, token))
 }
 
 // TestWriteHTTP01TokenFile_FailedRollbackKeepsRegistration: a failed setup

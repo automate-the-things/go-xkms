@@ -454,7 +454,7 @@ func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
 
 // testHTTP01Key is the registry key of webroot and token.
 func testHTTP01Key(webroot, token string) http01TokenKey {
-	key, _ := newHTTP01TokenKey(webroot, token)
+	key, _, _ := newHTTP01TokenKey(webroot, token)
 	return key
 }
 

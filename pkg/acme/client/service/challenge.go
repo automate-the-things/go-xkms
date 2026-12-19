@@ -237,7 +237,7 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	if err := validateHTTP01Token(token); err != nil {
 		return nil, err
 	}
-	key, err := newHTTP01TokenKey(webroot, token)
+	key, open, err := newHTTP01TokenKey(webroot, token)
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +245,7 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	if err != nil {
 		return nil, err
 	}
+	tf.open = open
 	// tf.mu is held from the reservation on: a cleanup of this
 	// registration waits until the setup has finished.
 	defer tf.mu.Unlock()
@@ -260,23 +261,27 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	return tf, nil
 }
 
-// retryPendingInWebroot resumes the pending removals of managed requests
-// registered under webroot; a managed request's cleanup calls it once its own
-// removal is done (ACME tokens are not reused, so a retry that waited for a
-// setup of the same pair would never come). Each acts only on its own
-// registration's file (see removeOwned), and one whose setup or removal is
-// running, or that the public write made, is skipped (see retryPending).
-func retryPendingInWebroot(webroot string, logger *slog.Logger) {
+// retryPendingHTTP01TokenFiles starts, off the caller's path, a retry of
+// every pending removal other than skip whose owner is done with it (see
+// retryPending). Each retry runs in its own goroutine and acts only on its
+// own registration's file (see removeOwned); one whose setup, removal or
+// retry is running is skipped, so a stalled filesystem holds at most one
+// goroutine per registration, and never the caller.
+func retryPendingHTTP01TokenFiles(skip *http01TokenFile, logger *slog.Logger) {
 	createdHTTP01TokenFiles.Lock()
 	var regs []*http01TokenFile
-	for key, tf := range createdHTTP01TokenFiles.files {
-		if key.webroot == webroot {
+	for _, tf := range createdHTTP01TokenFiles.files {
+		if tf.pending && tf != skip {
 			regs = append(regs, tf)
 		}
 	}
 	createdHTTP01TokenFiles.Unlock()
 	for _, tf := range regs {
-		tf.retryPending(logger)
+		http01Retries.Add(1)
+		go func() {
+			defer http01Retries.Done()
+			tf.retryPending(logger)
+		}()
 	}
 }
 
@@ -285,7 +290,8 @@ func retryPendingInWebroot(webroot string, logger *slog.Logger) {
 // removal is pending; one that is live refuses the reservation. Once
 // maxPendingHTTP01TokenFiles removals are pending, a new reservation is
 // refused, so every file created keeps its registration until it is
-// removed.
+// removed; the refusal starts a retry of the pending removals, so a later
+// setup succeeds once storage recovers.
 func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	for {
 		createdHTTP01TokenFiles.Lock()
@@ -293,7 +299,8 @@ func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logge
 		if !ok {
 			if createdHTTP01TokenFiles.pending >= maxPendingHTTP01TokenFiles {
 				createdHTTP01TokenFiles.Unlock()
-				return nil, caerrors.StorageFailureError("http-01 challenge token %q not set up under %s: too many token file removals pending", key.token, key.webroot)
+				retryPendingHTTP01TokenFiles(nil, logger)
+				return nil, caerrors.StorageFailureError("http-01 challenge token %q not set up under %s: too many token file removals pending (retry started)", key.token, key.webroot)
 			}
 			tf := &http01TokenFile{key: key, managed: managed}
 			tf.mu.Lock()
@@ -318,6 +325,9 @@ type http01TokenFile struct {
 	mu      sync.Mutex
 	key     http01TokenKey
 	managed bool
+	// open is the path setup opens the webroot through (see
+	// newHTTP01TokenKey).
+	open string
 	// dir is the challenge directory the file was created in.
 	dir  *os.Root
 	path string
@@ -334,9 +344,11 @@ type http01TokenFile struct {
 	// done is set once the removal's outcome is final: the file created
 	// is removed, or the token's name no longer holds it.
 	done bool
-	// pending marks a removal that could not finish; cleanup of this
-	// registration, or a later setup in its webroot, retries it.
+	// pending marks a removal that could not finish; once the owner is done
+	// with the registration (see retryPending), this process retries it.
 	pending bool
+	// cleaned is set once a cleanup of this registration has started.
+	cleaned bool
 	// released is set once the outcome is final and the handles closed.
 	released bool
 }
@@ -347,37 +359,35 @@ type http01TokenKey struct {
 	token   string
 }
 
-// newHTTP01TokenKey keys webroot and token for the registry. An empty
-// webroot is refused (it would name the working directory). A webroot with a
-// ".." element is made absolute but never cleaned: after a symlink, ".."
-// names the parent of the link's target, which lexical cleaning would replace
-// by the link's parent, so the path is left for the filesystem to resolve and
-// the file is created in the directory the configured path names; only
-// repeated or trailing separators and "." elements are dropped, so
-// equivalent spellings of it ("../www/", "../www") name one registration.
-// A path that is not absolute is anchored volume-aware (see
-// absHTTP01Webroot). Without "..", making the path absolute and cleaning it only drops "." elements and
-// repeated or trailing separators, which never change the directory the path
-// names: equivalent spellings ("/srv/www/", "/srv/www", "/srv/./www") name
-// one registration.
-func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
+// newHTTP01TokenKey keys webroot and token for the registry, and returns the
+// path the webroot is opened through. An empty webroot is refused (it would
+// name the working directory). The key is the absolute, lexically cleaned
+// webroot, so equivalent spellings ("/srv/www/", "/srv/./www",
+// "/srv/app/../www") name one registration. The open path of a webroot with
+// a ".." element is made absolute but never cleaned: after a symlink, ".."
+// names the parent of the link's target, which lexical cleaning would
+// replace by the link's parent, so the path is left for the filesystem to
+// resolve (see absHTTP01Webroot). Two spellings with one key may then open
+// different directories; they share one registration, and its removal acts
+// on the directory its own setup opened.
+func newHTTP01TokenKey(webroot, token string) (key http01TokenKey, open string, err error) {
 	if webroot == "" {
-		return http01TokenKey{}, caerrors.StorageFailureError("http-01 webroot is empty")
-	}
-	for _, el := range strings.Split(filepath.ToSlash(webroot), "/") {
-		if el == ".." {
-			abs, err := absHTTP01Webroot(webroot)
-			if err != nil {
-				return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
-			}
-			return http01TokenKey{webroot: abs, token: token}, nil
-		}
+		return http01TokenKey{}, "", caerrors.StorageFailureError("http-01 webroot is empty")
 	}
 	abs, err := filepath.Abs(webroot)
 	if err != nil {
-		return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
+		return http01TokenKey{}, "", caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
 	}
-	return http01TokenKey{webroot: abs, token: token}, nil
+	open = abs
+	for _, el := range strings.Split(filepath.ToSlash(webroot), "/") {
+		if el == ".." {
+			if open, err = absHTTP01Webroot(webroot); err != nil {
+				return http01TokenKey{}, "", caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
+			}
+			break
+		}
+	}
+	return http01TokenKey{webroot: abs, token: token}, open, nil
 }
 
 // absHTTP01Webroot makes webroot absolute without resolving its ".."
@@ -426,6 +436,10 @@ var createdHTTP01TokenFiles = struct {
 // the process's file handles; tests lower it.
 var maxPendingHTTP01TokenFiles = 64
 
+// http01Retries tracks the retries retryPendingHTTP01TokenFiles started;
+// tests wait for them.
+var http01Retries sync.WaitGroup
+
 // http01StatTokenFile, http01WriteTokenFile and http01RemoveTokenFile are
 // the token file's stat, write and removal; tests replace them to fail setup
 // and cleanup at each step.
@@ -454,7 +468,7 @@ var http01HoldTokenFile = runtime.GOOS != "windows"
 // removeOwned; a rollback that cannot finish sets pending and keeps every
 // handle. The caller holds tf.mu.
 func (tf *http01TokenFile) create(keyAuth string, logger *slog.Logger) error {
-	webroot, token := tf.key.webroot, tf.key.token
+	webroot, token := tf.open, tf.key.token
 	if err := os.MkdirAll(webroot, 0750); err != nil { // #nosec G301 - directory needs group read for web server
 		return caerrors.StorageFailureError("failed to create challenge directory: %v", err)
 	}
@@ -575,9 +589,9 @@ func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 // reports whether the registration is released.
 // A registration whose setup or removal is running is not waited for: it
 // is live, and a stalled filesystem must not block this setup. A pending
-// registration the public write made is not retried: it stays reserved
-// until its own CleanupHTTP01TokenFile finishes, so that cleanup can never
-// find, and remove, a later write's file of the same pair.
+// registration the public write made is retried only once its
+// CleanupHTTP01TokenFile has run: before that it stays reserved, so that
+// cleanup can never find, and remove, a later write's file of the same pair.
 func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 	if !tf.mu.TryLock() {
 		return false
@@ -586,7 +600,7 @@ func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 	if tf.released {
 		return true
 	}
-	if !tf.pending || !tf.managed {
+	if !tf.pending || (!tf.managed && !tf.cleaned) {
 		return false
 	}
 	return tf.removeAndRelease(logger)
@@ -600,6 +614,7 @@ func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 func (tf *http01TokenFile) cleanup(logger *slog.Logger) bool {
 	tf.mu.Lock()
 	defer tf.mu.Unlock()
+	tf.cleaned = true
 	if tf.released {
 		return true
 	}
@@ -659,6 +674,11 @@ func (tf *http01TokenFile) release() {
 // removes it through the challenge directory it was created in, and only while
 // that name still holds the file created; it removes nothing it did not
 // create, and never a token file a managed certificate request created.
+//
+// Call it once per write: a removal that cannot finish stays registered and
+// this process retries it on that write's registration (a later setup of the
+// pair, or a later cleanup in the process), so the caller does not retry. A
+// further call acts on whichever write then holds the pair.
 func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 	if webroot == "" {
 		return
@@ -668,7 +688,7 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		logger.Warn("refusing to clean up invalid http-01 challenge token", slog.String("error", err.Error()))
 		return
 	}
-	key, err := newHTTP01TokenKey(webroot, token)
+	key, _, err := newHTTP01TokenKey(webroot, token)
 	if err != nil {
 		logger.Warn("refusing to clean up http-01 challenge token", slog.String("error", err.Error()))
 		return
@@ -685,6 +705,7 @@ func CleanupHTTP01TokenFile(webroot, token string, logger *slog.Logger) {
 		return
 	}
 	tf.cleanup(logger)
+	retryPendingHTTP01TokenFiles(tf, logger)
 }
 
 // ComputeDNS01Response computes the DNS-01 challenge response value.
