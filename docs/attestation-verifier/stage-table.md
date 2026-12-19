@@ -32,15 +32,18 @@ The entry's measurement says where the event is and what it must be:
   therefore `absent`, and its layer does not affirm.
 
 Upload refuses an entry the Verifier cannot place: a measurement keyed by
-anything but a register (an OID or a UUID, say), and two entries naming the
-same register and position, in one layer or two.
+anything but a register or nothing (a file path, an OID or a UUID, say), an
+entry with no stage name (`model`), a position no event log can hold (at or
+past 65536), and two entries naming the same register and position, in one
+layer or two.
 
 The table must also carry the final PCR values, as every reference document
 does, in at least one bank that holds both the entries' digests and the
 final value of every register they name; upload refuses a table no bank can
 appraise. The final values are compared whether or not the stages could be
 judged, so a table can only add reasons to refuse a quote, and a final
-value the quote proves wrong refuses it even without an event log.
+value the quote proves wrong refuses it even without an event log, or when
+the quote lacks another register the table names.
 
 ## How the Verifier reads it
 
@@ -58,6 +61,10 @@ value the quote proves wrong refuses it even without an event log.
    - `unlisted`: an event no entry names, reported by register and
      position only, in the layer of the named event before it on its
      register. Its layer's result does not affirm (its executables warn).
+     A quoted register the boot log records events for, which the replay
+     left out only because the submitted launch log calls it a launch
+     register (the Verifier is not configured with it), is `unlisted` by
+     register alone, in the firmware layer.
      An unlisted event is a different answer from an altered one: the
      altered one refuses the quote.
    - `endorsed` or `absent`: a stage with no register, as above.
