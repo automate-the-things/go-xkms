@@ -742,6 +742,48 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	}
 }
 
+
+// A launch log submitted with a quote takes its register out of the boot
+// replay; through AppraiseQuote, that register is an unlisted firmware
+// claim by register alone, the baseline is absent and the result is not
+// verified.
+func TestAppraiseQuote_SubmittedLaunchRegisterIsUnlisted(t *testing.T) {
+	w := newHostWorld(t)
+	raw, pcrs := bootLog(crypto.SHA256, genuineBoot)
+	launchLog, launched := realLaunchLog(t)
+	pcrs[launchPCR] = launched
+	var finals []appraisaltest.PCRDigest
+	for idx, value := range pcrs {
+		finals = append(finals, appraisaltest.PCRDigest{Index: idx, Hash: crypto.SHA256, Value: value})
+	}
+	corim, err := appraisaltest.SignCoRIMStages(finals, stageEntries(sha256Only, genuineBoot), w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "stages", SignedCoRIM: corim}); err != nil {
+		t.Fatalf("PutReferenceValues: %v", err)
+	}
+	req := launchQuoteRequest(w.hostEvidence(t, pcrs, "stages"), launchLog)
+	req.EventLog = raw
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if result.Verified {
+		t.Fatalf("result verified with PCR %d's boot events left out by the submitted launch log: %+v", launchPCR, result.Checks)
+	}
+	if baseline := checkOf(t, result, AppraisalCheckBaseline); baseline.Outcome != AppraisalAbsent {
+		t.Fatalf("baseline = %+v, want absent", baseline)
+	}
+	i := slices.IndexFunc(result.FirmwareStages, func(c StageClaim) bool { return c.Register != nil && *c.Register == launchPCR })
+	if i < 0 {
+		t.Fatalf("firmware stages = %+v, want PCR %d unlisted", result.FirmwareStages, launchPCR)
+	}
+	if c := result.FirmwareStages[i]; c.Class != StageUnlisted || c.Stage != "" || c.Position != nil || c.Digest != nil {
+		t.Fatalf("firmware stage %+v, want PCR %d unlisted by register alone", c, launchPCR)
+	}
+}
+
 // A launch register a trusted caller names to AppraiseHost is judged by the
 // reference values' final value, as before stage tables: only a register
 // the submitted launch log alone calls a launch register hides its boot
@@ -886,7 +928,6 @@ func TestStageTableFault_OneMeasurementPerEntry(t *testing.T) {
 		t.Fatalf("stageTableFault of one entry = %v, want nil", err)
 	}
 }
-
 
 // One stage of one layer is either vouched for by the hardware root or
 // measured in the log, never both: a table naming it both ways is refused
