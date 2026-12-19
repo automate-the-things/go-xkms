@@ -207,8 +207,6 @@ func (r *Registry) Scope(ctx context.Context, tenant string) (*Scope, error) {
 	if !found {
 		return nil, ErrScopeNotFound
 	}
-	entity.Scope.revokeEpoch = entity.RevokeEpoch
-	entity.Scope.revokePolicy = entity.RevokePolicy
 	return &entity.Scope, nil
 }
 
@@ -221,7 +219,7 @@ func (r *Registry) PutScope(ctx context.Context, s *Scope) error {
 	if err != nil {
 		return err
 	}
-	return save(ctx, r.scopes, root, &scopeEntity{Key: root, Node: r.node, Tenant: name, Scope: *s, RevokeEpoch: s.revokeEpoch, RevokePolicy: s.revokePolicy})
+	return save(ctx, r.scopes, root, &scopeEntity{Key: root, Node: r.node, Tenant: name, Scope: *s})
 }
 
 // DeleteScope removes tenant's scope record. It refuses while the tenant has

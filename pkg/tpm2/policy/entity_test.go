@@ -324,3 +324,26 @@ func TestPolicyEntity_IndeterminateSurvivesAWrite(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &revoked))
 	assert.False(t, revoked.Policy.indeterminate, "a revoke clears the mark")
 }
+
+// TestScopeEntity_EveryReadKeepsTheRecordedRevoke proves the revoke a scope
+// records is written and read by the record itself, so a path that loads
+// the record other than Registry.Scope, a listing say, and writes it back
+// never clears a pending revoke.
+func TestScopeEntity_EveryReadKeepsTheRecordedRevoke(t *testing.T) {
+	scope := Scope{Tenant: "acme", Epoch: 3}
+	scope.revokeEpoch, scope.revokePolicy = 4, "boot"
+	data, err := json.Marshal(&scopeEntity{Key: "0/acme/", Tenant: "acme", Scope: scope})
+	require.NoError(t, err)
+
+	var read scopeEntity
+	require.NoError(t, json.Unmarshal(data, &read))
+	assert.Equal(t, uint64(4), read.Scope.revokeEpoch)
+	assert.Equal(t, "boot", read.Scope.revokePolicy)
+
+	rewritten, err := json.Marshal(&read)
+	require.NoError(t, err)
+	var got scopeEntity
+	require.NoError(t, json.Unmarshal(rewritten, &got))
+	assert.Equal(t, uint64(4), got.Scope.revokeEpoch)
+	assert.Equal(t, "boot", got.Scope.revokePolicy)
+}

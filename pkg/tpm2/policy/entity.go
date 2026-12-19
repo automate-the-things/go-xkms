@@ -58,6 +58,29 @@ func (e *scopeEntity) EntityID() uint64 { return e.ID }
 // SetEntityID sets the entity's ID.
 func (e *scopeEntity) SetEntityID(id uint64) { e.ID = id }
 
+// plainScopeEntity is scopeEntity without its JSON methods.
+type plainScopeEntity scopeEntity
+
+// MarshalJSON stores the scope with the revoke it records, so every write
+// of the record keeps it.
+func (e *scopeEntity) MarshalJSON() ([]byte, error) {
+	plain := plainScopeEntity(*e)
+	plain.RevokeEpoch = e.Scope.revokeEpoch
+	plain.RevokePolicy = e.Scope.revokePolicy
+	return json.Marshal(&plain)
+}
+
+// UnmarshalJSON reads the scope with the revoke it records, so every read
+// of the record, a listing included, gets it.
+func (e *scopeEntity) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, (*plainScopeEntity)(e)); err != nil {
+		return err
+	}
+	e.Scope.revokeEpoch = e.RevokeEpoch
+	e.Scope.revokePolicy = e.RevokePolicy
+	return nil
+}
+
 // policyEntity is a tenant's named Policy and its current approval. Key is
 // "<tenant>/<policy name>".
 type policyEntity struct {
