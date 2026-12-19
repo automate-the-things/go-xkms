@@ -5400,9 +5400,12 @@ integration-test-initceremony:
 
 .PHONY: integration-test-kubernetes
 ## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
+# XKMS_K8S_RUN names the run that owns the harness's containers: they are
+# named and labelled with COMPOSE_NS, so the CI stale-stack reaper's prefix
+# covers a container a dead job left behind.
 integration-test-kubernetes:
 	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
 	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote

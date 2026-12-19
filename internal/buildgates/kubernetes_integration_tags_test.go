@@ -40,3 +40,29 @@ func TestKubernetesIntegrationTargetCarriesCoreTags(t *testing.T) {
 		}
 	}
 }
+
+// TestKubernetesIntegrationTargetCarriesRunIdentity holds that the stock API
+// server acceptance suite runs with XKMS_K8S_RUN set to the run's compose
+// namespace: the harness names its containers with it, and only a name under
+// the CI prefix (go-xkms-ci-) is one the stale-stack reaper removes after a
+// job that died before its own cleanup.
+func TestKubernetesIntegrationTargetCarriesRunIdentity(t *testing.T) {
+	const project = "go-xkms-ci-7-1-10"
+	out, err := makeN("integration-test-kubernetes", "IT_PROJECT="+project)
+	if err != nil {
+		t.Fatalf("make -n integration-test-kubernetes: %v\n%s", err, out)
+	}
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "./test/integration/kubernetes/") {
+			continue
+		}
+		found = true
+		if !strings.Contains(line, "XKMS_K8S_RUN="+project+" ") {
+			t.Errorf("integration-test-kubernetes runs go test without XKMS_K8S_RUN=%s:\n%s", project, line)
+		}
+	}
+	if !found {
+		t.Fatalf("make -n integration-test-kubernetes runs no go test of ./test/integration/kubernetes/:\n%s", out)
+	}
+}
