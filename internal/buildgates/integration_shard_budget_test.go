@@ -12,16 +12,16 @@ import (
 // seconds from the previous suite's ok line to this one's, stack start and
 // teardown included), as ci.yml's integration job comment lists them. A
 // group's estimate is its suites' times plus each shard's setup (checkout,
-// runner prep, image pull) and, for a group that runs a PKCS#11 module
-// suite, the one libxkms_pkcs11.so build. A suite moved, added or split
-// must keep every group within the budget, and a suite with no measured
-// time fails until it is measured.
+// runner prep, image pull) and, for a group that runs a suite whose recipe
+// (or a suite it runs) calls run_with_server, the one libxkms_pkcs11.so
+// build. A suite moved, added or split must keep every group within the
+// budget, and a suite with no measured time fails until it is measured.
 
 const (
 	shardBudgetSeconds  = 600 // 10 min
 	shardSetupSeconds   = 150
 	moduleBuildSeconds  = 190
-	moduleSuitesRoot    = "integration-test-pkcs11-module-all"
+	moduleBuildTrigger  = "run_with_server"
 	shardBudgetCIGroups = "integration"
 )
 
@@ -88,21 +88,31 @@ func shardBudgetProblems(mk string, groups []shardGroup, seconds map[string]int,
 	seconds int
 }) []string {
 	var problems []string
-	// moduleSuites are the suites under integration-test-pkcs11-module-all,
-	// each of which needs libxkms_pkcs11.so built.
-	moduleSuites := map[string]bool{}
-	var walk func(s string, depth int)
-	walk = func(s string, depth int) {
-		moduleSuites[s] = true
+	// buildsModule reports whether a suite's recipe, or the recipe of a suite
+	// it names as a prerequisite or runs through $(MAKE), calls
+	// run_with_server, which builds libxkms_pkcs11.so.
+	var buildsModule func(s string, depth int) bool
+	buildsModule = func(s string, depth int) bool {
 		if depth > 8 {
-			return
+			return false
+		}
+		recipe, _ := makeRecipe(mk, s)
+		if strings.Contains(recipe, moduleBuildTrigger) {
+			return true
 		}
 		sub, _ := integrationSuites(mk, s)
-		for _, x := range sub {
-			walk(x, depth+1)
+		for _, line := range strings.Split(recipe, "\n") {
+			if !strings.Contains(line, "$(MAKE)") {
+				continue
+			}
+			for _, f := range strings.Fields(line) {
+				if f = strings.Trim(f, ";&|"); strings.HasPrefix(f, "integration-test-") {
+					sub = append(sub, f)
+				}
+			}
 		}
+		return slices.ContainsFunc(sub, func(x string) bool { return buildsModule(x, depth+1) })
 	}
-	walk(moduleSuitesRoot, 0)
 
 	used := map[string]bool{}
 	usedSpan := map[int]string{}
@@ -111,7 +121,7 @@ func shardBudgetProblems(mk string, groups []shardGroup, seconds map[string]int,
 		module := false
 		spans := map[int]bool{}
 		for _, s := range g.suites {
-			if moduleSuites[s] {
+			if buildsModule(s, 0) {
 				module = true
 			}
 			if sec, ok := seconds[s]; ok {
@@ -187,8 +197,12 @@ func TestIntegrationShardsWithinTimeBudget(t *testing.T) {
 }
 
 func TestShardBudgetProblems_CanFail(t *testing.T) {
+	// m and l build the module through run_with_server; l is outside the
+	// PKCS#11 module aggregate, as integration-test-logins is.
 	const mk = "integration-test-pkcs11-module-all: integration-test-m\n" +
-		"integration-test-m:\nintegration-test-a:\nintegration-test-b:\nintegration-test-c:\nintegration-test-d:\n"
+		"integration-test-m:\n\t$(call run_with_server,go test ./m/...,integration-test-m)\n" +
+		"integration-test-l:\n\t$(call run_with_server,go test ./l/...,integration-test-l)\n" +
+		"integration-test-a:\nintegration-test-b:\nintegration-test-c:\nintegration-test-d:\n"
 	seconds := map[string]int{"integration-test-a": 200, "integration-test-b": 200, "integration-test-m": 100}
 	together := []struct {
 		suites  []string
@@ -202,33 +216,52 @@ func TestShardBudgetProblems_CanFail(t *testing.T) {
 		t.Fatalf("good layout: %q", p)
 	}
 	for name, tc := range map[string]struct {
-		groups []shardGroup
-		want   string
+		groups  []shardGroup
+		want    string
+		seconds map[string]int // nil: seconds
 	}{
 		// The five-shard layout #3012 replaced: one group ran most suites.
 		"group over budget": {[]shardGroup{
 			{"1", []string{"integration-test-a", "integration-test-b", "integration-test-c", "integration-test-d"}},
 			{"2", []string{"integration-test-m"}},
-		}, "group 1: estimated 650 s"},
+		}, "group 1: estimated 650 s", nil},
 		// The module build counts: 150+200+100+190 = 640.
 		"module build counted": {[]shardGroup{
 			{"1", []string{"integration-test-a", "integration-test-m"}},
 			{"2", []string{"integration-test-b", "integration-test-c", "integration-test-d"}},
-		}, "group 1: estimated 640 s"},
+		}, "group 1: estimated 640 s", nil},
 		"suite not measured": {[]shardGroup{
 			{"1", []string{"integration-test-a", "integration-test-b"}},
 			{"2", []string{"integration-test-m", "integration-test-c", "integration-test-d", "integration-test-e"}},
-		}, "integration-test-e has no measured time"},
+		}, "integration-test-e has no measured time", nil},
 		"span split": {[]shardGroup{
 			{"1", []string{"integration-test-a", "integration-test-c"}},
 			{"2", []string{"integration-test-b", "integration-test-m", "integration-test-d"}},
-		}, "measured together"},
+		}, "measured together", nil},
 		"measured suite in no group": {[]shardGroup{
 			{"1", []string{"integration-test-a"}},
 			{"2", []string{"integration-test-m", "integration-test-c", "integration-test-d"}},
-		}, "measured time for integration-test-b, which no group runs"},
+		}, "measured time for integration-test-b, which no group runs", nil},
+		// A suite outside the module aggregate whose recipe calls
+		// run_with_server pays the build too: 150+200+100+190 = 640.
+		"module build counted outside the aggregate": {[]shardGroup{
+			{"1", []string{"integration-test-a", "integration-test-l"}},
+			{"2", []string{"integration-test-c", "integration-test-d"}},
+		}, "group 1: estimated 640 s", map[string]int{"integration-test-a": 200, "integration-test-l": 100}},
+		"measured span in no group": {[]shardGroup{
+			{"1", []string{"integration-test-a", "integration-test-b"}},
+			{"2", []string{"integration-test-m"}},
+		}, `measured time for ["integration-test-c" "integration-test-d"], which no group runs`, nil},
+		"span member in no group": {[]shardGroup{
+			{"1", []string{"integration-test-a", "integration-test-b"}},
+			{"2", []string{"integration-test-m", "integration-test-c"}},
+		}, "integration-test-d is not in it", nil},
 	} {
-		p := shardBudgetProblems(mk, tc.groups, seconds, together)
+		sec := seconds
+		if tc.seconds != nil {
+			sec = tc.seconds
+		}
+		p := shardBudgetProblems(mk, tc.groups, sec, together)
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
 			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
 		}
