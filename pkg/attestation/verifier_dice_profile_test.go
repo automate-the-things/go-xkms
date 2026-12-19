@@ -354,7 +354,6 @@ func TestVerifyRefusesLayerReferencesWithoutATrustedFirmwareSet(t *testing.T) {
 	}
 }
 
-
 // An explicitly empty reference set is still the caller's policy: an older
 // leaf (no claims set, or a version-1 set) cannot meet it, so it is refused,
 // anchored or not, never passed unappraised.
