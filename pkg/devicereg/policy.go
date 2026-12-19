@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -294,17 +295,23 @@ func policyKeyRecordKey(tenant string) (string, error) {
 	return prefix + policyFeature + "/" + policyKeyRecordName, nil
 }
 
-// RecordPolicyKey records key as tenant's provisioned policy key. The record
-// is written once: a tenant that has one is refused with ErrPolicyConflict
-// and the record is unchanged. A record without a backend or key ID, or
-// whose public key is not an Ed25519 key, is refused with ErrInvalidPolicy.
-func (r *Registry) RecordPolicyKey(ctx context.Context, tenant string, key *PolicyKey) error {
+// RecordPolicyKey records key as tenant's provisioned policy key. Only the
+// service's provisioning path records one: a call without its grant is
+// refused with ErrInvalidPolicy. The record is written once: a tenant
+// that has one is refused with ErrPolicyConflict and the record is
+// unchanged. A record without a backend, whose key ID is not the reserved
+// policy key name, or whose public key is not an Ed25519 key, is refused
+// with ErrInvalidPolicy.
+func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Grant, tenant string, key *PolicyKey) error {
+	if !grant.Granted() {
+		return fmt.Errorf("%w: only the service's provisioning path records a policy key", ErrInvalidPolicy)
+	}
 	natural, err := policyKeyRecordKey(tenant)
 	if err != nil {
 		return err
 	}
-	if key == nil || key.Backend == "" || key.KeyID == "" {
-		return fmt.Errorf("%w: a policy key record needs a backend and a key ID", ErrInvalidPolicy)
+	if key == nil || key.Backend == "" || !devicepolicykey.IsKeyName(key.KeyID) {
+		return fmt.Errorf("%w: a policy key record needs a backend and the reserved policy key name", ErrInvalidPolicy)
 	}
 	if _, err := key.ed25519Key(); err != nil {
 		return err
