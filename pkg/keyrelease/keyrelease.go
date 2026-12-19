@@ -125,13 +125,18 @@ var protocolBoundFormats = map[EvidenceFormat]bool{
 }
 
 // HostAppraisal is the host's appraisal result that a virtual TPM's signed
-// result carries. A hypervisor vTPM releases only when it is verified, names
-// an approved host class and is rooted no lower than the host minimum.
+// result carries. A hypervisor vTPM releases only when it is verified and
+// affirming, names an approved host class and is rooted no lower than the
+// host minimum.
 type HostAppraisal struct {
 	// ResultID names the host's appraisal result.
 	ResultID string
 	// Verified is true only when the host's appraisal passed every check.
 	Verified bool
+	// Affirming is true only when the host's result is in the affirming
+	// tier: a verified result may still be a warning or contraindicated,
+	// and such a host releases nothing.
+	Affirming bool
 	// HostClass is how the host protects guest memory (a claims host
 	// class name).
 	HostClass string
@@ -371,7 +376,8 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) (Reason, stri
 }
 
 // judgeHost judges the host result of a hypervisor vTPM, failing closed: the
-// result must be present and verified, name an approved host class, and be
+// result must be present, verified and affirming, name an approved host
+// class, and be
 // rooted no lower than the condition's minimum, and never lower than
 // platform-rooted, since a host is never virtual.
 func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
@@ -380,6 +386,9 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 	}
 	if !host.Verified {
 		return ReasonNotVerified, fmt.Sprintf("host result %s not verified", host.ResultID)
+	}
+	if !host.Affirming {
+		return ReasonNotVerified, fmt.Sprintf("host result %s not affirming", host.ResultID)
 	}
 	if !claims.ValidHostClass(host.HostClass) {
 		return ReasonNotVerified, fmt.Sprintf("host result %s: unknown host class %q", host.ResultID, host.HostClass)
@@ -404,7 +413,9 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 // this build does not compute, or a bound offer without the suite the
 // release is wrapped with, is ReasonNoAllowedAlgorithm, not a mismatch; a
 // confidential-VM format whose appraisal is not a ProtocolBinding is
-// ReasonKeyBinding.
+// ReasonKeyBinding, unless the appraisal names the boundary of a bound vTPM,
+// which certifies the recipient key as a TPM does. An absent suite offer is
+// the default suite (contract §6).
 func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
@@ -413,7 +424,10 @@ func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	}
 	pb, ok := a.(ProtocolBinding)
 	if !ok {
-		if protocolBoundFormats[a.Format()] {
+		// A confidential VM with a bound vTPM: its report data binds the
+		// vTPM's attestation key, and the recipient key is certified by
+		// that key as for a TPM (contract §2), so it is judged as a TPM's.
+		if protocolBoundFormats[a.Format()] && a.VTPMBoundary() == "" {
 			return nil, ReasonKeyBinding, fmt.Sprintf("%s evidence is not judged by the protocol binding digest", a.Format())
 		}
 		sum := sha512.Sum512(raw)
@@ -437,9 +451,10 @@ func boundKey(a Appraisal) (*ecdh.PublicKey, Reason, string) {
 	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
 		return nil, ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
 	}
-	// The release is wrapped with the one suite this build seals with, so
-	// the offer the evidence binds must name it.
-	if !slices.Contains(params.Suites, SuiteDHKEMP256HKDFSHA256AES256GCM) {
+	// The release is wrapped with the one suite this build seals with, the
+	// default, so the offer the evidence binds must name it, or be absent:
+	// an absent offer means the default (contract §6).
+	if len(params.Suites) > 0 && !slices.Contains(params.Suites, SuiteDHKEMP256HKDFSHA256AES256GCM) {
 		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("the bound offer does not name %s", SuiteDHKEMP256HKDFSHA256AES256GCM)
 	}
 	return pub, "", ""
