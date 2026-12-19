@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"math/big"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -55,12 +56,12 @@ func TestCRLBlob_PersistReadRoundTrip(t *testing.T) {
 		NextUpdate: time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Second),
 	}
 
-	writer := &CA{revocationStore: backend}
+	writer := &CA{unloggedIssuance: true, revocationStore: backend}
 	stored, err := writer.putCRLBlob(context.Background(), ski, rec, nil)
 	require.NoError(t, err)
 	require.True(t, stored)
 
-	reader := &CA{revocationStore: backend}
+	reader := &CA{unloggedIssuance: true, revocationStore: backend}
 	got, err := reader.getCRLBlob(context.Background(), ski)
 	require.NoError(t, err)
 	assert.Equal(t, rec.DER, got.DER)
@@ -72,7 +73,7 @@ func TestCRLBlob_PersistReadRoundTrip(t *testing.T) {
 // TestGetCRLBlob_NotFound covers the unknown-issuer case: no artifact has
 // ever been published under this SKI.
 func TestGetCRLBlob_NotFound(t *testing.T) {
-	ca := &CA{revocationStore: storage.NewMemory()}
+	ca := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 	_, err := ca.getCRLBlob(context.Background(), []byte{0xAA, 0xBB})
 	assert.ErrorIs(t, err, ErrCRLNotFound)
 }
@@ -104,7 +105,7 @@ func (f *faultyCRLBackend) Get(ctx context.Context, key string) ([]byte, error) 
 // branch: the fault must surface wrapped in ErrStorageError, not be
 // silently swallowed.
 func TestPutCRLBlob_StoreError(t *testing.T) {
-	ca := &CA{revocationStore: &faultyCRLBackend{Backend: storage.NewMemory()}}
+	ca := &CA{unloggedIssuance: true, revocationStore: &faultyCRLBackend{Backend: storage.NewMemory()}}
 	stored, err := ca.putCRLBlob(context.Background(), []byte{0x01}, &persistedCRL{Number: "1"}, nil)
 	assert.False(t, stored)
 	require.Error(t, err)
@@ -115,7 +116,7 @@ func TestPutCRLBlob_StoreError(t *testing.T) {
 // TestGetCRLBlob_StoreError covers getCRLBlob's revocationStore.Get error
 // branch for a fault distinct from "not found".
 func TestGetCRLBlob_StoreError(t *testing.T) {
-	ca := &CA{revocationStore: &faultyCRLBackend{Backend: storage.NewMemory()}}
+	ca := &CA{unloggedIssuance: true, revocationStore: &faultyCRLBackend{Backend: storage.NewMemory()}}
 	_, err := ca.getCRLBlob(context.Background(), []byte{0x01})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrStorageError)
@@ -128,7 +129,7 @@ func TestGetCRLBlob_StoreError(t *testing.T) {
 
 // TestCRL_NotInitialized covers the guard before any signing/storage I/O.
 func TestCRL_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CRL(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -136,7 +137,7 @@ func TestCRL_NotInitialized(t *testing.T) {
 // TestCRL_NoIssuingCertificate covers a CA that is initialized but has no
 // issuing certificate available -- generation cannot proceed.
 func TestCRL_NoIssuingCertificate(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	ca.initialized.Store(true)
 	_, err := ca.CRL(context.Background())
 	assert.ErrorIs(t, err, ErrCRLGenerationFailed)
@@ -336,11 +337,17 @@ func TestGenerateCRL_ConcurrentCallsYieldDistinctIncreasingNumbers(t *testing.T)
 		assert.False(t, seen[numbers[i]], "CRL number %d issued twice", numbers[i])
 		seen[numbers[i]] = true
 	}
-	for n := int64(1); n <= calls; n++ {
+	// The sequence starts at the Unix time of the first CRL (row
+	// ca-continuity slice 5); from there it is consecutive.
+	first := numbers[0]
+	for _, n := range numbers {
+		first = min(first, n)
+	}
+	for n := first; n < first+calls; n++ {
 		assert.True(t, seen[n], "CRL number %d missing", n)
 	}
 
 	rec, err := ca.getCRLBlob(ctx, ca.getIssuingCertificate().SubjectKeyId)
 	require.NoError(t, err)
-	assert.Equal(t, "8", rec.Number)
+	assert.Equal(t, strconv.FormatInt(first+calls-1, 10), rec.Number)
 }

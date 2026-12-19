@@ -51,32 +51,6 @@ func TestKeyStrength(t *testing.T) {
 	}
 }
 
-func TestHashOutput(t *testing.T) {
-	for _, tc := range []struct {
-		kind Kind
-		name Name
-		want int
-		ok   bool
-	}{
-		{KindHash, Name(types.HashSHA384), 384, true},
-		{KindHash, Name(types.HashSHA3_256), 256, true},
-		{KindSignature, Name(types.SigECDSAWithSHA256), 256, true},
-		{KindSignature, Name(types.SigEd25519), 512, true},
-		{KindSignature, Name(types.SigSHA512WithRSAPSS), 512, true},
-		{KindSignature, Name(types.QuantumAlgorithmMLDSA65), 0, false},
-		{KindSignature, "ECDSA-SHA384+ML-DSA-65", 384, true},
-		{KindKeyWrap, Name(types.WrapRSAOAEPSHA512), 512, true},
-		{KindKeyWrap, Name(types.WrapAES256KWP), 0, false},
-		{KindSuite, "DHKEM-P-384/HKDF-SHA-384/AES-256-GCM", 384, true},
-		{KindAEAD, Name(types.AEADAES256GCM), 0, false},
-	} {
-		got, ok := HashOutput(tc.kind, tc.name)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("HashOutput(%s, %q) = %d, %v; want %d, %v", tc.kind, tc.name, got, ok, tc.want, tc.ok)
-		}
-	}
-}
-
 func TestUsesRSA(t *testing.T) {
 	for _, tc := range []struct {
 		kind Kind

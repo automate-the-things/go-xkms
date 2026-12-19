@@ -143,6 +143,41 @@ func TestUseDefaults_Contract(t *testing.T) {
 	}
 }
 
+// TestUses_TheContractsRows pins the uses to the rows of contract §3 that
+// name one, in the contract's order: a row of §3 dropped from the table, or
+// one the policy verbs cannot set on its own, fails here.
+func TestUses_TheContractsRows(t *testing.T) {
+	want := []Use{
+		"key-release-wrap",             // Key release wrap (attested-key-release)
+		"evidence-binding-digest",      // Evidence binding digest
+		"measurement-log-digest",       // Measurement log digests
+		"image-layer-key-wrap",         // Image layer key wrap (image-key-wrap)
+		"state-data-key",               // OpenTofu state and plan data key (state-key-provider)
+		"image-layer-cipher",           // Image layer cipher (ocicrypt format default)
+		"signed-document",              // Signed documents
+		"unit-certificate-key",         // Unit and node certificates: key algorithm
+		"unit-certificate-curve",       // Unit and node certificates: curve
+		"certificate-issuer-signature", // Certificate issuer signature (the issuer key)
+		"service-account-token",        // Kubernetes service-account tokens
+		"transparency-log-signature",   // Transparency-log head signatures (the log key)
+		"luks2-cipher",                 // LUKS2 cipher (luks-key-release)
+		"luks2-key-size",               // LUKS2 volume key size
+		"luks2-kdf",                    // LUKS2 keyslot KDF
+		"luks2-integrity",              // LUKS2 integrity mode
+		"stored-secret",                // Stored secrets and sealed blobs
+		"key-service-wrap",             // Wrapping between keys in the key service
+	}
+	got := Uses()
+	if len(got) != len(want) {
+		t.Fatalf("Uses() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Uses()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestParseUse_Unknown(t *testing.T) {
 	for _, s := range []string{"", "Stored-Secret", "stored-secret ", "no-such-use"} {
 		if _, err := ParseUse(s); !errors.Is(err, ErrUnknownUse) {

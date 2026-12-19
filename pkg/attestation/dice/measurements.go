@@ -155,6 +155,13 @@ func measurementsCoSWID(measurements []byte) (map[int64]cbor.RawMessage, error) 
 	if len(entries) != 1 {
 		return nil, measurementsShapeError("the claim holds "+strconv.Itoa(len(entries))+" entries, not one", nil)
 	}
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(entries[0], &pair); err != nil || len(pair) != 2 {
+		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
+	}
+	if !isByteString(pair[1]) {
+		return nil, measurementsShapeError("the entry's payload is not a byte string", nil)
+	}
 	var format measurementsFormat
 	if err := measurementsDecMode.Unmarshal(entries[0], &format); err != nil {
 		return nil, measurementsShapeError("the entry is not a content-type and a byte string", err)
@@ -187,6 +194,30 @@ func deterministic(data []byte, what string) error {
 		return measurementsShapeError(what+" is not in core deterministic encoding", nil)
 	}
 	return nil
+}
+
+// isByteString reports whether raw is a CBOR byte string (major type 2). The
+// typed decoder also fills a []byte from an array of integers, which is not
+// the byte string the shape names.
+func isByteString(raw cbor.RawMessage) bool {
+	return len(raw) > 0 && raw[0]>>cborMajorTypeShift == cborMajorTypeByteString
+}
+
+// decodeHashEntry reads a hash-entry, [algorithm, digest], whose digest is a
+// byte string and nothing the decoder would turn into one.
+func decodeHashEntry(raw cbor.RawMessage, what string) (hashEntry, error) {
+	var pair []cbor.RawMessage
+	if err := measurementsDecMode.Unmarshal(raw, &pair); err != nil || len(pair) != 2 {
+		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
+	}
+	if !isByteString(pair[1]) {
+		return hashEntry{}, measurementsShapeError(what+"'s digest is not a byte string", nil)
+	}
+	var hash hashEntry
+	if err := measurementsDecMode.Unmarshal(raw, &hash); err != nil {
+		return hashEntry{}, measurementsShapeError(what+" is not a hash-entry", err)
+	}
+	return hash, nil
 }
 
 // onlyFields refuses a map holding a key outside keys.
@@ -335,9 +366,9 @@ func fileEvidence(file map[int64]cbor.RawMessage) ([]byte, error) {
 	if name != applicationFileName {
 		return nil, measurementsShapeError("the file's fs-name is not \""+applicationFileName+"\"", nil)
 	}
-	var hash hashEntry
-	if err := measurementsDecMode.Unmarshal(file[coswidHash], &hash); err != nil {
-		return nil, measurementsShapeError("the file's hash is not a hash-entry", err)
+	hash, err := decodeHashEntry(file[coswidHash], "the file's hash")
+	if err != nil {
+		return nil, err
 	}
 	if hash.Algorithm != hashAlgSHA256 {
 		return nil, measurementsShapeError("the file's hash algorithm is not sha-256", nil)

@@ -213,13 +213,12 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 		Bytes: cert.Raw,
 	})
 
-	// Get CA certificate for chain.
-	var chainPEM []byte
-	if caCert, caErr := ca.CACertificate(); caErr == nil {
-		chainPEM = pem.EncodeToMemory(&pem.Block{
-			Type:  "CERTIFICATE",
-			Bytes: caCert.Raw,
-		})
+	// The chain is the issuer's whole path to the root (#3413): a client
+	// that installs the leaf and ChainPEM verifies against a root-only pool
+	// however deep the offline hierarchy is.
+	chainPEM, err := ca.CABundle()
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "get ca bundle", Err: err}
 	}
 
 	return &transport.SignCSRResponse{
@@ -229,16 +228,27 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	}, nil
 }
 
-// loginProfile is the CA profile of TLS client (login) certificates, the
-// profile the xkey agent and device enrollment request.
-const loginProfile = "client"
+// loginProfiles are the CA profiles of TLS client (login) certificates: the
+// client profile the xkey agent and device enrollment request, and the
+// tls-peer profile of a peer that both serves and dials mutual TLS, which
+// carries clientAuth and so logs in the same way.
+var loginProfiles = []string{"client", "tls-peer"}
 
 // issuesLoginCertificate reports whether a CSR signed under profile is a
-// login certificate: the client profile, or no profile at all, which selects
+// login certificate: a login profile, or no profile at all, which selects
 // the CA's default TLS leaf with client authentication. Profile names match
 // case-insensitively, as the CA's profile registry matches them.
 func issuesLoginCertificate(profile string) bool {
-	return profile == "" || strings.EqualFold(strings.TrimSpace(profile), loginProfile)
+	if profile == "" {
+		return true
+	}
+	profile = strings.TrimSpace(profile)
+	for _, login := range loginProfiles {
+		if strings.EqualFold(profile, login) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetAttestationVerifiers wires the per-format hardware-attestation verifiers
