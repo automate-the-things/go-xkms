@@ -552,7 +552,6 @@ func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
 	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
 }
 
-
 // MarshalJSON writes a stored zero evidence age back by patching the last
 // "max_evidence_age_seconds":1 in the encoding. That holds while every
 // field encoded after it is text, which JSON escapes so it cannot hold the
