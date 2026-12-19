@@ -113,11 +113,16 @@ func TestWrapRSAPKCS1v15KeepsItsWrappingKeyRule(t *testing.T) {
 	attrs := &types.KeyAttributes{CN: "kek", KeyAlgorithm: x509.RSA}
 	store.keys[attrs.CN] = publicOnlySigner{pub: rsaPublicOfBits(1024)}
 
-	wrapped, err := wrapRSAPKCS1v15(context.Background(), store, attrs, make([]byte, 32))
-	require.NoError(t, err)
-	assert.Len(t, wrapped, 128)
+	// The legacy mechanism is refused outright where the Go cryptographic
+	// module forbids it (GODEBUG=fips140=only), so its success is asserted
+	// only where it is enabled; the RSA-OAEP refusal below holds everywhere.
+	if allowLegacyWrap(t) {
+		wrapped, err := wrapRSAPKCS1v15(context.Background(), store, attrs, make([]byte, 32))
+		require.NoError(t, err)
+		assert.Len(t, wrapped, 128)
+	}
 
-	_, err = wrapRSAOAEP(context.Background(), store, attrs, crypto.SHA256, nil, make([]byte, 32))
+	_, err := wrapRSAOAEP(context.Background(), store, attrs, crypto.SHA256, nil, make([]byte, 32))
 	requireRSASizeRefusal(t, err, 1024)
 }
 
@@ -134,6 +139,171 @@ func TestImportKeyReportsMalformedTPMDuplicateAsValidation(t *testing.T) {
 		KeyID:              "imported",
 		KeyType:            "aes",
 		AESKeySize:         256,
+		WrappedKeyMaterial: []byte{0x01},
+		Algorithm:          string(types.WrapRSAAESKWSHA256),
+	})
+	var validation *ErrValidation
+	require.ErrorAs(t, err, &validation, "unexpected error: %v", err)
+	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	assert.Contains(t, err.Error(), "declares 2048 bits")
+}
+
+
+// getKeyCountingStore is a mock backend that counts the key reads it serves.
+type getKeyCountingStore struct {
+	*mockKeyStore
+	reads int
+}
+
+func (s *getKeyCountingStore) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	s.reads++
+	return s.mockKeyStore.GetKey(ctx, attrs)
+}
+
+// TestWrapKeyByIDAppliesWrapPolicyBeforeReadingWrappingKey proves an RSA-OAEP
+// wrap the wrapping key's policy denies is refused before the wrapping key is
+// read: the caller gets the policy denial, never the key's size or type.
+func TestWrapKeyByIDAppliesWrapPolicyBeforeReadingWrappingKey(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+	require.NoError(t, err)
+	sw, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+
+	weak := &getKeyCountingStore{mockKeyStore: newMockKeyStore("pkcs11")}
+	weakAttrs := &types.KeyAttributes{CN: "weak-kek", KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 1024}}
+	weak.keys[weakAttrs.CN] = publicOnlySigner{pub: rsaPublicOfBits(1024)}
+	weak.keyAttrs[weakAttrs.CN] = weakAttrs
+
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends:       map[string]Backend{"software": sw, "pkcs11": weak},
+		DefaultBackend: "software",
+	}))
+	svc, err := Get()
+	require.NoError(t, err)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+
+	ctx := context.Background()
+	target := storeSymmetricKey(t, svc, "target")
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
+		Backend: "pkcs11", KeyID: weakAttrs.CN,
+		Policy: &transport.KeyPolicy{AllowedOperations: []transport.KeyUsage{transport.KeyUsageSign}},
+	})
+	require.NoError(t, err)
+	weak.reads = 0
+
+	_, err = svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+		WrappingKeyID: weakAttrs.CN, WrappingKeyBackend: "pkcs11",
+		TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapRSAOAEPSHA256),
+	})
+	var denied *keypolicy.PolicyDeniedError
+	require.ErrorAs(t, err, &denied, "unexpected error: %v", err)
+	assert.Zero(t, weak.reads, "the wrapping key must not be read before its policy admits the wrap")
+}
+
+// TestCopyKeySizeRefusalChargesNoSourceUse proves a copy refused for its
+// source's RSA size spends none of the source's usage allowance: a source
+// with one use left is refused for its size again, not for its limit.
+func TestCopyKeySizeRefusalChargesNoSourceUse(t *testing.T) {
+	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+	ctx := context.Background()
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
+		Backend: "pkcs11", KeyID: "rsa-key", Policy: &transport.KeyPolicy{MaxUsageCount: 1},
+	})
+	require.NoError(t, err)
+
+	_, err = svc.CopyKey(ctx, copyRSAKeyRequest())
+	requireRSASizeRefusal(t, err, 1024)
+	_, err = svc.CopyKey(ctx, copyRSAKeyRequest())
+	requireRSASizeRefusal(t, err, 1024)
+	assert.Empty(t, dstKP.importedKeys)
+}
+
+// rotateOnFirstRead is a backend that rotates one key the first time it is
+// read, standing in for a rotation that lands between WrapKeyByID's checks.
+type rotateOnFirstRead struct {
+	Backend
+	rotate func()
+	fired  bool
+}
+
+func (b *rotateOnFirstRead) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if !b.fired {
+		b.fired = true
+		b.rotate()
+	}
+	return b.Backend.GetKey(ctx, attrs)
+}
+
+// TestWrapKeyByIDFollowsWrappingKeyRotation proves an RSA-OAEP wrap whose
+// wrapping key rotates after the size check still produces a wrap, under the
+// admitted version, rather than spending the target's last use and failing.
+func TestWrapKeyByIDFollowsWrappingKeyRotation(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	newSoftware := func() Backend {
+		provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+		require.NoError(t, err)
+		b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+		require.NoError(t, err)
+		return b
+	}
+	kekStore := &rotateOnFirstRead{Backend: newSoftware(), fired: true}
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends:       map[string]Backend{"software": newSoftware(), "kekstore": kekStore},
+		DefaultBackend: "software",
+	}))
+	svc, err := Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "kekstore", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
+	})
+	require.NoError(t, err)
+	target := storeSymmetricKey(t, svc, "target")
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: target, Policy: &transport.KeyPolicy{MaxUsageCount: 1}})
+	require.NoError(t, err)
+
+	kekStore.rotate = func() {
+		_, rotErr := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "kekstore", KeyID: "kek"})
+		require.NoError(t, rotErr)
+	}
+	kekStore.fired = false
+
+	resp, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+		WrappingKeyID: "kek", WrappingKeyBackend: "kekstore",
+		TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapRSAOAEPSHA256),
+	})
+	require.NoError(t, err, "a rotation between the checks must not cost the target's last use without a wrap")
+	assert.True(t, kekStore.fired)
+	assert.Equal(t, uint32(2), resp.WrappingKeyVersion, "the wrap uses the version admitted")
+	assert.NotEmpty(t, resp.WrappedKey)
+}
+
+// TestUnwrapKeyReportsMalformedTPMDuplicateAsValidation proves UnwrapKey maps
+// a TPM duplicate refused for its attributes as ImportKey does: a validation
+// error, not an internal fault.
+func TestUnwrapKeyReportsMalformedTPMDuplicateAsValidation(t *testing.T) {
+	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(2048)}, 0)
+	dstKP.unwrapErr = fmt.Errorf("%w: duplicated RSA object declares 2048 bits but its modulus is 3072 bits", tpm2backend.ErrInvalidKeyAttributes)
+
+	_, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+		Backend:            "software",
 		WrappedKeyMaterial: []byte{0x01},
 		Algorithm:          string(types.WrapRSAAESKWSHA256),
 	})
