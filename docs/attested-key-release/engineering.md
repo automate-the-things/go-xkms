@@ -77,7 +77,6 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers. A condition stored with `{name, digest}` pairs under the same key still loads, keeping the digests, each once, but releases nothing until its owner rewrites the measurements as digests: each pair named the measurement its digest had to equal, which a digest matched against any launch entry no longer checks. It is written back in the form it was read until its measurements change, so a guarded write of the stored record (a usage count, a disable) still matches it | no launch condition (a node-level key) |
-| `AllowExceptions` (`allow_exceptions`) | bool | Policy-exception entries in the log since boot do not block the release | exceptions refuse: the log must replay and hold no policy-exception entry since boot, so a condition written before the field existed refuses them |
 | `MinTCB` | per class name, a map of TCB component name to minimum version | The result's class is a key of the map: every component it names is in the reported TCB and at or above its minimum. A component the result does not report fails | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
 | `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
@@ -124,12 +123,12 @@ In this order; the first failure ends the call with the error named in section 1
 1. The caller is authenticated and its identity passes the key policy's principal lists and the `release_key` operation.
 2. The key has a release condition.
 3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now. The evidence is older than the condition's `MaxEvidenceAge` when the time since the nonce's issue exceeds it.
-4. The envelope's format is a release-target class.
+4. The envelope's format is a release-target class. Until the release-target flag lands (plan slice 4), every format registered in the `Registry` passes this step; a format registered there is trusted to be a release target.
 5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure. The Appraiser's launch-log check fails when the measurement log does not replay to the register values in the evidence, and is absent when a launch register the Appraiser is configured with is not quoted or not recorded in the log; either is refused here with `ErrEvidenceRefused`, before steps 8 and 9.
 6. The binding hash and a suite of the offer are in the allowed set, and the recipient key is of the type the chosen suite needs. Then the evidence binds the nonce, the algorithm parameters as the caller sent them and the recipient key (section 3).
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
-8. With `LaunchMeasurements`, or without `AllowExceptions`, the measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. Without `AllowExceptions`, the log holds no policy-exception entry.
+8. With `LaunchMeasurements`, the measurement log replays to the register values in the evidence and holds every digest in `LaunchMeasurements`. A condition without them checks nothing here; an absent log is then refused in step 9.
+9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off. The absence of such entries counts only when the log replays to the register values in the evidence, starts at boot, and its format is registered with `Registry.RegisterExceptionLog` as one that records policy exceptions; an absent log, a log that does not replay or start at boot, or a format not so registered is refused, never read as exception-free.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
@@ -152,14 +151,14 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrNoReleasePolicy` | Step 2: the key has no release condition |
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
 | `ErrEvidenceStale` | Step 3: more than `MaxEvidenceAge` has passed since the nonce was issued |
-| `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
+| `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target (until plan slice 4, every registered format is a release target) |
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent, including a measurement log that does not replay to the register values in the evidence or omits a configured launch register, and a `hypervisor` vTPM result without an identified, affirming host result |
 | `ErrCollateralUnavailable` (existing) | Step 5: vendor collateral is missing or expired |
 | `ErrNoAllowedAlgorithm` (existing) | Step 6: no offered suite, or the binding hash, is in the allowed set, or the recipient key is not of the type the suite needs |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
 | `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`) |
-| `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
-| `ErrPolicyExceptionPresent` | Step 9 |
+| `ErrLaunchMeasurementAbsent` | Step 8: the condition has launch measurements and the log does not replay, or a required digest is not in it |
+| `ErrPolicyExceptionPresent` | Step 9: the log holds a policy-exception entry since boot, or is absent, does not replay, does not start at boot, or is in a format not registered as recording policy exceptions |
 
 ## 11. What each caller sends
 
