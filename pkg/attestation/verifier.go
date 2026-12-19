@@ -14,6 +14,7 @@
 package attestation
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -336,7 +337,9 @@ func verifyChainOver(stmt *AttestationStatement, anchors []*x509.Certificate, no
 // It fails closed. When no trust anchors are configured it returns
 // ErrNoTrustAnchors instead of falling back to structural-only validation: a
 // self-consistent chain minted by the caller must never satisfy an
-// attestation gate.
+// attestation gate. A leaf carrying a trusted-firmware claims set is refused
+// with dice.ErrLayerReferenceNotFound: its layers are appraised only by
+// Verify, against references.
 func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyOptions) error {
 	if stmt == nil {
 		return ErrNilStatement
@@ -361,8 +364,20 @@ func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyO
 	if err := verifyChainStructureOver(stmt, anchors, now); err != nil {
 		return err
 	}
-	_, err = verifyChainOver(stmt, anchors, now)
-	return err
+	if _, err := verifyChainOver(stmt, anchors, now); err != nil {
+		return err
+	}
+	// Anchoring appraises no layers: a trusted-firmware set is always
+	// appraised against references (Verify), so it is refused here rather
+	// than passed on the chain alone.
+	tfw, err := leafCarriesTrustedFirmwareSet(stmt)
+	if err != nil {
+		return err
+	}
+	if tfw {
+		return &errs.Detail{Err: dice.ErrLayerReferenceNotFound, Detail: "the dice leaf carries a trusted-firmware claims set, which chain anchoring does not appraise"}
+	}
+	return nil
 }
 
 // verifyChainStructureOver is verifyChainStructure, except that a DICE alias
@@ -679,7 +694,7 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 	}
 	// The result reports what the leaf states, so the statement must be
 	// signed by the leaf's own key.
-	if err := verifyDICELeafKey(stmt.AttestingKeyPublic, leaf, "the statement is not signed by the dice leaf's key"); err != nil {
+	if err := verifyDICESigner(stmt, paths); err != nil {
 		return nil, nil, err
 	}
 	profile, err := dice.ClaimsSetProfile(claims)
@@ -720,7 +735,7 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 	if opts.CurrentTime != nil {
 		diceOpts.CurrentTime = time.Unix(*opts.CurrentTime, 0)
 	}
-	evidence, err := dice.Verify(chain, diceOpts)
+	evidence, err := dice.Verify(withPathCertificates(chain, paths), diceOpts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -729,6 +744,45 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 
 // verifyDICELeafKey refuses a statement key that is not the DICE leaf's
 // public key; detail names which key.
+// verifyDICESigner holds the statement's signer to the DICE leaf: the
+// leaf's own key, or, when the signed data is the leaf certificate itself
+// (its TBSCertificate and signature), the key of the issuer that signed the
+// leaf on a verified path, which is the key that signed the claims.
+func verifyDICESigner(stmt *AttestationStatement, paths [][]*x509.Certificate) error {
+	leaf := stmt.CertificateChain[0]
+	if bytes.Equal(stmt.AttestationData, leaf.RawTBSCertificate) && bytes.Equal(stmt.Signature, leaf.Signature) {
+		for _, path := range paths {
+			if len(path) > 1 && verifyDICELeafKey(stmt.AttestingKeyPublic, path[1], "") == nil {
+				return nil
+			}
+		}
+	}
+	return verifyDICELeafKey(stmt.AttestingKeyPublic, leaf, "the statement is not signed by the dice leaf's key")
+}
+
+// withPathCertificates is chain with every certificate of the verified paths
+// it lacks appended, the anchor of an alias supplied alone among them, so
+// the device-key checks dice.Verify runs over its chain read the whole
+// authenticated path, whether or not the caller sent the issuer.
+func withPathCertificates(chain []*x509.Certificate, paths [][]*x509.Certificate) []*x509.Certificate {
+	out := append([]*x509.Certificate(nil), chain...)
+	for _, path := range paths {
+		for _, cert := range path {
+			present := false
+			for _, have := range out {
+				if have.Equal(cert) {
+					present = true
+					break
+				}
+			}
+			if !present {
+				out = append(out, cert)
+			}
+		}
+	}
+	return out
+}
+
 func verifyDICELeafKey(statementKey crypto.PublicKey, leaf *x509.Certificate, detail string) error {
 	// A typed-nil key passes an interface nil check; it is refused, never
 	// compared, and the comparison is the parsed leaf key's.
@@ -766,6 +820,25 @@ func leafCarriesClaimsSetV2(stmt *AttestationStatement) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// leafCarriesTrustedFirmwareSet reports whether the statement's leaf carries
+// a trusted-firmware claims set (of either revision). A claims set that does
+// not parse, or whose profile does not read, is returned as its error.
+func leafCarriesTrustedFirmwareSet(stmt *AttestationStatement) (bool, error) {
+	v2, err := leafCarriesClaimsSetV2(stmt)
+	if err != nil || !v2 {
+		return false, err
+	}
+	claims, err := dice.UccsFromCertificate(stmt.CertificateChain[0])
+	if err != nil {
+		return false, err
+	}
+	profile, err := dice.ClaimsSetProfile(claims)
+	if err != nil {
+		return false, err
+	}
+	return isTrustedFirmwareProfile(profile), nil
 }
 
 // isTrustedFirmwareProfile reports whether profile is a revision of the
