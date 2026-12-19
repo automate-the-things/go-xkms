@@ -4,9 +4,13 @@
 evidence. Software keys stand in for two TPMs and a vTPM: the host's TPM,
 a second host's TPM (its binding quote is the refused one) and the vTPM
 of VM `vm-1`. The test CA, EK and AK certificates, the signed reference
-values, the stored host result and the quotes are made by
-`TestVirtualTPMAppraisal_Record` at a fixed clock (2026-12-17T00:00:00Z),
-and the tests appraise them at that clock.
+values for the host and the VM, the host's boot event log (replaying it
+gives the registers the host quote quotes, so the host appraisal's
+event-log check passes), the host quote and the VM quotes are made
+by `TestVirtualTPMAppraisal_Record` at a fixed clock (2026-12-17T00:00:00Z).
+The tests run `AppraiseHost` on the recorded host quote at that clock and
+appraise the VM against the host result it stores; no host verdict is
+recorded.
 
 Record again with:
 

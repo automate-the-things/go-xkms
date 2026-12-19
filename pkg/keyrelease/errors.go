@@ -39,6 +39,11 @@ var (
 	// class is not a release target (docs/attested-key-release/
 	// engineering.md §2, §10): no key policy can ever release to it.
 	ErrReleaseClassUnsupported = errors.New("keyrelease: release class unsupported")
+
+	// ErrReleaseClassRefused is what a refusal unwraps to when the result's
+	// platform class, root class or vTPM boundary does not meet the
+	// condition.
+	ErrReleaseClassRefused = errors.New("keyrelease: release class refused")
 )
 
 // Reason says why a release was refused.
@@ -53,12 +58,17 @@ const (
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
 	ReasonClassUnsupported Reason = "release-class-unsupported"
-	ReasonReferenceValues  Reason = "reference-values-not-allowed"
-	ReasonMeasurement      Reason = "launch-measurement-mismatch"
-	ReasonPolicyException  Reason = "policy-exception-in-log"
-	ReasonEvidenceStale    Reason = "evidence-too-old"
-	ReasonEvidenceFuture   Reason = "evidence-from-the-future"
-	ReasonKeyBinding       Reason = "key-binding-mismatch"
+
+	ReasonRootClassMissing      Reason = "root-class-missing"
+	ReasonRootClassBelowMinimum Reason = "root-class-below-minimum"
+	ReasonVTPMBoundary          Reason = "vtpm-boundary-not-allowed"
+
+	ReasonReferenceValues Reason = "reference-values-not-allowed"
+	ReasonMeasurement     Reason = "launch-measurement-mismatch"
+	ReasonPolicyException Reason = "policy-exception-in-log"
+	ReasonEvidenceStale   Reason = "evidence-too-old"
+	ReasonEvidenceFuture  Reason = "evidence-from-the-future"
+	ReasonKeyBinding      Reason = "key-binding-mismatch"
 )
 
 // RefusalError is a release refused because the attestation did not meet
@@ -85,6 +95,16 @@ func (e *RefusalError) Error() string {
 func (e *RefusalError) Is(target error) bool {
 	return target == ErrReleaseClassUnsupported &&
 		(e.Reason == ReasonClassUnsupported || e.Reason == ReasonUnknownFormat)
+}
+
+// Unwrap returns ErrReleaseClassRefused for a refusal of the result's
+// platform class, root class or vTPM boundary, and nil otherwise.
+func (e *RefusalError) Unwrap() error {
+	switch e.Reason {
+	case ReasonPlatformClass, ReasonRootClassMissing, ReasonRootClassBelowMinimum, ReasonVTPMBoundary:
+		return ErrReleaseClassRefused
+	}
+	return nil
 }
 
 // AuditError is an audit sink failure. A release the sink could not

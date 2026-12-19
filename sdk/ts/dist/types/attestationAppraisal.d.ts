@@ -69,6 +69,13 @@ export interface ListAttestationReferenceValuesResponse {
 interface AppraiseAttestationQuoteFields {
     /** The attestation-key certificate, leaf first, then any intermediates. */
     ak_certificate_pem: Base64;
+    /**
+     * The endorsement-key certificate of the TPM the attestation key is in,
+     * leaf first, then any intermediates. Optional: the appraisal ties it to
+     * the attestation-key certificate and reads the result's root_class from
+     * the two certificates only.
+     */
+    ek_certificate_pem?: Base64;
     /** The marshaled TPMS_ATTEST. */
     quote: Base64;
     /** The attestation key's signature over quote. */
@@ -169,6 +176,11 @@ export interface AppraisalCheck {
     outcome: AppraisalOutcome;
     reason?: string;
 }
+/**
+ * The root class of an attestation key: a virtual TPM, a TPM whose EK the
+ * platform issued, or one whose EK a TPM manufacturer issued.
+ */
+export type AttestationRootClass = 'virtual' | 'platform-rooted' | 'hardware-rooted';
 /** Mirrors transport.AttestationResult: the outcome of an appraisal. */
 export interface AttestationResult {
     /** True only when every check that ran passed and none was absent. */
@@ -187,6 +199,12 @@ export interface AttestationResult {
     boot_state?: string;
     /** Where an Android attested key was created. */
     key_origin?: string;
+    /**
+     * What the attestation key's TPM is rooted in, read from the AK and tied
+     * EK certificates only; absent when no EK certificate is tied to a
+     * verified attestation key.
+     */
+    root_class?: AttestationRootClass;
     appraised_at: RFC3339;
     /**
      * The signed per-layer attestation results (one compact JWS per layer),
