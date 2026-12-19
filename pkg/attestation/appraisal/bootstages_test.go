@@ -562,7 +562,6 @@ func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
 	})
 }
 
-
 // A register the quote lacks leaves the final values absent, but a register
 // it does prove wrong is forged first: a missing PCR never hides a proven
 // mismatch, whether the set differs or a launch register is unquoted.
