@@ -308,6 +308,9 @@ func judgeableComponents(manifest *refvalue.Manifest) error {
 	if err := stageTableFault(manifest); err != nil {
 		return err
 	}
+	if err := componentDigestFault(manifest); err != nil {
+		return err
+	}
 	var first error
 	for _, hash := range referenceBanks {
 		components, err := manifest.ComponentDigests(hash)
@@ -322,6 +325,37 @@ func judgeableComponents(manifest *refvalue.Manifest) error {
 		}
 	}
 	return first
+}
+
+// componentDigestFault reports a stage table entry's digest no bank could
+// use: one of a reference bank's hash whose length is not that hash's, or two
+// of one hash in one measurement. A bank an entry holds no digest for is
+// judged absent at appraisal, but a malformed digest is refused at upload in
+// every bank, even when another bank yields every component: a quote in its
+// bank would otherwise find the stored table unusable.
+func componentDigestFault(manifest *refvalue.Manifest) error {
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Index == nil {
+			continue
+		}
+		for _, meas := range rv.Measurements {
+			seen := map[crypto.Hash]bool{}
+			for _, d := range meas.Digests {
+				hash, ok := d.Hash()
+				if !ok || !slices.Contains(referenceBanks, hash) {
+					continue
+				}
+				if len(d.Value) != hash.Size() {
+					return fmt.Errorf("%w: stage %q has a %s digest of %d bytes", refvalue.ErrDigestLength, rv.Environment.Model, bankName(hash), len(d.Value))
+				}
+				if seen[hash] {
+					return fmt.Errorf("%w: stage %q has more than one %s digest", refvalue.ErrComponentDigest, rv.Environment.Model, bankName(hash))
+				}
+				seen[hash] = true
+			}
+		}
+	}
+	return nil
 }
 
 // errNoCommonBank refuses a stage table no bank can appraise: a quote is

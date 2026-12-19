@@ -58,6 +58,36 @@ func TestReferenceValuesRecord_RefusesTableNoBankCanAppraise(t *testing.T) {
 	})
 }
 
+// A malformed component digest in one bank is refused at upload, though
+// another bank yields every component: the bank a quote is appraised in
+// must never find the stored table unusable. A bank the entry holds no
+// digest for stays allowed (it is judged absent at appraisal).
+func TestReferenceValuesRecord_RefusesMalformedDigestInAnyBank(t *testing.T) {
+	t.Run("WrongLength", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		meas := &manifest.ReferenceValues[1].Measurements[0]
+		meas.Digests = append(meas.Digests, refvalue.Digest{Algorithm: swid.Sha384, Value: []byte{1, 2, 3}})
+		record, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.Nil(t, record)
+		require.ErrorIs(t, err, ErrReferenceValuesRejected)
+		assert.ErrorIs(t, err, refvalue.ErrDigestLength)
+	})
+	t.Run("TwoOfOneHash", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		meas := &manifest.ReferenceValues[1].Measurements[0]
+		a, b := sha512.Sum384([]byte("a")), sha512.Sum384([]byte("b"))
+		meas.Digests = append(meas.Digests,
+			refvalue.Digest{Algorithm: swid.Sha384, Value: a[:]}, refvalue.Digest{Algorithm: swid.Sha384, Value: b[:]})
+		record, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.Nil(t, record)
+		assert.ErrorIs(t, err, refvalue.ErrComponentDigest)
+	})
+	t.Run("NoDigestInAnotherBank", func(t *testing.T) {
+		_, err := referenceValuesRecord("mixed", []byte("signed"), mixedManifest(0), time.Now())
+		assert.NoError(t, err)
+	})
+}
+
 // An indexed entry the verifier cannot interpret, or two entries naming one
 // event, is refused at upload rather than skipped.
 func TestReferenceValuesRecord_RefusesEntriesItCannotPlace(t *testing.T) {
