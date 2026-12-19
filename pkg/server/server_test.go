@@ -2753,7 +2753,6 @@ func TestServer_Start_ConcurrentWaitsForFirst(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "the started server must serve %s", url)
 }
 
-
 // Start after Shutdown reports ErrServerShutdown, both on a server that was
 // never started and on one whose first Start succeeded: neither is running.
 func TestServer_Start_AfterShutdown(t *testing.T) {

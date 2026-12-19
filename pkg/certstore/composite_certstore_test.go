@@ -458,7 +458,6 @@ func TestNew_DefaultVerifyOptions(t *testing.T) {
 	assert.NotNil(t, cs)
 }
 
-
 // TestIsRevoked_CertWithRevokedCertificateEntries stores a CRL that lists a
 // leaf in RevokedCertificateEntries and checks IsRevoked reports it revoked.
 // IsRevoked reads only RevokedCertificateEntries; the deprecated

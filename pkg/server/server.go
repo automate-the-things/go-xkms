@@ -143,13 +143,13 @@ type Server struct {
 	// result, without initialising metrics or starting goroutines again.
 	// Running them twice replaced the metrics resource collector and put a
 	// second metrics server on the listener that Shutdown never stopped.
-	startOnce    sync.Once
-	startErr     error
+	startOnce sync.Once
+	startErr  error
 	// shutdownCalled is set when Shutdown begins, so a later Start reports
 	// ErrServerShutdown instead of the first Start's result.
 	shutdownCalled atomic.Bool
-	backends     map[string]xkms.Backend
-	keyProviders map[string]types.KeyProvider
+	backends       map[string]xkms.Backend
+	keyProviders   map[string]types.KeyProvider
 
 	// backendPIN holds the PKCS#11 backend PIN under the resolved
 	// backend_pin strategy (#2262); nil when no PKCS#11 backend is enabled.
