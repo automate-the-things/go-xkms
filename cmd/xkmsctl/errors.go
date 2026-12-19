@@ -1377,10 +1377,9 @@ var (
 	ErrReadReferenceValuesFailed = errors.New("failed to read the signed reference values")
 
 	// ErrTPMPolicyUpdateNeedsSignedBranch is returned when "tpm policy
-	// update" has --reference-values without --branch: a policy's values
-	// are updated one named branch at a time, from a signed CoRIM, never by
-	// live capture.
-	ErrTPMPolicyUpdateNeedsSignedBranch = errors.New("--reference-values needs --branch: a TPM policy branch is updated only from a signed CoRIM")
+	// update" lacks --branch or --reference-values: a policy is updated only
+	// one named branch at a time, from a signed CoRIM, never by live capture.
+	ErrTPMPolicyUpdateNeedsSignedBranch = errors.New("--branch and --reference-values go together: a TPM policy branch is updated only from a signed CoRIM")
 
 	// ErrRevokeTPMPolicyFailed is the sentinel error "failed to revoke TPM policy".
 	ErrRevokeTPMPolicyFailed = errors.New("failed to revoke TPM policy")

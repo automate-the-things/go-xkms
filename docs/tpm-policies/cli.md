@@ -14,7 +14,7 @@ owner-hierarchy authorization, needed only when the owner hierarchy has one;
 | `tpm policy describe <name> <text>` | `--tenant` | Replace the policy's description (`""` clears it) |
 | `tpm policy list` | `--tenant` | List policies |
 | `tpm policy get <name>` | `--tenant` | Show a policy, its branches with their PCR values, and approval |
-| `tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>`, `--tenant` | Re-capture and re-approve after an expected platform change; with `--branch`, approve only that branch for the PCR values a signed CoRIM predicts, before the change; `--branch` alone re-approves only that branch when it has no pcr condition |
+| `tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>`, `--tenant` | Re-capture and re-approve after an expected platform change; with `--branch`, approve only that branch for the PCR values a signed CoRIM predicts, before the change |
 | `tpm policy revoke <name>` | `--tenant` | Withdraw the approval |
 | `tpm policy verify <name>` | `--tenant` | Compare each branch with the live PCRs; exits non-zero on a mismatch or no approval |
 | `tpm policy delete <name>` | `--owner-auth`, `--tenant` | Delete a policy; refused while objects use it |
