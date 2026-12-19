@@ -58,19 +58,22 @@ type krAppraisal struct {
 	pub      []byte
 }
 
-func (a *krAppraisal) ResultID() string                                      { return "ar-luks-0001" }
-func (a *krAppraisal) Format() keyrelease.EvidenceFormat                     { return krFormat }
-func (a *krAppraisal) Verified() bool                                        { return a.verified }
-func (a *krAppraisal) ReferenceValues() string                               { return krRefValues }
-func (a *krAppraisal) Measurements() map[string][]byte                       { return map[string][]byte{"launch": {0xaa}} }
-func (a *krAppraisal) PolicyExceptions() []string                            { return nil }
-func (a *krAppraisal) EvidenceTime() time.Time                               { return krNow.Add(-time.Minute) }
-func (a *krAppraisal) BoundKey() []byte                                      { return a.pub }
-func (a *krAppraisal) KeyBinding() []byte                                    { s := sha512.Sum512(a.pub); return s[:] }
-func (a *krAppraisal) RootClass() string                                     { return string(claims.RootPlatformRooted) }
-func (a *krAppraisal) VTPMBoundary() string                                  { return "" }
-func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal                 { return nil }
-func (a *krAppraisal) Nonce() []byte                                         { return krNonce }
+func (a *krAppraisal) ResultID() string                      { return "ar-luks-0001" }
+func (a *krAppraisal) Format() keyrelease.EvidenceFormat     { return krFormat }
+func (a *krAppraisal) Verified() bool                        { return a.verified }
+func (a *krAppraisal) ReferenceValues() string               { return krRefValues }
+func (a *krAppraisal) Measurements() map[string][]byte       { return map[string][]byte{"launch": {0xaa}} }
+func (a *krAppraisal) PolicyExceptions() []string            { return nil }
+func (a *krAppraisal) EvidenceTime() time.Time               { return krNow.Add(-time.Minute) }
+func (a *krAppraisal) BoundKey() []byte                      { return a.pub }
+func (a *krAppraisal) KeyBinding() []byte                    { s := sha512.Sum512(a.pub); return s[:] }
+func (a *krAppraisal) RootClass() string                     { return string(claims.RootPlatformRooted) }
+func (a *krAppraisal) VTPMBoundary() string                  { return "" }
+func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal { return nil }
+func (a *krAppraisal) Nonce() []byte                         { return krNonce }
+func (a *krAppraisal) BindingParams() keyrelease.Params {
+	return keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash, Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
+}
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
 type krSink struct{}
@@ -88,7 +91,7 @@ type krService struct {
 func newKRService(t *testing.T) *krService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(krFormat, krClass))
+	require.NoError(t, reg.Register(krFormat, krClass, false))
 	r, err := keyrelease.NewReleaser(reg, &krSink{}, keyrelease.WithClock(func() time.Time { return krNow }))
 	require.NoError(t, err)
 	return &krService{t: t, releaser: r, keys: map[string][]byte{}}
