@@ -21,7 +21,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -659,7 +661,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// retry after an unfinished cleanup finishes it rather than reporting
 	// ErrAlreadyRevoked, and a revocation recorded without DeleteKeys is
 	// never turned into one.
-	if err := ca.beginRevocationCleanup(ctx, cert.SerialNumber, opts.Reason); err != nil {
+	if err := ca.beginRevocationCleanup(ctx, cert, opts.Reason); err != nil {
 		return err
 	}
 
@@ -975,6 +977,10 @@ type persistedRevocation struct {
 	// recorded and cleared once its key and certificate cleanup is done; a
 	// retry resumes only a cleanup its own record marks pending.
 	CleanupPending bool `json:"cleanup_pending,omitempty"`
+	// CleanupCert is the hex SHA-256 of the DER of the certificate whose
+	// cleanup the record marks pending: a retry resumes the cleanup only
+	// for that certificate, never for another with the same serial.
+	CleanupCert string `json:"cleanup_cert,omitempty"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -1014,6 +1020,13 @@ func revocationKey(serial *big.Int) string {
 // is what makes the second one refuse when the first already landed
 // elsewhere.
 func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) error {
+	return ca.writeRevocation(ctx, serial, reason, deletedKeys, "")
+}
+
+// writeRevocation is recordRevocation recording cleanupCert, the
+// fingerprint of the certificate whose cleanup a DeleteKeys revocation
+// leaves pending.
+func (ca *CA) writeRevocation(ctx context.Context, serial *big.Int, reason int, deletedKeys bool, cleanupCert string) error {
 	if serial == nil {
 		return ErrInvalidCertificate
 	}
@@ -1043,6 +1056,7 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		RevokedAt:      now,
 		DeletedKeys:    deletedKeys,
 		CleanupPending: deletedKeys,
+		CleanupCert:    cleanupCert,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
@@ -1426,11 +1440,14 @@ func (ca *CA) deleteIssuedKeyRecord(ctx context.Context, serial *big.Int) error 
 // so the intent to clean up is durable exactly when the revocation is. When
 // serial is already revoked and that revocation's own record says its
 // cleanup is pending, it returns nil without touching the record, so the
-// caller finishes that cleanup and the recorded reason and time stay. Any
+// caller finishes that cleanup and the recorded reason and time stay --
+// only when the record names cert as the certificate of that cleanup. Any
 // other recorded revocation -- one without DeleteKeys, or one whose cleanup
 // finished -- is reported as recordRevocation reports it, ErrAlreadyRevoked.
-func (ca *CA) beginRevocationCleanup(ctx context.Context, serial *big.Int, reason int) error {
-	err := ca.recordRevocation(ctx, serial, reason, true)
+func (ca *CA) beginRevocationCleanup(ctx context.Context, cert *x509.Certificate, reason int) error {
+	serial := cert.SerialNumber
+	fingerprint := certFingerprint(cert)
+	err := ca.writeRevocation(ctx, serial, reason, true, fingerprint)
 	if err == nil || !errors.Is(err, ErrAlreadyRevoked) {
 		return err
 	}
@@ -1438,10 +1455,16 @@ func (ca *CA) beginRevocationCleanup(ctx context.Context, serial *big.Int, reaso
 	if readErr != nil {
 		return errors.Join(err, readErr)
 	}
-	if rec != nil && rec.DeletedKeys && rec.CleanupPending {
+	if rec != nil && rec.DeletedKeys && rec.CleanupPending && rec.CleanupCert == fingerprint {
 		return nil
 	}
 	return err
+}
+
+// certFingerprint is the hex SHA-256 of cert's DER.
+func certFingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // finishRevocationCleanup records that the cleanup of serial's revocation is
