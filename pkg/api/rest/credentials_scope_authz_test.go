@@ -135,3 +135,44 @@ func TestCredentialRoutes_WireAnswersWithPinnedAuthorizer(t *testing.T) {
 		})
 	}
 }
+
+
+// TestCredentialStrategy_TenantRefusedWhenUnwired: with no credential service
+// wired, the strategy route still refuses a tenant Admin as not found -- the
+// tenant refusal precedes the configuration check, so a tenant cannot learn
+// whether the platform has a credential service -- while the system-tenant
+// Admin is told the service is unavailable (#3387).
+func TestCredentialStrategy_TenantRefusedWhenUnwired(t *testing.T) {
+	const tenantID = "tenant-a"
+	n, err := testutil.NewFirstBootNode(t)
+	require.NoError(t, err)
+	require.NoError(t, n.ProvisionTenant(tenantID))
+
+	roleID := func(tenant, name string) string {
+		id, err := n.RoleID(tenant, name)
+		require.NoError(t, err)
+		return id
+	}
+	cases := []struct {
+		name     string
+		identity auth.Identity
+		wantCode int
+	}{
+		{"tenant admin", auth.Identity{Subject: "tenant-admin", TenantID: tenantID, Roles: []string{roleID(tenantID, qrdbsdk.RoleNameAdmin)}}, http.StatusNotFound},
+		{"system admin", auth.Identity{Subject: "so", TenantID: qrdbsdk.SystemTenantID, Roles: []string{roleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)}}, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newGatedRouteServer(t, n.Client().RBAC(), fixedIdentityAuthenticator{id: tc.identity}, &mockTCGCAServicer{}, tenantID)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			svc.SetCredentialService(nil)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/credentials/strategy", nil)
+			w := httptest.NewRecorder()
+			server.server.Handler.ServeHTTP(w, req)
+			assert.Equal(t, tc.wantCode, w.Code, w.Body.String())
+			assert.NotContains(t, w.Body.String(), `"strategy"`)
+		})
+	}
+}
