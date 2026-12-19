@@ -173,3 +173,51 @@ func TestStore_PutTenantRefusesWider(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, got.Revision, "nothing was written")
 }
+
+
+// TestStore_PutTenantFencedOnOperatorRevision: an operator narrowing that
+// commits between PutTenant's check and its commit fails the tenant write,
+// and the tenant record keeps the policy it held before.
+func TestStore_PutTenantFencedOnOperatorRevision(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, digests(sha256, sha384, sha512))
+	require.NoError(t, err)
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha512))
+	require.NoError(t, err)
+
+	store.beforeTenantCommit = func() {
+		store.beforeTenantCommit = nil
+		_, err := store.PutOperator(ctx, 1, digests(sha384, sha512))
+		require.NoError(t, err)
+	}
+	_, err = store.PutTenant(ctx, "tenant-a", 1, digests(sha256, sha384))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+
+	got, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed, "the prior policy is back")
+	assert.Equal(t, uint64(3), got.Revision, "the undo is a new revision")
+
+	// A write checked against the current operator revision succeeds.
+	_, err = store.PutTenant(ctx, "tenant-a", 3, digests(sha384))
+	require.NoError(t, err)
+}
+
+// TestStore_PutTenantFenceFirstWriteUndone: a first tenant write the fence
+// fails leaves a record that limits nothing.
+func TestStore_PutTenantFenceFirstWriteUndone(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	store.beforeTenantCommit = func() {
+		store.beforeTenantCommit = nil
+		_, err := store.PutOperator(ctx, 0, digests(sha512))
+		require.NoError(t, err)
+	}
+	_, err := store.PutTenant(ctx, "tenant-a", 0, digests(sha256))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+	got, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Empty(t, got.Policy.Uses)
+}

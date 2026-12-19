@@ -95,6 +95,9 @@ func newEntity() *Entity { return &Entity{} }
 // Store persists the operator policy and the tenant policies.
 type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
+	// beforeTenantCommit, when set (tests), runs between PutTenant's
+	// operator check and its commit.
+	beforeTenantCommit func()
 }
 
 // New opens the store over the DatabaseName database daos serves.
@@ -138,6 +141,12 @@ func (s *Store) PutOperator(ctx context.Context, revision uint64, p *cryptoagili
 // PutTenant replaces a tenant's policy stored at revision (0 when none is)
 // and returns the new record. A policy wider than the operator's is refused
 // with ErrWiderThanOperator.
+//
+// The write is fenced on the operator revision it was checked against: when
+// the operator policy changes between that check and the tenant commit, the
+// commit is undone (a new revision restoring the prior policy) and the
+// write fails with ErrRevisionConflict, so a tenant policy is never stored
+// that was judged only against an operator policy since replaced.
 func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
 	name, err := tenantName(tenant)
 	if err != nil {
@@ -153,7 +162,43 @@ func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p
 	if err := Within(p, &operator.Policy); err != nil {
 		return nil, err
 	}
-	return s.put(ctx, name, revision, p)
+	if s.beforeTenantCommit != nil {
+		s.beforeTenantCommit()
+	}
+	prior, next, err := s.write(ctx, name, revision, p)
+	if err != nil {
+		return nil, err
+	}
+	fence, ferr := s.Operator(ctx)
+	if ferr == nil && fence.Revision == operator.Revision {
+		return next, nil
+	}
+	if err := s.undo(ctx, name, next, prior); err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return nil, ferr
+	}
+	return nil, fmt.Errorf("%w: the operator policy moved from revision %d to %d during the write of %s",
+		ErrRevisionConflict, operator.Revision, fence.Revision, name)
+}
+
+// undo replaces the record a fenced write committed with a new revision
+// holding the policy it replaced. A record another writer has replaced
+// since is left as that writer stored it.
+func (s *Store) undo(ctx context.Context, name string, committed, prior *Record) error {
+	current, entity, err := s.load(ctx, name)
+	if err != nil {
+		return err
+	}
+	if entity == nil || current.Revision != committed.Revision {
+		return nil
+	}
+	restored := &Entity{ID: entity.ID, Name: name, Record: Record{Revision: committed.Revision + 1, Policy: prior.Policy}}
+	if _, err := s.records.CompareAndSwap(ctx, entity, restored); err != nil {
+		return fmt.Errorf("policystore: undo %s: %w", name, err)
+	}
+	return nil
 }
 
 // Within reports whether a tenant policy stays inside an operator policy
@@ -202,12 +247,19 @@ func (s *Store) load(ctx context.Context, name string) (*Record, *Entity, error)
 
 // put writes the record name holds at revision.
 func (s *Store) put(ctx context.Context, name string, revision uint64, p *cryptoagility.Policy) (*Record, error) {
+	_, next, err := s.write(ctx, name, revision, p)
+	return next, err
+}
+
+// write writes the record name holds at revision, returning the record it
+// replaced and the one it stored.
+func (s *Store) write(ctx context.Context, name string, revision uint64, p *cryptoagility.Policy) (prior, stored *Record, err error) {
 	current, entity, err := s.load(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if current.Revision != revision {
-		return nil, fmt.Errorf("%w: %s is at revision %d, not %d", ErrRevisionConflict, name, current.Revision, revision)
+		return nil, nil, fmt.Errorf("%w: %s is at revision %d, not %d", ErrRevisionConflict, name, current.Revision, revision)
 	}
 	next := Record{Revision: revision + 1, Policy: *p}
 	var swapped bool
@@ -217,12 +269,12 @@ func (s *Store) put(ctx context.Context, name string, revision uint64, p *crypto
 		swapped, err = s.records.CompareAndSwap(ctx, entity, &Entity{ID: entity.ID, Name: name, Record: next})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("policystore: put %s: %w", name, err)
+		return nil, nil, fmt.Errorf("policystore: put %s: %w", name, err)
 	}
 	if !swapped {
-		return nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
+		return nil, nil, fmt.Errorf("%w: %s changed during the write", ErrRevisionConflict, name)
 	}
-	return &next, nil
+	return current, &next, nil
 }
 
 // tenantName returns the record name of a tenant's policy.
