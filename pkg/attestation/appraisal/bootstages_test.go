@@ -379,7 +379,6 @@ func TestComponents_EntryItCannotPlaceIsNotSkipped(t *testing.T) {
 	}
 }
 
-
 // A stored stage table is held to upload's digest rules in every bank at
 // appraisal: one written past PutReferenceValues with valid SHA-256 entries
 // and two SHA-384 digests for one measurement does not verify a SHA-256
