@@ -202,7 +202,7 @@ type VerifyOptions struct {
 	// dice.Verify, so it also requires ExpectedNonce, whatever
 	// CheckFreshness says, and refuses a software root of trust, and the
 	// statement's attested key must be the leaf's key (ErrKeyNotBound).
-	// References set, or a trusted-firmware set carried, by a chain that
+	// References set, or a version-2 set (of any profile) carried, by a chain that
 	// verifies to no trust anchor are refused with
 	// dice.ErrClaimsSetV2Unanchored, and references given for a statement
 	// whose format is not DICE are refused with dice.ErrLayerReferenceNotFound.
