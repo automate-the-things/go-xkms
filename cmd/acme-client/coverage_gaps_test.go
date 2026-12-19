@@ -720,7 +720,9 @@ func TestRootCmd_Run_NoDisplayFallback(t *testing.T) {
 	rootCmd.SetOut(buf)
 	rootCmd.SetErr(buf)
 
-	rootCmd.Run(rootCmd, nil)
+	if err := rootCmd.RunE(rootCmd, nil); err != nil {
+		t.Fatalf("RunE: %v", err)
+	}
 
 	out := buf.String()
 	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "Available Commands") {
@@ -849,16 +851,20 @@ func TestInitConfig_ValidationFailure(t *testing.T) {
 // buildServiceConfig — Unmarshal error / nil map recovery
 // =============================================================================
 
-func TestBuildServiceConfig_UnmarshalError_ReturnsUsableDefault(t *testing.T) {
+func TestBuildServiceConfig_UnmarshalError_KeepsDefaults(t *testing.T) {
 	viper.Reset()
 	setDefaults()
 	// "accounts" must decode into map[string]*AccountConfig; a scalar string
 	// cannot be decoded into that type and forces viper.Unmarshal to fail.
+	// A decode error outside storage.credential_files keeps the defaults.
 	viper.Set("accounts", "not-a-map")
 
-	cfg := buildServiceConfig()
-	if cfg == nil {
-		t.Fatal("expected non-nil config even when Unmarshal fails")
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
+	if cfg == nil || cfg.Accounts == nil {
+		t.Fatal("expected a configuration with an initialised accounts map")
 	}
 }
 
@@ -871,12 +877,14 @@ func TestBuildServiceConfig_NilAccountsAndCertificates(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte("accounts: ~\ncertificates: ~\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	viper.SetConfigFile(cfgPath)
-	if err := viper.ReadInConfig(); err != nil {
+	if err := loadConfigFile(cfgPath); err != nil {
 		t.Fatalf("failed to read config: %v", err)
 	}
 
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		t.Fatalf("buildServiceConfig: %v", err)
+	}
 	if cfg.Accounts == nil {
 		t.Error("expected Accounts map to be initialized when config value is null")
 	}
