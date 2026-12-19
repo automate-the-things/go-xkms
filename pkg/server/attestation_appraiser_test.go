@@ -125,7 +125,7 @@ func TestServer_RemovedPlatformRootAnchorsNoAK(t *testing.T) {
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
 	require.NotNil(t, srv.trustRoots)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	akCA, err := appraisaltest.NewAuthority("platform ak-root")
 	require.NoError(t, err)
@@ -191,7 +191,7 @@ func TestServer_AppraiserEndorsementIntermediateIsTheCAs(t *testing.T) {
 		// startup classes it platform-rooted.
 		svc := srv.XKMSService()
 		require.NotNil(t, svc)
-		ctx := context.Background()
+		ctx := systemCallerCtx()
 		issuer, ok := srv.ca.(interface {
 			IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error)
 		})

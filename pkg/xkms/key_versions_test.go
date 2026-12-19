@@ -147,7 +147,7 @@ func TestRotateKey_SignVerifyAcrossVersions(t *testing.T) {
 // scheme, before any signature exists. A request that names neither is
 // unaffected.
 func TestSign_RefusesAVersionOrSchemeTheCallerDidNotCheck(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	digest := sha256.Sum256([]byte("payload"))
 	signAs := func(svc *XKMSService, keyID string, version uint32, scheme, padding string) (*transport.SignResponse, error) {
 		return svc.Sign(ctx, &transport.SignRequest{
