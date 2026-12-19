@@ -851,9 +851,9 @@ func TestAppraise_AppraisalIDRetrievesVMLayer(t *testing.T) {
 	}
 }
 
-// The kept vm layer reports the trust-root list positions the host checks
-// and the VM quote were judged by: a caller reading the layer back sees
-// the position behind the VM verdict.
+// The Appraise response and the kept vm layer report the trust-root list
+// positions the host checks and the VM quote were judged by: the caller and
+// a reader of the layer see the position behind the VM verdict.
 func TestAppraise_VMLayerReportsTheTrustRootListPositions(t *testing.T) {
 	w := newWorld(t)
 	roots := &readCountingRoots{}
@@ -867,6 +867,9 @@ func TestAppraise_VMLayerReportsTheTrustRootListPositions(t *testing.T) {
 		t.Fatalf("vm layer of appraisal %q: found %v, %v", r.AppraisalID, found, err)
 	}
 	want := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1}}
+	if !reflect.DeepEqual(r.TrustRootLists, want) {
+		t.Fatalf("Appraise reports list positions %+v, want %+v", r.TrustRootLists, want)
+	}
 	if !reflect.DeepEqual(kept.TrustRootLists, want) {
 		t.Fatalf("vm layer reports list positions %+v, want %+v", kept.TrustRootLists, want)
 	}
