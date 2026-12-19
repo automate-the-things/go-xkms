@@ -192,7 +192,6 @@ func TestFreePorts_ParallelHarnessesNeverShare(t *testing.T) {
 	}
 }
 
-
 // TestProbePort_OutsideEphemeralRange holds that a probed port lies below the
 // kernel's ephemeral range: between the probe and the containers' bind, the
 // kernel hands ephemeral ports to other sockets of the namespace (a plugin

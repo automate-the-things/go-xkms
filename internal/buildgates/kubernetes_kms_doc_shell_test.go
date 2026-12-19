@@ -63,7 +63,6 @@ func TestKubernetesKMSDocShellParses(t *testing.T) {
 	}
 }
 
-
 // TestKubernetesKMSDocMigrationKeepsOtherResources asserts the staged
 // migration tells the operator to keep every other entry of the resources
 // list: a configuration written from its examples alone drops the rules of
