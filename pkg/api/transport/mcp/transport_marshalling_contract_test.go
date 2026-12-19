@@ -19,7 +19,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,30 +41,6 @@ func wrappingKeyDER(t *testing.T) []byte {
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	return der
-}
-
-// requirePEMCarriesDER asserts that pemText is a PEM block whose payload is
-// exactly wantDER and which parses as a PKIX public key.
-//
-// This is the assertion that matters for go-xkms#255: the transport request
-// carries DER bytes while the MCP params carry PEM text, so aligning the JSON
-// tag names alone is not enough. A []byte assigned straight into a string field
-// marshals as base64, which is non-empty and looks fine until the handler calls
-// pem.Decode on it and gets nil. Asserting the decoded value, rather than that
-// the field is set, is what separates the two.
-func requirePEMCarriesDER(t *testing.T, pemText string, wantDER []byte) {
-	t.Helper()
-
-	require.NotEmpty(t, pemText, "the wrapping public key did not reach the handler at all")
-
-	block, rest := pem.Decode([]byte(pemText))
-	require.NotNil(t, block,
-		"the wrapping public key is not PEM; the handler calls pem.Decode on it and would get nil. Got: %q", pemText)
-	assert.Empty(t, rest, "trailing data after the PEM block")
-	assert.Equal(t, wantDER, block.Bytes, "the PEM block does not carry the DER that was sent")
-
-	_, err := x509.ParsePKIXPublicKey(block.Bytes)
-	require.NoError(t, err, "the handler parses this with x509.ParsePKIXPublicKey")
 }
 
 // captureParams runs fn against a mock MCP server and returns the raw params

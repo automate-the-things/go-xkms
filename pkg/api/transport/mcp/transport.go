@@ -41,7 +41,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
@@ -635,13 +634,6 @@ func (e *WrappingPublicKeyError) Is(target error) bool { return target == ErrWra
 // An empty input yields an empty string rather than an empty PEM block, so an
 // omitted optional key stays omitted instead of becoming a value the handler
 // would try to parse.
-func pemEncodePKIXPublicKey(der []byte) string {
-	if len(der) == 0 {
-		return ""
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-}
-
 // WrapKey wraps key material for secure transport.
 //
 // Params are built by name into the handler's own struct rather than
