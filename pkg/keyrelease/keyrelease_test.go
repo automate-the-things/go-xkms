@@ -645,7 +645,6 @@ func TestReleaseKey_ErrEvidenceStale(t *testing.T) {
 	})
 }
 
-
 // slowNonces consumes from the fixture's ChallengeStore after advancing
 // its clock by delay, as a nonce store slow to answer does.
 type slowNonces struct {

@@ -479,7 +479,6 @@ func TestStoreUpdatesALegacyLaunchMeasurementRecord(t *testing.T) {
 	assert.True(t, swapped, "the record written in the current form updates too")
 }
 
-
 // A record stored while max_evidence_age_seconds had no omitempty carries
 // an explicit zero. It re-encodes to its stored bytes, so a guarded write
 // of it succeeds, and a changed age is written in the current form.
