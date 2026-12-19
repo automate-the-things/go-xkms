@@ -552,11 +552,11 @@ func (s *Service) release(st *scopeState) error {
 }
 
 // reconcile finishes what a crash interrupted when a scope is opened: an
-// authority rotation in progress, and approvals signed at an epoch the
-// counter has moved past. Re-signing every branch at the counter's value is
-// safe: the stored PCR values are the ones already approved. A failure
-// releases the open scope, so its next use reconciles again. The caller holds
-// st.mu.
+// authority rotation in progress, approvals signed at an epoch the counter
+// has moved past, and a revoke stopped before the counter moved.
+// Re-signing every branch at the counter's value is safe: the stored PCR
+// values are the ones already approved. A failure releases the open scope,
+// so its next use reconciles again. The caller holds st.mu.
 func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (err error) {
 	defer func() {
 		if err != nil {
@@ -580,10 +580,57 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			slog.String("scope", st.name),
 			slog.Uint64("epoch", scope.Epoch),
 			slog.Uint64("counter", counter))
-		_, err := s.resignAll(ctx, st, scope, counter, nil)
+		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
 		return err
 	}
-	return nil
+	return s.finishRevoke(ctx, st, scope, counter)
+}
+
+// finishRevoke finishes a revoke a crash stopped after the scope recorded it
+// and before the counter moved: the policy is stored revoked, the counter
+// moves, and every other policy is re-signed at its new value. The scope records the revoke,
+// so a scope with none opens without reading its policies. The caller holds
+// st.mu.
+func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope, counter uint64) error {
+	if scope.revokeEpoch <= counter {
+		return nil
+	}
+	s.logger.Warn("tpmpolicy: finishing an interrupted revoke",
+		slog.String("scope", st.name),
+		slog.Uint64("counter", counter))
+	// A crash may have stopped the revoke before it stored the policy
+	// revoked: it is stored revoked now, so the re-signing below skips it.
+	if scope.revokePolicy != "" {
+		if err := s.storeRevoked(ctx, st, scope); err != nil {
+			return err
+		}
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return err
+	}
+	_, err = s.resignAll(ctx, st, scope, epoch, nil, nil)
+	return err
+}
+
+// storeRevoked stores the policy whose revoke the scope records revoked,
+// when it is still approved. The caller holds st.mu.
+func (s *Service) storeRevoked(ctx context.Context, st *scopeState, scope *Scope) error {
+	p, err := s.registry.Policy(ctx, st.name, scope.revokePolicy)
+	if errors.Is(err, ErrPolicyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !p.approved() && !p.indeterminate {
+		return nil
+	}
+	p.revoke()
+	p.indeterminate = false
+	p.revokeEpoch = scope.revokeEpoch
+	p.UpdatedAt = s.clock()
+	return s.registry.UpdatePolicy(ctx, st.name, p)
 }
 
 // tenantKeys returns the key store of a tenant's objects: Config.TenantKeys

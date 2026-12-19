@@ -19,9 +19,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -56,7 +60,7 @@ func (s *Service) recapturePolicy(ctx context.Context, tenant, name string) (*Po
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p)
+	return s.resignAll(ctx, st, scope, epoch, p, allBranches)
 }
 
 // sealObject seals secret in tenant's scope bound to policy.
@@ -244,6 +248,212 @@ func TestService_RevokeAndRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.sign("acme", noPassword))
 	require.NoError(t, f.sign("acme", otherKey))
+}
+
+// readScopeCounter returns the value of tenant's scope counter.
+func readScopeCounter(t *testing.T, f *fixture, tenant string) uint64 {
+	t.Helper()
+	st, scope, _, unlock, err := f.svc.lockPolicy(f.ctx, tenant, "boot")
+	require.NoError(t, err)
+	defer unlock()
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	return counter
+}
+
+// TestService_RetriedCompletedRevokeLeavesTheCounter proves a retry of a
+// completed revoke leaves the counter alone, so an approval of another
+// policy exported after the revoke stays current.
+// TestService_RetriedRevokeMovesTheCounter proves a retry of an
+// interrupted revoke still moves it.
+func TestService_RetriedCompletedRevokeLeavesTheCounter(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	exported, err := f.svc.Policy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	before := readScopeCounter(t, f, "acme")
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, before, readScopeCounter(t, f, "acme"), "a completed revoke is not repeated")
+	other, err := f.svc.Policy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	assert.Equal(t, exported.Approvals, other.Approvals, "the other policy's exported approvals stay current")
+}
+
+// interruptRevoke stores the revoke of tenant's policy name as RevokePolicy
+// does before it moves the counter, and moves the counter when moved is
+// set, without recording it on the scope: a revoke a crash, or a lost
+// increment result, stopped part-way. It returns the counter's value before.
+func interruptRevoke(t *testing.T, f *fixture, tenant, name string, moved bool) uint64 {
+	t.Helper()
+	st, scope, p, unlock, err := f.svc.lockPolicy(f.ctx, tenant, name)
+	require.NoError(t, err)
+	defer unlock()
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	scope.revokeEpoch = counter + 1
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
+	p.revoke()
+	p.revokeEpoch = counter + 1
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, st.name, p))
+	if moved {
+		_, err := st.tpm.TPM.IncrementCounter(tpm2.TPMHandle(scope.Counter), st.secrets.NVWriteAuth)
+		require.NoError(t, err)
+	}
+	return counter
+}
+
+// TestService_RetriedRevokeAfterLostIncrementResignsOthers retries a revoke
+// whose counter moved but whose scope never recorded it: the retry
+// re-signs the other policies at the counter's value.
+func TestService_RetriedRevokeAfterLostIncrementResignsOthers(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	before := interruptRevoke(t, f, "acme", "boot", true)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the retry does not move the counter again")
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	scope, err := f.registry.Scope(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, scope.Epoch)
+}
+
+// TestService_ReopenFinishesRevokeStoppedBeforeTheCounter restarts after a
+// revoke stored its revocation but never moved the counter: reopening the
+// scope moves it and re-signs the other policies, with no second revoke.
+func TestService_ReopenFinishesRevokeStoppedBeforeTheCounter(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	bootKey := f.createKey("acme", "boot-key", "boot", nil)
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	before := interruptRevoke(t, f, "acme", "boot", false)
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the revoke's counter move is finished")
+	require.ErrorIs(t, f.sign("acme", bootKey), ErrPolicyRevoked)
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "a finished revoke is not repeated")
+}
+
+// TestService_ReopenFinishesRevokeStoppedBeforeThePolicy restarts after a
+// revoke recorded itself on the scope but never stored the policy revoked:
+// reopening the scope revokes that policy and re-signs only the others.
+func TestService_ReopenFinishesRevokeStoppedBeforeThePolicy(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	bootKey := f.createKey("acme", "boot-key", "boot", nil)
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	st, scope, _, unlock, err := f.svc.lockPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	before, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	scope.revokeEpoch = before + 1
+	scope.revokePolicy = "boot"
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
+	unlock()
+
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the revoke's counter move is finished")
+	require.ErrorIs(t, f.sign("acme", bootKey), ErrPolicyRevoked, "the policy being revoked is not re-signed")
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	boot, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, boot.approved())
+}
+
+// TestService_ResignSkipsAnApprovalNoAuthoritySigned stores a partial
+// approval that reads as complete but that the authority never signed for
+// its branch: re-signing the scope leaves that branch revoked.
+func TestService_ResignSkipsAnApprovalNoAuthoritySigned(t *testing.T) {
+	f := newSimFixture(t)
+	boot := f.createComposite("acme", "boot", pcrBranch(), authValueBranch())
+	f.createPolicy("acme", "other")
+
+	// The pcr branch's genuine approval, stored for the auth-value branch.
+	boot.Approvals = []*Approval{nil, boot.Approvals[0]}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", boot))
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.True(t, stored.approvedAt(1), "the record reads as approved in part")
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	got, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, got.approvedAt(1), "no fresh signature for an approval the authority never signed")
+	assert.False(t, got.approved())
+}
+
+// TestService_FailedRevokeIncrementReleasesTheScope: a revoke whose counter
+// increment fails releases the scope, so its next ordinary use finishes the
+// revoke.
+func TestService_FailedRevokeIncrementReleasesTheScope(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+	before := readScopeCounter(t, f, "acme")
+
+	f.svc.states["acme"].secrets.NVWriteAuth = []byte("not the counter's auth")
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.Error(t, err)
+
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the next use finished the revoke")
+}
+
+// policyPagesDown is a store whose policy records cannot be listed once
+// down is set, as when a page of another tenant's policies is unreadable.
+type policyPagesDown struct {
+	*qrdbsdk.MemoryKVStore
+	down *atomic.Bool
+}
+
+func (s policyPagesDown) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if s.down.Load() && strings.HasPrefix(prefix, "tpm_policies") {
+		return errStoreDown
+	}
+	return s.MemoryKVStore.Scan(ctx, prefix, fn)
+}
+
+func (s policyPagesDown) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.down.Load() && strings.HasPrefix(prefix, "tpm_policies") {
+		return nil, errStoreDown
+	}
+	return s.MemoryKVStore.List(ctx, prefix)
+}
+
+// TestService_ScopeOpensWithoutListingPolicies proves opening a scope with
+// no revoke pending reads no policy records: policy pages that cannot be
+// read, as another tenant's malformed records, do not stop a healthy scope
+// from opening.
+func TestService_ScopeOpensWithoutListingPolicies(t *testing.T) {
+	down := &atomic.Bool{}
+	registry, err := NewRegistry(dao.NewStoreFactory(policyPagesDown{qrdbsdk.NewMemoryKVStore(), down}), 0)
+	require.NoError(t, err)
+	f := newSimFixture(t, func(c *Config) { c.Registry = registry })
+	f.registry = registry
+	f.createPolicy("acme", "boot")
+	key := f.createKey("acme", "boot-key", "boot", nil)
+	f.createPolicy("globex", "boot")
+
+	f.restart()
+	down.Store(true)
+	require.NoError(t, f.sign("acme", key), "the healthy scope opens")
 }
 
 // TestService_RotateAuthority proves a rotation moves every key to a new

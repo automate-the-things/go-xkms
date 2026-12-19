@@ -207,6 +207,8 @@ func (r *Registry) Scope(ctx context.Context, tenant string) (*Scope, error) {
 	if !found {
 		return nil, ErrScopeNotFound
 	}
+	entity.Scope.revokeEpoch = entity.RevokeEpoch
+	entity.Scope.revokePolicy = entity.RevokePolicy
 	return &entity.Scope, nil
 }
 
@@ -219,7 +221,7 @@ func (r *Registry) PutScope(ctx context.Context, s *Scope) error {
 	if err != nil {
 		return err
 	}
-	return save(ctx, r.scopes, root, &scopeEntity{Key: root, Node: r.node, Tenant: name, Scope: *s})
+	return save(ctx, r.scopes, root, &scopeEntity{Key: root, Node: r.node, Tenant: name, Scope: *s, RevokeEpoch: s.revokeEpoch, RevokePolicy: s.revokePolicy})
 }
 
 // DeleteScope removes tenant's scope record. It refuses while the tenant has
@@ -325,6 +327,7 @@ func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, er
 	if !found {
 		return nil, ErrPolicyNotFound
 	}
+	entity.Policy.nameBranches()
 	return &entity.Policy, nil
 }
 
@@ -340,6 +343,7 @@ func (r *Registry) ListPolicies(ctx context.Context, tenant string) ([]*Policy, 
 	}
 	out := make([]*Policy, 0, len(entities))
 	for _, entity := range entities {
+		entity.Policy.nameBranches()
 		out = append(out, &entity.Policy)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
