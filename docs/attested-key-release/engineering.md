@@ -128,7 +128,7 @@ In this order; the first failure ends the call with the error named in section 1
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
 8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off.
+9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off. The absence of such entries counts only when the log replayed in step 8 starts at boot and its format is registered as one that records policy exceptions; a log or format that cannot show an exception is refused, never read as exception-free.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
