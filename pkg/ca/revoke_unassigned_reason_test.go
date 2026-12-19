@@ -19,10 +19,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -33,10 +35,13 @@ func TestRevokeCert_UnassignedReasonWritesNothing(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	cert, _ := issueServerKeyedCert(t, ca, "unassigned-reason.example.com")
+	writes := &countingWriteStore{Backend: ca.revocationStore}
+	ca.revocationStore = writes
 
 	for _, reason := range []int{7, -1, 11} {
 		err := ca.RevokeCert(ctx, cert, RevokeOptions{Reason: reason, DeleteKeys: true})
 		require.ErrorIs(t, err, ErrInvalidRequest, "reason %d", reason)
+		require.Zero(t, writes.n.Load(), "nothing is written to the revocation store for reason %d", reason)
 		revoked, err := ca.IsRevoked(cert.SerialNumber)
 		require.NoError(t, err)
 		require.False(t, revoked, "no revocation is recorded for reason %d", reason)
@@ -115,4 +120,25 @@ func TestRevokeCert_KeepsReplacementKey(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, revoked)
 	requireReplacementIntact(t, ca, certB, attrs)
+}
+
+// countingWriteStore counts the writes made to the revocation store.
+type countingWriteStore struct {
+	storage.Backend
+	n atomic.Int64
+}
+
+func (c *countingWriteStore) Put(ctx context.Context, key string, value []byte) error {
+	c.n.Add(1)
+	return c.Backend.Put(ctx, key, value)
+}
+
+func (c *countingWriteStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	c.n.Add(1)
+	return c.Backend.PutIfAbsent(ctx, key, value)
+}
+
+func (c *countingWriteStore) Delete(ctx context.Context, key string) error {
+	c.n.Add(1)
+	return c.Backend.Delete(ctx, key)
 }
