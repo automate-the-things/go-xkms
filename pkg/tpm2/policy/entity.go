@@ -91,6 +91,13 @@ type partialPolicy struct {
 	Partial *partialBranches `json:"partial,omitempty"`
 }
 
+// storedPartialPolicy is partialPolicy as UnmarshalJSON reads it, with
+// Partial undecoded.
+type storedPartialPolicy struct {
+	*Policy
+	Partial json.RawMessage `json:"partial,omitempty"`
+}
+
 // MarshalJSON stores a policy approved in part as a partialPolicy, and any
 // other policy as it is.
 func (e *policyEntity) MarshalJSON() ([]byte, error) {
@@ -119,14 +126,21 @@ func (e *policyEntity) MarshalJSON() ([]byte, error) {
 func (e *policyEntity) UnmarshalJSON(data []byte) error {
 	wire := struct {
 		*plainPolicyEntity
-		Policy *partialPolicy `json:"policy"`
-	}{plainPolicyEntity: (*plainPolicyEntity)(e), Policy: &partialPolicy{Policy: &e.Policy}}
+		Policy *storedPartialPolicy `json:"policy"`
+	}{plainPolicyEntity: (*plainPolicyEntity)(e), Policy: &storedPartialPolicy{Policy: &e.Policy}}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	e.Policy.revokeEpoch = e.RevokeEpoch
-	if policy := wire.Policy; policy != nil && policy.Partial != nil {
-		e.Policy.Approvals = policy.Partial.Approvals
+	if policy := wire.Policy; policy != nil && len(policy.Partial) > 0 && string(policy.Partial) != "null" {
+		// The approvals are decoded apart, so a malformed one fails this
+		// policy alone: it reads as revoked.
+		var partial partialBranches
+		if err := json.Unmarshal(policy.Partial, &partial); err != nil {
+			e.Policy.revoke()
+			return nil
+		}
+		e.Policy.Approvals = partial.Approvals
 		// Only a policy approved in part is stored in this form. Any other
 		// content reads as revoked: it authorizes nothing, and its revoke
 		// still moves the scope's counter.

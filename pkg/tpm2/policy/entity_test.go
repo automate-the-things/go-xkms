@@ -14,13 +14,17 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
 // twoBranchPolicy returns a policy of two branches, approved as approvals
@@ -146,6 +150,53 @@ func TestRegistry_StoresAPartialApproval(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.True(t, listed[0].partial())
+}
+
+
+// TestRegistry_MalformedPartialApprovalFailsItsPolicyAlone stores, in one
+// scope, a partly approved record whose approvals do not decode, beside a
+// healthy policy of another scope: listing either scope succeeds, and the
+// malformed policy reads as revoked.
+func TestRegistry_MalformedPartialApprovalFailsItsPolicyAlone(t *testing.T) {
+	for name, malformed := range map[string]string{
+		"invalid signature": `"signature":"!!"`,
+		"wrong type":        `"signature":7`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := qrdbsdk.NewMemoryKVStore()
+			r, err := NewRegistry(dao.NewStoreFactory(kv), 0)
+			require.NoError(t, err)
+			ctx := context.Background()
+			require.NoError(t, r.CreatePolicy(ctx, "acme", twoBranchPolicy(nil, &Approval{Epoch: 3, Signature: []byte{1}})))
+			healthy := testPolicy("boot")
+			healthy.Approvals = []*Approval{{Epoch: 3, Signature: []byte{2}}}
+			require.NoError(t, r.CreatePolicy(ctx, "globex", healthy))
+
+			signature := []byte(`"signature":"AQ=="`)
+			corrupted := map[string][]byte{}
+			require.NoError(t, kv.Scan(ctx, "", func(key string, value []byte) error {
+				if bytes.Contains(value, []byte(`"partial"`)) && bytes.Contains(value, signature) {
+					corrupted[key] = bytes.Replace(value, signature, []byte(malformed), 1)
+				}
+				return nil
+			}))
+			require.Len(t, corrupted, 1, "the partly approved record is stored once")
+			for key, value := range corrupted {
+				require.NoError(t, kv.Put(ctx, key, value))
+			}
+
+			other, err := r.ListPolicies(ctx, "globex")
+			require.NoError(t, err)
+			require.Len(t, other, 1)
+			assert.True(t, other[0].approved(), "the other scope's policy is unaffected")
+
+			listed, err := r.ListPolicies(ctx, "acme")
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.False(t, listed[0].approved(), "the malformed policy reads as revoked")
+			assert.Len(t, listed[0].Approvals, len(listed[0].Branches))
+		})
+	}
 }
 
 // TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked proves an
