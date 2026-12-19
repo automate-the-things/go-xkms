@@ -722,6 +722,11 @@ func (s *Service) authorityAttrs(st *scopeState, cn string) (*types.KeyAttribute
 // scope's key store and returns its identity. A blob left by an interrupted
 // earlier attempt at the same generation is overwritten: no index or
 // approval can name it yet.
+//
+// Every authority is an ECDSA key, and every scope's first is of generation
+// 1: so it has been since the first release of this package, and the
+// re-sign check of approvalSigned relies on both. An approval of another
+// key type or of generation 0 fails that check and is not re-signed.
 func (s *Service) createAuthority(st *scopeState, generation uint64) (*Authority, error) {
 	attrs, err := s.authorityAttrs(st, authorityCN(generation))
 	if err != nil {

@@ -1213,3 +1213,36 @@ func TestService_Description(t *testing.T) {
 	_, err = f.svc.SetDescription(f.ctx, "acme", "missing", "x")
 	require.ErrorIs(t, err, ErrPolicyNotFound)
 }
+
+// TestService_EveryStoredApprovalPassesTheResignCheck proves the approvals
+// the service stores are what the re-sign check accepts: the scope's first
+// authority is an ECDSA key of generation 1, and every approval it signed
+// carries that generation and an ECDSA signature the check verifies. So an
+// upgrade revokes no policy approved before it.
+func TestService_EveryStoredApprovalPassesTheResignCheck(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+
+	st, scope, _, unlock, err := f.svc.lockPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	defer unlock()
+	require.Equal(t, uint64(1), scope.Authority.Generation)
+	public := tpm2.BytesAs2B[tpm2.TPMTPublic](scope.Authority.Public)
+	pub, err := public.Contents()
+	require.NoError(t, err)
+	assert.Equal(t, tpm2.TPMAlgECC, pub.Type, "the authority is an ECDSA key")
+	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+
+	for _, name := range []string{"boot", "other"} {
+		p, err := f.svc.registry.Policy(f.ctx, "acme", name)
+		require.NoError(t, err)
+		require.NotEmpty(t, p.Approvals)
+		for i, approval := range p.Approvals {
+			require.NotNil(t, approval)
+			assert.Equal(t, uint64(1), approval.AuthorityGeneration)
+			assert.True(t, approvalSigned(scope, counterName, p, i, scope.Epoch), "%s branch %d", name, i)
+		}
+	}
+}
