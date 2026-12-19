@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -88,18 +89,6 @@ func (a appraisal) KeyBinding() []byte {
 	return d
 }
 
-// records stores each counted use: every call here builds its key's
-// record afresh, as a server loads it, so the guarded write always holds.
-type records struct{}
-
-func (records) Load(context.Context, string, string, string) (*keypolicy.Record, bool, error) {
-	return nil, false, nil
-}
-
-func (records) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
-	return true, nil
-}
-
 type auditLog struct{ events []keyrelease.AuditEvent }
 
 func (l *auditLog) RecordRelease(_ context.Context, ev keyrelease.AuditEvent) error {
@@ -112,6 +101,7 @@ type keyService struct {
 	releaser *keyrelease.Releaser
 	nonces   *keyrelease.ChallengeStore
 	audit    *auditLog
+	records  *keypolicy.Store
 	material map[string][]byte
 }
 
@@ -122,16 +112,37 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	audit := &auditLog{}
 	clock := func() time.Time { return now }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
-	r, err := keyrelease.NewReleaser(reg, nonces, records{}, audit, keyrelease.WithClock(clock))
+	records, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
-	s := &keyService{releaser: r, nonces: nonces, audit: audit, material: map[string][]byte{}}
+	r, err := keyrelease.NewReleaser(reg, nonces, records, audit, keyrelease.WithClock(clock))
+	require.NoError(t, err)
+	s := &keyService{releaser: r, nonces: nonces, audit: audit, records: records, material: map[string][]byte{}}
 	for _, id := range keyIDs {
 		m := make([]byte, 32)
 		_, err := rand.Read(m)
 		require.NoError(t, err)
 		s.material[id] = m
+		rec := keypolicy.Implicit(id, "software")
+		rec.Policy = &keypolicy.Policy{Version: 1, Release: &keypolicy.ReleaseCondition{
+			PlatformClasses:       []string{class},
+			ReferenceValues:       []string{refValues},
+			LaunchMeasurements:    [][]byte{pcr7},
+			MaxEvidenceAgeSeconds: 60,
+		}}
+		stored, err := records.CompareAndPut(context.Background(), "tenant-a", nil, rec)
+		require.NoError(t, err)
+		require.True(t, stored)
 	}
 	return s
+}
+
+// uses returns the release uses keyID's stored policy record counts.
+func (s *keyService) uses(t *testing.T, keyID string) uint64 {
+	t.Helper()
+	rec, found, err := s.records.Load(context.Background(), "tenant-a", "software", keyID)
+	require.NoError(t, err)
+	require.True(t, found)
+	return rec.OperationCounts[keypolicy.OpReleaseKey]
 }
 
 // node returns the node's ReleaseKey call: each call takes a fresh nonce,
@@ -142,13 +153,13 @@ func (s *keyService) node(a appraisal) luks.ReleaseFunc {
 		if !ok || req.ReleasePolicy != policy {
 			return nil, fmt.Errorf("no key %q under policy %q", req.KeyID, req.ReleasePolicy)
 		}
-		rec := keypolicy.Implicit(req.KeyID, "software")
-		rec.Policy = &keypolicy.Policy{Version: 1, Release: &keypolicy.ReleaseCondition{
-			PlatformClasses:       []string{class},
-			ReferenceValues:       []string{refValues},
-			LaunchMeasurements:    [][]byte{pcr7},
-			MaxEvidenceAgeSeconds: 60,
-		}}
+		rec, found, err := s.records.Load(ctx, "tenant-a", "software", req.KeyID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("no policy record for key %q", req.KeyID)
+		}
 		c, err := s.nonces.Issue("tenant-a", "spiffe://tenant-a/node-1", req.KeyID)
 		if err != nil {
 			return nil, err
@@ -190,12 +201,12 @@ func kdf() luks2.KDFParams {
 
 func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	ctx := context.Background()
-	svc := newKeyService(t, "tenant-a/volume/v1", "tenant-a/volume/v2")
+	svc := newKeyService(t, "volume-v1", "volume-v2")
 	recipient, pub := newNode(t)
 	release := svc.node(appraisal{verified: true, spki: pub})
 	v := newVolume(t)
 
-	p, err := luks.NewReleaseProvider("tenant-a/volume/v1", policy, release, recipient)
+	p, err := luks.NewReleaseProvider("volume-v1", policy, release, recipient)
 	require.NoError(t, err)
 	enr, err := luks.FormatWithRelease(ctx, v, p,
 		luks.VolumeParams{KDF: kdf()},
@@ -209,7 +220,7 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	assert.Equal(t, luks2.KDFPBKDF2, h.Keyslots()[0].KDF.Type)
 	tok := h.Tokens()[enr.Token]
 	assert.Equal(t, luks.TokenTypeKeyRelease, tok.Type)
-	assert.JSONEq(t, `"tenant-a/volume/v1"`, string(tok.Members["key_id"]))
+	assert.JSONEq(t, `"volume-v1"`, string(tok.Members["key_id"]))
 	assert.JSONEq(t, `"`+policy+`"`, string(tok.Members["release_policy"]))
 	assert.JSONEq(t, `"none"`, string(tok.Members["integrity"]))
 
@@ -226,7 +237,7 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 
-	next, err := luks.NewReleaseProvider("tenant-a/volume/v2", policy, release, recipient)
+	next, err := luks.NewReleaseProvider("volume-v2", policy, release, recipient)
 	require.NoError(t, err)
 	_, err = luks.RotateRelease(ctx, v, next, kdf())
 	require.NoError(t, err)
@@ -236,7 +247,7 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	assert.Equal(t, h.Segments(), h2.Segments())
 	require.Len(t, h2.Tokens(), 1)
 	for _, tk := range h2.Tokens() {
-		assert.JSONEq(t, `"tenant-a/volume/v2"`, string(tk.Members["key_id"]))
+		assert.JSONEq(t, `"volume-v2"`, string(tk.Members["key_id"]))
 	}
 	after := make([]byte, len(before))
 	f, err = os.Open(v.Path())
@@ -262,6 +273,18 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	last := svc.audit.events[len(svc.audit.events)-1]
 	assert.Equal(t, "ErrEvidenceRefused", last.Verdict)
 	assert.ErrorIs(t, refusal, keyrelease.ErrEvidenceRefused)
+	// Each audited release counted one use on its key's stored policy
+	// record, and the refusal counted none.
+	for _, id := range []string{"volume-v1", "volume-v2"} {
+		var released uint64
+		for _, ev := range svc.audit.events {
+			if ev.KeyID == id && ev.Verdict == keyrelease.VerdictReleased {
+				released++
+			}
+		}
+		assert.GreaterOrEqual(t, released, uint64(2), id)
+		assert.Equal(t, released, svc.uses(t, id), id)
+	}
 
 	// A node with another bound key cannot open a release made for this one.
 	other, _ := newNode(t)
@@ -273,10 +296,10 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 
 func TestLUKSKeyReleasePolicyNarrowsAlgorithms(t *testing.T) {
 	ctx := context.Background()
-	svc := newKeyService(t, "tenant-a/volume/v1")
+	svc := newKeyService(t, "volume-v1")
 	recipient, pub := newNode(t)
 	v := newVolume(t)
-	p, err := luks.NewReleaseProvider("tenant-a/volume/v1", policy, svc.node(appraisal{verified: true, spki: pub}), recipient)
+	p, err := luks.NewReleaseProvider("volume-v1", policy, svc.node(appraisal{verified: true, spki: pub}), recipient)
 	require.NoError(t, err)
 
 	_, err = luks.FormatWithRelease(ctx, v, p, luks.VolumeParams{KDF: kdf()}, luks.VolumePolicy{Ciphers: []string{"aes-cbc-essiv:sha256"}})

@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const krFormat keyrelease.EvidenceFormat = "test/sev-snp-report"
@@ -89,18 +90,6 @@ func (a *krAppraisal) KeyBinding() []byte {
 }
 func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { return nil }
 
-// krRecords stores each counted use: every call here builds its key's
-// record afresh, as a server loads it, so the guarded write always holds.
-type krRecords struct{}
-
-func (krRecords) Load(context.Context, string, string, string) (*keypolicy.Record, bool, error) {
-	return nil, false, nil
-}
-
-func (krRecords) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
-	return true, nil
-}
-
 type krSink struct{}
 
 // krService is an in-process key service: attested-key-release over a set
@@ -109,6 +98,7 @@ type krService struct {
 	t        *testing.T
 	releaser *keyrelease.Releaser
 	nonces   *keyrelease.ChallengeStore
+	records  *keypolicy.Store
 	mu       sync.Mutex
 	keys     map[string][]byte
 	calls    []KeyReleaseRequest
@@ -120,16 +110,31 @@ func newKRService(t *testing.T) *krService {
 	require.NoError(t, reg.Register(krFormat, krClass))
 	clock := func() time.Time { return krNow }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
-	r, err := keyrelease.NewReleaser(reg, nonces, krRecords{}, &krSink{}, keyrelease.WithClock(clock))
+	records, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
-	return &krService{t: t, releaser: r, nonces: nonces, keys: map[string][]byte{}}
+	r, err := keyrelease.NewReleaser(reg, nonces, records, &krSink{}, keyrelease.WithClock(clock))
+	require.NoError(t, err)
+	return &krService{t: t, releaser: r, nonces: nonces, records: records, keys: map[string][]byte{}}
 }
 
+// addKey creates keyID's material and stores its policy record, which
+// every release of it counts a use on.
 func (s *krService) addKey(keyID string) {
 	m := make([]byte, 32)
 	_, err := rand.Read(m)
 	require.NoError(s.t, err)
 	s.keys[keyID] = m
+	stored, err := s.records.CompareAndPut(context.Background(), krTenant, nil, krRecord(keyID))
+	require.NoError(s.t, err)
+	require.True(s.t, stored)
+}
+
+// uses returns the release uses keyID's stored record counts.
+func (s *krService) uses(keyID string) uint64 {
+	rec, found, err := s.records.Load(context.Background(), krTenant, "software", keyID)
+	require.NoError(s.t, err)
+	require.True(s.t, found)
+	return rec.OperationCounts[keypolicy.OpReleaseKey]
 }
 
 func krRecord(keyID string) *keypolicy.Record {
@@ -166,8 +171,15 @@ func (s *krService) releaseFor(a *krAppraisal) ReleaseFunc {
 		}
 		ev := *a
 		ev.nonce = c.Nonce
+		rec, found, err := s.records.Load(ctx, krTenant, "software", req.KeyID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("no policy record for key %q", req.KeyID)
+		}
 		return s.releaser.ReleaseKey(ctx, keyrelease.Request{
-			Record: krRecord(req.KeyID), Material: bytes.Clone(m),
+			Record: rec, Material: bytes.Clone(m),
 			Tenant: krTenant, Caller: krCaller, Nonce: c.Nonce,
 			RecipientPublicKey: a.spki, Appraisal: &ev,
 		})
@@ -263,6 +275,7 @@ func TestFormatWithReleaseRecordsTokenAndParams(t *testing.T) {
 	defer key.Destroy()
 	assert.Equal(t, enr.Keyslot.ID, key.Keyslot())
 	assert.Equal(t, 2, svc.callCount())
+	assert.Equal(t, uint64(2), svc.uses("vol-key-1"), "each release counts a use of the stored record")
 }
 
 func TestUnlockWithReleaseRefusedEvidenceOpensNothing(t *testing.T) {
@@ -289,6 +302,34 @@ func TestUnlockWithReleaseRefusedEvidenceOpensNothing(t *testing.T) {
 	m, err := ActivateWithRelease(ctx, v, svc.releaseFor(refused), node.recipient, "xkms-refused")
 	assert.Nil(t, m)
 	assert.ErrorIs(t, err, ErrReleaseRefused, "a refused node maps nothing")
+}
+
+// A volume key whose usage limit the format's release spent opens
+// nothing: the release counts its use on the stored policy record.
+func TestUnlockWithReleaseSpentUsageLimitOpensNothing(t *testing.T) {
+	ctx := context.Background()
+	svc := newKRService(t)
+	svc.addKey("vol-key-1")
+	cur, found, err := svc.records.Load(ctx, krTenant, "software", "vol-key-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	limited := cur.Clone()
+	limited.Policy.Version++
+	limited.Policy.MaxUsageCount = 1
+	swapped, err := svc.records.CompareAndPut(ctx, krTenant, cur, limited)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	node := newKRNode(t, true)
+	v := krVolume(t)
+	krFormatVolume(t, v, krProvider(t, svc, node, "vol-key-1"))
+	require.Equal(t, uint64(1), svc.uses("vol-key-1"))
+
+	key, err := UnlockWithRelease(ctx, v, svc.releaseFor(node.appraisal), node.recipient)
+	assert.Nil(t, key)
+	require.ErrorIs(t, err, ErrReleaseRefused)
+	assert.ErrorIs(t, err, keyrelease.ErrReleaseNotPermitted)
+	assert.Equal(t, uint64(1), svc.uses("vol-key-1"), "a refusal counts no use")
 }
 
 func TestUnlockWithReleaseOtherNodeKeyOpensNothing(t *testing.T) {
