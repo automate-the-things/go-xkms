@@ -897,7 +897,6 @@ func TestReleaseKey_ProtocolBindingJudged(t *testing.T) {
 	}
 }
 
-
 // rebind returns a re-bound to its key by BindingDigest over params, so the
 // binding itself holds and only the parameters are judged.
 func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisal {
