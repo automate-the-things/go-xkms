@@ -36,7 +36,7 @@ func TestSetPurpose_QuarantineOfAListCarriedRootIsRefused(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
-	require.ErrorIs(t, err, ErrRootListManaged)
+	require.ErrorIs(t, err, errRootListManaged)
 
 	anchors, err := store.Anchors(ctx, PurposeImageSigner)
 	require.NoError(t, err)

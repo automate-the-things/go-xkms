@@ -44,3 +44,29 @@ func TestRootListDAO_DeclaresNoExportedConstantOrVariable(t *testing.T) {
 	}
 	assert.Empty(t, exported, "rootlist_dao.go exports names no SPEC row lists")
 }
+
+
+// TestRootList_ExportsOnlyTheListRefusals: rootlist.go exports, of its
+// errors, only the refusals of a list docs/SPEC.md trust-root-list-sync
+// names (unsigned, another authority, older, and a list that does not
+// parse); the refusal of an individual root change a list manages stays
+// internal.
+func TestRootList_ExportsOnlyTheListRefusals(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "rootlist.go", nil, 0)
+	require.NoError(t, err)
+	var exported []string
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			for _, name := range spec.(*ast.ValueSpec).Names {
+				if name.IsExported() {
+					exported = append(exported, name.Name)
+				}
+			}
+		}
+	}
+	assert.ElementsMatch(t, []string{"ErrRootListUnsigned", "ErrRootListAuthority", "ErrRootListStale", "ErrRootListInvalid"}, exported)
+}

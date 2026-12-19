@@ -124,8 +124,8 @@ func (s *XKMSService) TrustRootImport(ctx context.Context, req *transport.TrustR
 
 // TrustRootQuarantine reclassifies a trust root as synced: it stays listed
 // but anchors no verification until it is removed and imported again with a
-// purpose. A root a signed list manages is refused with
-// truststore.ErrRootListManaged: only a newer list changes it.
+// purpose. A root a signed list manages is refused: only
+// a newer list changes it.
 func (s *XKMSService) TrustRootQuarantine(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
 	store, err := s.trustRootStore(ctx, "quarantine trust root")
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *XKMSService) TrustRootQuarantine(ctx context.Context, req *transport.Tr
 }
 
 // TrustRootRemove deletes a trust root. A root a signed list manages is
-// refused with truststore.ErrRootListManaged: only a newer list removes it.
+// refused: only a newer list removes it.
 func (s *XKMSService) TrustRootRemove(ctx context.Context, req *transport.TrustRootRequest) error {
 	store, err := s.trustRootStore(ctx, "remove trust root")
 	if err != nil {

@@ -264,9 +264,9 @@ func TestTrustRoot_SignedListManagesItsPurpose(t *testing.T) {
 	require.ErrorIs(t, err, truststore.ErrCertificateNotFound)
 
 	_, err = svc.TrustRootQuarantine(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
-	require.ErrorIs(t, err, truststore.ErrRootListManaged)
+	require.ErrorContains(t, err, "managed by a signed trust-root list")
 	err = svc.TrustRootRemove(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
-	require.ErrorIs(t, err, truststore.ErrRootListManaged)
+	require.ErrorContains(t, err, "managed by a signed trust-root list")
 	anchors, err := svc.TrustRootStore().Anchors(ctx, truststore.PurposeUserCA)
 	require.NoError(t, err)
 	require.Len(t, anchors, 1)

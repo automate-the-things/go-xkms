@@ -23,6 +23,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"strings"
 	"fmt"
 	"math/big"
 	"testing"
@@ -455,8 +456,8 @@ func TestVerifier_RemovingAQuarantinedListCarriedRootKeepsItRefused(t *testing.T
 	if result := w.appraise(t, w.pcrs, []byte("n"), []byte("n")); result.Verified {
 		t.Fatal("a quarantined ak-root the TPM list carries verified before the removal")
 	}
-	if err := store.Delete(w.ctx, truststore.Fingerprint(w.akCA.Certificate)); !errors.Is(err, truststore.ErrRootListManaged) {
-		t.Fatalf("removing the quarantined list-carried root: %v, want ErrRootListManaged", err)
+	if err := store.Delete(w.ctx, truststore.Fingerprint(w.akCA.Certificate)); err == nil || !strings.Contains(err.Error(), "managed by a signed trust-root list") {
+		t.Fatalf("removing the quarantined list-carried root: %v, want the list-managed refusal", err)
 	}
 	if result := w.appraise(t, w.pcrs, []byte("n"), []byte("n")); result.Verified {
 		t.Fatal("a quarantined ak-root the TPM list carries verified after the removal attempt")

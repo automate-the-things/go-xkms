@@ -122,7 +122,7 @@ func (s *DAOStore) computeID(fingerprint string) uint64 {
 // as a live record of its own or as a root a held signed list carries, is
 // refused with ErrCertificateExists whatever purpose the import names:
 // reclassify it with SetPurpose instead. Only an import that would add a
-// root to a purpose a list replaced is refused with ErrRootListManaged:
+// root to a purpose a list replaced is refused with errRootListManaged:
 // only a newer list adds to that purpose (docs/SPEC.md
 // trust-root-list-sync). A record a list superseded (one of a purpose the
 // list replaced) is not held: an import into an unmanaged purpose replaces
@@ -179,7 +179,7 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		case !isTombstone(existing) && refuseSuperseded(managed, existing) == nil:
 			return ErrCertificateExists
 		}
-		return &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", purpose, list.Sequence)}
+		return &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by list %d", purpose, list.Sequence)}
 	}
 	if s.ownershipChecked != nil {
 		s.ownershipChecked()
@@ -433,11 +433,11 @@ func (d daoImporter) AddCertificateWithOptions(cert *x509.Certificate, opts *Add
 // its updated metadata. Setting PurposeSynced quarantines it: the root stays
 // listed but Anchors no longer returns it. A record of a purpose a held
 // signed list replaced, a move into such a purpose and a root only a list
-// holds are refused with ErrRootListManaged: only a newer list changes
+// holds are refused with errRootListManaged: only a newer list changes
 // those roots (docs/SPEC.md trust-root-list-sync). A record of another
 // purpose is changed even when a list of another purpose carries the same
 // certificate: that list's grant is left as it is. Its quarantine is
-// refused with ErrRootListManaged, since the list's grant would keep the
+// refused with errRootListManaged, since the list's grant would keep the
 // root anchoring chains.
 func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose CertPurpose) (*CertMetadata, error) {
 	if s.closed.Load() {
@@ -463,7 +463,7 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 // changeRecord swaps the live record of fingerprint for the one next builds
 // from it, judged by the held lists: a record of a purpose a list replaced,
 // a move into such a purpose (into, when set) and a root only a list holds
-// are refused with ErrRootListManaged. The check and the swap run under
+// are refused with errRootListManaged. The check and the swap run under
 // the store's write guard (lockWrites), so no list is applied, by any store
 // instance, between the check and the commit: a change that passes is
 // committed and stays, and one that fails, or whose check cannot be read,
@@ -480,7 +480,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		return nil, err
 	}
 	if _, replaced := managed[into]; into != "" && replaced {
-		return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
+		return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": the %s roots are replaced by a signed list", into)}
 	}
 	if into == PurposeSynced || into == "" {
 		// A quarantine withdraws the root by its fingerprint: while a held
@@ -494,7 +494,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		for _, root := range listed {
 			if root.Fingerprint == fingerprint {
 				list := managed[CertPurpose(root.Purpose)]
-				return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+				return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
 			}
 		}
 	}
@@ -517,7 +517,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 			for _, root := range listed {
 				if root.Fingerprint == fingerprint {
 					list := managed[CertPurpose(root.Purpose)]
-					return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
+					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is carried by the %s list %d", fingerprint, list.Purpose, list.Sequence)}
 				}
 			}
 			return nil, ErrCertificateNotFound
@@ -534,7 +534,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 			for _, root := range listed {
 				if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
 					list := managed[CertPurpose(root.Purpose)]
-					return nil, &DetailError{Err: ErrRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
+					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
 				}
 			}
 		}
@@ -1114,7 +1114,7 @@ func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery
 // skips tombstones; an operator Add over one re-imports the root.
 //
 // A record of a purpose a held signed list replaced, and a root a held
-// list carries, are refused with ErrRootListManaged: only a newer list
+// list carries, are refused with errRootListManaged: only a newer list
 // removes them. That holds for a record of another purpose too: the
 // fingerprint names the root the effective set lists with the list's
 // purpose, so a removal that tombstoned the other record would report
