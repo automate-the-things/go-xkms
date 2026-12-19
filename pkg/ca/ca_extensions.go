@@ -855,7 +855,12 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	signer, err := ca.keyStore.Signer(ctx, attrs)
 	if err != nil {
 		// A key already gone, or confirmed destroyed by its backend, is
-		// cleaned up.
+		// cleaned up. Vault reports a key not found when only its local
+		// metadata is missing, before Transit is asked, so that is no proof
+		// the remote key is gone: the key's record stays.
+		if errors.Is(err, backendpkg.ErrKeyNotFound) && attrs.StoreType == types.StoreVault {
+			return &errs.Wrapped{Msg: "ca: keystore read key failed: Vault cannot confirm the key is gone", Err: err}
+		}
 		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {
 			return nil
 		}

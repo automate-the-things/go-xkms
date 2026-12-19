@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/backenderr"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -89,4 +90,30 @@ func TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup(t *testing.T) {
 	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
 	require.NoError(t, err)
 	require.Nil(t, rec, "the record of the destroyed key is removed")
+}
+
+// notFoundKeyStore reports every key not found, as the Vault backend does
+// when only its local metadata record is missing.
+type notFoundKeyStore struct {
+	xkms.Backend
+}
+
+func (f *notFoundKeyStore) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return nil, fmt.Errorf("metadata: %w", backend.ErrKeyNotFound)
+}
+
+// TestDeleteRevokedKey_VaultNotFoundIsNoProof: Vault reports a key not
+// found when its local metadata record is missing, before Transit is asked,
+// so the cleanup reports an error and keeps the key's record instead of
+// taking the remote key as gone. Another backend's not found is.
+func TestDeleteRevokedKey_VaultNotFoundIsNoProof(t *testing.T) {
+	ca := setupTestCA(t)
+	ctx := context.Background()
+	cert, attrs := issueServerKeyedCert(t, ca, "vault-metadata.example.com")
+	ca.keyStore = &notFoundKeyStore{Backend: ca.keyStore}
+
+	vault := *attrs
+	vault.StoreType = types.StoreVault
+	require.Error(t, ca.deleteRevokedKey(ctx, cert, &vault, nil), "a missing Vault metadata record does not finish the cleanup")
+	require.NoError(t, ca.deleteRevokedKey(ctx, cert, attrs, nil), "a software key not found is gone")
 }
