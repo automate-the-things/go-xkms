@@ -70,10 +70,10 @@ func TestCreateTenantWithAdmin_RefusesWithoutAdmin(t *testing.T) {
 		admin   TenantFirstAdmin
 		missing string
 	}{
-		"no username":    {TenantFirstAdmin{KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
-		"no fingerprint": {TenantFirstAdmin{Username: "alice"}, "key fingerprint"},
-		"blank username": {TenantFirstAdmin{Username: "  ", KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
-		"fingerprint not hex": {TenantFirstAdmin{Username: "alice", KeyFingerprint: strings.Repeat("z", 64)}, firstAdminFingerprintForm},
+		"no username":           {TenantFirstAdmin{KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
+		"no fingerprint":        {TenantFirstAdmin{Username: "alice"}, "key fingerprint"},
+		"blank username":        {TenantFirstAdmin{Username: "  ", KeyFingerprint: testutil.FirstAdminKeyFingerprint()}, "username"},
+		"fingerprint not hex":   {TenantFirstAdmin{Username: "alice", KeyFingerprint: strings.Repeat("z", 64)}, firstAdminFingerprintForm},
 		"fingerprint too short": {TenantFirstAdmin{Username: "alice", KeyFingerprint: testutil.FirstAdminKeyFingerprint()[:62]}, firstAdminFingerprintForm},
 		"fingerprint base64url": {TenantFirstAdmin{Username: "alice", KeyFingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, firstAdminFingerprintForm},
 	} {
