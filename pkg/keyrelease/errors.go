@@ -25,13 +25,6 @@ var (
 	// ErrNilAuditSink is returned by NewReleaser without an audit sink.
 	ErrNilAuditSink = errors.New("keyrelease: nil audit sink")
 
-	// ErrInvalidRegistration is returned for a blank format or class.
-	ErrInvalidRegistration = errors.New("keyrelease: evidence format and platform class must be named")
-
-	// ErrFormatConflict is returned when a format is registered under a
-	// second class.
-	ErrFormatConflict = errors.New("keyrelease: evidence format already registered")
-
 	// ErrNilRecord is returned for a request without a key policy record.
 	ErrNilRecord = errors.New("keyrelease: nil key policy record")
 
@@ -40,6 +33,12 @@ var (
 
 	// ErrNoMaterial is returned for a request without key material.
 	ErrNoMaterial = errors.New("keyrelease: no key material")
+
+	// ErrReleaseClassUnsupported is matched (errors.Is) by a refusal whose
+	// evidence format is not registered in this build or whose platform
+	// class is not a release target (docs/attested-key-release/
+	// engineering.md §2, §10): no key policy can ever release to it.
+	ErrReleaseClassUnsupported = errors.New("keyrelease: release class unsupported")
 
 	// ErrReleaseClassRefused is what a refusal unwraps to when the result's
 	// platform class, root class or vTPM boundary does not meet the
@@ -58,6 +57,7 @@ const (
 	ReasonNotVerified      Reason = "evidence-not-verified"
 	ReasonUnknownFormat    Reason = "unknown-evidence-format"
 	ReasonPlatformClass    Reason = "platform-class-not-allowed"
+	ReasonClassUnsupported Reason = "release-class-unsupported"
 
 	ReasonRootClassMissing      Reason = "root-class-missing"
 	ReasonRootClassBelowMinimum Reason = "root-class-below-minimum"
@@ -86,6 +86,15 @@ func (e *RefusalError) Error() string {
 		msg += ": " + e.Detail
 	}
 	return msg
+}
+
+// Is reports ErrReleaseClassUnsupported for a refusal of a format this build
+// does not register or of a class that is never a release target, so a
+// caller tells a class that can never receive a key from one this key's
+// policy denies (ReasonPlatformClass).
+func (e *RefusalError) Is(target error) bool {
+	return target == ErrReleaseClassUnsupported &&
+		(e.Reason == ReasonClassUnsupported || e.Reason == ReasonUnknownFormat)
 }
 
 // Unwrap returns ErrReleaseClassRefused for a refusal of the result's

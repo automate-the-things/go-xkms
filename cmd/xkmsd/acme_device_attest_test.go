@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
@@ -105,8 +106,18 @@ func TestBuildDeviceAttestVerifier(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildDeviceAttestVerifier: %v", err)
 		}
-		if _, ok := verifier.(*acmesdk.ACMETrustAnchorVerifier); !ok {
+		anchored, ok := verifier.(*acmesdk.ACMETrustAnchorVerifier)
+		if !ok {
 			t.Fatalf("verifier = %T, want *ACMETrustAnchorVerifier", verifier)
+		}
+		// It dispatches through the server's start-up format registry, the
+		// one the appraiser reads, not a copy of its own.
+		formats, err := compose.BuildAttestationFormats()
+		if err != nil {
+			t.Fatalf("BuildAttestationFormats: %v", err)
+		}
+		if anchored.Formats() != formats {
+			t.Fatalf("verifier formats = %p, want the start-up registry %p", anchored.Formats(), formats)
 		}
 	})
 

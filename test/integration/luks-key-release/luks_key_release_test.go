@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	attformat "github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
@@ -86,8 +87,8 @@ type keyService struct {
 
 func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
-	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(format, class))
+	reg, err := attformat.NewRegistry(attformat.Entry{Name: format, Class: class})
+	require.NoError(t, err)
 	audit := &auditLog{}
 	r, err := keyrelease.NewReleaser(reg, audit, keyrelease.WithClock(func() time.Time { return now }))
 	require.NoError(t, err)

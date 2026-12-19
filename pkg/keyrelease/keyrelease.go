@@ -35,8 +35,14 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
+
+// EvidenceFormat names an evidence format the Verifier appraises, for
+// example a TPM quote or a confidential VM attestation report. It is a name
+// in the shared attestation format registry.
+type EvidenceFormat = format.Name
 
 // Suite names an HPKE cipher suite a release is wrapped with.
 type Suite string
@@ -129,7 +135,7 @@ type Release struct {
 
 // Releaser decides releases.
 type Releaser struct {
-	registry *Registry
+	registry *format.Registry
 	audit    AuditSink
 	now      func() time.Time
 }
@@ -146,9 +152,10 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// NewReleaser returns a Releaser judging formats by registry and recording
-// every decision to audit.
-func NewReleaser(registry *Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
+// NewReleaser returns a Releaser judging formats by the platform class their
+// entry in registry, the shared attestation format registry, names, and
+// recording every decision to audit.
+func NewReleaser(registry *format.Registry, audit AuditSink, opts ...Option) (*Releaser, error) {
 	if registry == nil {
 		return nil, ErrNilRegistry
 	}
@@ -209,6 +216,12 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
+// notReleaseTargets are the hardware classes whose evidence never releases a
+// key, whatever a release condition lists (docs/attested-key-release/
+// engineering.md §2): trustzone evidence -- dice, Android key attestation --
+// attests a device key, not a workload a key could be released to.
+var notReleaseTargets = map[string]bool{"trustzone": true}
+
 // judge returns the bound public key when a meets rec's release
 // condition at now, or the refusal reason and detail.
 func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ecdh.PublicKey, Reason, string) {
@@ -228,6 +241,9 @@ func (r *Releaser) judge(rec *keypolicy.Record, a Appraisal, now time.Time) (*ec
 	class, ok := r.registry.Class(a.Format())
 	if !ok {
 		return nil, ReasonUnknownFormat, string(a.Format())
+	}
+	if notReleaseTargets[class] {
+		return nil, ReasonClassUnsupported, class + " is not a release target"
 	}
 	if !slices.Contains(cond.PlatformClasses, class) {
 		return nil, ReasonPlatformClass, class

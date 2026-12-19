@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -125,11 +126,13 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 	}
 }
 
-func testRegistry(t *testing.T) *Registry {
+func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	reg, err := format.NewRegistry(
+		format.Entry{Name: formatSNP, Class: classCVM},
+		format.Entry{Name: formatTPM, Class: classTPM},
+	)
+	require.NoError(t, err)
 	return reg
 }
 
@@ -619,30 +622,48 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 func TestNewReleaserRejectsNil(t *testing.T) {
 	_, err := NewReleaser(nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil)
+	_, err = NewReleaser(testRegistry(t), nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
+// Hardware classes are the shared registry of evidence formats: a format
+// registered at run time is judged by the class it was registered under.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
+	reg := testRegistry(t)
+	added := EvidenceFormat("test/new-tee-report")
+	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
-	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
+	require.NoError(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}))
+	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
+}
+
+// The trustzone class (dice, Android key attestation) is not a release
+// target: its evidence is refused even under a condition that names it.
+func TestReleaseKeyRefusesTrustZoneEvidence(t *testing.T) {
+	const formatDICE = EvidenceFormat("dice")
+	reg := testRegistry(t)
+	require.NoError(t, reg.Register(format.Entry{Name: formatDICE, Class: "trustzone"}))
+	sink := &recordingSink{}
+	r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{classCVM, "trustzone"}
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	a.format = formatDICE
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Record: rec, Material: keyMaterial(t), Appraisal: a})
+	assert.Nil(t, rel)
+	var refusal *RefusalError
+	require.True(t, errors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, ReasonClassUnsupported, refusal.Reason)
+	assert.ErrorIs(t, err, ErrReleaseClassUnsupported, "an unsupported class is told apart from a policy mismatch")
+	assert.Contains(t, refusal.Error(), "not a release target")
+	require.Len(t, sink.events, 1)
+	assert.False(t, sink.events[0].Released)
+	assert.Equal(t, string(ReasonClassUnsupported), string(sink.events[0].Reason), "the audit records the unsupported-class refusal")
 }

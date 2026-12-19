@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -49,7 +50,9 @@ const loopbackIdentifier = "127.0.0.1"
 // names only the challenge and identifier TYPE, never any evidence), a device
 // its provisioning record does not vouch for is "unauthorized" with a fixed
 // detail (go-xkms#1441), and every other failure is "incorrectResponse" with
-// a fixed detail.
+// a fixed detail. A format no registered verifier takes is
+// "badAttestationStatement" naming that format, bounded to
+// format.MaxDiagnosticName bytes.
 func challengeProblem(err error) *entities.Error {
 	var identErr *ErrAttestationIdentifierType
 	if errors.As(err, &identErr) {
@@ -62,6 +65,9 @@ func challengeProblem(err error) *entities.Error {
 	var noIdentity *ErrAttestationNoIdentity
 	if errors.As(err, &noIdentity) {
 		return common.ServerInternal("Challenge verifier returned no result")
+	}
+	if name, ok := format.UnsupportedName(err); ok {
+		return common.BadAttestationStatement(fmt.Sprintf("Attestation format %q is not supported", name.Bounded()))
 	}
 	if errors.Is(err, deviceattest01.ErrDeviceNotAuthorized) {
 		return common.Unauthorized("The device's provisioning record does not authorize this attestation")

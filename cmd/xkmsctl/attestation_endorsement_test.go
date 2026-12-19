@@ -137,9 +137,12 @@ func TestAttestationEndorsementPutCmd(t *testing.T) {
 	assert.Equal(t, &client.PutAttestationEndorsementRequest{Name: "signer1", Kind: client.AttestationEndorsementReferenceSigner, PublicKeyPEM: data}, mock.putReq)
 }
 
+// The kinds are the server's: a root purpose a registered format names, such
+// as test-root, is passed through, and the server refuses one it does not
+// take.
 func TestAttestationEndorsementCmds_DeviceKinds(t *testing.T) {
 	path, data := writeEndorsementPEM(t)
-	for _, kind := range []string{"android-root", "ek-root"} {
+	for _, kind := range []string{"android-root", "ek-root", "test-root"} {
 		t.Run(kind, func(t *testing.T) {
 			mock := &mockEndorsementClient{}
 			_, _, code := runEndorsementCmd(t, mock, attestationEndorsementPutCmd, "text", []string{"dev1"},
@@ -161,7 +164,7 @@ func TestAttestationEndorsementPutCmd_Refusals(t *testing.T) {
 	cases := map[string]map[string]string{
 		"both cert and public key": {"kind": "ak-root", "cert": path, "public-key": path},
 		"neither":                  {"kind": "ak-root"},
-		"unknown kind":             {"kind": "bogus-root", "cert": path},
+		"blank kind":               {"kind": "  ", "cert": path},
 		"no kind":                  {"cert": path},
 		"missing file":             {"kind": "ak-root", "cert": filepath.Join(t.TempDir(), "absent.pem")},
 	}
@@ -197,7 +200,7 @@ func TestAttestationEndorsementListCmd(t *testing.T) {
 
 	mock = &mockEndorsementClient{}
 	_, _, code = runEndorsementCmd(t, mock, attestationEndorsementListCmd, "text", nil,
-		map[string]string{"kind": "bogus-root"})
+		map[string]string{"kind": "  "})
 	assert.NotEqual(t, -1, code)
 	assert.NotEqual(t, 0, code)
 	assert.Zero(t, mock.calls)

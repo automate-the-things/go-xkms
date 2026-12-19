@@ -125,22 +125,23 @@ func verifyDICE(t *testing.T, object *AttestationObject, keyAuth string) (*Verif
 
 func TestFormatDICEIsRecognised(t *testing.T) {
 	assert.Equal(t, "dice", FormatDICE.String())
-	assert.True(t, ValidateAttestationFormat(FormatDICE))
+	assert.True(t, ValidateAttestationFormat(FormatDICE, nil))
 
 	// The TPM format is unaffected, and nothing else became acceptable.
-	assert.True(t, ValidateAttestationFormat(FormatTPM))
-	assert.False(t, ValidateAttestationFormat(AttestationFormat("apple")))
-	assert.False(t, ValidateAttestationFormat(AttestationFormat("")))
+	assert.True(t, ValidateAttestationFormat(FormatTPM, nil))
+	assert.False(t, ValidateAttestationFormat(AttestationFormat("apple"), nil))
+	assert.False(t, ValidateAttestationFormat(AttestationFormat(""), nil))
 }
 
-// TestValidateAttestationFormatTracksTheDispatchTable is why the two are the
-// same map. A format the server says it supports but cannot dispatch would
-// reach the end of Verify and be refused there, which reads to an operator as
-// a broken device rather than an unimplemented format.
+// TestValidateAttestationFormatTracksTheDispatchTable: every format Verify
+// dispatches is reported as supported. A format the server says it supports
+// but cannot dispatch would reach the end of Verify and be refused there,
+// which reads to an operator as a broken device rather than an unimplemented
+// format.
 func TestValidateAttestationFormatTracksTheDispatchTable(t *testing.T) {
-	for format := range evidenceVerifiers {
-		assert.True(t, ValidateAttestationFormat(format),
-			"%s can be dispatched but is not reported as supported", format)
+	for _, entry := range Formats() {
+		assert.True(t, ValidateAttestationFormat(AttestationFormat(entry.Name), nil),
+			"%s can be dispatched but is not reported as supported", entry.Name)
 	}
 }
 

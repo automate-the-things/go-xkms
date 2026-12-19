@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -120,17 +121,15 @@ Example:
 	},
 }
 
-// checkEndorsementKind refuses a kind other than ak-root, reference-signer,
-// android-root or ek-root.
+// checkEndorsementKind refuses a blank kind. Which kinds exist is the
+// server's to say: they are reference-signer and the root purposes of its
+// registered formats (ak-root, ek-root, android-root, and any a format
+// registered later names), and the server refuses one it does not take.
 func checkEndorsementKind(kind string) error {
-	switch client.AttestationEndorsementKind(kind) {
-	case client.AttestationEndorsementAKRoot, client.AttestationEndorsementReferenceSigner,
-		client.AttestationEndorsementAndroidRoot, client.AttestationEndorsementEKRoot:
-		return nil
+	if strings.TrimSpace(kind) == "" {
+		return fmt.Errorf("%w: --kind is blank", ErrInvalidEndorsementFlags)
 	}
-	return fmt.Errorf("%w: --kind %q is not %s, %s, %s or %s", ErrInvalidEndorsementFlags, kind,
-		client.AttestationEndorsementAKRoot, client.AttestationEndorsementReferenceSigner,
-		client.AttestationEndorsementAndroidRoot, client.AttestationEndorsementEKRoot)
+	return nil
 }
 
 // endorsementPutRequest checks the put flags and reads the one PEM file they
@@ -197,8 +196,8 @@ func init() {
 	attestationCmd.AddCommand(attestationEndorsementCmd)
 	attestationEndorsementCmd.AddCommand(attestationEndorsementPutCmd, attestationEndorsementListCmd, attestationEndorsementDeleteCmd)
 
-	attestationEndorsementPutCmd.Flags().String("kind", "", "Endorsement kind: ak-root, reference-signer, android-root or ek-root (required)")
+	attestationEndorsementPutCmd.Flags().String("kind", "", "Endorsement kind: reference-signer, or a trust-root purpose of a registered format such as ak-root, ek-root or android-root (required)")
 	attestationEndorsementPutCmd.Flags().String("cert", "", "PEM certificate file")
 	attestationEndorsementPutCmd.Flags().String("public-key", "", "PEM public key file")
-	attestationEndorsementListCmd.Flags().String("kind", "", "List only this kind: ak-root, reference-signer, android-root or ek-root")
+	attestationEndorsementListCmd.Flags().String("kind", "", "List only this kind: reference-signer, or a trust-root purpose of a registered format such as ak-root, ek-root or android-root")
 }
