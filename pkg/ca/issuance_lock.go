@@ -14,8 +14,10 @@ package ca
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"time"
 )
 
 // issuanceLocks serialises the steps that acquire a key or publish a
@@ -40,10 +42,25 @@ type issuanceLock struct {
 	refs int
 }
 
-// heldIssuanceLocks marks a context whose caller already holds its
-// issuance locks, so the steps it calls (CreateCSR, the publish step of CSR
-// signing) do not acquire them again.
+// heldIssuanceLocks is the context key of the sorted lock keys the caller
+// already holds, so the steps it calls (CreateCSR, the publish step of CSR
+// signing) acquire only the locks it does not hold yet: the name a profile
+// rewrote the subject to, for one.
 type heldIssuanceLocks struct{}
+
+// issuanceNestedLockWait bounds the wait of an operation that holds
+// issuance locks for a further lock that sorts before one it holds. Such a
+// lock is out of the fixed order, so it is tried rather than waited on: two
+// operations that each hold the lock the other wants then cannot wait on
+// each other for ever.
+const issuanceNestedLockWait = 10 * time.Second
+
+// issuanceNestedLockPoll is how often an out-of-order lock is tried.
+const issuanceNestedLockPoll = 5 * time.Millisecond
+
+// errIssuanceLockBusy is returned when an out-of-order issuance lock stays
+// held by another operation past issuanceNestedLockWait.
+var errIssuanceLockBusy = errors.New("ca: another issuance or revocation holds the certificate name")
 
 // nameLockKey is the lock key of the certificate-store name name.
 func nameLockKey(name string) string {
@@ -66,47 +83,98 @@ func keyLockKey(keyCN string) string {
 
 // lock acquires the locks named by keys (empty keys are ignored) in a fixed
 // order and returns a context marked as holding them together with the
-// release function. When ctx is already marked, the caller holds its locks
-// for an enclosing operation: nothing is acquired, so an operation never
-// waits on a lock it holds itself.
-func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Context, func()) {
-	if ctx.Value(heldIssuanceLocks{}) != nil {
-		return ctx, func() {}
-	}
-	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return k == "" })
+// release function. Keys ctx already holds, for an enclosing operation, are
+// not acquired again, so an operation never waits on a lock it holds
+// itself; the release function releases only the locks this call took. A
+// further lock that sorts after every held one is waited on; one that sorts
+// before a held lock is tried for at most issuanceNestedLockWait, after
+// which lock returns errIssuanceLockBusy holding nothing new.
+func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Context, func(), error) {
+	held, _ := ctx.Value(heldIssuanceLocks{}).([]string)
+	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
+		return k == "" || slices.Contains(held, k)
+	})
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-
-	held := make([]*issuanceLock, 0, len(keys))
-	for _, k := range keys {
-		l.mu.Lock()
-		if l.locks == nil {
-			l.locks = make(map[string]*issuanceLock)
-		}
-		entry := l.locks[k]
-		if entry == nil {
-			entry = &issuanceLock{}
-			l.locks[k] = entry
-		}
-		entry.refs++
-		l.mu.Unlock()
-
-		entry.mu.Lock()
-		held = append(held, entry)
+	if len(keys) == 0 {
+		return ctx, func() {}, nil
 	}
 
+	highest := ""
+	if len(held) > 0 {
+		highest = held[len(held)-1]
+	}
+	acquired := make([]*issuanceLock, 0, len(keys))
 	release := func() {
-		for i := len(held) - 1; i >= 0; i-- {
-			held[i].mu.Unlock()
-			l.mu.Lock()
-			held[i].refs--
-			if held[i].refs == 0 {
-				delete(l.locks, keys[i])
-			}
-			l.mu.Unlock()
+		for i := len(acquired) - 1; i >= 0; i-- {
+			acquired[i].mu.Unlock()
+			l.unref(keys[i], acquired[i])
 		}
 	}
-	return context.WithValue(ctx, heldIssuanceLocks{}, true), release
+	for _, k := range keys {
+		entry := l.ref(k)
+		if k > highest {
+			entry.mu.Lock()
+		} else if !waitIssuanceLock(ctx, entry) {
+			l.unref(k, entry)
+			release()
+			return ctx, func() {}, errIssuanceLockBusy
+		}
+		acquired = append(acquired, entry)
+	}
+
+	all := slices.Concat(held, keys)
+	slices.Sort(all)
+	return context.WithValue(ctx, heldIssuanceLocks{}, all), release, nil
+}
+
+// ref returns the lock entry of k, creating it, and counts one more holder
+// or waiter on it.
+func (l *issuanceLocks) ref(k string) *issuanceLock {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.locks == nil {
+		l.locks = make(map[string]*issuanceLock)
+	}
+	entry := l.locks[k]
+	if entry == nil {
+		entry = &issuanceLock{}
+		l.locks[k] = entry
+	}
+	entry.refs++
+	return entry
+}
+
+// unref counts one holder or waiter of k's entry less, dropping the entry
+// when none is left.
+func (l *issuanceLocks) unref(k string, entry *issuanceLock) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry.refs--
+	if entry.refs == 0 {
+		delete(l.locks, k)
+	}
+}
+
+// waitIssuanceLock takes entry's lock, trying until it is free, ctx ends
+// or issuanceNestedLockWait passes. It reports whether the lock is held.
+func waitIssuanceLock(ctx context.Context, entry *issuanceLock) bool {
+	deadline := time.NewTimer(issuanceNestedLockWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(issuanceNestedLockPoll)
+	defer tick.Stop()
+	for {
+		if entry.mu.TryLock() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-tick.C:
+		}
+	}
 }
 
 // issuanceKeyCN is the common name of the keystore key an issuance from

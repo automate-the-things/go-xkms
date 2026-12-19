@@ -2803,8 +2803,11 @@ func (ca *CA) issueSignedSpec(
 	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
 		// Publication under the name waits for a revocation cleanup of the
 		// same name; an issuance that already holds the name lock goes on.
-		_, unlock := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
-		err := ca.certStore.StoreCertificate(cert)
+		_, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+		if err != nil {
+			return nil, err
+		}
+		err = ca.certStore.StoreCertificate(cert)
 		unlock()
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
@@ -2874,7 +2877,10 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	// Hold the name and the key from the existence check until the issued
 	// key is recorded, so a revocation cleanup under the same name or key
 	// waits for this issuance and then sees what it published.
-	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
+	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 
 	// Check if certificate already exists
@@ -2965,7 +2971,10 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	ctx, unlock := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName))
+	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName))
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 
 	// The SANs travel on the sign options alone: signVerifiedCSR appends them
