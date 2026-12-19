@@ -921,6 +921,7 @@ test-scripts:
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
 	@bash test/scripts/lint-scope.test.sh
+	@bash test/scripts/unit-test-pkgs.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
@@ -959,12 +960,14 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # The coverage gates (coverage, coverage-unit-shard, coverage-total) never
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
-# unit_test_list is the shell pipeline printing the unit-test packages of the
+# unit_test_list is the shell command printing the unit-test packages of the
 # patterns $(1) under the build tags $(2), less UNIT_TEST_EXCLUDE. Discovery
 # takes the tags the tests then run with: an untagged go list leaves out a
 # package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
 # kubernetes), so it never reached the test command at all.
-unit_test_list = go list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# scripts/unit-test-pkgs.sh keeps go list's errors: it prints them and exits
+# non-zero on a failure, retrying a module-fetch error once (go-xkms#3191).
+unit_test_list = bash scripts/unit-test-pkgs.sh "$(UNIT_TEST_EXCLUDE)" -tags="$(call go_tags,$(2))" $(1)
 unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
@@ -984,7 +987,7 @@ test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
-	pkgs=$$($(unit_test_pkg_list)); \
+	pkgs=$$($(unit_test_pkg_list)) || exit $$?; \
 	if [ -z "$$pkgs" ]; then \
 		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
 		exit 1; \
@@ -2258,8 +2261,26 @@ integration-test-pkcs11-barrier: integration-gocache
 
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
+# The package's top-level tests run as one go test invocation per
+# PKCS11_MODULE_TEST_GROUPS -run pattern, in turn, each under its own
+# PKCS11_TEST_TIMEOUT (#2991). As one invocation the 140 tests ran serially
+# under a single 10-minute budget that a green run used about half of, so a
+# slow runner overran it part way through whichever test was then running
+# (TestLoginLogout, TestRSA*, TestV30_*), and the eviction cancelled the
+# merge groups behind it. The patterns cover every top-level test exactly once,
+# in the package and the subpackages ./... reaches, under any tags GO_BUILD_TAGS
+# adds; internal/buildgates/pkcs11_module_groups_test.go fails a test name that
+# no pattern, or more than one, selects.
+PKCS11_MODULE_TEST_GROUPS := ^Test[^M-Z] ^Test([M-UW-Z]|V[^3]|V3[^0]|V30[^_]) ^TestV30_[A-G] ^TestV30_[^A-G]
+PKCS11_MODULE_TEST_ENV = PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER)
+# PKCS11_MODULE_TEST_CMDS is the command list the target runs, one go test per
+# group joined by && so the first failing group fails the target;
+# internal/buildgates expands it through make to check it. -count=1 is on the
+# command line so a -count in the caller's GOFLAGS cannot change how often
+# each test runs: the command line overrides GOFLAGS.
+PKCS11_MODULE_TEST_CMDS = $(foreach group,$(PKCS11_MODULE_TEST_GROUPS),$(PKCS11_MODULE_TEST_ENV) $(GO) test -v -count=1 -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run '$(group)' &&) true
 integration-test-pkcs11-module:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-module)
+	$(call run_with_server,$(PKCS11_MODULE_TEST_CMDS),integration-test-pkcs11-module)
 
 .PHONY: integration-test-logins
 ## integration-test-logins: Run the login-plane verification matrix (mTLS, PIV, FIDO2) against a real xkmsd (runs in devcontainer with xkms-server)
