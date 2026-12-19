@@ -984,11 +984,10 @@ func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
 	}
 }
 
-// A confidential VM with a bound vTPM (contract §2): the report data binds
-// the vTPM's attestation key and the vTPM certifies the recipient key as for
-// a TPM, so an appraisal naming the vTPM's boundary is judged by the SHA-512
-// digest of the key, not refused for lacking the protocol binding.
-func TestReleaseKey_ConfidentialVMWithBoundVTPM(t *testing.T) {
+// A confidential-VM appraisal that is not a ProtocolBinding is refused for
+// its key binding even when it names a vTPM boundary: the boundary is a
+// string the appraisal reports, not proof of what the report data binds.
+func TestReleaseKey_ConfidentialVMBoundaryDoesNotSelectTPMBinding(t *testing.T) {
 	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
 		t.Run(string(format), func(t *testing.T) {
 			reg := testRegistry(t)
@@ -996,6 +995,9 @@ func TestReleaseKey_ConfidentialVMWithBoundVTPM(t *testing.T) {
 			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 			require.NoError(t, err)
 
+			// The appraisal names a vTPM boundary and carries the SHA-512
+			// digest of the raw key, which binds neither the nonce nor the
+			// offer: a boundary string alone never selects the TPM binding.
 			priv := workloadKey(t)
 			rec := virtualRecord(claims.BoundaryInGuestSVSM)
 			a := boundAppraisal(t, priv.PublicKey())
@@ -1003,15 +1005,10 @@ func TestReleaseKey_ConfidentialVMWithBoundVTPM(t *testing.T) {
 			a.rootClass = string(claims.RootVirtual)
 			a.boundary = claims.BoundaryInGuestSVSM
 			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
-			require.NoError(t, err)
-			_, err = openRelease(t, priv, rel)
-			require.NoError(t, err)
-
-			a.boundKey = workloadKey(t).PublicKey().Bytes()
-			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			assert.Nil(t, rel)
 			var refusal *RefusalError
 			require.True(t, errors.As(err, &refusal), "got %v", err)
-			assert.Equal(t, ReasonKeyBinding, refusal.Reason, "the vTPM path still judges the key binding")
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason)
 		})
 	}
 }
