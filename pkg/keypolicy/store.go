@@ -107,37 +107,6 @@ func validSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\x00")
 }
 
-// validRelease refuses a record whose policy carries a release condition
-// that breaks the root class and vTPM boundary rules or whose maximum
-// evidence age overflows a duration (ReleaseCondition.validAtWrite), so a
-// rejected write leaves the stored record as it was. The rest of Validate,
-// an omitted evidence age among it, is judged at release. A nil condition
-// is valid: it releases nothing.
-func validRelease(rec *Record) error {
-	if rec.Policy == nil || rec.Policy.Release == nil {
-		return nil
-	}
-	return rec.Policy.Release.validAtWrite()
-}
-
-// validReleaseChange is validRelease for a swap: a next record that carries
-// the expected record's condition unchanged is not refused, so a write that
-// only claims, revokes or deletes the key still reaches a record stored
-// before conditions were checked at write.
-func validReleaseChange(expected, next *Record) error {
-	if expected != nil && reflect.DeepEqual(releaseOf(expected), releaseOf(next)) {
-		return nil
-	}
-	return validRelease(next)
-}
-
-func releaseOf(rec *Record) *ReleaseCondition {
-	if rec.Policy == nil {
-		return nil
-	}
-	return rec.Policy.Release
-}
-
 // Load returns the record of keyID in backend for tenant. A key with no
 // stored record has the implicit one (Implicit), and found reports false.
 func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *Record, found bool, err error) {
@@ -166,13 +135,39 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if err := validRelease(rec); err != nil {
-		return err
+	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.validAtWrite() == nil {
+		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
+			return &StoreError{Op: "put", Key: name, Err: err}
+		}
+		return nil
 	}
-	if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
-		return &StoreError{Op: "put", Key: name, Err: err}
+	// A condition that breaks the write rules is kept only while it is the
+	// stored one, such as on a revocation: the write lands only over the
+	// record it was judged against, so it never restores the condition
+	// over one another writer stored after the read.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		stored, err := s.records.GetByNaturalKey(ctx, name)
+		if qrdbsdk.IsDAONotFound(err) {
+			return validRelease(nil, rec)
+		}
+		if err != nil {
+			return &StoreError{Op: "get", Key: name, Err: err}
+		}
+		if err := validRelease(&stored.Record, rec); err != nil {
+			return err
+		}
+		swapped, err := s.records.CompareAndSwap(ctx, stored,
+			&Entity{ID: stored.ID, Name: name, Record: *rec})
+		if err != nil {
+			return &StoreError{Op: "put", Key: name, Err: err}
+		}
+		if swapped {
+			return nil
+		}
 	}
-	return nil
 }
 
 // CompareAndPut stores next only while the stored record still equals
@@ -182,7 +177,8 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 // loads it again and decides afresh. A next that sets or changes the
 // release condition to one that breaks the write rules is refused as Put
 // refuses it, before any write; a write that leaves expected's condition as
-// it was (a usage count) is not judged on it.
+// it was and the key no more usable (a usage count, a disable or a
+// revocation) is not judged on it, while one that re-enables the key is.
 func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
 	if next == nil {
 		return false, ErrNilRecord
@@ -191,7 +187,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	if err != nil {
 		return false, err
 	}
-	if err := validReleaseChange(expected, next); err != nil {
+	if err := validRelease(expected, next); err != nil {
 		return false, err
 	}
 	if expected == nil {
@@ -217,6 +213,37 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 		return false, &StoreError{Op: "put", Key: name, Err: err}
 	}
 	return swapped, nil
+}
+
+// validRelease refuses next when its release condition breaks the write
+// rules (ReleaseCondition.validAtWrite: the root class and vTPM boundary
+// rules and an age that fits a duration), so every write path stores only
+// a condition the releaser can judge; the rest of Validate, an omitted
+// evidence age among it, is judged at release. A condition that breaks
+// the write rules is kept only while it is prev's, the
+// record next replaces (nil when none is stored), and only by a write that
+// leaves the key no more usable: one that keeps prev's status (a usage
+// count) or retires the key (disabled, revoked, pending deletion). A write
+// that re-enables a key under such a condition is refused for it. A record
+// without a release condition is not checked.
+func validRelease(prev, next *Record) error {
+	if next.Policy == nil || next.Policy.Release == nil {
+		return nil
+	}
+	if prev != nil && prev.Policy != nil && reflect.DeepEqual(prev.Policy.Release, next.Policy.Release) &&
+		(next.Status == prev.Status || retiring(next.Status)) {
+		return nil
+	}
+	return next.Policy.Release.validAtWrite()
+}
+
+// retiring reports whether status leaves a key releasing nothing.
+func retiring(status Status) bool {
+	switch status {
+	case StatusDisabled, StatusRevoked, StatusPendingDeletion:
+		return true
+	}
+	return false
 }
 
 // Delete removes the record of keyID in backend for tenant. An absent record
