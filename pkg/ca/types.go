@@ -314,11 +314,18 @@ type CertificateRequest struct {
 	// Not serialized as it contains parsed certificate data.
 	IssuerCert *x509.Certificate `yaml:"-" json:"-"`
 
-	// issuingCA is the CA this request is issued through. issueSignedSpec
-	// sets it so that a profile can check IssuerCert against the CA's own
-	// records (the kubernetes profiles' checkKubernetesIssuer); it is never
-	// read from a caller or serialized.
-	issuingCA *CA
+	// issuingCA is the CA this request is issued through, and issuingSigner,
+	// issuingCert and issuingTenant are the key and certificate that
+	// actually sign it (both nil when the CA's own key signs) and the tenant
+	// the certificate is stamped with. issueSignedSpec sets them from the
+	// signing path, never from a caller's request, so that a profile checks
+	// the identity that signs (the kubernetes profiles' checkKubernetesIssuer)
+	// rather than the request's Signer and IssuerCert, which on the keypair
+	// path name the subject's key; none is serialized.
+	issuingCA     *CA
+	issuingSigner crypto.Signer
+	issuingCert   *x509.Certificate
+	issuingTenant string
 
 	// ProdModel is the device's product model string. IssueEKCertificate
 	// records it under tcg-at-platformModel.

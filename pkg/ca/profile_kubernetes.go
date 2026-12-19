@@ -145,12 +145,6 @@ const (
 	kubernetesRoleServing
 )
 
-// oidKubernetesCARole is id-tp-kubernetesCARole (1.3.6.1.4.1.29377.101.27),
-// go-xkms's arc for the role of an issuing Kubernetes CA. Its children are
-// the certificate policies that mark each role: .1 cluster, .2 front-proxy,
-// .3 serving.
-var oidKubernetesCARole = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 101, 27}
-
 // String names the role as docs/kubernetes-pki does.
 func (r kubernetesCARole) String() string {
 	switch r {
@@ -221,6 +215,27 @@ func checkKubernetesRole(profile string, role kubernetesCARole, reservedPermissi
 	return nil
 }
 
+// checkKubernetesCARoleUse refuses an issuance under a Kubernetes CA
+// (hasKubernetesCARole) through any profile but kubernetes-client and
+// kubernetes-serving, which check the role and profile pair themselves
+// (checkKubernetesRole). Without it a front-proxy CA could issue, under
+// the default profile, a client certificate the API server takes any user
+// and group from, without SignOptions.KubernetesReservedIdentity or the
+// reserved lifetime bound.
+func checkKubernetesCARoleUse(profile ProfileProvider, issuer *x509.Certificate) error {
+	if !hasKubernetesCARole(issuer) {
+		return nil
+	}
+	name := ""
+	if profile != nil {
+		name = profile.Name()
+	}
+	if name == ProfileNameKubernetesClient || name == ProfileNameKubernetesServing {
+		return nil
+	}
+	return &errs.Detail{Err: ErrKubernetesIssuer, Detail: "profile " + strconv.Quote(name) + ": a Kubernetes CA issues only the kubernetes-client and kubernetes-serving profiles"}
+}
+
 // checkKubernetesIssuer refuses a Kubernetes issuance unless it is signed by
 // a Kubernetes CA of the issuing tenant, and returns that CA's role. The
 // caller signs with the Kubernetes CA's key (SignOptions.Signer) under its
@@ -238,22 +253,22 @@ func checkKubernetesRole(profile string, role kubernetesCARole, reservedPermissi
 // (docs/kubernetes-pki), and a certificate the shared key signed would reach
 // every cluster that trusted the shared CA.
 func checkKubernetesIssuer(profile string, request *CertificateRequest) (kubernetesCARole, error) {
-	if request == nil || request.TenantID == "" {
+	if request == nil || request.issuingTenant == "" {
 		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no issuing tenant"}
 	}
-	if request.Signer == nil || request.IssuerCert == nil {
+	if request.issuingSigner == nil || request.issuingCert == nil {
 		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the CA's own key never issues; sign with the tenant's cluster CA"}
 	}
-	issuer := request.IssuerCert
+	issuer := request.issuingCert
 	name := strconv.Quote(issuer.Subject.CommonName)
 	if !issuer.BasicConstraintsValid || !issuer.IsCA || issuer.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is not a CA allowed to sign certificates"}
 	}
-	signerKey, comparable := request.Signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	signerKey, comparable := request.issuingSigner.Public().(interface{ Equal(crypto.PublicKey) bool })
 	if !comparable || !signerKey.Equal(issuer.PublicKey) {
 		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the signer's key is not the key of issuer " + name}
 	}
-	if len(issuer.Subject.OrganizationalUnit) != 1 || issuer.Subject.OrganizationalUnit[0] != request.TenantID {
+	if len(issuer.Subject.OrganizationalUnit) != 1 || issuer.Subject.OrganizationalUnit[0] != request.issuingTenant {
 		return 0, &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " does not name the issuing tenant as its one OU"}
 	}
 	if err := checkKubernetesIssuerRecord(profile, name, request); err != nil {
@@ -262,13 +277,13 @@ func checkKubernetesIssuer(profile string, request *CertificateRequest) (kuberne
 	return kubernetesCARoleOf(profile, issuer)
 }
 
-// checkKubernetesIssuerRecord checks request.IssuerCert against the CA it
+// checkKubernetesIssuerRecord checks the signing certificate against the CA it
 // is issued through: issued by the CA's issuing certificate, within its
-// validity, not revoked, and recorded as issued to request.TenantID. A
+// validity, not revoked, and recorded as issued to the issuing tenant. A
 // caller-made CA certificate with the tenant's OU fails it, and so does a
 // Kubernetes CA of another tenant.
 func checkKubernetesIssuerRecord(profile, name string, request *CertificateRequest) error {
-	ca, issuer := request.issuingCA, request.IssuerCert
+	ca, issuer := request.issuingCA, request.issuingCert
 	if ca == nil {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no CA to check issuer " + name + " against"}
 	}
@@ -292,7 +307,7 @@ func checkKubernetesIssuerRecord(profile, name string, request *CertificateReque
 	if err != nil {
 		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": tenant of issuer " + name, Cause: err}
 	}
-	if tenant != request.TenantID {
+	if tenant != request.issuingTenant {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued to the issuing tenant"}
 	}
 	return nil
@@ -493,6 +508,10 @@ func (p *kubernetesClientProfile) DefaultLifetime() time.Duration {
 // MaxLifetime implements LifetimeBoundedProfile.
 func (p *kubernetesClientProfile) MaxLifetime() time.Duration { return kubernetesClientMaxLifetime }
 
+// clusterScopedName implements clusterScopedNameProfile: the CN is a
+// Kubernetes user, scoped to its cluster.
+func (p *kubernetesClientProfile) clusterScopedName() {}
+
 // Apply implements ProfileProvider.
 func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
 	if err := p.baseProfile.Apply(template, request); err != nil {
@@ -506,10 +525,10 @@ func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *Cer
 	if err != nil {
 		return err
 	}
-	if request == nil || request.TenantID == "" {
+	if request == nil || request.issuingTenant == "" {
 		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": no issuing tenant"}
 	}
-	if subject.OrganizationalUnit[0] != request.TenantID {
+	if subject.OrganizationalUnit[0] != request.issuingTenant {
 		return &errs.Detail{Err: ErrKubernetesTenantMismatch, Detail: p.name + ": OU[0] " + strconv.Quote(subject.OrganizationalUnit[0]) + " is not the issuing tenant"}
 	}
 	role, err := checkKubernetesIssuer(p.name, request)
@@ -543,10 +562,12 @@ func (p *kubernetesClientProfile) Apply(template *x509.Certificate, request *Cer
 }
 
 // ValidateCSR implements CSRValidator: the CSR may carry a CommonName (it
-// is ignored) and nothing else that names an identity. Other CSR
-// extensions are not inspected: SignCSR never copies a CSR's extensions
-// into the certificate (only SignOptions.ExtraExtensions reach it), and
-// ValidateTemplate refuses a subject alternative name however it arrives.
+// is ignored) and nothing else that names an identity: no groups, no OU
+// and no subject alternative name extension, whatever name types it holds.
+// Other CSR extensions are not inspected: SignCSR never copies a CSR's
+// extensions into the certificate (only SignOptions.ExtraExtensions reach
+// it), and ValidateTemplate refuses a subject alternative name however it
+// arrives.
 func (p *kubernetesClientProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 	if len(csr.Subject.Organization) > 0 {
 		return &errs.Detail{Err: ErrKubernetesCSRNamesIdentity, Detail: p.name + ": the CSR names groups"}
@@ -556,6 +577,13 @@ func (p *kubernetesClientProfile) ValidateCSR(csr *x509.CertificateRequest) erro
 	}
 	if len(csr.DNSNames) > 0 || len(csr.IPAddresses) > 0 || len(csr.EmailAddresses) > 0 || len(csr.URIs) > 0 {
 		return &errs.Detail{Err: ErrKubernetesCSRNamesIdentity, Detail: p.name + ": the CSR names subject alternative names"}
+	}
+	// A name type the parser does not surface (otherName, registeredID,
+	// directoryName) still names an identity: the extension itself is refused.
+	for _, ext := range csr.Extensions {
+		if ext.Id.Equal(oidSubjectAltNameExt) {
+			return &errs.Detail{Err: ErrKubernetesCSRNamesIdentity, Detail: p.name + ": the CSR carries a subject alternative name extension"}
+		}
 	}
 	return nil
 }
@@ -626,6 +654,10 @@ func (p *kubernetesServingProfile) DefaultLifetime() time.Duration {
 
 // MaxLifetime implements LifetimeBoundedProfile.
 func (p *kubernetesServingProfile) MaxLifetime() time.Duration { return kubernetesServingMaxLifetime }
+
+// clusterScopedName implements clusterScopedNameProfile: a CN, when the
+// issuer names one, is a node or component name scoped to its cluster.
+func (p *kubernetesServingProfile) clusterScopedName() {}
 
 // Apply implements ProfileProvider.
 func (p *kubernetesServingProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
