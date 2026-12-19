@@ -727,7 +727,6 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("quarantined root %s: no certificate read for it", missing)}
 }
 
-
 // quarantinedCertificates reads the certificates of the quarantined roots
 // once. It returns a quarantined fingerprint no certificate was read for,
 // or "" when every one was read; a quarantined root whose stored

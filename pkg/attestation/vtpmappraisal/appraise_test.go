@@ -548,7 +548,6 @@ func TestAppraise_OneTrustRootSnapshotForHostAndVM(t *testing.T) {
 	}
 }
 
-
 // ctxProbeKey is a request-scoped value the appraisal context carries.
 type ctxProbeKey struct{}
 
@@ -851,7 +850,6 @@ func TestAppraise_AppraisalIDRetrievesVMLayer(t *testing.T) {
 		t.Fatalf("hardware layer of a vm appraisal: found %v, %v; want none", found, err)
 	}
 }
-
 
 // The kept vm layer reports the trust-root list positions the host checks
 // and the VM quote were judged by: a caller reading the layer back sees
