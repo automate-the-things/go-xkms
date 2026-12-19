@@ -386,8 +386,12 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	if err := r.audit.RecordRelease(ctx, ev); err != nil {
 		// A release that cannot be audited releases nothing, so it gives
 		// back the use it stored.
+		// The give-back runs on a context the request's cancellation does
+		// not reach, so an audit that failed on it still returns the use.
 		aerr := &AuditError{Err: err}
-		if rerr := r.giveBack(ctx, req, next); rerr != nil {
+		gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
+		defer cancel()
+		if rerr := r.giveBack(gctx, req, next); rerr != nil {
 			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", req.Record.KeyID, rerr))
 		}
 		return nil, aerr
@@ -400,11 +404,16 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 // giveBackAttempts bounds the guarded writes giveBack makes.
 const giveBackAttempts = 8
 
+// giveBackTimeout bounds the give-back of a release whose audit failed.
+const giveBackTimeout = 30 * time.Second
+
 // giveBack takes back the release use stored as counted. While the stored
 // record is still counted it restores req.Record, the record read before;
 // once another writer has changed it, it takes one release use off the
 // record stored now, retrying while writers race it. A record deleted, or
-// no longer counting a release, has no use to give back.
+// no longer counting a release, has no use to give back. A usage limit set
+// since the use was counted took its base from a count that held the use,
+// so the base is lowered with it.
 func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy.Record) error {
 	expected, restored := counted, req.Record
 	for range giveBackAttempts {
@@ -421,6 +430,9 @@ func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy
 		}
 		expected, restored = cur, cur.Clone()
 		restored.Usage.Uses--
+		if p := restored.Policy; p != nil && p.MaxUsageCount > 0 && p.UsesBase >= counted.Usage.Uses {
+			p.UsesBase--
+		}
 		if restored.OperationCounts[keypolicy.OpReleaseKey]--; restored.OperationCounts[keypolicy.OpReleaseKey] == 0 {
 			delete(restored.OperationCounts, keypolicy.OpReleaseKey)
 		}
