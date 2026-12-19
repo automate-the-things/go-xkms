@@ -371,6 +371,12 @@ func newBootstrapCA(ctx context.Context, env *ceremonyEnv, daos *qrdbsdk.DAOFact
 		Profiles:        ca.NewDefaultProfileRegistry(),
 		BackendForStore: backendForStore,
 		RevocationStore: storage.NewMemory(),
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and the start-up warning says so (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return nil, &WrappedError{Sentinel: ErrCAConstructFailed, Err: err}

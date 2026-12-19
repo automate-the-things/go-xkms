@@ -315,6 +315,17 @@ type CAParams struct {
 
 	// Logger receives construction diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues (ca.MultiIdentityParams.IssuanceLog).
+	// Exclusive with UnloggedIssuance. Optional.
+	IssuanceLog ca.IssuanceLog
+
+	// UnloggedIssuance is the CA's internal opt-out from the transparency
+	// log (ca.MultiIdentityParams.UnloggedIssuance), chosen by the caller,
+	// never from configuration. With neither it nor IssuanceLog the CA
+	// refuses to issue. Optional.
+	UnloggedIssuance bool
 }
 
 // BuildCA builds the Certificate Authority and brings it to a usable state:
@@ -365,13 +376,15 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
-		Config:          p.Config,
-		KeyStore:        keyStore,
-		CertStore:       certStore,
-		SerialGen:       ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
-		RevocationStore: revocationStore,
-		BackendForStore: p.BackendForStore,
-		AuditLogger:     p.AuditLogger,
+		Config:           p.Config,
+		KeyStore:         keyStore,
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
+		RevocationStore:  revocationStore,
+		BackendForStore:  p.BackendForStore,
+		AuditLogger:      p.AuditLogger,
+		IssuanceLog:      p.IssuanceLog,
+		UnloggedIssuance: p.UnloggedIssuance,
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}

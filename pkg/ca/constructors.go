@@ -245,6 +245,8 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 		// parent, already checked, and its own key is not the root's.
 		ExpectedRootSPKI: params.ExpectedRootSPKI,
 		AuditLogger:      params.AuditLogger,
+		IssuanceLog:      params.IssuanceLog,
+		UnloggedIssuance: params.UnloggedIssuance,
 		// Pass the root Identity as index 0 so New() builds the keystoreMap
 		// from its full multi-key slice (the flat CAConfig keeps only Keys[0]).
 		Identity: []Identity{root},
@@ -331,6 +333,8 @@ func NewIntermediateCA(ctx context.Context, params *Params, parent TrustedCA) (T
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
 		AuditLogger:        params.AuditLogger,
+		IssuanceLog:        params.IssuanceLog,
+		UnloggedIssuance:   params.UnloggedIssuance,
 		// Pass the intermediate Identity as index 0 so New() builds the
 		// keystoreMap from its full multi-key slice.
 		Identity: []Identity{intermediateID},
