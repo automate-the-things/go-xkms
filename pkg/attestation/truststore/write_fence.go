@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -38,51 +37,51 @@ type fenceKey struct{}
 // judged still holds what it read: a writer whose lease passed and whose
 // guard another writer took over commits nothing.
 type fencedStore struct {
-	kvstore.MultiGuardedBatchKVStore
-	fence  kvstore.Guard
-	judged []kvstore.Guard
+	qrdbsdk.MultiGuardedBatchKVStore
+	fence  qrdbsdk.KVGuard
+	judged []qrdbsdk.KVGuard
 }
 
 // PutAllIfAllUnchanged applies writes only while every guard, every
 // judged record and the holder's guard record hold.
-func (f *fencedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	all := make([]kvstore.Guard, 0, len(guards)+len(f.judged)+1)
+func (f *fencedStore) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	all := make([]qrdbsdk.KVGuard, 0, len(guards)+len(f.judged)+1)
 	all = append(append(append(all, guards...), f.judged...), f.fence)
 	return f.MultiGuardedBatchKVStore.PutAllIfAllUnchanged(ctx, all, writes)
 }
 
 // PutAllIfUnchanged applies writes only while guardKey holds guardValue
 // and the holder's guard record holds.
-func (f *fencedStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
-	return f.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+func (f *fencedStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []qrdbsdk.KVWrite) (bool, error) {
+	return f.PutAllIfAllUnchanged(ctx, []qrdbsdk.KVGuard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 // keyCapture records the raw keys and values of a batch and applies
 // nothing: it learns the raw key a DAO stores an entity under and the
 // bytes it stores.
 type keyCapture struct {
-	kvstore.MultiGuardedBatchKVStore
-	writes []kvstore.KV
+	qrdbsdk.MultiGuardedBatchKVStore
+	writes []qrdbsdk.KVWrite
 }
 
 // PutAllIfAllUnchanged records writes and applies nothing.
-func (c *keyCapture) PutAllIfAllUnchanged(_ context.Context, _ []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+func (c *keyCapture) PutAllIfAllUnchanged(_ context.Context, _ []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	c.writes = append(c.writes, writes...)
 	return false, nil
 }
 
 // entityKV returns the raw key d stores entity under and the bytes it
 // stores.
-func entityKV[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (kvstore.KV, error) {
+func entityKV[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (qrdbsdk.KVWrite, error) {
 	capture := &keyCapture{}
 	uow := qrdbsdk.NewDAOUnitOfWork(capture)
 	if err := qrdbsdk.RegisterDAOSave(uow, d, entity); err != nil {
 		uow.Rollback()
-		return kvstore.KV{}, err
+		return qrdbsdk.KVWrite{}, err
 	}
 	_ = uow.Commit(context.Background())
 	if len(capture.writes) != 1 {
-		return kvstore.KV{}, fmt.Errorf("trust-root write guard: %d raw keys for one record", len(capture.writes))
+		return qrdbsdk.KVWrite{}, fmt.Errorf("trust-root write guard: %d raw keys for one record", len(capture.writes))
 	}
 	return capture.writes[0], nil
 }
@@ -95,22 +94,22 @@ func entityKey[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (string, err
 
 // expectStored guards a write on the record judged: the batch applies only
 // while the record is stored exactly as read.
-func expectStored[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], judged E) (kvstore.Guard, error) {
+func expectStored[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], judged E) (qrdbsdk.KVGuard, error) {
 	kv, err := entityKV(d, judged)
 	if err != nil {
-		return kvstore.Guard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
+		return qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
 	}
-	return kvstore.Guard{Key: kv.Key, Value: kv.Value}, nil
+	return qrdbsdk.KVGuard{Key: kv.Key, Value: kv.Value}, nil
 }
 
 // expectAbsent guards the write of a new record: the batch applies only
 // while no record is stored under its key.
-func expectAbsent[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (kvstore.Guard, error) {
+func expectAbsent[E qrdbsdk.Entity](d qrdbsdk.GenericDAO[E], entity E) (qrdbsdk.KVGuard, error) {
 	key, err := entityKey(d, entity)
 	if err != nil {
-		return kvstore.Guard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
+		return qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: err}
 	}
-	return kvstore.Guard{Key: key}, nil
+	return qrdbsdk.KVGuard{Key: key}, nil
 }
 
 // holdFence reads the holder's guard record as stored and returns ctx
@@ -126,7 +125,7 @@ func (s *DAOStore) holdFence(ctx context.Context, holder string) (context.Contex
 	if value == nil || !bytes.Contains(value, []byte(holder)) {
 		return nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: errGuardNotHeld}
 	}
-	return context.WithValue(ctx, fenceKey{}, kvstore.Guard{Key: s.guardKey, Value: value}), nil
+	return context.WithValue(ctx, fenceKey{}, qrdbsdk.KVGuard{Key: s.guardKey, Value: value}), nil
 }
 
 // saveGuarded saves entities through d in one batch that commits only
@@ -138,8 +137,8 @@ func (s *DAOStore) holdFence(ctx context.Context, holder string) (context.Contex
 // caller reads again. A batch the write guard refused returns
 // ErrStoreConflict: nothing is written once another writer has taken the
 // guard over.
-func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.GenericDAO[E], judged []kvstore.Guard, entities ...E) (bool, error) {
-	fence, ok := ctx.Value(fenceKey{}).(kvstore.Guard)
+func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.GenericDAO[E], judged []qrdbsdk.KVGuard, entities ...E) (bool, error) {
+	fence, ok := ctx.Value(fenceKey{}).(qrdbsdk.KVGuard)
 	if !ok || s.batch == nil {
 		return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: errGuardNotHeld}
 	}

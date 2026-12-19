@@ -21,7 +21,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -163,7 +162,7 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		}
 		next.SetEntityID(s.rootListID(purpose))
 
-		var judged kvstore.Guard
+		var judged qrdbsdk.KVGuard
 		if current == nil {
 			judged, err = expectAbsent(s.lists, next)
 		} else {
@@ -172,7 +171,7 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 		if err != nil {
 			return RootListPosition{}, err
 		}
-		applied, err := saveGuarded(ctx, s, s.lists, []kvstore.Guard{judged}, next)
+		applied, err := saveGuarded(ctx, s, s.lists, []qrdbsdk.KVGuard{judged}, next)
 		if err != nil {
 			return RootListPosition{}, err
 		}
