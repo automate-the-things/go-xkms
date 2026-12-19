@@ -37,12 +37,17 @@ import (
 )
 
 const (
-	formatSNP  EvidenceFormat = "test/sev-snp-report"
-	formatTPM  EvidenceFormat = "test/tpm2-quote"
-	classCVM                  = "confidential-vm"
-	classTPM                  = "tpm"
-	refValues                 = "payments-cvm-2026-12"
-	resultName                = "ar-0001"
+	formatSNP EvidenceFormat = "test/sev-snp-report"
+	formatTPM EvidenceFormat = "test/tpm2-quote"
+	// formatCVMReport is a report-data format of classCVM registered with
+	// the protocol binding; formatOtherTEE one of another class.
+	formatCVMReport EvidenceFormat = "test/cvm-report"
+	formatOtherTEE  EvidenceFormat = "test/other-tee-report"
+	classOtherTEE                  = "other-tee"
+	classCVM                       = "confidential-vm"
+	classTPM                       = "tpm"
+	refValues                      = "payments-cvm-2026-12"
+	resultName                     = "ar-0001"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -68,6 +73,7 @@ type fakeAppraisal struct {
 	rootClass    string
 	boundary     string
 	hostResult   *HostAppraisal
+	params       Params
 	// nonce is the nonce the evidence binds; nil stands for testNonce.
 	nonce []byte
 }
@@ -84,6 +90,7 @@ func (a *fakeAppraisal) KeyBinding() []byte              { return a.binding }
 func (a *fakeAppraisal) RootClass() string               { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string            { return a.boundary }
 func (a *fakeAppraisal) HostResult() *HostAppraisal      { return a.hostResult }
+func (a *fakeAppraisal) BindingParams() Params           { return a.params }
 
 func (a *fakeAppraisal) Nonce() []byte {
 	if a.nonce == nil {
@@ -137,14 +144,17 @@ func boundAppraisal(t *testing.T, pub *ecdh.PublicKey) *fakeAppraisal {
 		boundKey:     raw,
 		binding:      sum[:],
 		rootClass:    string(claims.RootPlatformRooted),
+		params:       Params{BindingHash: DefaultBindingHash, Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}},
 	}
 }
 
 func testRegistry(t *testing.T) *Registry {
 	t.Helper()
 	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	require.NoError(t, reg.Register(formatSNP, classCVM, false))
+	require.NoError(t, reg.Register(formatTPM, classTPM, false))
+	require.NoError(t, reg.Register(formatCVMReport, classCVM, true))
+	require.NoError(t, reg.Register(formatOtherTEE, classOtherTEE, true))
 	return reg
 }
 
@@ -632,6 +642,37 @@ func TestReleaseKey_StoredRepeatedBoundaryReleases(t *testing.T) {
 	assert.Equal(t, "payments-dek", sink.events[0].KeyID)
 }
 
+// A hypervisor vTPM whose host binding quote binds a suite offer is held to
+// that offer as confidential-VM evidence is: a valid result bound by the
+// SHA-512 digest of its key releases nothing when the offer names no suite
+// this build seals with, or is absent (the hybrid default), and releases
+// when the offer names one.
+func TestReleaseKey_TPMBindingJudgesTheOffer(t *testing.T) {
+	cases := []struct {
+		name   string
+		suites []Suite
+		want   Reason
+	}{
+		{"no usable suite", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"}, ReasonNoAllowedAlgorithm},
+		{"absent offer is the hybrid default", nil, ReasonNoAllowedAlgorithm},
+		{"sealed suite offered second", []Suite{"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", SuiteDHKEMP256HKDFSHA256AES256GCM}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestReleaser(t, &recordingSink{})
+			rec := virtualRecord(claims.BoundaryHypervisor)
+			rec.Policy.Release.PlatformClasses = []string{classTPM}
+			a := boundAppraisal(t, workloadKey(t).PublicKey())
+			a.format = formatTPM
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = claims.BoundaryHypervisor
+			a.hostResult = affirmingHost()
+			a.params.Suites = tc.suites
+			requireJudged(t, r, rec, a, tc.want)
+		})
+	}
+}
+
 // affirmingHost is a verified, affirming host result rooted in a manufacturer's TPM.
 func affirmingHost() *HostAppraisal {
 	return &HostAppraisal{
@@ -865,10 +906,7 @@ func TestReleaseKey_BindingBeforeClass(t *testing.T) {
 // protocol's binding (contract §3), not the SHA-512 digest of the raw key.
 type protocolAppraisal struct {
 	*fakeAppraisal
-	params Params
 }
-
-func (a *protocolAppraisal) BindingParams() Params { return a.params }
 
 // protocolBound returns an appraisal binding pub by BindingDigest over the
 // challenge parameters, the test nonce and pub's DER encoding.
@@ -880,7 +918,8 @@ func protocolBound(t *testing.T, pub *ecdh.PublicKey) *protocolAppraisal {
 	require.NoError(t, err)
 	a.binding, err = BindingDigest(params, testNonce, spki)
 	require.NoError(t, err)
-	return &protocolAppraisal{fakeAppraisal: a, params: params}
+	a.format, a.params = formatCVMReport, params
+	return &protocolAppraisal{fakeAppraisal: a}
 }
 
 // Confidential-VM evidence that binds the recipient key by the protocol's
@@ -904,7 +943,7 @@ func TestReleaseKey_ProtocolBindingJudged(t *testing.T) {
 		mutate func(*protocolAppraisal)
 		want   Reason
 	}{
-		{"platform class not allowed", func(a *protocolAppraisal) { a.format = formatTPM }, ReasonPlatformClass},
+		{"platform class not allowed", func(a *protocolAppraisal) { a.format = formatOtherTEE }, ReasonPlatformClass},
 		{"root class below minimum", func(a *protocolAppraisal) { a.rootClass = string(claims.RootVirtual) }, ReasonRootClassBelowMinimum},
 		{"root class missing", func(a *protocolAppraisal) { a.rootClass = "" }, ReasonRootClassMissing},
 		{"other key", func(a *protocolAppraisal) { a.boundKey = workloadKey(t).PublicKey().Bytes() }, ReasonKeyBinding},
@@ -946,7 +985,8 @@ func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisa
 // algorithm, never as a key-binding mismatch, and so is a bound offer that
 // does not name the suite the release is wrapped with: the release never
 // uses a suite the caller did not offer. An absent offer is the default
-// suite (contract §6), the one the release is wrapped with, and releases.
+// suite (contract §6), a hybrid suite this build does not seal with, so it
+// is refused too.
 func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -955,6 +995,7 @@ func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 	}{
 		{"unsupported binding hash", Params{BindingHash: "SHA3-512", Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}},
 		{"suite not offered", Params{BindingHash: DefaultBindingHash, Suites: []Suite{"DHKEM-X25519/HKDF-SHA-256/CHACHA20-POLY1305"}}},
+		{"absent offer is the hybrid default", Params{BindingHash: DefaultBindingHash}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -972,23 +1013,17 @@ func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 		})
 	}
 
-	priv := workloadKey(t)
-	a := rebind(t, protocolBound(t, priv.PublicKey()), Params{BindingHash: DefaultBindingHash})
-	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
-	require.NoError(t, err, "an absent offer is the default suite")
-	_, err = openRelease(t, priv, rel)
-	require.NoError(t, err)
 }
 
 // Confidential-VM evidence must bind the key by the protocol's binding
 // digest: an appraisal of an SEV-SNP report or a TDX quote that is not a
-// ProtocolBinding is refused, even when its binding is the SHA-512 digest
+// bound by the protocol digest is refused, even when its binding is the SHA-512 digest
 // of the key, since that leaves the nonce and the offer unbound.
 func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
 	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
 		t.Run(string(format), func(t *testing.T) {
 			reg := testRegistry(t)
-			require.NoError(t, reg.Register(format, classCVM))
+			require.NoError(t, reg.Register(format, classCVM, true))
 			sink := &recordingSink{}
 			r, err := NewReleaser(reg, sink, WithClock(func() time.Time { return testNow }))
 			require.NoError(t, err)
@@ -1011,14 +1046,14 @@ func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
 	}
 }
 
-// A confidential-VM appraisal that is not a ProtocolBinding is refused for
+// A confidential-VM appraisal not bound by the protocol digest is refused for
 // its key binding even when it names a vTPM boundary: the boundary is a
 // string the appraisal reports, not proof of what the report data binds.
 func TestReleaseKey_ConfidentialVMBoundaryDoesNotSelectTPMBinding(t *testing.T) {
 	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
 		t.Run(string(format), func(t *testing.T) {
 			reg := testRegistry(t)
-			require.NoError(t, reg.Register(format, classCVM))
+			require.NoError(t, reg.Register(format, classCVM, true))
 			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 			require.NoError(t, err)
 
@@ -1098,52 +1133,61 @@ func TestRegistry(t *testing.T) {
 	_, ok := reg.Class(formatSNP)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
+	require.NoError(t, reg.Register(formatSNP, classCVM, false))
 	class, ok := reg.Class(formatSNP)
 	assert.True(t, ok)
 	assert.Equal(t, classCVM, class)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
+	require.NoError(t, reg.Register(formatSNP, classCVM, false), "re-registering the same entry is idempotent")
+	assert.ErrorIs(t, reg.Register(formatSNP, classTPM, false), ErrFormatConflict)
+	assert.ErrorIs(t, reg.Register(formatSNP, classCVM, true), ErrFormatConflict, "a format has one binding")
+	assert.ErrorIs(t, reg.Register("", classCVM, false), ErrInvalidRegistration)
+	assert.ErrorIs(t, reg.Register(formatTPM, " ", false), ErrInvalidRegistration)
 
 	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
+	require.NoError(t, reg.Register(added, "new-tee", false))
 	class, ok = reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
 }
 
-// A report-data format registered under the class of a confidential-VM
-// format carries that format's binding requirement: an appraisal of it that
-// is not a ProtocolBinding releases nothing, while a format of another
-// class is still judged by the SHA-512 digest of its key.
-func TestJudge_FormatRegisteredUnderCVMClassNeedsProtocolBinding(t *testing.T) {
-	reg := testRegistry(t)
-	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+// A format's binding is recorded with its own registration: registering
+// the canonical SEV-SNP format under the same class changes neither the
+// raw-key binding another format was registered with nor its release, and
+// a custom report format registered alone under that class with the
+// protocol binding is held to it.
+func TestJudge_FormatBindingIsItsOwnRegistration(t *testing.T) {
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(formatSNP, classCVM, false))
+	const custom EvidenceFormat = "test/custom-cvm-report"
+	require.NoError(t, reg.Register(custom, classCVM, true))
 	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 	require.NoError(t, err)
 
 	a := boundAppraisal(t, workloadKey(t).PublicKey())
-	requireJudged(t, r, testRecord(), a, ReasonKeyBinding)
+	requireJudged(t, r, testRecord(), a, "")
+	require.NoError(t, reg.Register("sev-snp-report", classCVM, true))
+	requireJudged(t, r, testRecord(), a, "")
 
-	rec := testRecord()
-	rec.Policy.Release.PlatformClasses = []string{classTPM}
-	a.format = formatTPM
-	requireJudged(t, r, rec, a, "")
+	c := boundAppraisal(t, workloadKey(t).PublicKey())
+	c.format = custom
+	requireJudged(t, r, testRecord(), c, ReasonKeyBinding)
+	p := protocolBound(t, workloadKey(t).PublicKey())
+	p.format = custom
+	requireJudged(t, r, testRecord(), p.fakeAppraisal, "")
 }
 
-// A report-data format registered under the contract's SEV-SNP or TDX
-// class as the only entry of that class is held to the protocol binding
-// too: the requirement comes with the class it is registered under, not
-// with a canonical format registered beside it.
+// A confidential-VM format, or any format of the contract's SEV-SNP or TDX
+// class, is refused at registration without the protocol binding; with it,
+// a format alone in such a class is held to the protocol binding.
 func TestJudge_AlternateFormatAloneInCVMClassNeedsProtocolBinding(t *testing.T) {
 	for _, class := range []string{string(claims.HostClassSEVSNP), string(claims.HostClassTDX)} {
 		t.Run(class, func(t *testing.T) {
 			const alternate EvidenceFormat = "test/alternate-cvm-report"
 			reg := NewRegistry()
-			require.NoError(t, reg.Register(alternate, class))
+			assert.ErrorIs(t, reg.Register(alternate, class, false), ErrInvalidRegistration)
+			assert.ErrorIs(t, reg.Register("sev-snp-report", classCVM, false), ErrInvalidRegistration)
+			require.NoError(t, reg.Register(alternate, class, true))
 			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
 			require.NoError(t, err)
 			rec := testRecord()

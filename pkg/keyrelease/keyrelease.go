@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/hpke"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -80,9 +81,14 @@ type Appraisal interface {
 	// binds; a release is wrapped to it.
 	BoundKey() []byte
 	// KeyBinding is the value the evidence carries for BoundKey: its
-	// SHA-512 digest, or, when the appraisal is a ProtocolBinding, the
-	// BindingDigest of the protocol's report data.
+	// SHA-512 digest, or, for a format registered with the protocol binding,
+	// the BindingDigest of the protocol's report data.
 	KeyBinding() []byte
+	// BindingParams are the algorithm parameters of the challenge the
+	// evidence answers, as the appraisal found the evidence binds them: the
+	// binding hash and the caller's ordered suite offer. A release is
+	// wrapped with a suite of that offer on every binding path, or refused.
+	BindingParams() Params
 	// Nonce is the release nonce the appraisal found the evidence binds
 	// (contract §3). A release is refused unless it is the nonce the
 	// request presents, so the nonce's issue time is this evidence's.
@@ -98,22 +104,6 @@ type Appraisal interface {
 	// as the virtual TPM's signed result carries it, or nil when there is
 	// none.
 	HostResult() *HostAppraisal
-}
-
-// ProtocolBinding is implemented by an appraisal whose evidence binds the
-// recipient key as the protocol's report data does (contract §3): a
-// confidential VM's report data is BindingDigest over the challenge's
-// algorithm parameters, the nonce the evidence binds and the recipient key
-// as DER SubjectPublicKeyInfo. KeyBinding is then judged against that
-// digest, not against the SHA-512 digest of the raw key. An appraisal of a
-// confidential-VM evidence format (protocolBoundFormats, or a format
-// registered under the same class as one) must implement it:
-// one that does not releases nothing. The release is wrapped with a suite
-// the bound offer names, or refused.
-type ProtocolBinding interface {
-	// BindingParams are the algorithm parameters of the challenge the
-	// evidence answers.
-	BindingParams() Params
 }
 
 // protocolBoundFormats are the confidential-VM evidence formats whose
@@ -409,56 +399,72 @@ func judgeHost(minimum claims.RootClass, host *HostAppraisal) (Reason, string) {
 
 // boundKey parses the evidence's bound key as P-256 and checks that the
 // evidence's binding is its digest: BindingDigest over the parameters, the
-// bound nonce and the DER key for a ProtocolBinding, otherwise the SHA-512
-// digest of the raw key, or the refusal reason and detail. A binding hash
-// this build does not compute, or a bound offer without the suite the
-// release is wrapped with, is ReasonNoAllowedAlgorithm, not a mismatch; a
-// confidential-VM format whose appraisal is not a ProtocolBinding is
-// ReasonKeyBinding, whatever vTPM boundary it names. An absent suite offer
-// is the default suite (contract §6).
+// bound nonce and the DER key when the format is registered with the
+// protocol binding (protocolBound), otherwise the SHA-512 digest of the raw
+// key, or the refusal reason and detail. On both paths the release is then
+// wrapped only with a suite the bound offer names (selectSuite). A binding
+// hash this build does not compute, or an offer with no suite this build
+// seals with, is ReasonNoAllowedAlgorithm, not a mismatch.
 func boundKey(a Appraisal, protocolBound bool) (*ecdh.PublicKey, Reason, string) {
 	raw := a.BoundKey()
 	pub, err := ecdh.P256().NewPublicKey(raw)
 	if err != nil {
 		return nil, ReasonKeyBinding, "bound key is not a P-256 public key"
 	}
-	pb, ok := a.(ProtocolBinding)
-	if !ok {
-		// A confidential VM's report data binds the nonce, the offer and a
-		// key by a binding digest (contract §3), whatever vTPM boundary the
-		// appraisal names: the SHA-512 digest of the raw key leaves the
-		// nonce and the offer outside the binding, so it never judges one.
-		if protocolBound {
-			return nil, ReasonKeyBinding, fmt.Sprintf("%s evidence is not judged by the protocol binding digest", a.Format())
+	params := a.BindingParams()
+	if protocolBound {
+		spki, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			return nil, ReasonKeyBinding, fmt.Sprintf("bound key has no DER encoding: %v", err)
 		}
+		want, err := BindingDigest(params, a.Nonce(), spki)
+		if errors.Is(err, ErrNoAllowedAlgorithm) {
+			return nil, ReasonNoAllowedAlgorithm, err.Error()
+		}
+		if err != nil {
+			return nil, ReasonKeyBinding, fmt.Sprintf("binding digest: %v", err)
+		}
+		if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
+			return nil, ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
+		}
+	} else {
 		sum := sha512.Sum512(raw)
 		if subtle.ConstantTimeCompare(sum[:], a.KeyBinding()) != 1 {
 			return nil, ReasonKeyBinding, "binding is not the SHA-512 digest of the bound key"
 		}
-		return pub, "", ""
 	}
-	spki, err := x509.MarshalPKIXPublicKey(pub)
-	if err != nil {
-		return nil, ReasonKeyBinding, fmt.Sprintf("bound key has no DER encoding: %v", err)
-	}
-	params := pb.BindingParams()
-	want, err := BindingDigest(params, a.Nonce(), spki)
-	if errors.Is(err, ErrNoAllowedAlgorithm) {
-		return nil, ReasonNoAllowedAlgorithm, err.Error()
-	}
-	if err != nil {
-		return nil, ReasonKeyBinding, fmt.Sprintf("binding digest: %v", err)
-	}
-	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
-		return nil, ReasonKeyBinding, "binding is not the protocol binding digest of the bound key"
-	}
-	// The release is wrapped with the one suite this build seals with, the
-	// default, so the offer the evidence binds must name it, or be absent:
-	// an absent offer means the default (contract §6).
-	if len(params.Suites) > 0 && !slices.Contains(params.Suites, SuiteDHKEMP256HKDFSHA256AES256GCM) {
-		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("the bound offer does not name %s", SuiteDHKEMP256HKDFSHA256AES256GCM)
+	if _, ok := selectSuite(params.Suites); !ok {
+		return nil, ReasonNoAllowedAlgorithm, fmt.Sprintf("%v: the bound offer names no suite this build seals with", ErrNoAllowedAlgorithm)
 	}
 	return pub, "", ""
+}
+
+// sealSuites are the suites this build wraps a release with.
+var sealSuites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+
+// The default suite offer, the one an absent offer means (contract §6): the
+// hybrid X25519 with ML-KEM-768 suite, P-256 with ML-KEM-768 in a FIPS
+// build.
+const (
+	defaultSuite     Suite = "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
+	defaultFIPSSuite Suite = "DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
+)
+
+// selectSuite returns the first suite of offer this build seals with
+// (contract §6). An absent offer is the default suite.
+func selectSuite(offer []Suite) (Suite, bool) {
+	if len(offer) == 0 {
+		offer = []Suite{defaultSuite}
+		if fips140.Enabled() {
+			offer = []Suite{defaultFIPSSuite}
+		}
+	}
+	for _, s := range offer {
+		if slices.Contains(sealSuites, s) {
+			return s, true
+		}
+	}
+	return "", false
 }
 
 func seal(pub *ecdh.PublicKey, keyID, resultID string, material []byte) (*Release, error) {

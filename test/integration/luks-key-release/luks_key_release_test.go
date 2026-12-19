@@ -70,6 +70,9 @@ func (a appraisal) RootClass() string                     { return string(claims
 func (a appraisal) VTPMBoundary() string                  { return "" }
 func (a appraisal) HostResult() *keyrelease.HostAppraisal { return nil }
 func (a appraisal) Nonce() []byte                         { return itNonce }
+func (a appraisal) BindingParams() keyrelease.Params {
+	return keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash, Suites: []keyrelease.Suite{keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM}}
+}
 
 // itNonce is the release nonce the node presents and its evidence binds.
 var itNonce = bytes.Repeat([]byte{0x3c}, keyrelease.NonceSize)
@@ -91,7 +94,7 @@ type keyService struct {
 func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
 	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(format, class))
+	require.NoError(t, reg.Register(format, class, false))
 	audit := &auditLog{}
 	r, err := keyrelease.NewReleaser(reg, audit, keyrelease.WithClock(func() time.Time { return now }))
 	require.NoError(t, err)
