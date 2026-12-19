@@ -67,7 +67,7 @@ func startRoundTripMCPServer(t *testing.T) string {
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("xkms-roundtrip-test", "0.0.0")
-	registerAllMCPTools(m, srv)
+	registerServedMCPTools(m, srv)
 
 	httpServer := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"))
 	testServer := httptest.NewServer(httpServer)
