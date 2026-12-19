@@ -2353,6 +2353,16 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		destAttrs = sourceAttrs
 	}
 
+	// The same source check as XKMSService.CopyKey: the source's RSA modulus
+	// is measured and checked, and the destination is told the measured size.
+	measuredBits, err := checkCopySourceRSAKeySize(ctx, sourceB, sourceAttrs)
+	if err != nil {
+		return err
+	}
+	if destAttrs.KeyAlgorithm == x509.RSA || destAttrs.RSAAttributes != nil {
+		destAttrs = withMeasuredRSAKeySize(destAttrs, measuredBits)
+	}
+
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	importParams, err := destImporter.GetImportParameters(ctx, destAttrs, algorithm)
 	if err != nil {
