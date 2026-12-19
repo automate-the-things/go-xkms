@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# unit-test-pkgs.sh <exclude-regex> <pattern>...
+# unit-test-pkgs.sh <exclude-regex> [go list flag]... <pattern>...
 #
-# Prints the unit-test packages of the go list patterns, less the packages
+# Prints the unit-test packages of the go list patterns (flags such as
+# -tags=... are passed to go list as given), less the packages
 # matching <exclude-regex> (the Makefile's unit_test_list macro: test-go,
 # unit-test-pkgs and coverage-unit-shard read its output).
 #

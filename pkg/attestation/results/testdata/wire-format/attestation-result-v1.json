@@ -1,0 +1,103 @@
+{
+  "payloads": [
+    {
+      "jti": "0102030405060708090a0b0c0d0e0f10",
+      "iss": "xkms-verifier",
+      "tenant": "acme",
+      "iat": 1796990400,
+      "exp": 1796990700,
+      "appraised-at": "2026-12-11T12:00:00Z",
+      "layer": "hardware",
+      "class": "tpm2",
+      "status": "affirming",
+      "trust-vector": {
+        "instance-identity": 2,
+        "hardware": 2
+      },
+      "basis": {
+        "checks": [
+          {
+            "name": "ak-certificate",
+            "outcome": "pass"
+          }
+        ],
+        "trust-anchor": "ak-ca"
+      }
+    },
+    {
+      "jti": "1112131415161718191a1b1c1d1e1f20",
+      "iss": "xkms-verifier",
+      "tenant": "acme",
+      "iat": 1796990400,
+      "exp": 1796990700,
+      "appraised-at": "2026-12-11T12:00:00Z",
+      "layer": "boot",
+      "class": "tpm2",
+      "status": "affirming",
+      "trust-vector": {
+        "instance-identity": 2,
+        "configuration": 2,
+        "executables": 2
+      },
+      "basis": {
+        "checks": [
+          {
+            "name": "quote",
+            "outcome": "pass"
+          },
+          {
+            "name": "baseline",
+            "outcome": "pass"
+          }
+        ],
+        "reference-values": "golden",
+        "manifest-id": "manifest-1",
+        "signer": "rv-ca",
+        "baseline-source": "signed"
+      }
+    },
+    {
+      "jti": "2122232425262728292a2b2c2d2e2f30",
+      "iss": "xkms-verifier",
+      "tenant": "acme",
+      "iat": 1796990400,
+      "exp": 1796990700,
+      "appraised-at": "2026-12-11T12:00:00Z",
+      "layer": "hardware",
+      "class": "android-key-attestation",
+      "status": "contraindicated",
+      "trust-vector": {
+        "instance-identity": 96,
+        "hardware": 96
+      },
+      "basis": {
+        "checks": [
+          {
+            "name": "android-key-attestation",
+            "outcome": "forged",
+            "reason": "attestation chain does not end at a trusted root"
+          }
+        ],
+        "trust-anchor": "google-root",
+        "boot-state": "Verified"
+      }
+    }
+  ],
+  "tokens": [
+    {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6IlpHMXI1SjJmQUVqNVQyZDBuc28xRlc3dFQzcDc0WTVQeEtsTF9VVGpBTEEiLCJ0eXAiOiJhcitqd3QifQ",
+      "payload": "eyJqdGkiOiIwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYxMCIsImlzcyI6InhrbXMtdmVyaWZpZXIiLCJ0ZW5hbnQiOiJhY21lIiwiaWF0IjoxNzk2OTkwNDAwLCJleHAiOjE3OTY5OTA3MDAsImFwcHJhaXNlZC1hdCI6IjIwMjYtMTItMTFUMTI6MDA6MDBaIiwibGF5ZXIiOiJoYXJkd2FyZSIsImNsYXNzIjoidHBtMiIsInN0YXR1cyI6ImFmZmlybWluZyIsInRydXN0LXZlY3RvciI6eyJpbnN0YW5jZS1pZGVudGl0eSI6MiwiaGFyZHdhcmUiOjJ9LCJiYXNpcyI6eyJjaGVja3MiOlt7Im5hbWUiOiJhay1jZXJ0aWZpY2F0ZSIsIm91dGNvbWUiOiJwYXNzIn1dLCJ0cnVzdC1hbmNob3IiOiJhay1jYSJ9fQ",
+      "signature": "yyH5vQ9EG9BMVY0LQ_k6iQ7PI39JJyg7zTzB4XAw8TL36CfcMixX9J_io4cB-i0FqrV8CwtqLQB_09t4bnNEBQ"
+    },
+    {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6IlpHMXI1SjJmQUVqNVQyZDBuc28xRlc3dFQzcDc0WTVQeEtsTF9VVGpBTEEiLCJ0eXAiOiJhcitqd3QifQ",
+      "payload": "eyJqdGkiOiIxMTEyMTMxNDE1MTYxNzE4MTkxYTFiMWMxZDFlMWYyMCIsImlzcyI6InhrbXMtdmVyaWZpZXIiLCJ0ZW5hbnQiOiJhY21lIiwiaWF0IjoxNzk2OTkwNDAwLCJleHAiOjE3OTY5OTA3MDAsImFwcHJhaXNlZC1hdCI6IjIwMjYtMTItMTFUMTI6MDA6MDBaIiwibGF5ZXIiOiJib290IiwiY2xhc3MiOiJ0cG0yIiwic3RhdHVzIjoiYWZmaXJtaW5nIiwidHJ1c3QtdmVjdG9yIjp7Imluc3RhbmNlLWlkZW50aXR5IjoyLCJjb25maWd1cmF0aW9uIjoyLCJleGVjdXRhYmxlcyI6Mn0sImJhc2lzIjp7ImNoZWNrcyI6W3sibmFtZSI6InF1b3RlIiwib3V0Y29tZSI6InBhc3MifSx7Im5hbWUiOiJiYXNlbGluZSIsIm91dGNvbWUiOiJwYXNzIn1dLCJyZWZlcmVuY2UtdmFsdWVzIjoiZ29sZGVuIiwibWFuaWZlc3QtaWQiOiJtYW5pZmVzdC0xIiwic2lnbmVyIjoicnYtY2EiLCJiYXNlbGluZS1zb3VyY2UiOiJzaWduZWQifX0",
+      "signature": "kGPC57fQAGCVuFlvTlcYYIUMmeG_d_ClSTxPbs9G2NfAWAKFfUmvUcttbyThKvgqO8uKLZb_T31k80d6P8dADQ"
+    },
+    {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6IlpHMXI1SjJmQUVqNVQyZDBuc28xRlc3dFQzcDc0WTVQeEtsTF9VVGpBTEEiLCJ0eXAiOiJhcitqd3QifQ",
+      "payload": "eyJqdGkiOiIyMTIyMjMyNDI1MjYyNzI4MjkyYTJiMmMyZDJlMmYzMCIsImlzcyI6InhrbXMtdmVyaWZpZXIiLCJ0ZW5hbnQiOiJhY21lIiwiaWF0IjoxNzk2OTkwNDAwLCJleHAiOjE3OTY5OTA3MDAsImFwcHJhaXNlZC1hdCI6IjIwMjYtMTItMTFUMTI6MDA6MDBaIiwibGF5ZXIiOiJoYXJkd2FyZSIsImNsYXNzIjoiYW5kcm9pZC1rZXktYXR0ZXN0YXRpb24iLCJzdGF0dXMiOiJjb250cmFpbmRpY2F0ZWQiLCJ0cnVzdC12ZWN0b3IiOnsiaW5zdGFuY2UtaWRlbnRpdHkiOjk2LCJoYXJkd2FyZSI6OTZ9LCJiYXNpcyI6eyJjaGVja3MiOlt7Im5hbWUiOiJhbmRyb2lkLWtleS1hdHRlc3RhdGlvbiIsIm91dGNvbWUiOiJmb3JnZWQiLCJyZWFzb24iOiJhdHRlc3RhdGlvbiBjaGFpbiBkb2VzIG5vdCBlbmQgYXQgYSB0cnVzdGVkIHJvb3QifV0sInRydXN0LWFuY2hvciI6Imdvb2dsZS1yb290IiwiYm9vdC1zdGF0ZSI6IlZlcmlmaWVkIn19",
+      "signature": "Q2681SduApdljg5DwlhDRaPtzRvVRO5jhBYV8GlY5SbE1IT75BLTfxI5Yb-Z-U-EicahjzG3DK-Vrh7laKsxBQ"
+    }
+  ]
+}

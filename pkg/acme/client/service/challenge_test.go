@@ -276,6 +276,94 @@ func TestHTTP01TokenFile_RemoveAfterWebrootSwitch(t *testing.T) {
 	require.NoError(t, err, "cleanup must not remove a file in the switched-in webroot")
 }
 
+// TestSetupHTTP01Challenge_CleanupAfterWebrootSwitch drives the public
+// webroot lifecycle: the webroot symlink switches between setup and cleanup,
+// and cleanup removes the file setup created, not the same-named file in the
+// switched-in deployment.
+func TestSetupHTTP01Challenge_CleanupAfterWebrootSwitch(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	require.NoError(t, os.MkdirAll(first, 0o750))
+	link := filepath.Join(base, "webroot")
+	require.NoError(t, os.Symlink(first, link))
+	config := &Config{Challenge: ChallengeConfig{HTTP01: HTTP01Config{WebRoot: link}}}
+
+	const token = "public-switch-token"
+	server, err := SetupHTTP01Challenge(config, testLogger(), token, "ka")
+	require.NoError(t, err)
+	require.Nil(t, server)
+
+	victim := filepath.Join(second, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.MkdirAll(filepath.Dir(victim), 0o750))
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(second, link))
+
+	CleanupHTTP01TokenFile(link, token, testLogger())
+
+	_, err = os.Stat(filepath.Join(first, ".well-known", "acme-challenge", token))
+	assert.True(t, os.IsNotExist(err), "the token file setup created must be removed")
+	got, err := os.ReadFile(victim) //nolint:gosec // test temp dir
+	require.NoError(t, err, "cleanup must not remove a file in the switched-in webroot")
+	assert.Equal(t, "keep", string(got))
+}
+
+// TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement replaces the token file
+// at its own name after creation: the managed solver's removal leaves the
+// replacement, which is not the file it created.
+func TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "replaced-token"
+	tf, err := createHTTP01TokenFile(webroot, token, "ka", testLogger())
+	require.NoError(t, err)
+
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	replacement := tokenPath + ".new"
+	require.NoError(t, os.WriteFile(replacement, []byte("keep"), 0o600))
+	require.NoError(t, os.Rename(replacement, tokenPath))
+
+	tf.remove(testLogger())
+
+	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+	require.NoError(t, err, "removal must not unlink a replacement at the token name")
+	assert.Equal(t, "keep", string(got))
+}
+
+// TestCleanupHTTP01TokenFile_InPlaceReplacement is the same replacement
+// through the public write and cleanup.
+func TestCleanupHTTP01TokenFile_InPlaceReplacement(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "public-replaced-token"
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	replacement := tokenPath + ".new"
+	require.NoError(t, os.WriteFile(replacement, []byte("keep"), 0o600))
+	require.NoError(t, os.Rename(replacement, tokenPath))
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+
+	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
+	require.NoError(t, err, "cleanup must not unlink a replacement at the token name")
+	assert.Equal(t, "keep", string(got))
+}
+
+// TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace: cleanup of a token no
+// write created leaves a file of that name alone.
+func TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace(t *testing.T) {
+	webroot := t.TempDir()
+	const token = "foreign-token"
+	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
+	require.NoError(t, os.MkdirAll(filepath.Dir(tokenPath), 0o750))
+	require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+
+	_, err := os.Stat(tokenPath)
+	require.NoError(t, err, "cleanup must not remove a file it did not create")
+}
+
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
 // RFC 8555 Section 8.4: base64url(SHA-256(keyAuthorization)).
 func TestComputeDNS01Response(t *testing.T) {

@@ -26,6 +26,8 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -119,8 +121,8 @@ func RegisterRoleGrants() {
 // peer_attestation pair, peerAttestationPermissions.
 func userPermissions() []qrdbsdk.Permission {
 	perms := []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionWrite),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionDelete),
+		qrdbsdk.PermissionPasswordsWrite,
+		qrdbsdk.PermissionPasswordsDelete,
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
@@ -151,7 +153,7 @@ func operatorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 	}
 	perms = append(perms, auditorPermissions()...)
 	return append(perms, peerAttestationPermissions()...)
@@ -189,7 +191,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 // credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
 	return append([]qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
+		xkms.PermissionKeysUpdate,
 		qrdbsdk.Permission(auth.ResourceBootstrap + ":" + auth.ActionRead),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionCreate),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionGet),
@@ -207,7 +209,7 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}, devicePermissions()...)
 }
 
@@ -221,8 +223,8 @@ func governancePermissions() []qrdbsdk.Permission {
 // other role by default.
 func belowGatePermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
-		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
+		sshtenancy.PermissionService,
+		xkms.PermissionCertsIssueService,
 	}
 }
 
@@ -276,9 +278,26 @@ func endorsementPermissions() []qrdbsdk.Permission {
 	}
 }
 
+// deviceConfigurationPermissions returns the configure-devices permission,
+// acme_device_configurations:configure: who may define or delete the device
+// configurations a tenant pre-defines for enroll-01 (go-xkms#2615). The ACME
+// admin routes POST /api/v1/tenants/{id}/device-configurations and DELETE
+// /api/v1/tenants/{id}/device-configurations/{configId} gate on it; that
+// route table is not one of the three surfaces modulePermissions derives
+// from, so it is listed here. go-qrdb (v0.58.7-alpha) has no configure-devices
+// permission: xkms registers the name in go-qrdb's registry, declares its
+// ScopeSelf scope (module_scopes.go) and grants it to Admin with the rest of
+// modulePermissions; Owner holds it through registration. No other role holds
+// it by default, and it carries no governance duty.
+func deviceConfigurationPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
+	}
+}
+
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}
 }
 
@@ -342,6 +361,10 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range endorsementPermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range deviceConfigurationPermissions() {
 		set[string(p)] = struct{}{}
 	}
 

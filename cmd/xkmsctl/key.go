@@ -249,11 +249,7 @@ func getKey(cfg *Config, printer *Printer, keyID string) {
 		return
 	}
 
-	// Convert to KeyAttributes for printing
-	attrs := &client.KeyAttributes{
-		CN:      resp.KeyID,
-		KeyType: client.ParseKeyType(resp.KeyType),
-	}
+	attrs := keyAttributesFromGetKey(resp)
 
 	if err := printer.PrintKeyInfo(attrs); err != nil {
 		handleError(err)
