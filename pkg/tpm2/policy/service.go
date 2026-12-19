@@ -354,24 +354,39 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 }
 
 // signedBranches selects the branches of p holding an approval that the
-// scope's authority of its generation signed, at its epoch. Only these are
-// re-signed, so a stored approval no authority signed never receives a
-// fresh signature.
-func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy) (func(i int) bool, error) {
+// scope's authority of its generation signed at the scope's epoch, or at
+// epoch, the one a re-sign interrupted part-way signed at. Only these are
+// re-signed, so neither a stored approval no authority signed nor a genuine
+// one of an earlier epoch receives a fresh signature. A dropped approval is
+// logged.
+func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy, epoch uint64) (func(i int) bool, error) {
 	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
 		return nil, &TPMError{Scope: st.name, Op: "read counter name", Err: err}
 	}
 	return func(i int) bool {
-		return p.approvedAt(i) && approvalSigned(scope, counterName, p, i)
+		if !p.approvedAt(i) {
+			return false
+		}
+		if approvalSigned(scope, counterName, p, i, epoch) {
+			return true
+		}
+		s.logger.Warn("tpmpolicy: dropped a stored approval the policy authority did not sign at the scope's epoch",
+			slog.String("scope", st.name),
+			slog.String("policy", p.Name),
+			slog.Int("branch", i))
+		return false
 	}, nil
 }
 
-// approvalSigned reports whether the approval of p's branch i carries a
-// signature of the scope's authority of its generation over that branch at
-// its epoch.
-func approvalSigned(scope *Scope, counterName tpm2.TPM2BName, p *Policy, i int) bool {
+// approvalSigned reports whether the approval of p's branch i is at the
+// scope's epoch or at epoch and carries a signature of the scope's
+// authority of its generation over that branch at it.
+func approvalSigned(scope *Scope, counterName tpm2.TPM2BName, p *Policy, i int, epoch uint64) bool {
 	approval := p.Approvals[i]
+	if approval.Epoch != scope.Epoch && approval.Epoch != epoch {
+		return false
+	}
 	authority, err := scope.authority(approval.AuthorityGeneration)
 	if err != nil {
 		return false
@@ -439,12 +454,12 @@ func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, e
 			continue
 		}
 		var signed func(i int) bool
-		if signed, err = s.signedBranches(st, scope, p); err != nil {
+		if signed, err = s.signedBranches(st, scope, p, epoch); err != nil {
 			return nil, err
 		}
 		sign := signed
 		if p == changed {
-			sign = func(i int) bool { return signed(i) || restore(i) }
+			sign = func(i int) bool { return restore(i) || signed(i) }
 		}
 		if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, epoch, sign); err != nil {
 			return nil, err
@@ -756,7 +771,7 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 		}
 		if p.approved() {
 			var signed func(i int) bool
-			if signed, err = s.signedBranches(st, scope, p); err != nil {
+			if signed, err = s.signedBranches(st, scope, p, scope.Epoch); err != nil {
 				return err
 			}
 			if p.Approvals, err = s.approve(st, scope, p, next, scope.Epoch, signed); err != nil {

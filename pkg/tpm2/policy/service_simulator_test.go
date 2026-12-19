@@ -398,6 +398,29 @@ func TestService_ResignSkipsAnApprovalNoAuthoritySigned(t *testing.T) {
 	assert.False(t, got.approved())
 }
 
+// TestService_ResignSkipsAnApprovalFromAnEarlierEpoch proves a genuine
+// approval of an earlier epoch, stored back for a revoked branch, is not
+// re-signed at the current one.
+func TestService_ResignSkipsAnApprovalFromAnEarlierEpoch(t *testing.T) {
+	f := newSimFixture(t)
+	boot := f.createComposite("acme", "boot", pcrBranch(), authValueBranch())
+	f.createPolicy("acme", "other")
+	old := boot.Approvals[1]
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Approvals = []*Approval{nil, old}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	got, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, got.approvedAt(1), "no fresh signature for an approval of an earlier epoch")
+}
+
 // TestService_FailedRevokeIncrementReleasesTheScope: a revoke whose counter
 // increment fails releases the scope, so its next ordinary use finishes the
 // revoke.
