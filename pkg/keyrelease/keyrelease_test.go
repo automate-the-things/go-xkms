@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1534,6 +1535,151 @@ func TestReleaseKeyAuditFailureGivesBackAfterCancel(t *testing.T) {
 	got := f.records.load(t, testTenant, testKeyID)
 	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
 	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
+}
+
+
+// outageRecords is a record store whose next fails calls fail, as a store
+// in a short outage.
+type outageRecords struct {
+	*memRecords
+	fails *atomic.Int32
+}
+
+var errStoreOutage = errors.New("record store unavailable")
+
+func (o outageRecords) CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	if o.fails.Add(-1) >= 0 {
+		return false, errStoreOutage
+	}
+	return o.memRecords.CompareAndPut(ctx, tenant, expected, next)
+}
+
+func (o outageRecords) Load(ctx context.Context, tenant, backend, keyID string) (*keypolicy.Record, bool, error) {
+	if o.fails.Add(-1) >= 0 {
+		return nil, false, errStoreOutage
+	}
+	return o.memRecords.Load(ctx, tenant, backend, keyID)
+}
+
+// outageSink fails to record a release and starts a record store outage.
+type outageSink struct {
+	fails *atomic.Int32
+	err   error
+}
+
+func (s outageSink) RecordRelease(_ context.Context, ev AuditEvent) error {
+	if ev.Verdict == VerdictReleased {
+		s.fails.Store(3)
+	}
+	return s.err
+}
+
+// A release whose audit fails while the record store is briefly down
+// still gives back its use once the store is back.
+func TestReleaseKeyAuditFailureGivesBackAfterAStoreOutage(t *testing.T) {
+	f := newFixture(t)
+	f.records.strict = true
+	fails := new(atomic.Int32)
+	sinkErr := errors.New("audit store down")
+	r, err := NewReleaser(testRegistry(t), f.nonces, outageRecords{f.records, fails}, outageSink{fails: fails, err: sinkErr},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	req, _ := f.request(t)
+	req.Record.Policy.MaxUsageCount = 1
+	swapped, err := f.records.CompareAndPut(context.Background(), testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	rel, err := r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, sinkErr)
+	assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
+	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
+}
+
+// heldSink holds a release's audit until released, then fails it, as an
+// audit store that times out.
+type heldSink struct {
+	held    chan<- struct{}
+	release <-chan struct{}
+	err     error
+}
+
+func (s heldSink) RecordRelease(_ context.Context, ev AuditEvent) error {
+	if ev.Verdict != VerdictReleased {
+		return nil
+	}
+	s.held <- struct{}{}
+	<-s.release
+	return s.err
+}
+
+// Releases on many servers await their audits when a usage limit is set,
+// so the limit's base counts every one of their uses; the audits then fail
+// together, and the give-backs racing each other leave the base at the
+// uses the key had before them, so the limit's whole allowance is left.
+func TestReleaseKeyConcurrentAuditFailuresUnderALimitSetMeanwhile(t *testing.T) {
+	const servers, allowed = 16, 2
+	ctx := context.Background()
+	f := newFixture(t)
+	f.records.strict = true
+	seed, _ := f.request(t)
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	sinkErr := errors.New("audit store down")
+	held, release := make(chan struct{}), make(chan struct{})
+	errs := make(chan error, servers)
+	for range servers {
+		r, err := NewReleaser(testRegistry(t), f.nonces, f.records, heldSink{held: held, release: release, err: sinkErr},
+			WithClock(func() time.Time { return testNow }))
+		require.NoError(t, err)
+		req, _ := f.request(t)
+		req.Record = f.records.load(t, testTenant, testKeyID)
+		go func() {
+			_, err := r.ReleaseKey(ctx, req)
+			errs <- err
+		}()
+		<-held // its use is stored, its audit is pending
+	}
+
+	// The key management policy setter limits the key, as an unlimited
+	// key's limit, from the uses stored now.
+	cur := f.records.load(t, testTenant, testKeyID)
+	require.Equal(t, uint64(servers), cur.Usage.Uses)
+	limited := cur.Clone()
+	limited.Policy.Version++
+	limited.Policy.MaxUsageCount, limited.Policy.UsesBase = allowed, cur.Usage.Uses
+	swapped, err = f.records.CompareAndPut(ctx, testTenant, cur, limited)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	close(release)
+	for range servers {
+		err := <-errs
+		require.ErrorIs(t, err, sinkErr)
+		assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	}
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Zero(t, got.Usage.Uses, "every stored use is given back")
+	assert.Zero(t, got.OperationCounts[keypolicy.OpReleaseKey])
+	assert.Zero(t, got.Policy.UsesBase, "the limit's base counts none of the given-back uses")
+
+	// The limit's allowance releases, and only it.
+	for i := range allowed + 1 {
+		next, _ := f.request(t)
+		next.Record = f.records.load(t, testTenant, testKeyID)
+		rel, err := f.r.ReleaseKey(ctx, next)
+		if i < allowed {
+			require.NoError(t, err, "use %d of the limit releases", i+1)
+			continue
+		}
+		assert.Nil(t, rel)
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the limit's allowance is spent")
+	}
 }
 
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {

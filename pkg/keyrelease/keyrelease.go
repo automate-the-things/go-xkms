@@ -401,43 +401,77 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
-// giveBackAttempts bounds the guarded writes giveBack makes.
-const giveBackAttempts = 8
-
 // giveBackTimeout bounds the give-back of a release whose audit failed.
 const giveBackTimeout = 30 * time.Second
+
+// giveBackRetry is the first wait before giveBack retries a record store
+// that failed; each retry doubles it, up to giveBackMaxRetry.
+const (
+	giveBackRetry    = 10 * time.Millisecond
+	giveBackMaxRetry = time.Second
+)
 
 // giveBack takes back the release use stored as counted. While the stored
 // record is still counted it restores req.Record, the record read before;
 // once another writer has changed it, it takes one release use off the
-// record stored now, retrying while writers race it. A record deleted, or
-// no longer counting a release, has no use to give back. A usage limit set
-// since the use was counted took its base from a count that held the use,
-// so the base is lowered with it.
+// record stored now, retrying while writers race it. A record store
+// failure is retried until ctx ends, so a store outage shorter than that
+// does not keep the use. A record deleted, or no longer counting a
+// release, has no use to give back.
 func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy.Record) error {
 	expected, restored := counted, req.Record
-	for range giveBackAttempts {
+	wait := giveBackRetry
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		swapped, err := r.records.CompareAndPut(ctx, req.Tenant, expected, restored)
-		if err != nil || swapped {
-			return err
-		}
-		cur, found, err := r.records.Load(ctx, req.Tenant, req.Record.Backend, req.Record.KeyID)
-		if err != nil {
-			return err
-		}
-		if !found || cur.Usage.Uses == 0 || cur.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+		if err == nil && swapped {
 			return nil
 		}
-		expected, restored = cur, cur.Clone()
-		restored.Usage.Uses--
-		if p := restored.Policy; p != nil && p.MaxUsageCount > 0 && p.UsesBase >= counted.Usage.Uses {
-			p.UsesBase--
+		if err == nil {
+			var cur *keypolicy.Record
+			var found bool
+			if cur, found, err = r.records.Load(ctx, req.Tenant, req.Record.Backend, req.Record.KeyID); err == nil {
+				if !found || cur.Usage.Uses == 0 || cur.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+					return nil
+				}
+				expected, restored = cur, takeBack(cur, counted.Policy)
+				continue
+			}
 		}
-		if restored.OperationCounts[keypolicy.OpReleaseKey]--; restored.OperationCounts[keypolicy.OpReleaseKey] == 0 {
-			delete(restored.OperationCounts, keypolicy.OpReleaseKey)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
 		}
+		wait = min(2*wait, giveBackMaxRetry)
 	}
-	return fmt.Errorf("key policy record changed on each of %d attempts", giveBackAttempts)
+}
+
+// takeBack returns cur with one release use taken off. The base of the
+// usage limit cur enforces is lowered with it unless that limit is the one
+// at, the policy the use was counted under, enforced: a limit set since
+// took its base from a count that held the use, whichever other uses were
+// given back meanwhile.
+func takeBack(cur *keypolicy.Record, at *keypolicy.Policy) *keypolicy.Record {
+	next := cur.Clone()
+	next.Usage.Uses--
+	if p := next.Policy; p != nil && p.MaxUsageCount > 0 && p.UsesBase > 0 && !sameLimit(p, at) {
+		p.UsesBase--
+	}
+	if next.OperationCounts[keypolicy.OpReleaseKey]--; next.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+		delete(next.OperationCounts, keypolicy.OpReleaseKey)
+	}
+	return next
+}
+
+// sameLimit reports whether p is the limited policy at, unchanged since.
+func sameLimit(p, at *keypolicy.Policy) bool {
+	return at != nil && at.MaxUsageCount > 0 &&
+		p.Version == at.Version && p.UpdatedAt == at.UpdatedAt && p.MaxUsageCount == at.MaxUsageCount
 }
 
 // decision is what a passed judgement seals with.
