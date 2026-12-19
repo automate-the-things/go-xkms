@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // unloggedWarningText is the part of the start-up warning that names the
@@ -62,10 +63,12 @@ func captureUnloggedWarnings(t *testing.T) *countingHandler {
 // once-per-process warning.
 func TestIssuanceLog_UnloggedWarnsOncePerProcess(t *testing.T) {
 	h := captureUnloggedWarnings(t)
-	optOut := func(p *MultiIdentityParams) { p.UnloggedIssuance = true }
-
-	newIssuanceLogTestCA(t, optOut)
-	newIssuanceLogTestCA(t, optOut)
+	for range 2 {
+		params := newIssuanceLogTestParams(t)
+		params.UnloggedIssuance = true
+		_, err := NewFromMultiIdentityConfig(params)
+		require.NoError(t, err)
+	}
 
 	assert.Equal(t, 1, h.warnings(), "two CAs built with UnloggedIssuance log the start-up warning once")
 }
@@ -73,7 +76,10 @@ func TestIssuanceLog_UnloggedWarnsOncePerProcess(t *testing.T) {
 func TestIssuanceLog_LoggedCAWarnsNothing(t *testing.T) {
 	h := captureUnloggedWarnings(t)
 
-	newIssuanceLogTestCA(t, func(p *MultiIdentityParams) { p.IssuanceLog = &recordingIssuanceLog{} })
+	params := newIssuanceLogTestParams(t)
+	params.IssuanceLog = &recordingIssuanceLog{}
+	_, err := NewFromMultiIdentityConfig(params)
+	require.NoError(t, err)
 
 	assert.Equal(t, 0, h.warnings(), "a CA built with IssuanceLog logs no unlogged-issuance warning")
 }

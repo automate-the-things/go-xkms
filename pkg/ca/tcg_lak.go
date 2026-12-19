@@ -156,6 +156,10 @@ func (ca *CA) IssueLAKCertificate(
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
