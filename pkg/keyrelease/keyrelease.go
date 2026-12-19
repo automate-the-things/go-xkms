@@ -443,7 +443,10 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	if maxAge == 0 {
 		maxAge = r.maxAge
 	}
-	if r.now().Sub(issued) > maxAge {
+	// An issue time that is unset or after the clock read now cannot bound
+	// the evidence's age.
+	consumed := r.now()
+	if issued.IsZero() || issued.After(consumed) || consumed.Sub(issued) > maxAge {
 		return decision{}, refuse(ErrEvidenceStale, "")
 	}
 
