@@ -16,6 +16,8 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"slices"
 )
 
 // DatabaseName is the go-qrdb database the registry's DAOs live in. The
@@ -119,15 +121,35 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if !bytes.HasPrefix(bytes.TrimSpace(form.Approvals), []byte("{")) {
-		return json.Unmarshal(wire.Policy, &e.Policy)
+		if err := json.Unmarshal(wire.Policy, &e.Policy); err != nil {
+			return err
+		}
+		// A service built before branches could be approved in part reads
+		// an array holding a nil entry as a revoked policy, and never
+		// re-signs it: it stays revoked here too, so an upgrade does not
+		// reactivate the approvals it holds.
+		if slices.Contains(e.Policy.Approvals, nil) {
+			e.Policy.revoke()
+		}
+		return nil
 	}
 	partial := partialPolicy{Policy: &e.Policy}
 	if err := json.Unmarshal(wire.Policy, &partial); err != nil {
 		return err
 	}
 	e.Policy.Approvals = partial.Approvals.Branches
+	// Only a policy approved in part is stored in this form. Any other
+	// content is refused, rather than read as a revoked policy whose revoke
+	// would report success without moving the scope's counter.
+	if !e.Policy.partial() {
+		return errMalformedPartialApproval
+	}
 	return nil
 }
+
+// errMalformedPartialApproval refuses a stored policy whose approvals are an
+// object but which is not approved in part.
+var errMalformedPartialApproval = errors.New("tpmpolicy: a stored partial approval does not match its policy's branches")
 
 // assignmentEntity records the policy an object of a tenant uses. Key is
 // "<tenant>/<object ID>".
