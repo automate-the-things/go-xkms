@@ -635,6 +635,49 @@ func TestEnforce_GenerateKeyJudgesTheBackendTemplate(t *testing.T) {
 	require.NoError(t, err, "the P-256 template's scheme is allowed")
 }
 
+
+// azureProvider is a key provider that reports itself as Azure Key Vault,
+// which signs an ECDSA key only under the hash its curve names.
+type azureProvider struct{ types.KeyProvider }
+
+func (azureProvider) Type() types.BackendType { return types.BackendTypeAzureKV }
+
+type azureBackend struct{ Backend }
+
+func (b azureBackend) KeyProvider() types.KeyProvider {
+	return azureProvider{b.Backend.KeyProvider()}
+}
+
+// TestEnforce_GenerateKeyJudgesAzureECDSASchemes: a P-384 key on Azure Key
+// Vault signs only ECDSA-SHA384, so a SHA256-only policy refuses it.
+func TestEnforce_GenerateKeyJudgesAzureECDSASchemes(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = azureBackend{e.svc.backends["software"]}
+	gen := func(id string) error {
+		_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: id, KeyType: "signing", Algorithm: "ecdsa", Curve: "P-384"})
+		return err
+	}
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	require.ErrorIs(t, gen("p384-sha256"), cryptoagility.ErrNoAllowedAlgorithm)
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA384)})
+	require.NoError(t, gen("p384-sha384"))
+}
+
+// TestEnforce_GenerateKeyPurposeDoesNotExemptEd25519: an Ed25519 key is a
+// signing key whatever purpose the request names, so a policy allowing no
+// Ed25519 signature refuses it.
+func TestEnforce_GenerateKeyPurposeDoesNotExemptEd25519(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	for _, keyType := range []string{"encryption", "storage"} {
+		_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+			Backend: "software", KeyID: "ed-" + keyType, KeyType: keyType, Algorithm: "ed25519",
+		})
+		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, keyType)
+	}
+}
+
 // TestGCPKMSSignatureTemplate: a GCP KMS key is named by the one scheme of
 // the template GenerateKey creates it from, and a key with no template
 // signs with nothing.

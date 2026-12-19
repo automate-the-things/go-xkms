@@ -218,9 +218,18 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 		return nil
 	}
 	if use == cryptoagility.UseSignedDocument && b != nil {
-		if kp := b.KeyProvider(); kp != nil && kp.Type() == types.BackendTypeGCPKMS {
-			if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
-				names = templateSignatureNames(attrs, algorithms)
+		if kp := b.KeyProvider(); kp != nil {
+			switch kp.Type() {
+			case types.BackendTypeGCPKMS:
+				if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
+					names = templateSignatureNames(attrs, algorithms)
+				}
+			case types.BackendTypeAzureKV:
+				// Azure Key Vault signs an ECDSA key only under the
+				// hash its curve names (ES256, ES384, ES512).
+				if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
+					names = []cryptoagility.Name{signatureName(attrs, ecdsaRatedHash(attrs, crypto.SHA512), false)}
+				}
 			}
 		}
 	}
@@ -256,9 +265,13 @@ func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoag
 		}
 		return cryptoagility.UseStoredSecret, []cryptoagility.Name{name}, true
 	}
+	// A purpose exempts only a key that can serve it: an Ed25519 key
+	// signs and does nothing else, whatever purpose the request names.
 	switch attrs.KeyType {
 	case types.KeyTypeEncryption, types.KeyTypeEncapsulation, types.KeyTypeStorage:
-		return "", nil, false
+		if attrs.KeyAlgorithm != x509.Ed25519 {
+			return "", nil, false
+		}
 	}
 	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
 		name := cryptoagility.Name(q.Algorithm)
