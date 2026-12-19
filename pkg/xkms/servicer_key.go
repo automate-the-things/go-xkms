@@ -770,11 +770,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
 	}
-	srcVersion, err := srcKey.current()
-	if err != nil {
+	if _, err := srcKey.current(); err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
 	}
-	srcAttrs := srcVersion.attrs
 
 	if err := keyversion.CheckKeyID(req.DestKeyID); err != nil {
 		return nil, err
@@ -800,11 +798,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
-	srcVersion, err = srcKey.current()
+	srcVersion, err := srcKey.current()
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
 	}
-	srcAttrs = srcVersion.attrs
+	srcAttrs := srcVersion.attrs
 	measuredBits, err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs)
 	if err != nil {
 		return nil, err
