@@ -27,6 +27,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 )
 
 // DatabaseName is the qrdb database that holds the platform trust roots.
@@ -697,7 +698,7 @@ func (s *DAOStore) storedByPurpose(ctx context.Context, purpose CertPurpose) ([]
 // CertificatesByPurpose is GetByPurpose for the context-free PurposeLister
 // read path the attestation and image verifiers appraise over. For
 // PurposeSynced it returns the roots quarantine withdraws by the rule
-// ReadPlatformRootSnapshot applies (platformWithdrawals).
+// the platform trust-root snapshot applies (platformWithdrawals).
 func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error) {
 	ctx := context.Background()
 	certs, err := s.GetByPurpose(ctx, purpose)
@@ -815,33 +816,48 @@ func (s *DAOStore) removedAcross(ctx context.Context, lists []*TrustRootListEnti
 	return removed, nil
 }
 
-// ReadPlatformRootSnapshot reads the quarantined roots, the withdrawn
+// init registers the platform trust-root snapshot reader with the internal
+// rootsnapshot package: the snapshot is the appraisal's integration
+// surface, not an exported operation, since sdk/go re-exports DAOStore by
+// alias and the quarantine and removal state the appraisal reads is no
+// client operation.
+func init() {
+	rootsnapshot.Register(func(ctx context.Context, store *DAOStore) (platformRootSnapshot, error) {
+		if store == nil {
+			return platformRootSnapshot{}, ErrStoreClosed
+		}
+		return store.platformRootSnapshot(ctx)
+	})
+}
+
+// platformRootSnapshot is the platform trust-root store as one
+// attestation-key appraisal judges by (rootsnapshot.Snapshot). Its
+// withdrawals are those that bind PurposeTPMManufacturer: a list of
+// another purpose neither adds nor cancels one. Quarantined names the
+// roots held as PurposeSynced, a record's or the quarantine list's,
+// whether or not the current PurposeTPMManufacturer list carries them (a
+// list grant never lifts a quarantine). Removed names the roots the
+// PurposeTPMManufacturer list withdrew, and the roots removed one by one
+// or dropped by the quarantine list that the current
+// PurposeTPMManufacturer list does not grant. Positions are those of the
+// held quarantine list and attestation-key root list.
+type platformRootSnapshot = rootsnapshot.Snapshot[RootListPosition]
+
+// platformRootSnapshot reads the quarantined roots, the withdrawn
 // fingerprints and the list positions an appraisal judges by. The list
 // records are read once and both the positions and the list withdrawals
 // come from that read: a list applied during the call is either wholly in
 // the snapshot or wholly absent, never reported by one part and judged by
 // the other (docs/SPEC.md trust-root-list-sync, #3105).
-//
-// The snapshot is the appraisal's integration surface, not a DAOStore
-// method: sdk/go re-exports DAOStore by alias, and the quarantine and
-// removal state the appraisal reads is no client operation.
-func ReadPlatformRootSnapshot(ctx context.Context, store *DAOStore) (PlatformRootSnapshot, error) {
-	if store == nil {
-		return PlatformRootSnapshot{}, ErrStoreClosed
-	}
-	return store.platformRootSnapshot(ctx)
-}
-
-// platformRootSnapshot is ReadPlatformRootSnapshot of s.
-func (s *DAOStore) platformRootSnapshot(ctx context.Context) (PlatformRootSnapshot, error) {
+func (s *DAOStore) platformRootSnapshot(ctx context.Context) (platformRootSnapshot, error) {
 	if s.closed.Load() {
-		return PlatformRootSnapshot{}, ErrStoreClosed
+		return platformRootSnapshot{}, ErrStoreClosed
 	}
 	lists, quarantined, removed, err := s.platformWithdrawals(ctx)
 	if err != nil {
-		return PlatformRootSnapshot{}, err
+		return platformRootSnapshot{}, err
 	}
-	snap := PlatformRootSnapshot{Quarantined: quarantined, Removed: removed}
+	snap := platformRootSnapshot{Quarantined: quarantined, Removed: removed}
 	for _, list := range lists {
 		// Only the lists the judgement reads are reported: a list of
 		// another purpose neither withdraws nor restores a root for it.

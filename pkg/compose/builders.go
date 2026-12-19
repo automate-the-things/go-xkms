@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -276,12 +277,12 @@ func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
 
 // PlatformRootSnapshot reads the active store once, so one appraisal judges
 // by one store.
-func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (truststore.PlatformRootSnapshot, error) {
+func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
 	store := r.store()
 	if store == nil {
-		return truststore.PlatformRootSnapshot{}, errTrustRootsUnwired
+		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, errTrustRootsUnwired
 	}
-	return truststore.ReadPlatformRootSnapshot(ctx, store)
+	return rootsnapshot.Read[truststore.RootListPosition](ctx, store)
 }
 
 // errTrustRootsUnwired is the error of a read of activeTrustRoots while no

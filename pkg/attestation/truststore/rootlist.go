@@ -116,30 +116,6 @@ type RootListPositioner interface {
 	RootListPositions() ([]RootListPosition, error)
 }
 
-// PlatformRootSnapshot is the platform trust-root store as one
-// attestation-key appraisal judges by: the quarantined roots, the withdrawn
-// fingerprints and the positions of the lists held, all taken as of one
-// state of the list records, so the positions name exactly the lists whose
-// withdrawals the snapshot carries. The withdrawals are those that bind
-// PurposeTPMManufacturer: a list of another purpose neither adds nor
-// cancels one.
-type PlatformRootSnapshot struct {
-	// Quarantined are the fingerprints of the roots held as PurposeSynced,
-	// a record's or the quarantine list's, whether or not the current
-	// PurposeTPMManufacturer list carries them: a list grant never lifts
-	// a quarantine.
-	Quarantined []string
-	// Removed are the fingerprints of the roots the PurposeTPMManufacturer
-	// list withdrew, and of the roots removed one by one or dropped by the
-	// quarantine list that the current PurposeTPMManufacturer list does
-	// not grant.
-	Removed []string
-	// Positions are the positions of the held quarantine list and
-	// attestation-key root list, the lists the withdrawals are judged by,
-	// sorted by purpose.
-	Positions []RootListPosition
-}
-
 // RootListPAE is the DSSE pre-authentication encoding an authority signs:
 // "DSSEv1" SP LEN(type) SP type SP LEN(body) SP body.
 func RootListPAE(payload []byte) []byte {
