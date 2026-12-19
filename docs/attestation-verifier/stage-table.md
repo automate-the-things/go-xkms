@@ -59,9 +59,11 @@ entries is judged as before: a quote that lacks a register it names is
 3. An event whose digest differs from the signed one, or a named event the
    log lacks, refuses the quote (`baseline: forged`) and is named by its
    stage. So does an EFI variable event on a replayed register whose data
-   is not one `UEFI_VARIABLE_DATA` structure, named by its register and
+   is not one `UEFI_VARIABLE_DATA` structure, or whose recorded digest is
+   not the digest of that data (for `EV_EFI_VARIABLE_BOOT`, of the
+   variable's data alone is accepted too), named by its register and
    position: it makes no claim.
-4. When the baseline passes, every event of every replayed register makes
+4. When the events and the final values match, every event of every replayed register makes
    one claim, in `firmware_stages` or `boot_stages`:
    - `measured`: an event the table names;
    - `unlisted`: an event no entry names, reported by register and
@@ -77,6 +79,12 @@ entries is judged as before: a quote that lacks a register it names is
      An unlisted event is a different answer from an altered one: the
      altered one refuses the quote.
    - `endorsed` or `absent`: a stage with no register, as above.
+
+   A claim that is neither `measured` nor `endorsed` leaves the baseline
+   `absent` (the result is not verified, with no cryptographic failure),
+   naming each such stage or event; the claims are still returned. A caller
+   that admits on `verified` alone never admits a boot whose stages do not
+   affirm.
 5. The signed results gain a `firmware` result, between `hardware` and
    `boot`, only when there are firmware stage claims. Each lists its stages
    under `basis.stages`. The firmware result rests on the quote, the event
@@ -93,11 +101,15 @@ Firmware event at PCR 0 event 2: unlisted (sha256 0e0e...)
 Boot stage kernel: measured at PCR 4 event 0 (sha256 0404...)
 ```
 
+An unlisted claim made by register alone prints as
+`Firmware events at PCR 4: unlisted`.
+
 ## List every event
 
 Every event on every register the quote covers and the log replays is a
 stage or is unlisted, separators included. Write an entry for each event
-your firmware extends, or expect the layer to warn.
+your firmware extends, or expect the layer to warn and the quote not to
+verify.
 
 ## When not to use a stage table
 
