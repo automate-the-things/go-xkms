@@ -279,11 +279,12 @@ func TestService_UpdateBranchRestoresALegacyBranchByItsDefaultName(t *testing.T)
 	require.NoError(t, f.sign("acme", key), "branch-2 releases the registered image")
 }
 
-// TestService_UpdateBranchRestoresARecoveryBranch proves a revoked policy's
-// branch without a pcr condition, such as a password recovery branch, is
-// restored alone by an update naming it with no reference values, while a
-// pcr branch still needs signed reference values.
-func TestService_UpdateBranchRestoresARecoveryBranch(t *testing.T) {
+// TestService_UpdateBranchNeedsSignedReferenceValues proves no update
+// restores a revoked branch without signed reference values: neither a pcr
+// branch nor a branch without a pcr condition, such as a password recovery
+// branch, is re-approved by an update with no CoRIM, and a refused update
+// leaves the revoked branch revoked.
+func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
 	f.createComposite("acme", "boot", named(pcrBranch(), "current"), named(authValueBranch(), "recovery"))
@@ -296,14 +297,10 @@ func TestService_UpdateBranchRestoresARecoveryBranch(t *testing.T) {
 	require.Error(t, f.sign("acme", key), "recovery stays revoked after the pcr update")
 
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "current", nil)
-	require.ErrorIs(t, err, ErrPCRConditionNeedsReference, "a pcr branch needs signed reference values")
-
-	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "recovery", nil)
-	require.NoError(t, err)
-	assert.NotNil(t, updated.Approvals[0], "current keeps its approval")
-	assert.NotNil(t, updated.Approvals[1], "recovery is restored")
-	require.NoError(t, f.sign("acme", key), "the password releases the key through recovery")
-	require.Error(t, f.sign("acme", withoutPassword(key)), "the booted image is not the registered one")
+	require.Error(t, err, "a pcr branch needs signed reference values")
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "recovery", nil)
+	require.Error(t, err, "a revoked recovery branch is not restored without signed reference values")
+	require.Error(t, f.sign("acme", key), "recovery stays revoked")
 }
 
 // TestService_PartialApprovalReportsTheTPMBranchIndex proves a refusal names
