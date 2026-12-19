@@ -88,3 +88,90 @@ func TestHarness_APIServerReady(t *testing.T) {
 		})
 	}
 }
+
+// TestHarness_RunScopedOwnership holds that every container a harness starts
+// is named under its run and labelled with it: the CI stale-stack reaper
+// removes only names under the CI prefix, so a container named outside the
+// run outlives a job that died before its cleanup.
+func TestHarness_RunScopedOwnership(t *testing.T) {
+	t.Setenv(RunEnv, "go-xkms-ci-7-1-10")
+	run, err := runScope()
+	if err != nil {
+		t.Fatalf("runScope: %v", err)
+	}
+	if run != "go-xkms-ci-7-1-10" {
+		t.Fatalf("runScope = %q, want %s's value", run, RunEnv)
+	}
+	etcd, api := containerNames(run, "abcd1234")
+	for _, name := range []string{etcd, api} {
+		if !strings.HasPrefix(name, "go-xkms-ci-") || !strings.HasPrefix(name, run+"-") || !strings.HasSuffix(name, "-abcd1234") {
+			t.Errorf("container %q is not named under run %s with id abcd1234", name, run)
+		}
+	}
+	if etcd == api {
+		t.Errorf("etcd and API server share the name %q", etcd)
+	}
+	labels := strings.Join(ownerLabels(run, "abcd1234"), " ")
+	for _, want := range []string{harnessLabel + "=abcd1234", harnessRunLabel + "=" + run} {
+		if !strings.Contains(labels, "--label "+want) {
+			t.Errorf("owner labels %q lack %s", labels, want)
+		}
+	}
+
+	t.Setenv(RunEnv, "")
+	if run, err := runScope(); err != nil || run != defaultRun {
+		t.Errorf("runScope with %s unset = %q, %v; want %s", RunEnv, run, err, defaultRun)
+	}
+	t.Setenv(RunEnv, "go-xkms-ci-1;rm")
+	if _, err := runScope(); err == nil {
+		t.Errorf("runScope accepted %s=%q", RunEnv, "go-xkms-ci-1;rm")
+	}
+}
+
+// TestFreePorts_ParallelHarnessesNeverShare holds that two harnesses started
+// in parallel are never handed the same loopback port, even when the kernel
+// reports one port free twice: the containers bind it only after the probe
+// listener closes, so the second harness's etcd or API server would fail to
+// listen, or the first's client would reach the second's server.
+func TestFreePorts_ParallelHarnessesNeverShare(t *testing.T) {
+	probes := []int{41001, 41002, 41003, 41001, 41002, 41003, 41004, 41005, 41006}
+	orig := probePort
+	t.Cleanup(func() { probePort = orig })
+	next := 0
+	probePort = func() (int, error) {
+		p := probes[next%len(probes)]
+		next++
+		return p, nil
+	}
+
+	first, err := freePorts(3)
+	if err != nil {
+		t.Fatalf("first harness: %v", err)
+	}
+	t.Cleanup(func() { releasePorts(first) })
+	second, err := freePorts(3)
+	if err != nil {
+		t.Fatalf("second harness: %v", err)
+	}
+	t.Cleanup(func() { releasePorts(second) })
+
+	seen := map[int]bool{}
+	for _, p := range append(append([]int{}, first...), second...) {
+		if seen[p] {
+			t.Fatalf("port %d handed to two live harnesses: %v and %v", p, first, second)
+		}
+		seen[p] = true
+	}
+
+	// Released ports are handed out again.
+	releasePorts(first)
+	next = 0
+	third, err := freePorts(3)
+	if err != nil {
+		t.Fatalf("third harness after the first released: %v", err)
+	}
+	releasePorts(third)
+	if third[0] != first[0] {
+		t.Errorf("third harness got %v, want the released %v", third, first)
+	}
+}
