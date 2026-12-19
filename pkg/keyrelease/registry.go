@@ -63,3 +63,27 @@ func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	class, ok := r.classes[format]
 	return class, ok
 }
+
+
+// protocolBound reports whether evidence in format must bind the recipient
+// key by the protocol's binding digest: a confidential-VM format of
+// protocolBoundFormats, or any format registered under the same class as
+// one, so a further report-data format registered for a confidential-VM
+// class carries its binding requirement with its registration.
+func (r *Registry) protocolBound(format EvidenceFormat) bool {
+	if protocolBoundFormats[format] {
+		return true
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	class, ok := r.classes[format]
+	if !ok {
+		return false
+	}
+	for f := range protocolBoundFormats {
+		if have, ok := r.classes[f]; ok && have == class {
+			return true
+		}
+	}
+	return false
+}
