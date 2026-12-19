@@ -154,7 +154,11 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
 // attestation key is recorded beside it (appraisal.Results).
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+//
+// extra are further appraisal options, applied after these; the platform
+// trust-root store (appraisal.WithPlatformRoots) is passed this way, so a
+// root the store has withdrawn anchors nothing the served Appraiser judges.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -172,11 +176,17 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
+	opts = append(opts, extra...)
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
@@ -334,6 +344,13 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		return nil, &CANoIdentitiesError{}
 	}
 	root := p.Config.Identity[0]
+	if root.IsOfflineRoot() {
+		// An offline root has no key here (go-xkms#3061): the CA's own
+		// keystore is the issuing identity's.
+		if issuing := p.Config.IssuingIdentity(); issuing != nil {
+			root = *issuing
+		}
+	}
 	keyStore, err := p.BackendForStore(root.Subject.CommonName, root.GetStoreType())
 	if err != nil {
 		return nil, &CAOperationError{Operation: "resolve keystore", Err: err}
@@ -381,12 +398,25 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
 	// created over existing state.
+	//
+	// Under an offline root, ca.ErrAwaitingIssuedCA from Load or Init is a
+	// state, not a failed start (go-xkms#3061): the CA is returned and
+	// refuses issuance until `xkmsctl ca import` brings the certificates
+	// the offline root signed for the requests `xkmsctl ca requests` gives.
 	if err := trustedCA.Load(ctx); err != nil {
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+			return trustedCA, nil
+		}
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}
 		}
 		logger.Info("No existing CA found, initializing new CA", "reason", err.Error())
 		if err := trustedCA.Init(ctx); err != nil {
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+				return trustedCA, nil
+			}
 			return nil, &CAOperationError{Operation: "initialize new CA", Err: err}
 		}
 	}

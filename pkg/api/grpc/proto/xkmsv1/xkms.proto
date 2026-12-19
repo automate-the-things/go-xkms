@@ -585,6 +585,17 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:read";
   }
 
+  // OfflineSigningRequests lists the signing requests of the children of an
+  // offline root still waiting for their certificate.
+  rpc OfflineSigningRequests(OfflineSigningRequestsRequest) returns (OfflineSigningRequestsResponse) {
+    option (qrdb.v1.permission) = "certs:read";
+  }
+
+  // ImportIssuedCA imports one CA certificate the offline root signed.
+  rpc ImportIssuedCA(ImportIssuedCARequest) returns (ImportIssuedCAResponse) {
+    option (qrdb.v1.permission) = "certs:issue";
+  }
+
   // ==================== TCG Certificate Operations ====================
 
   // IssueEKCertificate issues an Endorsement Key certificate for a TPM.
@@ -1564,6 +1575,16 @@ message SignRequest {
   // refuses to sign unless the backend the request resolves to reports that
   // store type. Empty skips the check.
   string key_store = 8;
+  // key_version, when set, names the key version the caller checked. The
+  // service refuses to sign (FailedPrecondition, a version conflict) unless
+  // it is the key's current version. Zero signs with the current version.
+  uint32 key_version = 9;
+  // signature_algorithm, when set, names the signing scheme the caller
+  // checked, as a cryptographic agility signature name ("ECDSA-SHA256",
+  // "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+  // (FailedPrecondition, a version conflict) unless the request selects that
+  // scheme on the current version. Empty skips the check.
+  string signature_algorithm = 10;
 }
 
 // SignResponse contains the signature
@@ -3628,6 +3649,36 @@ message IsRevokedResponse {
   string message = 3;
 }
 
+// OfflineSigningRequest is the signing request of one child of an offline
+// root.
+message OfflineSigningRequest {
+  string common_name = 1;
+  bytes csr_pem = 2;
+}
+
+// OfflineSigningRequestsRequest asks for the waiting children's requests.
+message OfflineSigningRequestsRequest {}
+
+// OfflineSigningRequestsResponse lists the requests and the identities
+// still waiting.
+message OfflineSigningRequestsResponse {
+  repeated OfflineSigningRequest requests = 1;
+  repeated string awaiting = 2;
+}
+
+// ImportIssuedCARequest carries one CA certificate the offline root signed,
+// PEM or DER.
+message ImportIssuedCARequest {
+  bytes certificate_pem = 1;
+}
+
+// ImportIssuedCAResponse names the identity completed and those still
+// waiting.
+message ImportIssuedCAResponse {
+  string common_name = 1;
+  repeated string awaiting = 2;
+}
+
 // ==================== TCG Certificate Messages ====================
 
 // IssueEKCertificateRequest requests issuance of an Endorsement Key certificate.
@@ -5007,6 +5058,10 @@ message AppraiseAttestationQuoteRequest {
   // the measured tier; a set log with no entries is an empty log, which is
   // judged, never taken as absent.
   AttestationLaunchLog launch_log = 9;
+  // ek_certificate_pem is the endorsement-key certificate of the TPM that
+  // holds the attestation key. Optional; with it the Verifier judges the
+  // AK hardware-rooted or platform-rooted.
+  bytes ek_certificate_pem = 10;
 }
 
 // AttestationLaunchLog wraps a node measurement log so that an absent log
@@ -5082,6 +5137,14 @@ message AttestationResult {
   // policy_exceptions are the proven launches that ran under a policy
   // exception.
   repeated AttestationPolicyException policy_exceptions = 18;
+  // root_class is what the attestation key is rooted in: "hardware-rooted",
+  // "platform-rooted" or "virtual". Unset when the Verifier could not
+  // establish it.
+  string root_class = 19;
+  // firmware_stages and boot_stages are the claims of the stages a stage
+  // table names, one per stage, in the firmware and the boot layer.
+  repeated AttestationStageClaim firmware_stages = 20;
+  repeated AttestationStageClaim boot_stages = 21;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
@@ -5109,6 +5172,20 @@ message AttestationPolicyException {
   string kind = 2;
   string grant = 3;
   string image_digest = 4;
+}
+
+// AttestationStageClaim is one boot stage: measured or unlisted at a
+// register and position, or endorsed or absent with neither.
+message AttestationStageClaim {
+  string stage = 1;
+  string class = 2;
+  // register and position place an event; unset for a stage no event
+  // measures, so position 0 is told apart from no position.
+  optional uint32 register = 3;
+  optional uint32 position = 4;
+  string algorithm = 5;
+  bytes digest = 6;
+  string report = 7;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots
