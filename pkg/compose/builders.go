@@ -175,9 +175,9 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 }
 
 // buildAttestationAppraiser is BuildAttestationAppraiser whose appraiser
-// reads composed while svc serves no trust-root store: Build passes the
-// store it composed, so its appraiser judges by that store before Wire
-// hands it to svc.
+// reads composed until Wire hands it to a service: Build passes the store
+// it composed, so its appraiser judges by that store, never by a store svc
+// served before.
 func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService], extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
@@ -229,8 +229,8 @@ func appraiserPlatformRoots(svc *xkms.XKMSService, composed *truststore.DAOStore
 // a service (served), that service's store is the only one read: a store
 // wired in its place is read from the next appraisal on, and with none
 // wired every read fails with appraisal.ErrStoreUnavailable, never falling
-// back to the store first composed. Before that, the store svc serves is
-// read, else composed. An appraiser that cannot read the store cannot tell
+// back to the store first composed. Before that, composed is read, and
+// only without one (BuildAttestationAppraiser) the store svc serves. An appraiser that cannot read the store cannot tell
 // whether a root was withdrawn, so it never judges as though none was.
 type activeTrustRoots struct {
 	svc      *xkms.XKMSService
@@ -244,12 +244,16 @@ func (r activeTrustRoots) store() *truststore.DAOStore {
 			return svc.TrustRootStore()
 		}
 	}
-	if r.svc != nil {
-		if store := r.svc.TrustRootStore(); store != nil {
-			return store
-		}
+	// Build's appraiser judges by the store Build composed until Wire
+	// hands that store to a service: the store the service served before
+	// (a previous composition's) is never read in its place.
+	if r.composed != nil {
+		return r.composed
 	}
-	return r.composed
+	if r.svc != nil {
+		return r.svc.TrustRootStore()
+	}
+	return nil
 }
 
 // CertificatesByPurpose returns the active store's roots of purpose.
