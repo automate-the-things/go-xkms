@@ -799,6 +799,16 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 		if rec.CN != attrs.CN {
 			return nil
 		}
+		// One common name may name several keys (another partition,
+		// algorithm, key type or backend): only a record of this same key
+		// is a user of it.
+		recAttrs, err := rec.keyAttributes()
+		if err != nil {
+			return err
+		}
+		if !sameBackendKey(recAttrs, attrs) {
+			return nil
+		}
 		other, ok := new(big.Int).SetString(rec.Serial, 10)
 		if !ok {
 			return &errs.Message{Msg: "ca: issued key record has an invalid serial"}
@@ -827,6 +837,13 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 func samePublicKey(a, b crypto.PublicKey) bool {
 	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
 	return ok && eq.Equal(b)
+}
+
+// sameBackendKey reports whether a and b name one keystore key: the same key
+// identifier (tenant, partition, store type, key type, common name and
+// algorithm) in the same registered backend.
+func sameBackendKey(a, b *types.KeyAttributes) bool {
+	return a.ID() == b.ID() && a.Backend == b.Backend
 }
 
 // =============================================================================
@@ -1210,7 +1227,11 @@ func (ca *CA) resolveIssuedKeyAttributes(ctx context.Context, serial *big.Int) (
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
 	}
+	return rec.keyAttributes()
+}
 
+// keyAttributes rebuilds the KeyAttributes the record was written from.
+func (rec *persistedIssuedKey) keyAttributes() (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:           rec.CN,
 		TenantID:     rec.TenantID,
