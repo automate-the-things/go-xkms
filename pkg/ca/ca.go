@@ -307,6 +307,12 @@ type CA struct {
 	rootCert         *x509.Certificate
 	intermediateCert *x509.Certificate
 
+	// issuerAncestors are the CA certificates between intermediateCert and
+	// the root, nearest first, when the selected issuer is not a child of
+	// the root (an offline root's deeper hierarchy, go-xkms#3061). The
+	// chains served to clients carry them. Guarded by mu.
+	issuerAncestors []*x509.Certificate
+
 	// endorsementCert is the TPM endorsement intermediate's certificate,
 	// verified against the root, its own key and its constraints when Init
 	// creates it or Load reads it (verifyEndorsementIssuer). EK issuance and
@@ -366,6 +372,30 @@ type CA struct {
 	// State management
 	// Using atomic for lock-free read of initialized state
 	initialized atomic.Bool
+
+	// awaiting is true while a CA under an offline root waits for a
+	// certificate the offline root signs (see offline_root.go); every
+	// operation that needs a working CA then reports ErrAwaitingIssuedCA.
+	awaiting atomic.Bool
+
+	// offlineChainNotAfter is the earliest NotAfter, in Unix seconds, of
+	// the active offline chain (the selected issuer, its ancestors and the
+	// offline root), set when the hierarchy is activated; 0 when there is
+	// none. Issuance is refused once it passes (#3405).
+	offlineChainNotAfter atomic.Int64
+
+	// offlineIssuerNotAfter maps each CA of the active offline hierarchy,
+	// by common name, to the earliest NotAfter (Unix seconds) of its own
+	// chain: the CA, its ancestors and the offline root. An issuer other
+	// than the selected one (the TPM endorsement CA, a named cluster
+	// issuer) is held to its own chain's validity (#3413).
+	offlineIssuerNotAfter atomic.Pointer[map[string]int64]
+
+	// offlineActive maps each child of the offline root, by common name, to
+	// the DER of the certificate the active chain was built from. A working
+	// CA whose chain expired compares it with the import claims to find a
+	// renewal another node imported (#3339).
+	offlineActive atomic.Pointer[map[string][]byte]
 
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
@@ -698,6 +728,11 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	// Before flattening: a second root selected as the issuer would be
+	// served in place of the configured offline root.
+	if err := checkSingleOfflineRoot(mp.Config); err != nil {
+		return nil, err
+	}
 
 	// A TPM endorsement intermediate is a sibling of the issuing identity
 	// that flattening would drop, leaving EK issuance without its issuer;
@@ -716,7 +751,9 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	// intermediate would make the intermediate the CA's only identity and
 	// compare the pin against its key, so a pinned hierarchy is kept whole
 	// (go-xkms#3061).
-	if mp.Config.ExpectedRootSPKI != "" && !issuingIdentity.IsRoot {
+	// An offline root's hierarchy is kept whole too: its children are
+	// awaited from the root (go-xkms#3061).
+	if (mp.Config.ExpectedRootSPKI != "" || mp.Config.RootIdentity().IsOfflineRoot()) && !issuingIdentity.IsRoot {
 		return NewHierarchicalCA(mp)
 	}
 
@@ -783,6 +820,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		return nil, ErrInvalidConfig
 	}
 	if err := mp.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSingleOfflineRoot(mp.Config); err != nil {
 		return nil, err
 	}
 	if mp.KeyStore == nil {
@@ -897,6 +937,12 @@ func (ca *CA) Init(ctx context.Context) error {
 
 	if ca.initialized.Load() {
 		return ErrAlreadyInitialized
+	}
+
+	// An offline root's key is not on this node: Init stores its
+	// certificate and waits for the children it signs (go-xkms#3061).
+	if ca.config.RootIdentity().IsOfflineRoot() {
+		return ca.initOfflineRoot(ctx)
 	}
 
 	// Init creates a new CA in an empty store only. Any stored part of this
@@ -1141,6 +1187,29 @@ func (ca *CA) Load(ctx context.Context) error {
 	// From here on the root certificate is stored: every missing part is a
 	// partly stored CA (ErrCAIncomplete), never ErrCertificateNotFound.
 
+	// An offline root has no signer here: the children it signed are
+	// loaded, or still awaited (ErrAwaitingIssuedCA), go-xkms#3061.
+	if rootIdentity.IsOfflineRoot() {
+		adopted, renewed, err := checkStoredOfflineRoot(ca.config, rootCert)
+		if err != nil {
+			ca.rootCert = nil
+			return err
+		}
+		if renewed {
+			if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, rootIdentity.Subject.CommonName); err != nil {
+				ca.rootCert = nil
+				return err
+			}
+			if err := ca.certStore.StoreCertificate(adopted); err != nil {
+				ca.rootCert = nil
+				return &errs.Wrapped{Msg: "failed to store the renewed offline root certificate", Err: err}
+			}
+		}
+		ca.rootCert = adopted
+		_, err = ca.resumeOfflineHierarchy(ctx, true)
+		return err
+	}
+
 	// Verify root key exists. getCAKeyAttributes (not the bare
 	// identity.ToKeyAttributes) so a root identity whose KeyConfig leaves
 	// key-type unset resolves to the same KeyTypeCA default Init used when it
@@ -1293,8 +1362,8 @@ func (ca *CA) Public() crypto.PublicKey {
 //
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(context.Background(), true); err != nil {
+		return nil, err
 	}
 
 	signer, err := ca.getSigner(context.Background())
@@ -1381,8 +1450,8 @@ func (ca *CA) Identity() string {
 //
 // Thread-safe: Yes
 func (ca *CA) CACertificate() (*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()
@@ -1408,8 +1477,8 @@ func (ca *CA) CACertificate() (*x509.Certificate, error) {
 //
 // Thread-safe: Yes
 func (ca *CA) CABundle() ([]byte, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()
@@ -1417,11 +1486,11 @@ func (ca *CA) CABundle() ([]byte, error) {
 
 	var buf bytes.Buffer
 
-	// Add intermediate certificate if present
-	if ca.intermediateCert != nil {
+	// Add the intermediate certificate and its ancestors below the root
+	for _, cert := range ca.issuerChain() {
 		if err := pem.Encode(&buf, &pem.Block{
 			Type:  "CERTIFICATE",
-			Bytes: ca.intermediateCert.Raw,
+			Bytes: cert.Raw,
 		}); err != nil {
 			return nil, &errs.Detail{Err: ErrInvalidCertificateChain, Detail: "failed to encode intermediate certificate"}
 		}
@@ -1456,6 +1525,16 @@ func (ca *CA) getIssuingCertificate() *x509.Certificate {
 		return ca.intermediateCert
 	}
 	return ca.rootCert
+}
+
+// issuerChain is the selected issuer's certificate and each of its
+// ancestors below the root, nearest first: every CA certificate a client
+// needs between a leaf and the root. Must be called with mu held.
+func (ca *CA) issuerChain() []*x509.Certificate {
+	if ca.intermediateCert == nil {
+		return nil
+	}
+	return append([]*x509.Certificate{ca.intermediateCert}, ca.issuerAncestors...)
 }
 
 // getSigner returns the crypto.Signer for the issuing CA.
@@ -2347,8 +2426,19 @@ func (ca *CA) SignCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x
 // The certificate itself is built and signed by Issuer.Issue, the single
 // implementer of CA certificate creation in this project.
 func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, request *CertificateRequest) (*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A named issuer (IssuerForIdentity) is held to its own offline chain,
+	// never to the selected issuer's (#3339); any other external issuer is
+	// held to the selected issuer's chain, as before.
+	issuerCN := ""
+	if opts != nil && opts.Signer != nil && opts.IssuerCert != nil {
+		if chains := ca.offlineIssuerNotAfter.Load(); chains != nil {
+			if _, ok := (*chains)[opts.IssuerCert.Subject.CommonName]; ok {
+				issuerCN = opts.IssuerCert.Subject.CommonName
+			}
+		}
+	}
+	if err := ca.resumeAwaitingFor(ctx, true, issuerCN); err != nil {
+		return nil, err
 	}
 
 	// Parse the CSR
@@ -2895,8 +2985,8 @@ func (ca *CA) IssueCertificate(ctx context.Context, request *CertificateRequest)
 //
 // Thread-safe: Yes
 func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *CertificateRequest, profile string) (*IssuedCertificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	// The profile is resolved once, here, and the provider checked is the one
 	// signing applies: no key is generated for a profile that is refused.
@@ -2989,8 +3079,8 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 // SPIFFE binding and extra extensions as IssueCertificate does, and records
 // the issuance the same way.
 func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRequest, publicKey crypto.PublicKey) (*IssuedCertificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	if publicKey == nil {
 		return nil, ErrPublicKeyRequired
@@ -3063,8 +3153,8 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 //
 // Thread-safe: Yes
 func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return nil, err
 	}
 
 	if cert == nil {
@@ -3111,8 +3201,8 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 	}
 
 	intermediates := x509.NewCertPool()
-	if ca.intermediateCert != nil {
-		intermediates.AddCert(ca.intermediateCert)
+	for _, c := range ca.issuerChain() {
+		intermediates.AddCert(c)
 	}
 	ca.mu.RUnlock()
 
@@ -3148,8 +3238,10 @@ func (ca *CA) Verify(cert *x509.Certificate, xsigner ...crypto.Signer) ([][]*x50
 //
 // Thread-safe: Yes
 func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
-	if !ca.initialized.Load() {
-		return ErrNotInitialized
+	// A revocation never provisions an offline descendant (#3413): the
+	// refresh only activates a hierarchy whose certificates are all stored.
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return err
 	}
 
 	// recordRevocation performs the serial-nil guard, the already-revoked
@@ -3175,8 +3267,10 @@ func (ca *CA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
 //
 // Thread-safe: Yes
 func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// CRL generation is read-authorized (certs:read): it adopts the stored
+	// hierarchy and never keys or issues a descendant (#3405).
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return nil, err
 	}
 	return ca.generateAndPersistCRL(ctx)
 }
@@ -3196,8 +3290,8 @@ func (ca *CA) GenerateCRL(ctx context.Context) ([]byte, error) {
 //
 // Thread-safe: Yes
 func (ca *CA) IsRevoked(serial *big.Int) (bool, error) {
-	if !ca.initialized.Load() {
-		return false, ErrNotInitialized
+	if err := ca.resumeAwaiting(context.Background(), false); err != nil {
+		return false, err
 	}
 
 	if serial == nil {

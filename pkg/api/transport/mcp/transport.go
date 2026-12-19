@@ -117,12 +117,14 @@ var methodMapping = map[string]string{
 	"/api/v1/unseal": "xkms.unseal",
 
 	// CA
-	"/api/v1/ca/bundle":      "xkms.ca.bundle",
-	"/api/v1/ca/certificate": "xkms.ca.certificate",
-	"/api/v1/ca/sign-csr":    "xkms.ca.sign-csr",
-	"/api/v1/ca/issue":       "xkms.ca.issue",
-	"/api/v1/ca/revoke":      "xkms.ca.revoke",
-	"/api/v1/ca/crl":         "xkms.ca.crl",
+	"/api/v1/ca/bundle":           "xkms.ca.bundle",
+	"/api/v1/ca/certificate":      "xkms.ca.certificate",
+	"/api/v1/ca/sign-csr":         "xkms.ca.sign-csr",
+	"/api/v1/ca/issue":            "xkms.ca.issue",
+	"/api/v1/ca/revoke":           "xkms.ca.revoke",
+	"/api/v1/ca/crl":              "xkms.ca.crl",
+	"/api/v1/ca/offline/requests": "xkms.ca.offline-requests",
+	"/api/v1/ca/offline/import":   "xkms.ca.offline-import",
 
 	// TCG CA
 	"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
@@ -820,6 +822,29 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 // GenerateCRL generates a certificate revocation list.
 func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
 	return t.keystore().GenerateCRL(ctx, req)
+}
+
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate (xkms.ca.offline-requests).
+func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	var result transport.OfflineSigningRequestsResponse
+	if err := t.rpcCall(ctx, "xkms.ca.offline-requests", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed
+// (xkms.ca.offline-import).
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	var result transport.ImportIssuedCAResponse
+	if err := t.rpcCall(ctx, "xkms.ca.offline-import", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // IsRevoked checks if a certificate is revoked.

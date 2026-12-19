@@ -1525,6 +1525,49 @@ func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLReq
 	}, nil
 }
 
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "offline signing requests failed", Err: err}
+	}
+	out := &transport.OfflineSigningRequestsResponse{
+		Requests: make([]transport.OfflineSigningRequest, 0, len(resp.GetRequests())),
+		Awaiting: resp.GetAwaiting(),
+	}
+	if out.Awaiting == nil {
+		out.Awaiting = []string{}
+	}
+	for _, r := range resp.GetRequests() {
+		out.Requests = append(out.Requests, transport.OfflineSigningRequest{CommonName: r.GetCommonName(), CSRPEM: r.GetCsrPem()})
+	}
+	return out, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed, gated
+// on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	resp, err := t.client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "import issued CA failed", Err: err}
+	}
+	awaiting := resp.GetAwaiting()
+	if awaiting == nil {
+		awaiting = []string{}
+	}
+	return &transport.ImportIssuedCAResponse{CommonName: resp.GetCommonName(), Awaiting: awaiting}, nil
+}
+
 // IsRevoked checks if a certificate is revoked by serial number.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if t.client == nil {

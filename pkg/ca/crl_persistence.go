@@ -358,8 +358,10 @@ func (ca *CA) signAndPersistCRL(ctx context.Context, issuingCert *x509.Certifica
 //
 // Thread-safe: Yes
 func (ca *CA) CRL(ctx context.Context) ([]byte, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A replica that started while signatures were pending activates here
+	// once another node completed the import (#3413); it never provisions.
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()
