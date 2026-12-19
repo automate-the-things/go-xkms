@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
@@ -118,4 +120,73 @@ func TestTenantTPMVerbs_NoIdentityNeverReachesThePolicyService(t *testing.T) {
 	got, err := svc.GetTenantTPMMode(systemCtx(), "acme")
 	require.NoError(t, err)
 	assert.Equal(t, "acme", got.TenantID)
+}
+
+// recordingTenantServicer counts every call the servicer delegates; any
+// method it does not override panics through the nil embedded interface.
+type recordingTenantServicer struct {
+	fakeTenantServicer
+	calls int
+}
+
+func (r *recordingTenantServicer) CreateTenant(ctx context.Context, id, name string, iso qrdbsdk.TenantIsolationType, opts ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
+	r.calls++
+	return r.fakeTenantServicer.CreateTenant(ctx, id, name, iso, opts...)
+}
+
+func (r *recordingTenantServicer) GetTenant(_ context.Context, id string) (*qrdbsdk.ServiceTenantInfo, error) {
+	r.calls++
+	return &qrdbsdk.ServiceTenantInfo{ID: id, Name: id}, nil
+}
+
+func (r *recordingTenantServicer) ListTenants(_ context.Context) ([]qrdbsdk.ServiceTenantInfo, error) {
+	r.calls++
+	return []qrdbsdk.ServiceTenantInfo{{ID: "acme", Name: "Acme"}}, nil
+}
+
+func (r *recordingTenantServicer) DeleteTenant(ctx context.Context, id string) error {
+	r.calls++
+	return r.fakeTenantServicer.DeleteTenant(ctx, id)
+}
+
+func (r *recordingTenantServicer) UpdateEntitlements(ctx context.Context, id string, ents *qrdbsdk.Entitlements) (*qrdbsdk.ServiceTenantInfo, error) {
+	r.calls++
+	return r.fakeTenantServicer.UpdateEntitlements(ctx, id, ents)
+}
+
+func (r *recordingTenantServicer) UpdateQuotas(ctx context.Context, id string, q *qrdbsdk.Quotas) (*qrdbsdk.ServiceTenantInfo, error) {
+	r.calls++
+	return r.fakeTenantServicer.UpdateQuotas(ctx, id, q)
+}
+
+// TestTenantVerbs_NoIdentityNeverReachesTheTenantService is #2664 at the
+// servicer: every tenant verb refuses a context with no identity with
+// auth.ErrUnauthenticated, and the tenant service is never called. A
+// system-tenant identity still reaches it.
+func TestTenantVerbs_NoIdentityNeverReachesTheTenantService(t *testing.T) {
+	rec := &recordingTenantServicer{}
+	svc := &XKMSService{}
+	svc.SetTenantService(rec)
+	ctx := context.Background()
+
+	_, err := svc.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "acme", Name: "Acme"})
+	requireUnauthenticated(t, err, "CreateTenant")
+	_, err = svc.GetTenant(ctx, "acme")
+	requireUnauthenticated(t, err, "GetTenant")
+	_, err = svc.ListTenants(ctx)
+	requireUnauthenticated(t, err, "ListTenants")
+	requireUnauthenticated(t, svc.DeleteTenant(ctx, "acme"), "DeleteTenant")
+	_, err = svc.UpdateTenantEntitlements(ctx, &transport.UpdateTenantEntitlementsRequest{TenantID: "acme"})
+	requireUnauthenticated(t, err, "UpdateTenantEntitlements")
+	_, err = svc.UpdateTenantQuotas(ctx, &transport.UpdateTenantQuotasRequest{TenantID: "acme"})
+	requireUnauthenticated(t, err, "UpdateTenantQuotas")
+	assert.Zero(t, rec.calls, "a caller with no identity must never reach the tenant service")
+	assert.Empty(t, rec.deletedID)
+
+	_, err = svc.UpdateTenantQuotas(systemCtx(), &transport.UpdateTenantQuotasRequest{TenantID: "acme"})
+	require.NoError(t, err)
+	listed, err := svc.ListTenants(systemCtx())
+	require.NoError(t, err)
+	assert.Len(t, listed.Tenants, 1)
+	assert.Equal(t, 2, rec.calls)
 }
