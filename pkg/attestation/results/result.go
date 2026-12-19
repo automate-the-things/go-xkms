@@ -217,11 +217,12 @@ func firmwareChecks(checks []appraisal.AppraisalCheck) []appraisal.AppraisalChec
 // log and the baseline, with the layer's stage claims. A stage that is
 // unlisted or absent keeps the layer's executables from affirming.
 func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, checks []appraisal.AppraisalCheck, stages appraisal.StageList) Result {
+	judged := layerBaseline(ar, checks, stages)
 	v := TrustVector{
-		InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
-		Executables: judge(checks, appraisal.AppraisalCheckEventLog,
+		InstanceIdentity: judge(judged, appraisal.AppraisalCheckQuote),
+		Executables: judge(judged, appraisal.AppraisalCheckEventLog,
 			appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
-		Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
+		Configuration: judge(judged, appraisal.AppraisalCheckBaseline),
 	}
 	if !stages.Affirms() && v.Executables == ValueAffirming {
 		v.Executables = ValueWarning
@@ -233,4 +234,25 @@ func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, 
 			Signer: ar.Signer, BaselineSource: ar.BaselineSource, Stages: stages,
 		},
 	}
+}
+
+// layerBaseline returns checks as one layer judges them. The appraiser
+// makes stage claims only when the stage table's components and final
+// values passed, and then leaves the shared baseline absent when either
+// layer's stages do not affirm, so the appraisal as a whole is not
+// verified. A layer whose own stages affirm is not judged by the other
+// layer's unlisted or absent stage: its baseline passes. The checks the
+// result's basis records are the appraisal's, unchanged.
+func layerBaseline(ar *appraisal.AttestationResult, checks []appraisal.AppraisalCheck, stages appraisal.StageList) []appraisal.AppraisalCheck {
+	if len(ar.FirmwareStages) == 0 && len(ar.BootStages) == 0 || !stages.Affirms() {
+		return checks
+	}
+	out := make([]appraisal.AppraisalCheck, len(checks))
+	copy(out, checks)
+	for i := range out {
+		if out[i].Name == appraisal.AppraisalCheckBaseline && out[i].Outcome == appraisal.AppraisalAbsent {
+			out[i] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}
+		}
+	}
+	return out
 }
