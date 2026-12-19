@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -78,7 +77,7 @@ func TestSignCSR_ChainVerifiesAgainstTheRootOnly(t *testing.T) {
 	}
 	svc := setupServiceWithCA(t, &mockCA{signCSRCert: leaf, cert: issuing, bundlePEM: bundle})
 
-	resp, err := svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	resp, err := svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
 	})
 	require.NoError(t, err)
