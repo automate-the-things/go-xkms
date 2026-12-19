@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"io"
 	"testing"
@@ -69,7 +68,7 @@ func storeSymmetricKey(t *testing.T, svc *XKMSService, cn string) string {
 	provider, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 	require.True(t, ok)
 
-	_, err = provider.GenerateSymmetricKey(context.Background(), &types.KeyAttributes{
+	_, err = provider.GenerateSymmetricKey(systemCtx(), &types.KeyAttributes{
 		CN:                 cn,
 		KeyType:            backend.KEY_TYPE_SECRET,
 		StoreType:          backend.STORE_SW,
@@ -86,7 +85,7 @@ func storeSymmetricKey(t *testing.T, svc *XKMSService, cn string) string {
 func hkdfOracle(t *testing.T, svc *XKMSService, keyID string, salt, info []byte, length int) []byte {
 	t.Helper()
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		Backend: "software",
 		KeyID:   keyID,
 	})
@@ -102,7 +101,7 @@ func hkdfOracle(t *testing.T, svc *XKMSService, keyID string, salt, info []byte,
 func deriveFromStored(t *testing.T, svc *XKMSService, keyID string, salt, info []byte) []byte {
 	t.Helper()
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     keyID,
 		Algorithm: "HKDF",
@@ -189,7 +188,7 @@ func TestDeriveKeyFromStoredKeySP800108(t *testing.T) {
 
 	derive := func(t *testing.T, algorithm string, label, kdfContext []byte) []byte {
 		t.Helper()
-		resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+		resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 			Backend:   "software",
 			KeyID:     keyID,
 			Algorithm: algorithm,
@@ -247,7 +246,7 @@ func TestDeriveKeyRejectsAnAmbiguousBaseKey(t *testing.T) {
 	svc := setupDeriveService(t)
 	keyID := storeSymmetricKey(t, svc, "ambiguous-key")
 
-	_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:          "software",
 		KeyID:            keyID,
 		InputKeyMaterial: []byte("a-completely-different-base-key!"),
@@ -264,7 +263,7 @@ func TestDeriveKeyRejectsAnAmbiguousBaseKey(t *testing.T) {
 func TestDeriveKeyFromAKeyThatDoesNotExist(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     "no-such-key",
 		Algorithm: "HKDF",
@@ -286,7 +285,7 @@ func TestDeriveKeyFromABackendWithoutTheCapability(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend:   "software",
 		KeyID:     "any-key",
 		Algorithm: "HKDF",
@@ -306,7 +305,7 @@ func TestDeriveKeyFromABackendWithoutTheCapability(t *testing.T) {
 // Either call alone succeeds while the pair fails.
 func TestDeriveKeyAfterGenerateKeyIsTheModulesOwnPath(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// "Symmetric" is the key type the module sends for CKM_AES_KEY_GEN,
 	// CKM_DES3_KEY_GEN and CKM_GENERIC_SECRET_KEY_GEN alike.

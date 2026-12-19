@@ -30,7 +30,7 @@ import (
 //
 // The JSON-RPC 2.0 vocabulary is far coarser than gRPC's codes.Code: it has
 // no dedicated AlreadyExists, PermissionDenied, FailedPrecondition,
-// Unauthenticated, DataLoss or DeadlineExceeded member. Where this package's
+// DataLoss or DeadlineExceeded member. Where this package's
 // SSH sub-system already minted a reserved-range code for the identical
 // outcome (errors_ssh.go, sdk/go/client/ssh/mcp_status.go), that code is
 // reused rather than inventing a second one for the same wire condition;
@@ -39,7 +39,8 @@ import (
 // is the least misleading available: ErrCodeForbidden for a caller that is
 // authenticated but not entitled (PermissionDenied), ErrCodeServiceUnavailable
 // for a capability that is not wired up (Unavailable), and
-// ErrCodeInternalError for the rest, exactly as pkg/api/mcp's other sentinel
+// ErrCodeUnauthorized for a caller with no identity or a refused credential
+// (Unauthenticated), and ErrCodeInternalError for the rest, exactly as pkg/api/mcp's other sentinel
 // tables (keyOpSentinelCodes) already do for the same gap.
 var classToJSONRPCCode = map[apierrors.Class]int{
 	apierrors.ClassInternal:           ErrCodeInternalError,
@@ -50,7 +51,7 @@ var classToJSONRPCCode = map[apierrors.Class]int{
 	apierrors.ClassFailedPrecondition: ErrCodeInternalError,
 	apierrors.ClassUnavailable:        ErrCodeServiceUnavailable,
 	apierrors.ClassUnimplemented:      ErrCodeMethodNotFound,
-	apierrors.ClassUnauthenticated:    ErrCodeInvalidParams,
+	apierrors.ClassUnauthenticated:    ErrCodeUnauthorized,
 	apierrors.ClassDataLoss:           ErrCodeInternalError,
 	apierrors.ClassDeadlineExceeded:   ErrCodeInternalError,
 	// ClassResourceExhausted (a PIN backend locked out after too many failed

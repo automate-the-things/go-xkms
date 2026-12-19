@@ -16,7 +16,6 @@
 package mcp
 
 import (
-	"context"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"strings"
 	"testing"
@@ -54,7 +53,7 @@ func TestServer_FrostStubHandlers_ReportNotCompiled(t *testing.T) {
 		methods++
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: method, ID: 1}
 
-		result, frostErr := entry.handler(server, context.Background(), req)
+		result, frostErr := entry.handler(server, systemCallerCtx(), req)
 
 		// When built without frost tag, FROST methods return an error.
 		assert.Nil(t, result, method)
@@ -82,7 +81,7 @@ func TestServer_HandleRequest_FrostMethodAsNotification(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Test a FROST method as a notification (no ID)
 	// The FROST stub returns an error, and the server returns an error response
@@ -109,7 +108,7 @@ func TestServer_HandleRequest_FrostMethodWithError(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Without the frost build tag, every frost.* method is the stub, which
 	// reports that FROST is not compiled in as ErrCodeMethodNotFound

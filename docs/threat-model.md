@@ -98,6 +98,7 @@ This threat model describes the product design. The release notes for your versi
 | T10 | Repudiation | A key operation cannot be traced to the user behind a service. | Every authorisation decision is audited. | — | Keep audit enabled and forward it to an external store. |
 | T11 | Denial of service | Rotation retires a key version that data still needs. | Key versions. A rotation keeps the older versions. | — | Destroy a key version only after its data has been re-encrypted. |
 | T12 | Elevation of privilege | Any local process that can open the USB device node reaches the service over `usb`. | Device-node permissions set by the operating system. | — | Use udev rules to restrict the device node to the service account. |
+| T13 | Elevation of privilege | Code linked into a process that embeds the service calls it as the platform. | The service refuses every call that carries no identity. The platform hosts (`xkmsctl`'s embedded transport, the offline PKCS#11 module and the sign server) bind a system-tenant identity through one constructor, `internal/platformcaller`, and keep an identity already on the call. | `internal/platformcaller` is a convention, not a barrier: `embedded.NewAs` and `auth.WithIdentity` are exported, so any code in the embedding process can bind a system-tenant identity. | Embed the service only in a process whose code you trust as much as the platform. Reach it over an authenticated transport otherwise. |
 
 ## Out of scope
 

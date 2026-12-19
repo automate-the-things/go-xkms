@@ -703,7 +703,7 @@ func TestEncryptHandler_SymmetricSuccessPath(t *testing.T) {
 		router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 
 		body := `{"plaintext": "dGVzdCBwbGFpbnRleHQ="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/sym-key/encrypt?backend=test-backend", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/sym-key/encrypt?backend=test-backend", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -744,7 +744,7 @@ func TestEncryptHandler_SymmetricSuccessPath(t *testing.T) {
 		router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 
 		body := `{"plaintext": "dGVzdA==", "additional_data": "YXNzb2NpYXRlZCBkYXRh"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/sym-key-aad/encrypt?backend=test-backend", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/sym-key-aad/encrypt?backend=test-backend", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -775,7 +775,7 @@ func TestEncryptHandler_SymmetricEncrypterError(t *testing.T) {
 		router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 
 		body := `{"plaintext": "dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/sym-key-error/encrypt?backend=test-backend", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/sym-key-error/encrypt?backend=test-backend", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -794,7 +794,7 @@ func TestGetImportParametersHandler_ImportExportSuccessPath(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"backend": "test-backend", "key_id": "test-key", "key_type": "rsa", "algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GetImportParametersHandler(w, req)
@@ -821,7 +821,7 @@ func TestGetImportParametersHandler_ImportExportError(t *testing.T) {
 		}
 
 		body := `{"backend": "test-backend", "key_id": "test-key", "key_type": "rsa", "algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GetImportParametersHandler(w, req)
@@ -844,7 +844,7 @@ func TestWrapKeyHandler_ImportExportSuccessPath(t *testing.T) {
 
 		keyMaterial := "dGVzdCBrZXkgbWF0ZXJpYWw=" // base64 encoded
 		body := fmt.Sprintf(`{"backend": "test-backend", "key_material": "%s", "wrapping_public_key_pem": %q, "algorithm": "RSAES_OAEP_SHA_256"}`, keyMaterial, wrappingKeyPEM)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.WrapKeyHandler(w, req)
@@ -871,7 +871,7 @@ func TestWrapKeyHandler_ImportExportError(t *testing.T) {
 		wrappingKeyPEM := getWrappingPublicKeyPEM(t, ks.backend.wrappingKey)
 
 		body := fmt.Sprintf(`{"backend": "test-backend", "key_material": "dGVzdA==", "wrapping_public_key_pem": %q, "algorithm": "RSAES_OAEP_SHA_256"}`, wrappingKeyPEM)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.WrapKeyHandler(w, req)
@@ -898,7 +898,7 @@ func TestUnwrapKeyHandler_ImportExportSuccessPath(t *testing.T) {
 
 		body := fmt.Sprintf(`{"backend": "test-backend", "wrapped_key": "%s", "wrapping_public_key_pem": %q, "algorithm": "RSAES_OAEP_SHA_256"}`,
 			base64.StdEncoding.EncodeToString(wrapped), wrappingKeyPEM)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.UnwrapKeyHandler(w, req)
@@ -924,7 +924,7 @@ func TestUnwrapKeyHandler_ImportExportError(t *testing.T) {
 		wrappingKeyPEM := getWrappingPublicKeyPEM(t, ks.backend.wrappingKey)
 
 		body := fmt.Sprintf(`{"backend": "test-backend", "wrapped_key": "dGVzdA==", "wrapping_public_key_pem": %q, "algorithm": "RSAES_OAEP_SHA_256"}`, wrappingKeyPEM)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.UnwrapKeyHandler(w, req)
@@ -943,7 +943,7 @@ func TestImportKeyHandler_ImportExportSuccessPath(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"backend": "test-backend", "key_id": "imported-key", "key_type": "rsa", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.ImportKeyHandler(w, req)
@@ -963,7 +963,7 @@ func TestImportKeyHandler_ImportExportSuccessPath(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"backend": "test-backend", "key_id": "imported-sym-key", "key_type": "symmetric", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.ImportKeyHandler(w, req)
@@ -982,7 +982,7 @@ func TestImportKeyHandler_ImportExportError(t *testing.T) {
 		}
 
 		body := `{"backend": "test-backend", "key_id": "import-error-key", "key_type": "rsa", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.ImportKeyHandler(w, req)
@@ -1007,7 +1007,7 @@ func TestExportKeyHandler_ImportExportSuccessPath(t *testing.T) {
 		router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export", ctx.ExportKeyHandler)
 
 		body := `{"algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/export-key/export?backend=test-backend", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/export-key/export?backend=test-backend", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1038,7 +1038,7 @@ func TestExportKeyHandler_ImportExportError(t *testing.T) {
 		router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export", ctx.ExportKeyHandler)
 
 		body := `{"algorithm": "RSAES_OAEP_SHA_256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/export-error-key/export?backend=test-backend", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/export-error-key/export?backend=test-backend", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1085,7 +1085,7 @@ func TestCopyKeyHandler_ImportExportSuccessPath(t *testing.T) {
 			"dest_key_id": "dest-key",
 			"algorithm": "RSAES_OAEP_SHA_256"
 		}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.CopyKeyHandler(w, req)
@@ -1129,7 +1129,7 @@ func TestCopyKeyHandler_SourceKeyNotFoundError(t *testing.T) {
 			"dest_key_id": "dest-key",
 			"algorithm": "RSAES_OAEP_SHA_256"
 		}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.CopyKeyHandler(w, req)
@@ -1177,7 +1177,7 @@ func TestCopyKeyHandler_ExportError(t *testing.T) {
 			"dest_key_id": "dest-key",
 			"algorithm": "RSAES_OAEP_SHA_256"
 		}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.CopyKeyHandler(w, req)
@@ -1225,7 +1225,7 @@ func TestCopyKeyHandler_ImportError(t *testing.T) {
 			"dest_key_id": "dest-key",
 			"algorithm": "RSAES_OAEP_SHA_256"
 		}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/copy", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.CopyKeyHandler(w, req)

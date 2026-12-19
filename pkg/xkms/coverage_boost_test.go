@@ -356,7 +356,7 @@ func TestBoostGenerateKey_Symmetric_Success(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "new-sym-key",
 		Algorithm: "aes-256-gcm",
 		Backend:   "sym-backend",
@@ -370,7 +370,7 @@ func TestBoostGenerateKey_Symmetric_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "sym-key",
 		Algorithm: "aes-256-gcm",
 		Backend:   "software",
@@ -388,7 +388,7 @@ func TestBoostImportKey_IEBackend_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	resp, err := svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID:              "imported-key",
 		Backend:            "ie-backend",
 		KeyType:            "ecdsa",
@@ -407,7 +407,7 @@ func TestBoostImportKey_IEBackend_ImportError(t *testing.T) {
 
 	ieKP.importErr = errors.New("import failed")
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID:              "fail-import",
 		Backend:            "ie-backend",
 		KeyType:            "ecdsa",
@@ -428,7 +428,7 @@ func TestBoostExportKey_IEBackend_Success(t *testing.T) {
 
 	boostGenIEKey(t, ieStore, ieKP, &types.KeyAttributes{CN: "export-me"})
 
-	resp, err := svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	resp, err := svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:     "export-me",
 		Backend:   "ie-backend",
 		Algorithm: "RSAES_OAEP_SHA_256",
@@ -446,7 +446,7 @@ func TestBoostExportKey_IEBackend_ExportError(t *testing.T) {
 	boostGenIEKey(t, ieStore, ieKP, &types.KeyAttributes{CN: "export-fail"})
 	ieKP.exportErr = errors.New("export failed")
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:   "export-fail",
 		Backend: "ie-backend",
 	})
@@ -459,7 +459,7 @@ func TestBoostExportKey_IEBackend_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:   "nonexistent",
 		Backend: "ie-backend",
 	})
@@ -476,7 +476,7 @@ func TestBoostGetImportParameters_IEBackend_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		KeyID:     "some-key",
 		Backend:   "ie-backend",
 		Algorithm: "RSAES_OAEP_SHA_256",
@@ -493,7 +493,7 @@ func TestBoostGetImportParameters_IEBackend_Error(t *testing.T) {
 
 	ieKP.getParamsErr = errors.New("params error")
 
-	_, err = svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		KeyID:   "key",
 		Backend: "ie-backend",
 	})
@@ -524,7 +524,7 @@ func TestBoostWrapKey_IEBackend_Success(t *testing.T) {
 	wrappingPubBytes, err := x509.MarshalPKIXPublicKey(&ieKP.wrappingKey.PublicKey)
 	require.NoError(t, err)
 
-	resp, err := svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:           "ie-backend",
 		KeyMaterial:       []byte("secret-key-material"),
 		WrappingPublicKey: wrappingPubBytes,
@@ -545,7 +545,7 @@ func TestBoostWrapKey_IEBackend_WrapError(t *testing.T) {
 	wrappingPubBytes, err := x509.MarshalPKIXPublicKey(&ieKP.wrappingKey.PublicKey)
 	require.NoError(t, err)
 
-	_, err = svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	_, err = svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:           "ie-backend",
 		KeyMaterial:       []byte("data"),
 		WrappingPublicKey: wrappingPubBytes,
@@ -584,7 +584,7 @@ func TestBoostWrapKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.WrapKey(context.Background(), &transport.WrapKeyRequest{})
+	_, err = svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationNotSupported))
 }
@@ -598,7 +598,7 @@ func TestBoostUnwrapKey_IEBackend_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	resp, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "ie-backend",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          "RSAES_OAEP_SHA_256",
@@ -614,7 +614,7 @@ func TestBoostUnwrapKey_IEBackend_UnwrapError(t *testing.T) {
 
 	ieKP.unwrapErr = errors.New("unwrap failed")
 
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "ie-backend",
 		WrappedKeyMaterial: []byte("data"),
 	})
@@ -638,7 +638,7 @@ func TestBoostUnwrapKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{})
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationNotSupported))
 }
@@ -657,7 +657,7 @@ func TestBoostCopyKey_IEBackend_Success(t *testing.T) {
 		KeyAlgorithm: x509.ECDSA,
 	})
 
-	resp, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	resp, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src-key",
 		SourceBackend: "ie-backend",
 		DestKeyID:     "dst-key",
@@ -689,7 +689,7 @@ func TestBoostCopyKey_IEBackend_DestNotIE(t *testing.T) {
 
 	boostGenIEKey(t, ieStore, ieKP, &types.KeyAttributes{CN: "src-key"})
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src-key",
 		SourceBackend: "ie-backend",
 		DestKeyID:     "dst-key",
@@ -704,7 +704,7 @@ func TestBoostCopyKey_IEBackend_SourceNotIE(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src-key",
 		SourceBackend: "software",
 		DestKeyID:     "dst-key",
@@ -753,7 +753,7 @@ func TestBoostCopyKey_DefaultBackends(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID: "src",
 		DestKeyID:   "dst",
 	})
@@ -781,7 +781,7 @@ func TestBoostRotateKey_IEBackend_KeyFound(t *testing.T) {
 	// Rotation generates the key's next version as its own backend key;
 	// the backend's in-place RotateKey is never called.
 	wireKeyVersionStore(t)
-	resp, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	resp, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "rotate-ie",
 		Backend: "ie-backend",
 	})
@@ -799,7 +799,7 @@ func TestBoostGenerateKey_Ed25519_ViaServicer(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ed25519-boost",
 		Algorithm: "ed25519",
 		Backend:   "software",
@@ -814,7 +814,7 @@ func TestBoostGenerateKey_ECAlias(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ec-alias-boost",
 		Algorithm: "ec",
 		Backend:   "software",
@@ -828,7 +828,7 @@ func TestBoostGenerateKey_WithCurve(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "p384-boost",
 		Algorithm: "ecdsa",
 		Curve:     "P-384",
@@ -843,7 +843,7 @@ func TestBoostGenerateKey_WithExportable(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:      "exportable-boost",
 		Algorithm:  "ecdsa",
 		Backend:    "software",
@@ -858,7 +858,7 @@ func TestBoostGenerateKey_RSAWithKeySize(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "rsa-4096-boost",
 		Algorithm: "rsa",
 		KeySize:   4096,
@@ -873,7 +873,7 @@ func TestBoostGenerateKey_KeyTypeOverride(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "enc-boost",
 		Algorithm: "ecdsa",
 		KeyType:   "encryption",
@@ -898,7 +898,7 @@ func TestBoostEncrypt_Symmetric_Success(t *testing.T) {
 		KeyType:            types.KeyTypeSecret,
 	})
 
-	resp, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	resp, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		KeyID:     "enc-key",
 		Backend:   "sym-backend",
 		Plaintext: []byte("hello world"),
@@ -922,7 +922,7 @@ func TestBoostEncrypt_Symmetric_EncryptError(t *testing.T) {
 		encryptErr: errors.New("encrypt failed"),
 	}
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		KeyID:     "fail-enc",
 		Backend:   "sym-backend",
 		Plaintext: []byte("data"),
@@ -942,7 +942,7 @@ func TestBoostDecrypt_Symmetric_Success(t *testing.T) {
 		KeyType:            types.KeyTypeSecret,
 	})
 
-	resp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	resp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		KeyID:      "dec-key",
 		Backend:    "sym-backend",
 		Ciphertext: []byte("enc:hello"),
@@ -967,7 +967,7 @@ func TestBoostDecrypt_Symmetric_DecryptError(t *testing.T) {
 		decryptErr: errors.New("decrypt failed"),
 	}
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		KeyID:      "fail-dec",
 		Backend:    "sym-backend",
 		Ciphertext: []byte("data"),
@@ -1005,7 +1005,7 @@ func TestBoostDecrypt_AsymFallback_Success(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	resp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	resp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		KeyID:      "rsa-dec-boost",
 		Backend:    "software",
 		Ciphertext: ciphertext,
@@ -1572,11 +1572,11 @@ func TestBoostListKeys_AllBackends_OneBackendError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "sw-boost", KeyAlgorithm: x509.ECDSA})
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "sw-boost", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
 	pkcs11.listKeysErr = errors.New("pkcs11 error")
 
-	resp, err := svc.ListKeys(context.Background(), "")
+	resp, err := svc.ListKeys(systemCtx(), "")
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(resp.Keys), 1)
 }
@@ -1597,7 +1597,7 @@ func TestBoostListKeys_SpecificBackend_ListKeysError(t *testing.T) {
 
 	software.listKeysErr = errors.New("list failed")
 
-	_, err = svc.ListKeys(context.Background(), "software")
+	_, err = svc.ListKeys(systemCtx(), "software")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationFailed))
 }

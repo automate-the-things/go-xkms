@@ -86,7 +86,7 @@ func equalPublic(t *testing.T, want, got crypto.PublicKey) bool {
 
 func TestPIVTenantExact_ImportOriginSignerSelfSign(t *testing.T) {
 	gen, b, slot, cn := pivTenantSetup(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	tenantPub, ok := slotKeyPublic(t, b, cn, "aaa")
 	require.True(t, ok)
 
@@ -157,7 +157,7 @@ func TestPIVTenantExact_OnlyTenantKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found, "a tenant's key is not the slot's key")
 
-	_, err = SelfSignExistingPIVKey(context.Background(), "software", string(slot), "", 30)
+	_, err = SelfSignExistingPIVKey(systemCtx(), "software", string(slot), "", 30)
 	assert.ErrorIs(t, err, ErrPIVNotInitialized)
 }
 
@@ -166,7 +166,7 @@ func TestPIVTenantExact_OnlyTenantKey(t *testing.T) {
 func TestPIVTenantExact_ListPIVSlots(t *testing.T) {
 	slotStatus := func(t *testing.T, slot pivcert.PIVSlot) transport.PIVSlotStatus {
 		t.Helper()
-		resp, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{Backend: "software"})
+		resp, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{Backend: "software"})
 		require.NoError(t, err)
 		for _, st := range resp.Slots {
 			if st.Slot == slot.String() {

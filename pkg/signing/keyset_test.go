@@ -73,7 +73,7 @@ func newKeySetService(t *testing.T) transport.Client {
 
 func generateKey(t *testing.T, client transport.Client, keyID, curve string) {
 	t.Helper()
-	_, err := client.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := client.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: "software", KeyType: "ECDSA", Algorithm: "ECDSA", Curve: curve,
 	})
 	if err != nil {
@@ -83,7 +83,7 @@ func generateKey(t *testing.T, client transport.Client, keyID, curve string) {
 
 func rotateKey(t *testing.T, client transport.Client, keyID string) {
 	t.Helper()
-	if _, err := client.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
+	if _, err := client.RotateKey(systemCallerCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
 		t.Fatalf("RotateKey: %v", err)
 	}
 }
@@ -109,7 +109,7 @@ func equalStrings(a, b []string) bool {
 }
 
 func TestKeySet_EnabledVersionsOnly(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-256")
 	rotateKey(t, client, "sa-signer")
@@ -155,7 +155,7 @@ func TestKeySet_EnabledVersionsOnly(t *testing.T) {
 }
 
 func TestKeySet_AfterRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-384")
 
@@ -217,7 +217,7 @@ func TestKeySet_AfterRotation(t *testing.T) {
 }
 
 func TestKeySet_RevokedKeyPublishesNoVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-256")
 	rotateKey(t, client, "sa-signer")
@@ -288,7 +288,7 @@ func (p schemeSetter) ListKeyVersions(ctx context.Context, req *transport.ListKe
 }
 
 func TestKeySet_AlgorithmFollowsTheRecordedScheme(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	for _, k := range []struct{ id, algorithm string }{{"rsa", "rsa"}, {"ec", "ecdsa"}, {"ed", "ed25519"}} {
 		if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
@@ -336,7 +336,7 @@ func TestKeySet_AlgorithmFollowsTheRecordedScheme(t *testing.T) {
 }
 
 func TestKeySet_AlgorithmOfEachKeyType(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	for _, tc := range []struct {
 		keyID, algorithm string
@@ -388,7 +388,7 @@ func (p pemStripper) ListKeyVersions(ctx context.Context, req *transport.ListKey
 }
 
 func TestKeySet_MissingPublicKeyFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 
 	t.Run("version without public key", func(t *testing.T) {
@@ -449,7 +449,7 @@ func (p pemReplacer) ListKeyVersions(ctx context.Context, req *transport.ListKey
 }
 
 func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-256")
 
@@ -470,7 +470,7 @@ func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
 // RSA key bound to PSS publishes as PS256, never RS256, and a scheme that
 // does not fit the key, or has no JOSE name, fails the set.
 func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "rsa", Backend: "software", KeyType: "signing", Algorithm: "rsa", KeySize: 2048,
@@ -516,7 +516,7 @@ func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
 }
 
 func TestKeySet_JWKSRoundTrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	generateKey(t, client, "sa-signer", "P-521")
 	rotateKey(t, client, "sa-signer")

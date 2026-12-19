@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -17,7 +16,7 @@ import (
 // safety limit bounds: AES key wraps under the same key are counted as uses
 // but leave its AEAD allowance untouched.
 func TestWrapKeyByID_NonAEADWrapDoesNotConsumeTheAEADAllowance(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	store, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)
 	svc := setupDeriveService(t)

@@ -16,7 +16,6 @@
 package admin
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 
@@ -45,7 +44,7 @@ func newNilQRDBTenantService(t *testing.T) *TenantAwareAdminService {
 
 func TestTenantAwareAdminService_CreateTenantRole_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.CreateTenantRole(ctx, "", &db.CreateRoleRequest{Name: "admin"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -56,7 +55,7 @@ func TestTenantAwareAdminService_CreateTenantRole_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_GetTenantRole_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.GetTenantRole(ctx, "", "role-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -67,7 +66,7 @@ func TestTenantAwareAdminService_GetTenantRole_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_UpdateTenantRole_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.UpdateTenantRole(ctx, "", &db.UpdateRoleRequest{ID: "role-1"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -78,7 +77,7 @@ func TestTenantAwareAdminService_UpdateTenantRole_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_DeleteTenantRole_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	err := svc.DeleteTenantRole(ctx, "", "role-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -89,7 +88,7 @@ func TestTenantAwareAdminService_DeleteTenantRole_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_ListTenantRoles_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.ListTenantRoles(ctx, "", &db.ListRolesRequest{})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -104,7 +103,7 @@ func TestTenantAwareAdminService_ListTenantRoles_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_CreateTenantUser_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.CreateTenantUser(ctx, "", &db.CreateUserRequest{Username: "alice"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -115,7 +114,7 @@ func TestTenantAwareAdminService_CreateTenantUser_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_GetTenantUser_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.GetTenantUser(ctx, "", "1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -126,7 +125,7 @@ func TestTenantAwareAdminService_GetTenantUser_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_UpdateTenantUser_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.UpdateTenantUser(ctx, "", &db.UpdateUserRequest{ID: 1})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -137,7 +136,7 @@ func TestTenantAwareAdminService_UpdateTenantUser_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_DeleteTenantUser_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	err := svc.DeleteTenantUser(ctx, "", "1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
@@ -148,7 +147,7 @@ func TestTenantAwareAdminService_DeleteTenantUser_NilQRDB(t *testing.T) {
 
 func TestTenantAwareAdminService_ListTenantUsers_NilQRDB(t *testing.T) {
 	svc := newNilQRDBTenantService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.ListTenantUsers(ctx, "", &db.ListUsersRequest{})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)

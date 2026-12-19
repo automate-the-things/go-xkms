@@ -689,7 +689,7 @@ func TestTenantService_CreateTenantRole_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantRole(context.Background(), "", &db.CreateRoleRequest{Name: "editor"})
+	_, err := service.CreateTenantRole(platformCtx(), "", &db.CreateRoleRequest{Name: "editor"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -697,7 +697,7 @@ func TestTenantService_CreateTenantRole_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.CreateTenantRole(context.Background(), "tenant-1", &db.CreateRoleRequest{Name: "editor"})
+	_, err := service.CreateTenantRole(platformCtx(), "tenant-1", &db.CreateRoleRequest{Name: "editor"})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -706,7 +706,7 @@ func TestTenantService_CreateTenantRole_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	role, err := service.CreateTenantRole(context.Background(), "tenant-1", &db.CreateRoleRequest{
+	role, err := service.CreateTenantRole(platformCtx(), "tenant-1", &db.CreateRoleRequest{
 		Name:     "editor",
 		TenantID: "tenant-1",
 	})
@@ -719,7 +719,7 @@ func TestTenantService_GetTenantRole_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.GetTenantRole(context.Background(), "", "role-1")
+	_, err := service.GetTenantRole(platformCtx(), "", "role-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -727,7 +727,7 @@ func TestTenantService_GetTenantRole_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.GetTenantRole(context.Background(), "tenant-1", "role-1")
+	_, err := service.GetTenantRole(platformCtx(), "tenant-1", "role-1")
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -736,7 +736,7 @@ func TestTenantService_UpdateTenantRole_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.UpdateTenantRole(context.Background(), "", &db.UpdateRoleRequest{ID: "role-1"})
+	_, err := service.UpdateTenantRole(platformCtx(), "", &db.UpdateRoleRequest{ID: "role-1"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -744,7 +744,7 @@ func TestTenantService_UpdateTenantRole_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.UpdateTenantRole(context.Background(), "tenant-1", &db.UpdateRoleRequest{ID: "role-1"})
+	_, err := service.UpdateTenantRole(platformCtx(), "tenant-1", &db.UpdateRoleRequest{ID: "role-1"})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -753,7 +753,7 @@ func TestTenantService_DeleteTenantRole_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.DeleteTenantRole(context.Background(), "", "role-1")
+	err := service.DeleteTenantRole(platformCtx(), "", "role-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -761,7 +761,7 @@ func TestTenantService_DeleteTenantRole_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	err := service.DeleteTenantRole(context.Background(), "tenant-1", "role-1")
+	err := service.DeleteTenantRole(platformCtx(), "tenant-1", "role-1")
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -770,7 +770,7 @@ func TestTenantService_ListTenantRoles_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.ListTenantRoles(context.Background(), "", &db.ListRolesRequest{})
+	_, err := service.ListTenantRoles(platformCtx(), "", &db.ListRolesRequest{})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -778,7 +778,7 @@ func TestTenantService_ListTenantRoles_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.ListTenantRoles(context.Background(), "tenant-1", &db.ListRolesRequest{})
+	_, err := service.ListTenantRoles(platformCtx(), "tenant-1", &db.ListRolesRequest{})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -791,7 +791,7 @@ func TestTenantService_CreateTenantUser_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantUser(context.Background(), "", &db.CreateUserRequest{Username: "user1"})
+	_, err := service.CreateTenantUser(platformCtx(), "", &db.CreateUserRequest{Username: "user1"})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -799,7 +799,7 @@ func TestTenantService_CreateTenantUser_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.CreateTenantUser(context.Background(), "tenant-1", &db.CreateUserRequest{Username: "user1"})
+	_, err := service.CreateTenantUser(platformCtx(), "tenant-1", &db.CreateUserRequest{Username: "user1"})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -808,7 +808,7 @@ func TestTenantService_CreateTenantUser_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	user, err := service.CreateTenantUser(context.Background(), "tenant-1", &db.CreateUserRequest{
+	user, err := service.CreateTenantUser(platformCtx(), "tenant-1", &db.CreateUserRequest{
 		Username: "testuser",
 		TenantID: "tenant-1",
 		Email:    "testuser@example.com",
@@ -822,7 +822,7 @@ func TestTenantService_GetTenantUser_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.GetTenantUser(context.Background(), "", "user-1")
+	_, err := service.GetTenantUser(platformCtx(), "", "user-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -830,7 +830,7 @@ func TestTenantService_GetTenantUser_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.GetTenantUser(context.Background(), "tenant-1", "user-1")
+	_, err := service.GetTenantUser(platformCtx(), "tenant-1", "user-1")
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -839,7 +839,7 @@ func TestTenantService_UpdateTenantUser_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.UpdateTenantUser(context.Background(), "", &db.UpdateUserRequest{ID: uint64(1)})
+	_, err := service.UpdateTenantUser(platformCtx(), "", &db.UpdateUserRequest{ID: uint64(1)})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -847,7 +847,7 @@ func TestTenantService_UpdateTenantUser_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.UpdateTenantUser(context.Background(), "tenant-1", &db.UpdateUserRequest{ID: uint64(1)})
+	_, err := service.UpdateTenantUser(platformCtx(), "tenant-1", &db.UpdateUserRequest{ID: uint64(1)})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -856,7 +856,7 @@ func TestTenantService_DeleteTenantUser_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.DeleteTenantUser(context.Background(), "", "user-1")
+	err := service.DeleteTenantUser(platformCtx(), "", "user-1")
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -864,7 +864,7 @@ func TestTenantService_DeleteTenantUser_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	err := service.DeleteTenantUser(context.Background(), "tenant-1", "user-1")
+	err := service.DeleteTenantUser(platformCtx(), "tenant-1", "user-1")
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -873,7 +873,7 @@ func TestTenantService_ListTenantUsers_EmptyTenantID(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.ListTenantUsers(context.Background(), "", &db.ListUsersRequest{})
+	_, err := service.ListTenantUsers(platformCtx(), "", &db.ListUsersRequest{})
 	assert.ErrorIs(t, err, ErrInvalidTenantID)
 }
 
@@ -881,7 +881,7 @@ func TestTenantService_ListTenantUsers_NilQRDB(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.ListTenantUsers(context.Background(), "tenant-1", &db.ListUsersRequest{})
+	_, err := service.ListTenantUsers(platformCtx(), "tenant-1", &db.ListUsersRequest{})
 	assert.ErrorIs(t, err, ErrRBACNotAvailable)
 }
 
@@ -890,7 +890,7 @@ func TestTenantService_ListTenantUsers_NilQRDB(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_GetCertificate_InvalidPEM(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -915,7 +915,7 @@ func TestAdminService_GetCertificate_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_RevokeCertificate_InvalidPEMCertSkipped(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -939,7 +939,7 @@ func TestAdminService_RevokeCertificate_InvalidPEMCertSkipped(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts_Pagination_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -965,7 +965,7 @@ func TestAdminService_ListAccounts_Pagination_StartExceedsTotal(t *testing.T) {
 }
 
 func TestAdminService_DisableAccount_AlreadyDeactivated(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -986,7 +986,7 @@ func TestAdminService_DisableAccount_AlreadyDeactivated(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_Pagination_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1018,7 +1018,7 @@ func TestAdminService_ListOrders_Pagination_StartExceedsTotal(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_DefaultPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1032,7 +1032,7 @@ func TestAdminService_ListOrders_DefaultPagination(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_MaxPerPage(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1044,7 +1044,7 @@ func TestAdminService_ListOrders_MaxPerPage(t *testing.T) {
 }
 
 func TestAdminService_GetStats_WithRevokedAndExpiredCerts(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1126,7 +1126,7 @@ func TestAdminService_ConvertToCertificateInfo_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_WithConvertError(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1158,7 +1158,7 @@ func TestAdminService_ListCertificates_WithConvertError(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_SubjectFilter_InvalidPEM(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1186,7 +1186,7 @@ func TestAdminService_ListCertificates_SubjectFilter_InvalidPEM(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts_DefaultAndMaxPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1268,7 +1268,7 @@ func TestWriteJSON_DirectData(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListCertificates_StartExceedsTotal(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1367,7 +1367,7 @@ func TestTenantService_ListTenantRoles_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	resp, err := service.ListTenantRoles(context.Background(), "tenant-1", &db.ListRolesRequest{
+	resp, err := service.ListTenantRoles(platformCtx(), "tenant-1", &db.ListRolesRequest{
 		TenantID: "tenant-1",
 		Page:     1,
 		PageSize: 20,
@@ -1381,7 +1381,7 @@ func TestTenantService_ListTenantUsers_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	resp, err := service.ListTenantUsers(context.Background(), "tenant-1", &db.ListUsersRequest{
+	resp, err := service.ListTenantUsers(platformCtx(), "tenant-1", &db.ListUsersRequest{
 		TenantID: "tenant-1",
 		Page:     1,
 		PageSize: 20,
@@ -1396,14 +1396,14 @@ func TestTenantService_GetTenantRole_Success(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create a role first, then get it
-	role, err := service.CreateTenantRole(context.Background(), "tenant-1", &db.CreateRoleRequest{
+	role, err := service.CreateTenantRole(platformCtx(), "tenant-1", &db.CreateRoleRequest{
 		Name:     "testrole",
 		TenantID: "tenant-1",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, role)
 
-	retrieved, err := service.GetTenantRole(context.Background(), "tenant-1", role.ID)
+	retrieved, err := service.GetTenantRole(platformCtx(), "tenant-1", role.ID)
 	require.NoError(t, err)
 	assert.Equal(t, role.ID, retrieved.ID)
 }
@@ -1413,13 +1413,13 @@ func TestTenantService_UpdateTenantRole_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	role, err := service.CreateTenantRole(context.Background(), "tenant-1", &db.CreateRoleRequest{
+	role, err := service.CreateTenantRole(platformCtx(), "tenant-1", &db.CreateRoleRequest{
 		Name:     "old-name",
 		TenantID: "tenant-1",
 	})
 	require.NoError(t, err)
 
-	updated, err := service.UpdateTenantRole(context.Background(), "tenant-1", &db.UpdateRoleRequest{
+	updated, err := service.UpdateTenantRole(platformCtx(), "tenant-1", &db.UpdateRoleRequest{
 		ID:   role.ID,
 		Name: "new-name",
 	})
@@ -1432,13 +1432,13 @@ func TestTenantService_DeleteTenantRole_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	role, err := service.CreateTenantRole(context.Background(), "tenant-1", &db.CreateRoleRequest{
+	role, err := service.CreateTenantRole(platformCtx(), "tenant-1", &db.CreateRoleRequest{
 		Name:     "to-delete",
 		TenantID: "tenant-1",
 	})
 	require.NoError(t, err)
 
-	err = service.DeleteTenantRole(context.Background(), "tenant-1", role.ID)
+	err = service.DeleteTenantRole(platformCtx(), "tenant-1", role.ID)
 	require.NoError(t, err)
 }
 
@@ -1447,14 +1447,14 @@ func TestTenantService_GetTenantUser_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	user, err := service.CreateTenantUser(context.Background(), "tenant-1", &db.CreateUserRequest{
+	user, err := service.CreateTenantUser(platformCtx(), "tenant-1", &db.CreateUserRequest{
 		Username: "getme",
 		TenantID: "tenant-1",
 		Email:    "getme@example.com",
 	})
 	require.NoError(t, err)
 
-	retrieved, err := service.GetTenantUser(context.Background(), "tenant-1", strconv.FormatUint(user.ID, 10))
+	retrieved, err := service.GetTenantUser(platformCtx(), "tenant-1", strconv.FormatUint(user.ID, 10))
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, retrieved.ID)
 }
@@ -1464,14 +1464,14 @@ func TestTenantService_UpdateTenantUser_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	user, err := service.CreateTenantUser(context.Background(), "tenant-1", &db.CreateUserRequest{
+	user, err := service.CreateTenantUser(platformCtx(), "tenant-1", &db.CreateUserRequest{
 		Username: "old-user",
 		TenantID: "tenant-1",
 		Email:    "old-user@example.com",
 	})
 	require.NoError(t, err)
 
-	updated, err := service.UpdateTenantUser(context.Background(), "tenant-1", &db.UpdateUserRequest{
+	updated, err := service.UpdateTenantUser(platformCtx(), "tenant-1", &db.UpdateUserRequest{
 		ID:       user.ID,
 		Username: "new-user",
 	})
@@ -1484,14 +1484,14 @@ func TestTenantService_DeleteTenantUser_Success(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	user, err := service.CreateTenantUser(context.Background(), "tenant-1", &db.CreateUserRequest{
+	user, err := service.CreateTenantUser(platformCtx(), "tenant-1", &db.CreateUserRequest{
 		Username: "deleteme",
 		TenantID: "tenant-1",
 		Email:    "deleteme@example.com",
 	})
 	require.NoError(t, err)
 
-	err = service.DeleteTenantUser(context.Background(), "tenant-1", strconv.FormatUint(user.ID, 10))
+	err = service.DeleteTenantUser(platformCtx(), "tenant-1", strconv.FormatUint(user.ID, 10))
 	require.NoError(t, err)
 }
 
@@ -1569,7 +1569,7 @@ func TestCoverageBoost_StoreKeyAndCert_WithRealCA_Ed25519(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListOrders_SpecificAccountWithStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -1610,7 +1610,7 @@ func TestAdminService_ListOrders_SpecificAccountWithStatus(t *testing.T) {
 // ============================================================================
 
 func TestAdminService_ListCertificates_ExpiresDaysFilter(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

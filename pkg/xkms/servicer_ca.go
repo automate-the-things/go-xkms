@@ -72,6 +72,9 @@ func (s *XKMSService) getCA() (provider.CA, error) {
 
 // GetCABundle retrieves the CA certificate bundle.
 func (s *XKMSService) GetCABundle(ctx context.Context, req *transport.GetCABundleRequest) (resp *transport.GetCABundleResponse, err error) {
+	if err := requireIdentity(ctx, "get ca bundle"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
 
@@ -108,6 +111,9 @@ func (s *XKMSService) GetCABundle(ctx context.Context, req *transport.GetCABundl
 
 // GetCACertificate retrieves the CA certificate.
 func (s *XKMSService) GetCACertificate(ctx context.Context, req *transport.GetCACertificateRequest) (resp *transport.GetCACertificateResponse, err error) {
+	if err := requireIdentity(ctx, "get ca certificate"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
 
@@ -150,6 +156,9 @@ func (s *XKMSService) GetCACertificate(ctx context.Context, req *transport.GetCA
 // The one decision made here is below that gate: a request for the svc SPIFFE
 // kind also needs certs:issue_service (checkSPIFFEKind, go-xkms#1659).
 func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest) (resp *transport.SignCSRResponse, err error) {
+	if err := requireIdentity(ctx, "sign csr"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpSign, caMetricsBackend, start, err) }()
 
@@ -203,7 +212,11 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if req.TenantID != "" || issuesLoginCertificate(req.Profile) {
 		trustDomain = s.SPIFFETrustDomain()
 	}
-	cert, err := ca.SignCSRWithSPIFFE(ctx, req.CSRPEM, req.Profile, req.ValidityDays, trustDomain, callerTenant(ctx), req.SPIFFEKind, "")
+	tenant, err := callerTenant(ctx, "sign csr")
+	if err != nil {
+		return nil, err
+	}
+	cert, err := ca.SignCSRWithSPIFFE(ctx, req.CSRPEM, req.Profile, req.ValidityDays, trustDomain, tenant, req.SPIFFEKind, "")
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "sign csr", Err: err}
 	}
@@ -432,6 +445,9 @@ func (s *XKMSService) verifyCSRAttestation(req *transport.SignCSRRequest) error 
 // certificate's serial so a later revoke can be checked against it
 // (go-xkms#1229).
 func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.IssueCertificateRequest) (resp *transport.IssueCertificateResponse, err error) {
+	if err := requireIdentity(ctx, "issue certificate"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpIssueCert, caMetricsBackend, start, err) }()
 
@@ -453,6 +469,10 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "issue certificate")
+	if err != nil {
+		return nil, err
+	}
 	certPEM, chainPEM, keyPEM, serialHex, err := ca.IssueCertificateRaw(
 		ctx,
 		req.CommonName,
@@ -461,7 +481,7 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 		req.ValidityDays,
 		req.Profile,
 		req.Algorithm,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue certificate", Err: err}
@@ -490,6 +510,9 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 // any authenticated caller holding certs:revoke could revoke any certificate
 // regardless of which tenant it was issued for.
 func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.RevokeCertificateRequest) (resp *transport.RevokeCertificateResponse, err error) {
+	if err := requireIdentity(ctx, "revoke certificate"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpRevokeCert, caMetricsBackend, start, err) }()
 
@@ -531,6 +554,9 @@ func (s *XKMSService) RevokeCertificate(ctx context.Context, req *transport.Revo
 
 // GenerateCRL generates a certificate revocation list.
 func (s *XKMSService) GenerateCRL(ctx context.Context, req *transport.GenerateCRLRequest) (resp *transport.GenerateCRLResponse, err error) {
+	if err := requireIdentity(ctx, "generate crl"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGenerateCRL, caMetricsBackend, start, err) }()
 
@@ -559,6 +585,9 @@ func (s *XKMSService) GenerateCRL(ctx context.Context, req *transport.GenerateCR
 // published artifact's NextUpdate has passed. Unlike GenerateCRL, this does
 // not force a new signing operation when a valid CRL is already published.
 func (s *XKMSService) CRL(ctx context.Context) ([]byte, error) {
+	if err := requireIdentity(ctx, "crl"); err != nil {
+		return nil, err
+	}
 	ca, err := s.getCA()
 	if err != nil {
 		return nil, err
@@ -574,6 +603,9 @@ func (s *XKMSService) CRL(ctx context.Context) ([]byte, error) {
 
 // IsRevoked checks whether a certificate has been revoked.
 func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (resp *transport.IsRevokedResponse, err error) {
+	if err := requireIdentity(ctx, "is revoked"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
 

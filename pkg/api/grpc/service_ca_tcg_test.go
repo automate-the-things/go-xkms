@@ -21,6 +21,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -417,6 +418,45 @@ func TestEnrollDevice(t *testing.T) {
 		assert.Equal(t, []byte("cred-blob"), resp.CredentialBlob)
 		assert.Equal(t, []byte("enc-secret"), resp.EncryptedSecret)
 	})
+}
+
+// TestCARPCs_NoCallerIdentityIsUnauthenticated proves the CA servicer's
+// refusal of a call with no caller identity reaches the wire as
+// Unauthenticated on CSR signing, TCG issuance and device enrollment.
+func TestCARPCs_NoCallerIdentityIsUnauthenticated(t *testing.T) {
+	refused := fmt.Errorf("sign csr: %w", auth.ErrUnauthenticated)
+	ctx := context.Background()
+	tests := map[string]func() error{
+		"sign csr": func() error {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCASignCSR{err: refused})
+			_, err := svc.SignCSR(ctx, &pb.SignCSRRequest{CsrPem: []byte("csr")})
+			return err
+		},
+		"sign tcg csr": func() error {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCASignTCGCSR{err: refused})
+			_, err := svc.SignTCGCSR(ctx, &pb.SignTCGCSRRequest{CommonName: "device", TcgCsr: []byte("csr")})
+			return err
+		},
+		"enroll device": func() error {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCAEnrollDevice{err: refused})
+			_, err := svc.EnrollDevice(ctx, &pb.EnrollDeviceRequest{CommonName: "device", PackedCsr: []byte("csr")})
+			return err
+		},
+		"complete device enrollment": func() error {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCACompleteEnrollment{err: refused})
+			_, err := svc.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{EnrollmentId: "id-1", ActivatedSecret: []byte("secret")})
+			return err
+		},
+	}
+	for name, call := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, codes.Unauthenticated, status.Code(call()))
+		})
+	}
 }
 
 // mockCACompleteEnrollment implements grpcCAMethodCompleteDeviceEnrollment.

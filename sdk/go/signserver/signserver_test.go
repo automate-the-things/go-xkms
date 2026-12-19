@@ -22,9 +22,17 @@ import (
 	"path/filepath"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/signserver"
 )
+
+// platformCtx binds the platform identity an in-process embedder runs as;
+// the key service refuses a call with no caller identity.
+func platformCtx() context.Context {
+	return xkms.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "system@test", TenantID: qrdbsdk.SystemTenantID})
+}
 
 // TestServerThroughTheSDK builds a server and creates a key using SDK names
 // only, the way a CGO-free embedder does.
@@ -43,13 +51,13 @@ func TestServerThroughTheSDK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds, err := xkms.OpenDatastore(context.Background(), xkms.DatastoreConfig{Engine: "memory", Path: filepath.Join(dir, "state")},
+	ds, err := xkms.OpenDatastore(platformCtx(), xkms.DatastoreConfig{Engine: "memory", Path: filepath.Join(dir, "state")},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ds.Close() })
-	if _, err := ds.DatabaseKVStore(context.Background(), signserver.StateDatabase); err != nil {
+	if _, err := ds.DatabaseKVStore(platformCtx(), signserver.StateDatabase); err != nil {
 		t.Fatal(err)
 	}
 	provider, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: keyStorage})
@@ -61,7 +69,7 @@ func TestServerThroughTheSDK(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv, err := signserver.New(context.Background(), signserver.Config{
+	srv, err := signserver.New(platformCtx(), signserver.Config{
 		SocketPath:  filepath.Join(dir, "sock"),
 		AllowedUIDs: []uint32{uint32(os.Geteuid())},
 		Backends:    map[string]xkms.ServiceBackend{"software": backend},
@@ -71,7 +79,7 @@ func TestServerThroughTheSDK(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	key, err := srv.CreateKey(context.Background(), signserver.KeyRequest{
+	key, err := srv.CreateKey(platformCtx(), signserver.KeyRequest{
 		Token: "ike", Label: "vtep", ID: []byte{1}, Curve: "P-256", Backend: "software",
 		UserPIN: "user-pin-1234", SOPIN: "so-pin-5678",
 	})
@@ -82,14 +90,14 @@ func TestServerThroughTheSDK(t *testing.T) {
 		t.Fatalf("unexpected key %+v", key)
 	}
 
-	_, err = srv.CreateKey(context.Background(), signserver.KeyRequest{Token: "ike", Label: "other"})
+	_, err = srv.CreateKey(platformCtx(), signserver.KeyRequest{Token: "ike", Label: "other"})
 	if !errors.Is(err, signserver.ErrKeyNotNamed) {
 		t.Fatalf("error = %v, want ErrKeyNotNamed", err)
 	}
 }
 
 func TestNewRefusesAnEmptyAllowlist(t *testing.T) {
-	_, err := signserver.New(context.Background(), signserver.Config{SocketPath: "/nonexistent/sock"})
+	_, err := signserver.New(platformCtx(), signserver.Config{SocketPath: "/nonexistent/sock"})
 	if !errors.Is(err, signserver.ErrNoAllowedPeers) {
 		t.Fatalf("error = %v, want ErrNoAllowedPeers", err)
 	}

@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -33,7 +32,7 @@ func TestHandleRequest_MethodNotFound(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	req := &JSONRPCRequest{
 		JSONRPC: "2.0",
@@ -51,7 +50,7 @@ func TestHandleRequest_HealthRoute(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	req := &JSONRPCRequest{
 		JSONRPC: "2.0",
@@ -69,7 +68,7 @@ func TestHandleRequest_PasswordRoutes(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	passwordMethods := []string{
 		"password.add",
@@ -110,7 +109,7 @@ func TestHandleRequest_PasswordGenerate(t *testing.T) {
 	// password store is wired.
 	server.xkmsService.SetPasswordStore(newTestPasswordStore(t))
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	params := map[string]int{"length": 16}
 	paramsJSON, _ := json.Marshal(params)
@@ -131,7 +130,7 @@ func TestHandleRequest_InitRoutes(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	initMethods := []string{
 		"init.getStatus",
@@ -164,7 +163,7 @@ func TestHandleRequest_BarrierRoutes(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	barrierMethods := []string{
 		"barrier.initialize",
@@ -203,7 +202,7 @@ func TestHandleRequest_PIVRoutes(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	pivMethods := []string{
 		"xkms.listPIVSlots",
@@ -237,7 +236,7 @@ func TestHandleRequest_CARoutes(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	caMethods := []string{
 		"xkms.ca.bundle",
@@ -283,7 +282,7 @@ func TestHandleRequest_ErrorLogging(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	req := &JSONRPCRequest{
 		JSONRPC: "2.0",
@@ -323,13 +322,13 @@ func TestHandleListCertsWithPagination(t *testing.T) {
 		}
 		saveJSON, _ := json.Marshal(saveParams)
 		saveReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.saveCert", Params: saveJSON, ID: 1}
-		_, err = server.handleSaveCert(context.Background(), saveReq)
+		_, err = server.handleSaveCert(systemCallerCtx(), saveReq)
 		require.NoError(t, err)
 	}
 
 	t.Run("lists all certs without pagination", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.listCerts", ID: 1}
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)
@@ -341,7 +340,7 @@ func TestHandleListCertsWithPagination(t *testing.T) {
 		params := map[string]int{"page": 1, "page_size": 2}
 		paramsJSON, _ := json.Marshal(params)
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.listCerts", Params: paramsJSON, ID: 1}
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)

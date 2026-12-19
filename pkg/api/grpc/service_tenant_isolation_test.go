@@ -36,7 +36,7 @@ import (
 // legacy barrier-registry fallback.
 func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	base := storage.NewMemory()
 	barrier, err := seal.NewBarrier(discardLogger(), base, seal.BarrierConfig{
@@ -73,7 +73,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 	svc := newTenantServiceWiredXKMS(t)
 	grpcSvc := NewService(nil, nil, svc)
 
-	resp, err := grpcSvc.CreateTenant(context.Background(), &pb.CreateTenantRequest{
+	resp, err := grpcSvc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{
 		Id:            "acme",
 		Name:          "Acme Corp",
 		IsolationType: "prefix",
@@ -84,7 +84,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 	assert.Equal(t, "prefix", resp.Tenant.IsolationType)
 
 	// And it is retrievable with the isolation metadata preserved.
-	getResp, err := grpcSvc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "acme"})
+	getResp, err := grpcSvc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", getResp.Tenant.Id)
 	assert.Equal(t, "prefix", getResp.Tenant.IsolationType)
@@ -97,7 +97,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 func TestUpdateTenantEntitlementsAndQuotas_ServicerRouted(t *testing.T) {
 	svc := newTenantServiceWiredXKMS(t)
 	grpcSvc := NewService(nil, nil, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := grpcSvc.CreateTenant(ctx, &pb.CreateTenantRequest{Id: "acme", Name: "Acme", IsolationType: "prefix"})
 	require.NoError(t, err)

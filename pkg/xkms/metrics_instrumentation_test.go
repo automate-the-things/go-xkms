@@ -75,7 +75,7 @@ func TestServiceBoundary_GenerateKey_RecordsOperation(t *testing.T) {
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpGenerate, "software")
 	beforeKeys := gaugeValue(t, metrics.KeysTotal, "software")
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-generate-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -112,7 +112,7 @@ func TestServiceBoundary_GenerateKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpGenerate, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpGenerate, "software", metrics.StatusError)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:   "metrics-generate-key-missing-algo",
 		Backend: "software",
 	})
@@ -135,7 +135,7 @@ func TestServiceBoundary_Sign_RecordsOperation(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	genResp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	genResp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-sign-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -146,7 +146,7 @@ func TestServiceBoundary_Sign_RecordsOperation(t *testing.T) {
 
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpSign, "software", metrics.StatusSuccess)
 
-	signResp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	signResp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "metrics-sign-key",
 		Data:    []byte("hello go-xkms#720"),
@@ -168,7 +168,7 @@ func TestServiceBoundary_DeleteKey_DecrementsKeysTotal(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-delete-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -179,7 +179,7 @@ func TestServiceBoundary_DeleteKey_DecrementsKeysTotal(t *testing.T) {
 	require.GreaterOrEqual(t, afterCreate, float64(1))
 
 	withKeyPolicyStore(t, svc)
-	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-key")
+	err = svc.DeleteKey(systemCtx(), "software", "metrics-delete-key")
 	require.NoError(t, err)
 	purgeDeletedKeys(t, svc)
 
@@ -202,7 +202,7 @@ func TestServiceBoundary_SaveCertificate_IncrementsCertsTotal(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpStore, "software", metrics.StatusSuccess)
 	beforeCerts := gaugeValue(t, metrics.CertsTotal, "software")
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-cert",
 		CertificatePEM: certPEM,
@@ -215,7 +215,7 @@ func TestServiceBoundary_SaveCertificate_IncrementsCertsTotal(t *testing.T) {
 	assert.Equal(t, beforeTotal+1, afterTotal, "xkms_operations_total{operation=store,backend=software,status=success}")
 	assert.Equal(t, beforeCerts+1, afterCerts, "xkms_certs_total{backend=software}")
 
-	err = svc.DeleteCertificate(context.Background(), "software", "metrics-cert")
+	err = svc.DeleteCertificate(systemCtx(), "software", "metrics-cert")
 	require.NoError(t, err)
 
 	afterDeleteCerts := gaugeValue(t, metrics.CertsTotal, "software")
@@ -239,7 +239,7 @@ func TestServiceBoundary_SaveCertificateChain_DoesNotChangeCertsTotal(t *testing
 	certPEM, _ := testCertPEM(t)
 	beforeCerts := gaugeValue(t, metrics.CertsTotal, "software")
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "metrics-chain-cert",
 		ChainPEM: []string{certPEM},
@@ -284,7 +284,7 @@ func TestServiceBoundary_GenerateKey_NoListKeysCall(t *testing.T) {
 	counting := &countingBackend{Backend: software}
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-no-list-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -304,7 +304,7 @@ func TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall(t *testing.T) {
 	require.NoError(t, err)
 	metrics.Enable()
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "metrics-delete-list-count",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -315,7 +315,7 @@ func TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall(t *testing.T) {
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
 	withKeyPolicyStore(t, svc)
-	err = svc.DeleteKey(context.Background(), "software", "metrics-delete-list-count")
+	err = svc.DeleteKey(systemCtx(), "software", "metrics-delete-list-count")
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, counting.listKeysCalls, "exactly findKeyAttrs's own lookup, no metrics-only recount")
@@ -333,7 +333,7 @@ func TestServiceBoundary_SaveCertificate_NoListCertsCall(t *testing.T) {
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
 	certPEM, _ := testCertPEM(t)
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-no-list-cert",
 		CertificatePEM: certPEM,
@@ -352,7 +352,7 @@ func TestServiceBoundary_DeleteCertificate_NoListCertsCall(t *testing.T) {
 	metrics.Enable()
 
 	certPEM, _ := testCertPEM(t)
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-delete-cert-no-list",
 		CertificatePEM: certPEM,
@@ -362,7 +362,7 @@ func TestServiceBoundary_DeleteCertificate_NoListCertsCall(t *testing.T) {
 	counting := &countingBackend{Backend: software}
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
-	err = svc.DeleteCertificate(context.Background(), "software", "metrics-delete-cert-no-list")
+	err = svc.DeleteCertificate(systemCtx(), "software", "metrics-delete-cert-no-list")
 	require.NoError(t, err)
 
 	assert.Equal(t, 0, counting.listCertsCalls)

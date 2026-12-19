@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -43,7 +42,7 @@ import (
 // on its own.
 func TestExportKeyMaterialRefusesSensitiveKeys(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("a sensitive key never yields its plaintext", func(t *testing.T) {
 		const keyID = "sensitive-secret"
@@ -101,7 +100,7 @@ func TestExportKeyMaterialRefusesSensitiveKeys(t *testing.T) {
 // the key through ListKeys and would see a key that had lost its sensitivity.
 func TestSensitiveSurvivesTheKeyRecord(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	const keyID = "persisted-sensitive-secret"
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{

@@ -222,10 +222,15 @@ func NewTenantAwareAdminService(
 // Creating a tenant is a platform operation. Every transport gates it with a
 // cross-scoped permission (tenants:create:cross on REST, tenants:create on
 // gRPC); the service still refuses a caller outside the system tenant
-// (qrdbsdk.IdentityIsSystemTenant) with a *PlatformScopeError, so the refusal
-// holds when RBAC is disabled.
+// (auth.IsPlatformScoped) with a *PlatformScopeError, so the refusal holds
+// when RBAC is disabled. A context with no identity is refused with
+// auth.ErrUnauthenticated.
 func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTenantRequest) (*TenantInfo, error) {
-	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+	identity := auth.GetIdentity(ctx)
+	if identity == nil {
+		return nil, fmt.Errorf("create tenant: %w", auth.ErrUnauthenticated)
+	}
+	if !auth.IsPlatformScoped(identity) {
 		return nil, &PlatformScopeError{Op: "create tenant", CallerTenantID: identity.TenantID}
 	}
 	if req.ID == "" {
@@ -418,6 +423,9 @@ func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenant
 // GetTenant retrieves a tenant by ID, delegating existence to qrdb and
 // enriching the result with the local CA/EAB/status linkage row.
 func (s *TenantAwareAdminService) GetTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	if err := requireIdentity(ctx, "get tenant"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -472,6 +480,9 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 // (the canonical identity record) and Settings to the local linkage row.
 // qrdb must be wired via SetTenantService — there is no local-only path.
 func (s *TenantAwareAdminService) UpdateTenant(ctx context.Context, tenantID string, req UpdateTenantRequest) (*TenantInfo, error) {
+	if err := requireIdentity(ctx, "update tenant"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -542,6 +553,9 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 // move go-qrdb's transition table does not allow from the tenant's current
 // status with *TenantStatusTransitionError (ErrTenantStatusTransition).
 func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
+	if err := requireIdentity(ctx, "update tenant status"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -551,7 +565,7 @@ func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenant
 	}
 	// Moving a tenant's status is a platform operation: a tenant-scoped
 	// caller must not suspend, disable or (above all) reactivate itself.
-	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+	if identity := auth.GetIdentity(ctx); !auth.IsPlatformScoped(identity) {
 		return &PlatformScopeError{Op: "update tenant status", CallerTenantID: identity.TenantID}
 	}
 	want := qrdbsdk.TenantStatus(status)
@@ -587,6 +601,9 @@ func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenant
 // DeleteTenant deletes a tenant and all associated resources, delegating
 // existence and canonical deletion to qrdb.
 func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID string) error {
+	if err := requireIdentity(ctx, "delete tenant"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -635,6 +652,9 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 // no filter. A status go-qrdb does not know is refused with
 // *InvalidTenantStatusError before any tenant is read.
 func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list tenants"); err != nil {
+		return nil, nil, err
+	}
 	if req.Status != "" && !qrdbsdk.TenantStatus(req.Status).Valid() {
 		return nil, nil, &InvalidTenantStatusError{Value: req.Status}
 	}
@@ -661,12 +681,16 @@ func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenan
 // qrdb has no soft-delete concept and its presence there means the tenant is
 // live.
 func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
+	// The caller is resolved before the tenant registry is read: an
+	// identity-free request is refused and reaches no dependency.
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	all, err := s.tenantSvc.ListTenants(ctx)
 	if err != nil {
 		return nil, nil, caerrors.StorageFailureError("admin: failed to list tenants: %s", err)
 	}
-
-	caller, confined := callerTenant(ctx)
 	infos := make([]*TenantInfo, 0, len(all))
 	for i := range all {
 		qt := all[i]
@@ -782,6 +806,9 @@ func (s *TenantAwareAdminService) parentIdentity(parentType string) *ca.Identity
 
 // CreateTenantRootCA creates a root CA for a tenant.
 func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenantID string, req CreateTenantRootCARequest) (*TenantRootCAInfo, error) {
+	if err := requireIdentity(ctx, "create tenant root ca"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -925,6 +952,9 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 
 // CreateTenantIntermediateCA creates an intermediate CA for a tenant.
 func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context, tenantID string, req CreateTenantIntermediateCARequest) (*TenantIntCAInfo, error) {
+	if err := requireIdentity(ctx, "create tenant intermediate ca"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1121,6 +1151,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 
 // GetTenantIntermediateCA retrieves a specific intermediate CA.
 func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, tenantID string, caID string) (*TenantIntCAInfo, error) {
+	if err := requireIdentity(ctx, "get tenant intermediate ca"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1163,6 +1196,9 @@ func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, t
 
 // ListTenantIntermediateCAs lists all intermediate CAs for a tenant.
 func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context, tenantID string) ([]*TenantIntCAInfo, error) {
+	if err := requireIdentity(ctx, "list tenant intermediate c as"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1205,6 +1241,9 @@ func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context,
 
 // UpdateTenantIntermediateCAStatus updates the status of an intermediate CA.
 func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.Context, tenantID string, caID string, status string) error {
+	if err := requireIdentity(ctx, "update tenant intermediate ca status"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1283,6 +1322,9 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 
 // SetTenantDefaultIntermediateCA sets the default intermediate CA for a tenant.
 func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Context, tenantID string, caID string) error {
+	if err := requireIdentity(ctx, "set tenant default intermediate ca"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1339,6 +1381,9 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 
 // GetTenantCAStatus retrieves the CA status for a tenant.
 func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantID string) (*TenantCAStatusInfo, error) {
+	if err := requireIdentity(ctx, "get tenant ca status"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1426,6 +1471,9 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 
 // CreateTenantEAB creates an External Account Binding token for a tenant.
 func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID string, req CreateEABRequest) (*CreateEABResponse, error) {
+	if err := requireIdentity(ctx, "create tenant eab"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1517,6 +1565,9 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 
 // GetTenantEAB retrieves an EAB token for a tenant.
 func (s *TenantAwareAdminService) GetTenantEAB(ctx context.Context, tenantID string, kid string) (*EABInfo, error) {
+	if err := requireIdentity(ctx, "get tenant eab"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1552,6 +1603,9 @@ func (s *TenantAwareAdminService) GetTenantEAB(ctx context.Context, tenantID str
 
 // DeleteTenantEAB deletes an EAB token for a tenant.
 func (s *TenantAwareAdminService) DeleteTenantEAB(ctx context.Context, tenantID string, kid string) error {
+	if err := requireIdentity(ctx, "delete tenant eab"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1596,6 +1650,9 @@ func (s *TenantAwareAdminService) DeleteTenantEAB(ctx context.Context, tenantID 
 
 // ListTenantEABs lists EAB tokens for a tenant.
 func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID string, req ListEABRequest) ([]*EABInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list tenant ea bs"); err != nil {
+		return nil, nil, err
+	}
 	if tenantID == "" {
 		return nil, nil, wrapInputError("tenant_id", "tenant ID is required")
 	}
@@ -1675,8 +1732,14 @@ func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID s
 // CreateTenantRole creates a new role within a tenant. The request's tenant
 // is always the tenant the path names.
 func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID string, req *db.CreateRoleRequest) (*db.Role, error) {
+	if err := requireIdentity(ctx, "create tenant role"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "create tenant role", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
@@ -1689,8 +1752,14 @@ func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID
 // GetTenantRole retrieves a role by ID within a tenant. A role of another
 // tenant is ErrRoleNotFound, exactly like a role that does not exist.
 func (s *TenantAwareAdminService) GetTenantRole(ctx context.Context, tenantID string, roleID string) (*db.Role, error) {
+	if err := requireIdentity(ctx, "get tenant role"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "get tenant role", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
@@ -1702,8 +1771,14 @@ func (s *TenantAwareAdminService) GetTenantRole(ctx context.Context, tenantID st
 // UpdateTenantRole updates an existing role within a tenant, after verifying
 // the role belongs to that tenant.
 func (s *TenantAwareAdminService) UpdateTenantRole(ctx context.Context, tenantID string, req *db.UpdateRoleRequest) (*db.Role, error) {
+	if err := requireIdentity(ctx, "update tenant role"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "update tenant role", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
@@ -1718,8 +1793,14 @@ func (s *TenantAwareAdminService) UpdateTenantRole(ctx context.Context, tenantID
 // DeleteTenantRole deletes a role from a tenant, after verifying the role
 // belongs to that tenant.
 func (s *TenantAwareAdminService) DeleteTenantRole(ctx context.Context, tenantID string, roleID string) error {
+	if err := requireIdentity(ctx, "delete tenant role"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "delete tenant role", tenantID); err != nil {
+		return err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
@@ -1733,8 +1814,14 @@ func (s *TenantAwareAdminService) DeleteTenantRole(ctx context.Context, tenantID
 
 // ListTenantRoles lists roles for a tenant.
 func (s *TenantAwareAdminService) ListTenantRoles(ctx context.Context, tenantID string, req *db.ListRolesRequest) (*db.ListRolesResponse, error) {
+	if err := requireIdentity(ctx, "list tenant roles"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "list tenant roles", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
@@ -1766,8 +1853,14 @@ func (s *TenantAwareAdminService) tenantRole(ctx context.Context, tenantID, role
 // CreateTenantUser creates a new user within a tenant. The request's tenant
 // is always the tenant the path names.
 func (s *TenantAwareAdminService) CreateTenantUser(ctx context.Context, tenantID string, req *db.CreateUserRequest) (*db.User, error) {
+	if err := requireIdentity(ctx, "create tenant user"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "create tenant user", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
@@ -1780,8 +1873,14 @@ func (s *TenantAwareAdminService) CreateTenantUser(ctx context.Context, tenantID
 // GetTenantUser retrieves a user by ID within a tenant. A user of another
 // tenant is ErrUserNotFound, exactly like a user that does not exist.
 func (s *TenantAwareAdminService) GetTenantUser(ctx context.Context, tenantID string, userID string) (*db.User, error) {
+	if err := requireIdentity(ctx, "get tenant user"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "get tenant user", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
@@ -1797,8 +1896,14 @@ func (s *TenantAwareAdminService) GetTenantUser(ctx context.Context, tenantID st
 // UpdateTenantUser updates an existing user within a tenant, after verifying
 // the user belongs to that tenant.
 func (s *TenantAwareAdminService) UpdateTenantUser(ctx context.Context, tenantID string, req *db.UpdateUserRequest) (*db.User, error) {
+	if err := requireIdentity(ctx, "update tenant user"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "update tenant user", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
@@ -1813,8 +1918,14 @@ func (s *TenantAwareAdminService) UpdateTenantUser(ctx context.Context, tenantID
 // DeleteTenantUser deletes a user from a tenant, after verifying the user
 // belongs to that tenant.
 func (s *TenantAwareAdminService) DeleteTenantUser(ctx context.Context, tenantID string, userID string) error {
+	if err := requireIdentity(ctx, "delete tenant user"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "delete tenant user", tenantID); err != nil {
+		return err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
@@ -1832,8 +1943,14 @@ func (s *TenantAwareAdminService) DeleteTenantUser(ctx context.Context, tenantID
 
 // ListTenantUsers lists users for a tenant.
 func (s *TenantAwareAdminService) ListTenantUsers(ctx context.Context, tenantID string, req *db.ListUsersRequest) (*db.ListUsersResponse, error) {
+	if err := requireIdentity(ctx, "list tenant users"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
+	}
+	if err := admitTenant(ctx, "list tenant users", tenantID); err != nil {
+		return nil, err
 	}
 	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {

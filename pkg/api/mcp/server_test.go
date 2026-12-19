@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -140,7 +139,7 @@ func TestServer_HandleRequest_MethodNotFound(t *testing.T) {
 		ID:      1,
 	}
 
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
@@ -154,7 +153,7 @@ func TestServer_HandleRequest_AllMethods(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Test xkms.listBackends through InvokeMethod
 	t.Run("routes xkms.listBackends", func(t *testing.T) {
@@ -226,7 +225,7 @@ func TestServer_HandleRequest_MoreMethods(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// First generate a key to use in subsequent tests
 	genParams := map[string]interface{}{
@@ -339,7 +338,7 @@ func TestServer_HandleRequest_EncryptDecrypt(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate a symmetric key first
 	genParams := map[string]interface{}{
@@ -390,7 +389,7 @@ func TestServer_HandleRequest_AsymmetricOps(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key first
 	genParams := map[string]interface{}{
@@ -461,7 +460,7 @@ func TestServer_HandleRequest_CertOps(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Create a test certificate
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -557,7 +556,7 @@ func TestServer_HandleRequest_VerifyRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key first
 	genParams := map[string]interface{}{
@@ -626,7 +625,7 @@ func TestServer_HandleRequest_DecryptRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate a symmetric key
 	genParams := map[string]interface{}{
@@ -694,7 +693,7 @@ func TestServer_HandleRequest_AsymmetricDecryptRoute(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Generate an RSA key
 	genParams := map[string]interface{}{
@@ -718,10 +717,10 @@ func TestServer_HandleRequest_AsymmetricDecryptRoute(t *testing.T) {
 	assert.Nil(t, resp.Error)
 
 	// Get signer to get public key for encryption
-	attrs, err := server.findKeyByCN(context.Background(), "test-asym-dec-route-key")
+	attrs, err := server.findKeyByCN(systemCallerCtx(), "test-asym-dec-route-key")
 	require.NoError(t, err)
 
-	signer, err := server.keystore.Signer(context.Background(), attrs)
+	signer, err := server.keystore.Signer(systemCallerCtx(), attrs)
 	require.NoError(t, err)
 
 	rsaPubKey, ok := signer.Public().(*rsa.PublicKey)
@@ -761,7 +760,7 @@ func TestServer_HandleRequest_ImportExportRoutes(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("routes xkms.getImportParameters", func(t *testing.T) {
 		params := GetImportParametersParams{
@@ -872,7 +871,7 @@ func TestServer_HandleRequest_CertChainRoutes(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Create a test certificate
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -973,7 +972,7 @@ func TestServer_HandleRequest_WithAuthenticatedIdentity(t *testing.T) {
 	identity := &auth.Identity{
 		Subject: "test-user",
 	}
-	ctx := auth.WithIdentity(context.Background(), identity)
+	ctx := auth.WithIdentity(systemCallerCtx(), identity)
 
 	req := &JSONRPCRequest{
 		JSONRPC: "2.0",

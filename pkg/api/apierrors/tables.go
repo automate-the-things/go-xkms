@@ -55,6 +55,9 @@ var SealStoreSentinelClasses = []SentinelClass{
 	// credential's value is write-only (go-xkms#1465).
 	{xkms.ErrReservedSecretName, ClassPermissionDenied},
 	{seal.ErrResealFailed, ClassInternal},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel (go-xkms#1226).
@@ -125,6 +128,9 @@ var PIVSentinelClasses = []SentinelClass{
 	{xkms.ErrPIVInvalidSlot, ClassInvalidArgument},
 	{xkms.ErrPIVInvalidFormat, ClassInvalidArgument},
 	{xkms.ErrPIVKeyNotFound, ClassNotFound},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel (go-xkms#1227).
@@ -142,6 +148,9 @@ var TrustRootSentinelClasses = []SentinelClass{
 	{truststore.ErrInvalidFingerprint, ClassInvalidArgument},
 	{truststore.ErrInvalidPurpose, ClassInvalidArgument},
 	{truststore.ErrStoreClosed, ClassUnavailable},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel.
@@ -167,6 +176,9 @@ var PINSentinelClasses = []SentinelClass{
 	{qrdbsdk.ErrInvalidCurrentPIN, ClassUnauthenticated},
 	{qrdbsdk.ErrPINStateCorrupted, ClassDataLoss},
 	{qrdbsdk.ErrPINStrategyNotSet, ClassFailedPrecondition},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel (go-xkms#1227).
@@ -186,6 +198,8 @@ var TPMPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrTenantIDRequired, ClassInvalidArgument},
 	{xkms.ErrTPMPolicyNotSupported, ClassInvalidArgument},
 	{xkms.ErrTPMPolicyBranchUpdate, ClassInvalidArgument},
+	// A call with no caller identity is refused before any read or write.
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// A tenant-scoped caller naming another tenant, or any tenant-scoped
 	// caller of a system-scope operation, is refused with
 	// xkms.TenantBindingError, which unwraps to go-qrdb's unknown-tenant
@@ -571,6 +585,9 @@ var KeyVersionTypedClasses = []TypedClass{
 var KeyVersionSentinelClasses = []SentinelClass{
 	{xkms.ErrKeyVersionsNotConfigured, ClassUnavailable},
 	{keyversion.ErrVersionConflict, ClassFailedPrecondition},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 }
 
 // KeyVersionClassOf classifies an error of the key-version model: its typed

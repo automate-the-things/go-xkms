@@ -170,7 +170,7 @@ func TestGetImportParameters(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewService(nil, nil, nil)
 
-			resp, err := service.GetImportParameters(context.Background(), tt.request)
+			resp, err := service.GetImportParameters(systemCallerCtx(), tt.request)
 
 			assert.Error(t, err)
 			st, ok := status.FromError(err)
@@ -245,7 +245,7 @@ func TestWrapKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewService(nil, nil, nil)
 
-			resp, err := service.WrapKey(context.Background(), tt.request)
+			resp, err := service.WrapKey(systemCallerCtx(), tt.request)
 
 			if tt.expectedError != codes.OK {
 				assert.Error(t, err)
@@ -321,7 +321,7 @@ func TestUnwrapKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewService(nil, nil, nil)
 
-			resp, err := service.UnwrapKey(context.Background(), tt.request)
+			resp, err := service.UnwrapKey(systemCallerCtx(), tt.request)
 
 			if tt.expectedError != codes.OK {
 				assert.Error(t, err)
@@ -465,7 +465,7 @@ func TestImportKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewService(nil, nil, nil)
 
-			resp, err := service.ImportKey(context.Background(), tt.request)
+			resp, err := service.ImportKey(systemCallerCtx(), tt.request)
 
 			assert.Error(t, err)
 			st, ok := status.FromError(err)
@@ -522,7 +522,7 @@ func TestExportKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := NewService(nil, nil, nil)
 
-			resp, err := service.ExportKey(context.Background(), tt.request)
+			resp, err := service.ExportKey(systemCallerCtx(), tt.request)
 
 			assert.Error(t, err)
 			st, ok := status.FromError(err)
@@ -604,7 +604,7 @@ func TestImportKeySymmetricRoundTripsThroughARealBackend(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const keyID = "grpc-symmetric-import"
 
 	material := make([]byte, 32)
@@ -700,7 +700,7 @@ func TestImportKeySymmetricRejectsAnUnsupportedKeySize(t *testing.T) {
 	defer xkms.Reset()
 
 	for _, size := range []int32{1, 64, 127, 255, 512} {
-		_, err := service.ImportKey(context.Background(), &pb.ImportKeyRequest{
+		_, err := service.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 			KeyId:       "grpc-bad-size",
 			Backend:     "software",
 			WrappedKey:  []byte("wrapped-key-data"),

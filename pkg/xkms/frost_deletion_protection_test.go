@@ -3,7 +3,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +24,7 @@ func TestFrostDeleteKey_RefusesProtectedKey(t *testing.T) {
 	svc.SetKeyPolicyStore(store)
 	// Clearing protection is audited, so the service needs a sink.
 	svc.SetAuditLogger(&audittest.Recorder{})
-	ctx := context.Background()
+	ctx := systemCtx()
 	frostGenerate(t, svc, ctx, "guarded")
 
 	on, off := true, false

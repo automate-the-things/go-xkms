@@ -115,6 +115,10 @@ func TestTPMPolicyRPCs_MapErrors(t *testing.T) {
 			_, err := s.SetTenantTPMMode(sys, &pb.SetTenantTPMModeRequest{TenantId: "initech", Mode: "none"})
 			return err
 		}, codes.FailedPrecondition},
+		{"no caller identity", func() error {
+			_, err := s.TPMPolicyList(context.Background(), &pb.TPMPolicyListRequest{})
+			return err
+		}, codes.Unauthenticated},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

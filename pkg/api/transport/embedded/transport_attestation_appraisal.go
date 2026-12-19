@@ -48,7 +48,7 @@ func (t *Transport) PutAttestationEndorsement(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	return s.PutAttestationEndorsement(ctx, req)
+	return s.PutAttestationEndorsement(t.callContext(ctx), req)
 }
 
 // ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -57,7 +57,7 @@ func (t *Transport) ListAttestationEndorsements(ctx context.Context, req *transp
 	if err != nil {
 		return nil, err
 	}
-	return s.ListAttestationEndorsements(ctx, req)
+	return s.ListAttestationEndorsements(t.callContext(ctx), req)
 }
 
 // DeleteAttestationEndorsement removes a trust anchor.
@@ -66,7 +66,7 @@ func (t *Transport) DeleteAttestationEndorsement(ctx context.Context, req *trans
 	if err != nil {
 		return err
 	}
-	return s.DeleteAttestationEndorsement(ctx, req)
+	return s.DeleteAttestationEndorsement(t.callContext(ctx), req)
 }
 
 // PutAttestationReferenceValues verifies a signed CoRIM and stores its
@@ -76,7 +76,7 @@ func (t *Transport) PutAttestationReferenceValues(ctx context.Context, req *tran
 	if err != nil {
 		return nil, err
 	}
-	return s.PutAttestationReferenceValues(ctx, req)
+	return s.PutAttestationReferenceValues(t.callContext(ctx), req)
 }
 
 // GetAttestationReferenceValues returns stored reference values.
@@ -85,7 +85,7 @@ func (t *Transport) GetAttestationReferenceValues(ctx context.Context, req *tran
 	if err != nil {
 		return nil, err
 	}
-	return s.GetAttestationReferenceValues(ctx, req)
+	return s.GetAttestationReferenceValues(t.callContext(ctx), req)
 }
 
 // ListAttestationReferenceValues lists the stored reference values.
@@ -94,7 +94,7 @@ func (t *Transport) ListAttestationReferenceValues(ctx context.Context) (*transp
 	if err != nil {
 		return nil, err
 	}
-	return s.ListAttestationReferenceValues(ctx)
+	return s.ListAttestationReferenceValues(t.callContext(ctx))
 }
 
 // DeleteAttestationReferenceValues removes stored reference values.
@@ -103,7 +103,7 @@ func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *t
 	if err != nil {
 		return err
 	}
-	return s.DeleteAttestationReferenceValues(ctx, req)
+	return s.DeleteAttestationReferenceValues(t.callContext(ctx), req)
 }
 
 // AppraiseAttestationQuote appraises a TPM quote.
@@ -112,5 +112,5 @@ func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport
 	if err != nil {
 		return nil, err
 	}
-	return s.AppraiseAttestationQuote(ctx, req)
+	return s.AppraiseAttestationQuote(t.callContext(ctx), req)
 }

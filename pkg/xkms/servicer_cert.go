@@ -47,7 +47,11 @@ func (s *XKMSService) GetCertificate(ctx context.Context, backendName, keyID str
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +74,9 @@ func (s *XKMSService) GetCertificate(ctx context.Context, backendName, keyID str
 // SaveCertificate saves a PEM-encoded certificate to the specified backend.
 // Implements the CertServicer interface.
 func (s *XKMSService) SaveCertificate(ctx context.Context, req *transport.SaveCertificateRequest) (err error) {
+	if err := requireIdentity(ctx, "save certificate"); err != nil {
+		return err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -81,7 +88,16 @@ func (s *XKMSService) SaveCertificate(ctx context.Context, req *transport.SaveCe
 		return ErrNilRequest
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, req.TenantID)
+	// The tenant is the caller's: a request naming another tenant is
+	// refused, never served into that tenant's store.
+	if _, err = ownTenant(ctx, "save certificate", req.TenantID); err != nil {
+		return err
+	}
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenant)
 	if err != nil {
 		return err
 	}
@@ -114,7 +130,11 @@ func (s *XKMSService) DeleteCertificate(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpDelete, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return err
 	}
@@ -142,7 +162,11 @@ func (s *XKMSService) CertificateExists(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return false, err
 	}
@@ -164,7 +188,11 @@ func (s *XKMSService) ListCertificates(ctx context.Context, backendName string, 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpList, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +237,9 @@ func (s *XKMSService) ListCertificates(ctx context.Context, backendName string, 
 // SaveCertificateChain saves a PEM-encoded certificate chain to the specified backend.
 // Implements the CertServicer interface.
 func (s *XKMSService) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) (err error) {
+	if err := requireIdentity(ctx, "save certificate chain"); err != nil {
+		return err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -220,7 +251,16 @@ func (s *XKMSService) SaveCertificateChain(ctx context.Context, req *transport.S
 		return ErrNilRequest
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, req.TenantID)
+	// The tenant is the caller's: a request naming another tenant is
+	// refused, never served into that tenant's store.
+	if _, err = ownTenant(ctx, "save certificate chain", req.TenantID); err != nil {
+		return err
+	}
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenant)
 	if err != nil {
 		return err
 	}
@@ -260,7 +300,11 @@ func (s *XKMSService) GetCertificateChain(ctx context.Context, backendName, keyI
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +339,11 @@ func (s *XKMSService) GetTLSCertificate(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}

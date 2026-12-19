@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -42,7 +41,7 @@ func TestHandleDeleteKey_SymmetricFallback(t *testing.T) {
 		Params:  paramsJSON,
 	}
 
-	_, err = server.handleDeleteKey(context.Background(), req)
+	_, err = server.handleDeleteKey(systemCallerCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "key not found")
 }
@@ -64,7 +63,7 @@ func TestHandleDeleteKey_SpecificBackendNotFound(t *testing.T) {
 		Params:  paramsJSON,
 	}
 
-	_, err = server.handleDeleteKey(context.Background(), req)
+	_, err = server.handleDeleteKey(systemCallerCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "key not found")
 }
@@ -86,7 +85,7 @@ func TestHandleListKeys_InvalidBackend(t *testing.T) {
 		Params:  paramsJSON,
 	}
 
-	_, err = server.handleListKeys(context.Background(), req)
+	_, err = server.handleListKeys(systemCallerCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "backend not found")
 }
@@ -103,7 +102,7 @@ func TestHandleImportKeyMaterial_InvalidParams(t *testing.T) {
 		Params:  json.RawMessage(`{invalid`),
 	}
 
-	_, err := server.handleImportKeyMaterial(context.Background(), req)
+	_, err := server.handleImportKeyMaterial(systemCallerCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid params")
 }
@@ -120,7 +119,7 @@ func TestHandleExportKeyMaterial_InvalidParams(t *testing.T) {
 		Params:  json.RawMessage(`{invalid`),
 	}
 
-	_, err := server.handleExportKeyMaterial(context.Background(), req)
+	_, err := server.handleExportKeyMaterial(systemCallerCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid params")
 }

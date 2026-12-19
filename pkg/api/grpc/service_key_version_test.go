@@ -43,7 +43,11 @@ func keyVersionServer(t *testing.T) (*Service, pb.KeystoreServiceClient) {
 	t.Cleanup(xkms.Reset)
 
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
+	// Calls arrive as the platform: the service refuses a call with no
+	// identity (#2664), as the auth interceptor never sends one.
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(systemCallerCtx(), req)
+	}))
 	pb.RegisterKeystoreServiceServer(srv, service)
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufconn",

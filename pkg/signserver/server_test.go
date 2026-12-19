@@ -35,6 +35,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -247,7 +248,8 @@ func TestSignServerPolicyDeniesEverythingButSigning(t *testing.T) {
 	require.NoError(t, err)
 
 	// A key in the same backend that no slot names.
-	_, err = srv.service.GenerateKey(ctx, &transport.GenerateKeyRequest{KeyID: "unnamed", Backend: "software", Algorithm: "ECDSA", KeyType: "signing", Curve: "P-256"})
+	// Written straight to the key service as the platform, as Refresh does.
+	_, err = srv.service.GenerateKey(auth.WithIdentity(ctx, platformCaller()), &transport.GenerateKeyRequest{KeyID: "unnamed", Backend: "software", Algorithm: "ECDSA", KeyType: "signing", Curve: "P-256"})
 	require.NoError(t, err)
 
 	serve(t, srv)
@@ -478,4 +480,19 @@ func TestErrorMessagesNameTheOperationAndSlot(t *testing.T) {
 	err := &Error{Op: "create key", Err: &SlotError{Token: "ike", Err: ErrKeyNotNamed}}
 	assert.Equal(t, "signserver: create key: slot ike: "+ErrKeyNotNamed.Error(), err.Error())
 	assert.ErrorIs(t, err, ErrKeyNotNamed)
+}
+
+// TestPlatformStateBindKeepsAnExistingIdentity proves the token-state client
+// binds the platform caller only to a context that carries no identity, as
+// the embedded client does, and keeps an identity already on the context.
+func TestPlatformStateBindKeepsAnExistingIdentity(t *testing.T) {
+	var p platformState
+
+	bound := auth.GetIdentity(p.bind(context.Background()))
+	require.NotNil(t, bound)
+	assert.Equal(t, platformCallerSubject, bound.Subject)
+	assert.True(t, auth.IsPlatformScoped(bound))
+
+	caller := &auth.Identity{Subject: "consumer", TenantID: "tenant-a"}
+	assert.Same(t, caller, auth.GetIdentity(p.bind(auth.WithIdentity(context.Background(), caller))))
 }

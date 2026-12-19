@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -79,6 +80,8 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrInvalidEncodingPEM:   http.StatusBadRequest,
 	ca.ErrCRLNotFound:            http.StatusNotFound,
 	ca.ErrNotInitialized:         http.StatusServiceUnavailable,
+	// A call with no caller identity is refused before any issuance.
+	auth.ErrUnauthenticated: http.StatusUnauthorized,
 	// IssueCertificate refuses a common name that already has a certificate.
 	ca.ErrCertificateAlreadyExists: http.StatusConflict,
 	// SignCSR's SPIFFE tenant is caller-supplied; the service's tenant

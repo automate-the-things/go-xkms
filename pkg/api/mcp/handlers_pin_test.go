@@ -167,7 +167,7 @@ func TestHandleSetSOPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleSetSOPIN(context.Background(),
+	result, err := server.handleSetSOPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.setSOPIN", transport.SetSOPINRequest{NewSOPIN: "123456"}))
 
 	require.NoError(t, err)
@@ -191,7 +191,7 @@ func TestHandleSetUserPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{soPin: "123456"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleSetUserPIN(context.Background(),
+	result, err := server.handleSetUserPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.setUserPIN", transport.SetUserPINRequest{SOPIN: "123456", NewUserPIN: "654321"}))
 
 	require.NoError(t, err)
@@ -212,7 +212,7 @@ func TestHandleChangeSOPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{soPin: "111111"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleChangeSOPIN(context.Background(),
+	result, err := server.handleChangeSOPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.changeSOPIN", transport.ChangeSOPINRequest{CurrentSOPIN: "111111", NewSOPIN: "222222"}))
 
 	require.NoError(t, err)
@@ -233,7 +233,7 @@ func TestHandleChangeUserPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{userPin: "111111"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleChangeUserPIN(context.Background(),
+	result, err := server.handleChangeUserPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.changeUserPIN", transport.ChangeUserPINRequest{CurrentUserPIN: "111111", NewUserPIN: "222222"}))
 
 	require.NoError(t, err)
@@ -254,7 +254,7 @@ func TestHandleVerifySOPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{soPin: "123456"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleVerifySOPIN(context.Background(),
+	result, err := server.handleVerifySOPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.verifySOPIN", transport.VerifySOPINRequest{SOPIN: "123456"}))
 
 	require.NoError(t, err)
@@ -265,7 +265,7 @@ func TestHandleVerifySOPIN_WrongPIN(t *testing.T) {
 	pin := &fakePINBackend{soPin: "123456"}
 	server := newPINServer(t, pin)
 
-	_, err := server.handleVerifySOPIN(context.Background(),
+	_, err := server.handleVerifySOPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.verifySOPIN", transport.VerifySOPINRequest{SOPIN: "000000"}))
 
 	require.Error(t, err)
@@ -276,7 +276,7 @@ func TestHandleVerifyUserPIN_Success(t *testing.T) {
 	pin := &fakePINBackend{userPin: "123456"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleVerifyUserPIN(context.Background(),
+	result, err := server.handleVerifyUserPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.verifyUserPIN", transport.VerifyUserPINRequest{UserPIN: "123456"}))
 
 	require.NoError(t, err)
@@ -287,7 +287,7 @@ func TestHandleVerifyUserPIN_WrongPIN(t *testing.T) {
 	pin := &fakePINBackend{userPin: "123456"}
 	server := newPINServer(t, pin)
 
-	_, err := server.handleVerifyUserPIN(context.Background(),
+	_, err := server.handleVerifyUserPIN(systemCallerCtx(),
 		pinRequest(t, "xkms.verifyUserPIN", transport.VerifyUserPINRequest{UserPIN: "000000"}))
 
 	require.Error(t, err)
@@ -300,7 +300,7 @@ func TestHandleGetLockoutStatus_Success(t *testing.T) {
 	}}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleGetLockoutStatus(context.Background(),
+	result, err := server.handleGetLockoutStatus(systemCallerCtx(),
 		pinRequest(t, "xkms.getLockoutStatus", struct{}{}))
 
 	require.NoError(t, err)
@@ -324,7 +324,7 @@ func TestHandleResetLockout_Success(t *testing.T) {
 	pin := &fakePINBackend{soPin: "123456"}
 	server := newPINServer(t, pin)
 
-	result, err := server.handleResetLockout(context.Background(),
+	result, err := server.handleResetLockout(systemCallerCtx(),
 		pinRequest(t, "xkms.resetLockout", transport.ResetLockoutRequest{SOPIN: "123456"}))
 
 	require.NoError(t, err)
@@ -335,7 +335,7 @@ func TestHandleResetLockout_WrongSOPIN(t *testing.T) {
 	pin := &fakePINBackend{soPin: "123456"}
 	server := newPINServer(t, pin)
 
-	_, err := server.handleResetLockout(context.Background(),
+	_, err := server.handleResetLockout(systemCallerCtx(),
 		pinRequest(t, "xkms.resetLockout", transport.ResetLockoutRequest{SOPIN: "000000"}))
 
 	require.Error(t, err)

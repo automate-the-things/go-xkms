@@ -107,7 +107,7 @@ func TestRotateDueKeys_ATenantsCertificateDoesNotCertifyASystemKey(t *testing.T)
 	assert.Contains(t, certified, "aead")
 
 	setRetainedRotation(t, svc, "aead", 0, time.Now().Add(-time.Minute))
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated, "the system key has no certificate")
 }

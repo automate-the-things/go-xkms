@@ -220,7 +220,7 @@ func TestHandleCreateUser(t *testing.T) {
 		server := newUserTestServer(t, users)
 
 		req := rpcRequest("user.create", &transport.CreateUserRequest{Username: "alice", Email: "alice@example.com"})
-		result, err := server.handleCreateUser(context.Background(), req)
+		result, err := server.handleCreateUser(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.GetUserResponse)
@@ -233,7 +233,7 @@ func TestHandleCreateUser(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "user.create", Params: json.RawMessage(`not-json`), ID: 1}
 
-		_, err := server.handleCreateUser(context.Background(), req)
+		_, err := server.handleCreateUser(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 
@@ -241,7 +241,7 @@ func TestHandleCreateUser(t *testing.T) {
 		server := newUserTestServer(t, nil)
 		req := rpcRequest("user.create", &transport.CreateUserRequest{Username: "alice", Email: "alice@example.com"})
 
-		_, err := server.handleCreateUser(context.Background(), req)
+		_, err := server.handleCreateUser(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -260,7 +260,7 @@ func TestHandleListUsers(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleListUsers(context.Background(), rpcRequest("user.list", nil))
+		result, err := server.handleListUsers(systemCallerCtx(), rpcRequest("user.list", nil))
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.ListUsersResponse)
@@ -277,7 +277,7 @@ func TestHandleListUsers(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		_, err := server.handleListUsers(context.Background(), rpcRequest("user.list", nil))
+		_, err := server.handleListUsers(systemCallerCtx(), rpcRequest("user.list", nil))
 		require.Error(t, err)
 	})
 }
@@ -294,7 +294,7 @@ func TestHandleGetUser(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleGetUser(context.Background(), rpcRequest("user.get", UserUsernameParams{Username: "alice"}))
+		result, err := server.handleGetUser(systemCallerCtx(), rpcRequest("user.get", UserUsernameParams{Username: "alice"}))
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.GetUserResponse)
@@ -305,7 +305,7 @@ func TestHandleGetUser(t *testing.T) {
 	t.Run("requires a username", func(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 
-		_, err := server.handleGetUser(context.Background(), rpcRequest("user.get", UserUsernameParams{}))
+		_, err := server.handleGetUser(systemCallerCtx(), rpcRequest("user.get", UserUsernameParams{}))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsernameRequired)
 	})
@@ -314,7 +314,7 @@ func TestHandleGetUser(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "user.get", Params: json.RawMessage(`not-json`), ID: 1}
 
-		_, err := server.handleGetUser(context.Background(), req)
+		_, err := server.handleGetUser(systemCallerCtx(), req)
 		require.Error(t, err)
 	})
 }
@@ -335,7 +335,7 @@ func TestHandleDeleteUser(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleDeleteUser(context.Background(), rpcRequest("user.delete", UserUsernameParams{Username: "alice"}))
+		result, err := server.handleDeleteUser(systemCallerCtx(), rpcRequest("user.delete", UserUsernameParams{Username: "alice"}))
 		require.NoError(t, err)
 		assert.Equal(t, uint64(7), deletedID)
 
@@ -348,7 +348,7 @@ func TestHandleDeleteUser(t *testing.T) {
 	t.Run("requires a username", func(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 
-		_, err := server.handleDeleteUser(context.Background(), rpcRequest("user.delete", UserUsernameParams{}))
+		_, err := server.handleDeleteUser(systemCallerCtx(), rpcRequest("user.delete", UserUsernameParams{}))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsernameRequired)
 	})
@@ -370,7 +370,7 @@ func TestHandleEnableUser(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleEnableUser(context.Background(), rpcRequest("user.enable", UserUsernameParams{Username: "alice"}))
+		result, err := server.handleEnableUser(systemCallerCtx(), rpcRequest("user.enable", UserUsernameParams{Username: "alice"}))
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.GetUserResponse)
@@ -389,7 +389,7 @@ func TestHandleEnableUser(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		_, err := server.handleEnableUser(context.Background(), rpcRequest("user.enable", UserUsernameParams{Username: "alice"}))
+		_, err := server.handleEnableUser(systemCallerCtx(), rpcRequest("user.enable", UserUsernameParams{Username: "alice"}))
 		require.Error(t, err)
 	})
 }
@@ -408,7 +408,7 @@ func TestHandleDisableUser(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleDisableUser(context.Background(), rpcRequest("user.disable", UserUsernameParams{Username: "alice"}))
+		result, err := server.handleDisableUser(systemCallerCtx(), rpcRequest("user.disable", UserUsernameParams{Username: "alice"}))
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.GetUserResponse)
@@ -419,7 +419,7 @@ func TestHandleDisableUser(t *testing.T) {
 	t.Run("requires a username", func(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 
-		_, err := server.handleDisableUser(context.Background(), rpcRequest("user.disable", UserUsernameParams{}))
+		_, err := server.handleDisableUser(systemCallerCtx(), rpcRequest("user.disable", UserUsernameParams{}))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsernameRequired)
 	})
@@ -443,7 +443,7 @@ func TestHandleBindUserCert(t *testing.T) {
 		server := newUserTestServer(t, users)
 
 		params := UserBindCertParams{Username: "alice", Thumbprint: "abcd", NotAfterUnix: 1234567890}
-		result, err := server.handleBindUserCert(context.Background(), rpcRequest("user.bindCert", params))
+		result, err := server.handleBindUserCert(systemCallerCtx(), rpcRequest("user.bindCert", params))
 		require.NoError(t, err)
 		assert.Equal(t, "abcd", boundThumbprint)
 		assert.EqualValues(t, 1234567890, boundNotAfter)
@@ -457,7 +457,7 @@ func TestHandleBindUserCert(t *testing.T) {
 	t.Run("requires a username", func(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 
-		_, err := server.handleBindUserCert(context.Background(), rpcRequest("user.bindCert", UserBindCertParams{Thumbprint: "abcd"}))
+		_, err := server.handleBindUserCert(systemCallerCtx(), rpcRequest("user.bindCert", UserBindCertParams{Thumbprint: "abcd"}))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsernameRequired)
 	})
@@ -474,7 +474,7 @@ func TestHandleListUserCredentials(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		result, err := server.handleListUserCredentials(context.Background(), rpcRequest("user.listCredentials", UserUsernameParams{Username: "alice"}))
+		result, err := server.handleListUserCredentials(systemCallerCtx(), rpcRequest("user.listCredentials", UserUsernameParams{Username: "alice"}))
 		require.NoError(t, err)
 
 		res, ok := result.(UserListCredentialsResult)
@@ -490,14 +490,14 @@ func TestHandleListUserCredentials(t *testing.T) {
 		}
 		server := newUserTestServer(t, users)
 
-		_, err := server.handleListUserCredentials(context.Background(), rpcRequest("user.listCredentials", UserUsernameParams{Username: "ghost"}))
+		_, err := server.handleListUserCredentials(systemCallerCtx(), rpcRequest("user.listCredentials", UserUsernameParams{Username: "ghost"}))
 		require.Error(t, err)
 	})
 
 	t.Run("requires a username", func(t *testing.T) {
 		server := newUserTestServer(t, &mcpMockUserClient{})
 
-		_, err := server.handleListUserCredentials(context.Background(), rpcRequest("user.listCredentials", UserUsernameParams{}))
+		_, err := server.handleListUserCredentials(systemCallerCtx(), rpcRequest("user.listCredentials", UserUsernameParams{}))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsernameRequired)
 	})
@@ -516,7 +516,7 @@ func TestInvokeMethod_UserCreate_RealDispatchCore(t *testing.T) {
 	paramsJSON, err := json.Marshal(&transport.CreateUserRequest{Username: "alice", Email: "alice@example.com"})
 	require.NoError(t, err)
 
-	result, err := server.InvokeMethod(context.Background(), "user.create", paramsJSON)
+	result, err := server.InvokeMethod(systemCallerCtx(), "user.create", paramsJSON)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.GetUserResponse)
@@ -527,7 +527,7 @@ func TestInvokeMethod_UserCreate_RealDispatchCore(t *testing.T) {
 func TestInvokeMethod_UnknownUserMethod(t *testing.T) {
 	server := newUserTestServer(t, &mcpMockUserClient{})
 
-	_, err := server.InvokeMethod(context.Background(), "user.doesNotExist", nil)
+	_, err := server.InvokeMethod(systemCallerCtx(), "user.doesNotExist", nil)
 	require.Error(t, err)
 	var unknown *UnknownMethodError
 	require.ErrorAs(t, err, &unknown)

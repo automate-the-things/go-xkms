@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +33,7 @@ func TestMapTenantError_RefusedTenantIDIsInvalidArgument(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			svc := &xkms.XKMSService{}
 			svc.SetSPIFFETrustDomain("cluster.example")
-			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
+			_, err := svc.CreateTenantDetail(systemCallerCtx(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
 			require.Error(t, err)
 
 			assert.Equal(t, codes.InvalidArgument, status.Code(mapTenantError(err, "create tenant")))

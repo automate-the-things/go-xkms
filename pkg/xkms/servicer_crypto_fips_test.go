@@ -57,7 +57,7 @@ func TestSign_RSA_RawPKCS1v15_AgreesWithRuntime(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 	generateRawSignKey(t, software)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	signResp, signErr := svc.Sign(ctx, &transport.SignRequest{
 		Backend: "software", KeyID: "raw-rsa", Data: rawSignData, Hash: "NONE",
@@ -94,7 +94,7 @@ func TestSign_RSA_RawPKCS1v15_FIPS140Only(t *testing.T) {
 		svc, err := Get()
 		require.NoError(t, err)
 		generateRawSignKey(t, software)
-		ctx := context.Background()
+		ctx := systemCtx()
 
 		_, err = svc.Sign(ctx, &transport.SignRequest{
 			Backend: "software", KeyID: "raw-rsa", Data: rawSignData, Hash: "NONE",

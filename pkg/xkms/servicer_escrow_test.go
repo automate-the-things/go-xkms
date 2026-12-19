@@ -102,7 +102,7 @@ func newTestEscrowService(t *testing.T) (*XKMSService, *fakeEscrowAgent) {
 
 func TestEscrowKey_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	receipts, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
+	receipts, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
 	require.Error(t, err)
 	assert.Nil(t, receipts)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
@@ -110,7 +110,7 @@ func TestEscrowKey_NotConfigured(t *testing.T) {
 
 func TestEscrowKey_NilRequest(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	receipts, err := svc.EscrowKey(context.Background(), nil)
+	receipts, err := svc.EscrowKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.Nil(t, receipts)
 	assert.True(t, errors.Is(err, ErrNilRequest))
@@ -118,7 +118,7 @@ func TestEscrowKey_NilRequest(t *testing.T) {
 
 func TestEscrowKey_Success(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	receipts, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{
+	receipts, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{
 		KeyID:             "k1",
 		WrappedKey:        []byte("wrapped"),
 		WrappingAlgorithm: "AES-KW",
@@ -130,7 +130,7 @@ func TestEscrowKey_Success(t *testing.T) {
 
 func TestRecoverKey_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	resp, err := svc.RecoverKey(context.Background(), &escrow.RecoverRequest{KeyID: "k1"})
+	resp, err := svc.RecoverKey(systemCtx(), &escrow.RecoverRequest{KeyID: "k1"})
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
@@ -138,7 +138,7 @@ func TestRecoverKey_NotConfigured(t *testing.T) {
 
 func TestRecoverKey_NilRequest(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	resp, err := svc.RecoverKey(context.Background(), nil)
+	resp, err := svc.RecoverKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.True(t, errors.Is(err, ErrNilRequest))
@@ -146,14 +146,14 @@ func TestRecoverKey_NilRequest(t *testing.T) {
 
 func TestRecoverKey_Success(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	_, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{
+	_, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{
 		KeyID:             "k1",
 		WrappedKey:        []byte("wrapped"),
 		WrappingAlgorithm: "AES-KW",
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.RecoverKey(context.Background(), &escrow.RecoverRequest{KeyID: "k1"})
+	resp, err := svc.RecoverKey(systemCtx(), &escrow.RecoverRequest{KeyID: "k1"})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, "k1", resp.KeyID)
@@ -161,7 +161,7 @@ func TestRecoverKey_Success(t *testing.T) {
 
 func TestListEscrowed_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	records, err := svc.ListEscrowed(context.Background())
+	records, err := svc.ListEscrowed(systemCtx())
 	require.Error(t, err)
 	assert.Nil(t, records)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
@@ -169,30 +169,30 @@ func TestListEscrowed_NotConfigured(t *testing.T) {
 
 func TestListEscrowed_Success(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	_, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
+	_, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
 	require.NoError(t, err)
 
-	records, err := svc.ListEscrowed(context.Background())
+	records, err := svc.ListEscrowed(systemCtx())
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 }
 
 func TestRevokeEscrow_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	err := svc.RevokeEscrow(context.Background(), "escrow-k1")
+	err := svc.RevokeEscrow(systemCtx(), "escrow-k1")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
 
 func TestRevokeEscrow_Success(t *testing.T) {
 	svc, _ := newTestEscrowService(t)
-	_, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
+	_, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
 	require.NoError(t, err)
 
-	err = svc.RevokeEscrow(context.Background(), "escrow-k1")
+	err = svc.RevokeEscrow(systemCtx(), "escrow-k1")
 	require.NoError(t, err)
 
-	records, err := svc.ListEscrowed(context.Background())
+	records, err := svc.ListEscrowed(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, records)
 }

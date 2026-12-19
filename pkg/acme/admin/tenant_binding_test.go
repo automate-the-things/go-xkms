@@ -39,6 +39,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 const (
@@ -46,19 +47,6 @@ const (
 	boundTenantB = "tenant-b"
 )
 
-// callerCtx returns a context carrying a tenant-scoped Admin of tenantID, as
-// the authentication middleware publishes it.
-func callerCtx(tenantID string) context.Context {
-	return withUser(context.Background(), &AuthenticatedUser{
-		UserID:   "admin@" + tenantID,
-		Username: "admin@" + tenantID,
-		TenantID: tenantID,
-		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)},
-	})
-}
-
-// platformCtx returns a context carrying an administrator of the reserved
-// system tenant: the platform scope that may address every tenant.
 // officerCtx is the tenant's security officer, the role that may create roles in it.
 func officerCtx(tenantID string) context.Context {
 	return withUser(context.Background(), &AuthenticatedUser{
@@ -67,10 +55,6 @@ func officerCtx(tenantID string) context.Context {
 		TenantID: tenantID,
 		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameSO)},
 	})
-}
-
-func platformCtx() context.Context {
-	return callerCtx(qrdbsdk.SystemTenantID)
 }
 
 // requireTenantRefusal asserts err is the binding's refusal and that it is
@@ -177,9 +161,11 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 		})
 	}
 
-	// Tenant users and roles are go-qrdb's decision on the tenant the call
-	// names: go-xkms admits nothing of its own, and go-qrdb's self-scope
-	// rule refuses tenant-a's caller in tenant-b (SPEC row authz-tenant-iam).
+	// A tenant-scoped caller naming another tenant in a tenant user or role
+	// operation is refused by the admin service's tenant admission, before
+	// go-qrdb is asked, with the same not-found refusal as every other
+	// tenant-addressed operation. A platform caller reaches go-qrdb, whose
+	// self-scope rule decides (below).
 	iamOps := map[string]func() error{
 		"create role": func() error {
 			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
@@ -212,7 +198,7 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	}
 	for op, call := range iamOps {
 		t.Run(op, func(t *testing.T) {
-			requireSelfScopeDenied(t, call(), op)
+			requireTenantRefusal(t, call(), op)
 		})
 	}
 
@@ -789,16 +775,17 @@ func TestWithUser_BindsQRDBTenant(t *testing.T) {
 }
 
 // TestBindTenantTarget covers the binding predicate: cross-tenant callers
-// (system tenant, no tenant, no identity) reach any tenant; a tenant-scoped
-// caller reaches only its own and is refused with the diagnostic fields set.
+// (system tenant, no tenant) reach any tenant; a context with no identity is
+// refused with auth.ErrUnauthenticated; a tenant-scoped caller reaches only
+// its own and is refused with the diagnostic fields set.
 func TestBindTenantTarget(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"system tenant": platformCtx(),
 		"no tenant":     withUser(context.Background(), &AuthenticatedUser{UserID: "u"}),
-		"no identity":   context.Background(),
 	} {
 		assert.NoError(t, admitTenant(ctx, "op", boundTenantB), name)
 	}
+	require.ErrorIs(t, admitTenant(context.Background(), "op", boundTenantB), auth.ErrUnauthenticated, "no identity")
 
 	ctx := callerCtx(boundTenantA)
 	require.NoError(t, admitTenant(ctx, "op", boundTenantA))

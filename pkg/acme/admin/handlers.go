@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -130,7 +129,7 @@ func (h *Handlers) ListCertificates(w http.ResponseWriter, r *http.Request) {
 
 	certs, pagination, err := h.service.ListCertificates(ctx, req)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to list certificates", slog.String("error", err.Error()))
@@ -152,7 +151,7 @@ func (h *Handlers) GetCertificate(w http.ResponseWriter, r *http.Request) {
 
 	cert, err := h.service.GetCertificate(ctx, serial)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrCertificateNotFound) {
@@ -180,7 +179,7 @@ func (h *Handlers) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.RevokeCertificate(ctx, serial, req.Reason); err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrCertificateNotFound) {
@@ -207,7 +206,7 @@ func (h *Handlers) ListExpiringCertificates(w http.ResponseWriter, r *http.Reque
 
 	certs, pagination, err := h.service.ListExpiringCertificates(ctx, days, page, perPage)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to list expiring certificates", slog.String("error", err.Error()))
@@ -235,7 +234,7 @@ func (h *Handlers) ListAccounts(w http.ResponseWriter, r *http.Request) {
 
 	accounts, pagination, err := h.service.ListAccounts(ctx, req)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to list accounts", slog.String("error", err.Error()))
@@ -261,7 +260,7 @@ func (h *Handlers) GetAccount(w http.ResponseWriter, r *http.Request) {
 
 	account, err := h.service.GetAccount(ctx, accountID)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrAccountNotFound) {
@@ -287,7 +286,7 @@ func (h *Handlers) DisableAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.DisableAccount(ctx, accountID); err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrAccountNotFound) {
@@ -322,7 +321,7 @@ func (h *Handlers) ListOrders(w http.ResponseWriter, r *http.Request) {
 
 	orders, pagination, err := h.service.ListOrders(ctx, req)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to list orders", slog.String("error", err.Error()))
@@ -356,7 +355,7 @@ func (h *Handlers) GetOrder(w http.ResponseWriter, r *http.Request) {
 
 	order, err := h.service.GetOrder(ctx, orderID, accountID)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrOrderNotFound) {
@@ -377,7 +376,7 @@ func (h *Handlers) GetStatus(w http.ResponseWriter, r *http.Request) {
 
 	status, err := h.service.GetStatus(ctx)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to get status", slog.String("error", err.Error()))
@@ -394,7 +393,7 @@ func (h *Handlers) GetStats(w http.ResponseWriter, r *http.Request) {
 
 	stats, err := h.service.GetStats(ctx)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		h.logger.Error("failed to get stats", slog.String("error", err.Error()))
@@ -414,10 +413,15 @@ func (h *Handlers) GetStats(w http.ResponseWriter, r *http.Request) {
 //
 // The trail records no tenant for its events, so it cannot be confined to one:
 // reading it is a platform operation, and a caller outside the system tenant
-// (qrdbsdk.IdentityIsSystemTenant) is answered exactly as a caller lacking
-// audit:read is.
+// (auth.IsPlatformScoped) is answered exactly as a caller lacking audit:read
+// is. A request with no identity is answered 401.
 func (h *Handlers) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(r.Context())) {
+	identity := auth.GetIdentity(r.Context())
+	if identity == nil {
+		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+		return
+	}
+	if !auth.IsPlatformScoped(identity) {
 		writePermissionDenied(w)
 		return
 	}
@@ -540,14 +544,19 @@ func writeJSON(w http.ResponseWriter, statusCode int, data interface{}) {
 	}
 }
 
-// writeUnavailableIfNotConfigured answers ErrCANotConfigured and
-// ErrStorageNotConfigured with the same "not implemented" shape
-// ListAuditLogs already uses for a missing audit trail: the admin surface
-// is mounted (ACME may be disabled entirely), but this route has no backing
-// CA or storage to administer. It reports whether it wrote a response so
-// the caller can fall through to its ordinary error handling otherwise.
-func writeUnavailableIfNotConfigured(w http.ResponseWriter, err error) bool {
+// writeServiceRefusal answers the service errors every admin route shares.
+// A call with no caller identity is answered 401, as ListAuditLogs answers
+// one. ErrCANotConfigured and ErrStorageNotConfigured get the same "not
+// implemented" shape ListAuditLogs already uses for a missing audit trail: the
+// admin surface is mounted (ACME may be disabled entirely), but this route has
+// no backing CA or storage to administer. It reports whether it wrote a
+// response so the caller can fall through to its ordinary error handling
+// otherwise.
+func writeServiceRefusal(w http.ResponseWriter, err error) bool {
 	switch {
+	case errors.Is(err, auth.ErrUnauthenticated):
+		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+		return true
 	case errors.Is(err, ErrCANotConfigured):
 		writeProblem(w, http.StatusNotImplemented, "urn:trusted-ca:error:not-implemented",
 			"Certificate administration is unavailable: this server has no ACME certificate authority configured")

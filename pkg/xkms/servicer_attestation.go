@@ -42,7 +42,11 @@ func (s *XKMSService) attestationAppraiser(ctx context.Context) (*appraisal.Appr
 	if appraiser == nil {
 		return nil, "", ErrNotConfigured
 	}
-	return appraiser, callerTenant(ctx), nil
+	tenant, err := callerTenant(ctx, "attestation appraisal")
+	if err != nil {
+		return nil, "", err
+	}
+	return appraiser, tenant, nil
 }
 
 // PutAttestationEndorsement stores a trust anchor (an attestation-key root or
@@ -50,6 +54,9 @@ func (s *XKMSService) attestationAppraiser(ctx context.Context) (*appraisal.Appr
 //
 // Permission: attestation_endorsements:create.
 func (s *XKMSService) PutAttestationEndorsement(ctx context.Context, req *appraisal.PutEndorsementRequest) (*appraisal.Endorsement, error) {
+	if err := requireIdentity(ctx, "put attestation endorsement"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -65,6 +72,9 @@ func (s *XKMSService) PutAttestationEndorsement(ctx context.Context, req *apprai
 //
 // Permission: attestation_endorsements:list.
 func (s *XKMSService) ListAttestationEndorsements(ctx context.Context, req *appraisal.ListEndorsementsRequest) (*appraisal.ListEndorsementsResponse, error) {
+	if err := requireIdentity(ctx, "list attestation endorsements"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -80,6 +90,9 @@ func (s *XKMSService) ListAttestationEndorsements(ctx context.Context, req *appr
 //
 // Permission: attestation_endorsements:delete.
 func (s *XKMSService) DeleteAttestationEndorsement(ctx context.Context, req *appraisal.DeleteEndorsementRequest) error {
+	if err := requireIdentity(ctx, "delete attestation endorsement"); err != nil {
+		return err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return err
@@ -95,6 +108,9 @@ func (s *XKMSService) DeleteAttestationEndorsement(ctx context.Context, req *app
 //
 // Permission: attestation_reference_values:create.
 func (s *XKMSService) PutAttestationReferenceValues(ctx context.Context, req *appraisal.PutReferenceValuesRequest) (*appraisal.ReferenceValues, error) {
+	if err := requireIdentity(ctx, "put attestation reference values"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -110,6 +126,9 @@ func (s *XKMSService) PutAttestationReferenceValues(ctx context.Context, req *ap
 //
 // Permission: attestation_reference_values:get.
 func (s *XKMSService) GetAttestationReferenceValues(ctx context.Context, req *appraisal.GetReferenceValuesRequest) (*appraisal.ReferenceValues, error) {
+	if err := requireIdentity(ctx, "get attestation reference values"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -125,6 +144,9 @@ func (s *XKMSService) GetAttestationReferenceValues(ctx context.Context, req *ap
 //
 // Permission: attestation_reference_values:list.
 func (s *XKMSService) ListAttestationReferenceValues(ctx context.Context) (*appraisal.ListReferenceValuesResponse, error) {
+	if err := requireIdentity(ctx, "list attestation reference values"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -140,6 +162,9 @@ func (s *XKMSService) ListAttestationReferenceValues(ctx context.Context) (*appr
 //
 // Permission: attestation_reference_values:delete.
 func (s *XKMSService) DeleteAttestationReferenceValues(ctx context.Context, req *appraisal.DeleteReferenceValuesRequest) error {
+	if err := requireIdentity(ctx, "delete attestation reference values"); err != nil {
+		return err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return err
@@ -156,6 +181,9 @@ func (s *XKMSService) DeleteAttestationReferenceValues(ctx context.Context, req 
 //
 // Permission: attestation_verifier:verify.
 func (s *XKMSService) AppraiseAttestationQuote(ctx context.Context, req *appraisal.AppraiseQuoteRequest) (*appraisal.AttestationResult, error) {
+	if err := requireIdentity(ctx, "appraise attestation quote"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err

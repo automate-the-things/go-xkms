@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -269,7 +270,7 @@ func TestGeneratePIVKeyWithBackendResolver(t *testing.T) {
 	err = SetPIVBackendResolver(resolver)
 	require.NoError(t, err)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "test-backend",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -309,7 +310,7 @@ func TestGeneratePIVCSRWithBackendSigner(t *testing.T) {
 	require.NoError(t, err)
 
 	// First generate a key (creates the cert)
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "test-backend",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -317,7 +318,7 @@ func TestGeneratePIVCSRWithBackendSigner(t *testing.T) {
 	require.NoError(t, err)
 
 	// Now generate a CSR using the same backend
-	csrResp, err := GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	csrResp, err := GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "test-backend",
 		Slot:    "9a",
 		Subject: "Test CSR",
@@ -630,7 +631,7 @@ func TestListPIVSlots_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	resp, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.NoError(t, err)
@@ -650,7 +651,7 @@ func TestListPIVSlots_Success(t *testing.T) {
 func TestListPIVSlots_MissingBackend(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "nonexistent",
 	})
 	require.Error(t, err)
@@ -663,7 +664,7 @@ func TestListPIVSlots_StoreListError(t *testing.T) {
 	store := setupPIVWithStore(t)
 	store.listErr = errors.New("list operation failed")
 
-	_, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -675,7 +676,7 @@ func TestGetPIVCertificate_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pem",
@@ -688,7 +689,7 @@ func TestGetPIVCertificate_Success(t *testing.T) {
 func TestGetPIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "invalid-slot",
 		Format:  "pem",
@@ -700,7 +701,7 @@ func TestGetPIVCertificate_InvalidSlot(t *testing.T) {
 func TestGetPIVCertificate_InvalidFormat(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pkcs12",
@@ -726,7 +727,7 @@ func TestGetPIVCertificate_ExportError(t *testing.T) {
 	store := setupPIVWithStore(t)
 	store.exportErr = errors.New("export operation failed")
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pem",
@@ -738,7 +739,7 @@ func TestGetPIVCertificate_ExportError(t *testing.T) {
 func TestStorePIVCertificate_Success(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -750,7 +751,7 @@ func TestStorePIVCertificate_Success(t *testing.T) {
 func TestStorePIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "invalid",
 		Certificate: []byte("cert-data"),
@@ -763,7 +764,7 @@ func TestStorePIVCertificate_InvalidSlot(t *testing.T) {
 func TestStorePIVCertificate_InvalidFormat(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -778,7 +779,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	err := DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err := DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -788,7 +789,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 func TestDeletePIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err := DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "invalid",
 	})
@@ -809,7 +810,7 @@ func TestDeletePIVCertificate_MissingBackend(t *testing.T) {
 func TestGeneratePIVKey_Success(t *testing.T) {
 	setupPIVWithStore(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -820,10 +821,47 @@ func TestGeneratePIVKey_Success(t *testing.T) {
 	assert.Equal(t, "9a", resp.Slot)
 }
 
+// countingPIVKeyGenerator counts the key generations it is asked for.
+type countingPIVKeyGenerator struct {
+	mockPIVKeyGenerator
+	generated int
+}
+
+func (c *countingPIVKeyGenerator) GeneratePIVKey(slot pivcert.PIVSlot, algorithm, cn string) (crypto.Signer, error) {
+	c.generated++
+	return c.mockPIVKeyGenerator.GeneratePIVKey(slot, algorithm, cn)
+}
+
+// An identity-free call is refused before any key is generated, so the slot's
+// key and certificate are unchanged whatever output format is asked for.
+func TestGeneratePIVKey_NoIdentityLeavesTheSlotUnchanged(t *testing.T) {
+	store, mockGen := setupPIVWithMockResolver(t)
+	gen := &countingPIVKeyGenerator{mockPIVKeyGenerator: *mockGen}
+	require.NoError(t, SetPIVBackendResolver(func(_ string) (PIVKeyGenerator, error) {
+		return gen, nil
+	}))
+	cert := createPIVTestCert(t)
+	store.certs[pivcert.PIVSlotAuthentication] = cert
+
+	for _, format := range []string{"", PIVOutputSelfSigned, PIVOutputPublicKey, PIVOutputCSR, PIVOutputCASigned} {
+		resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+			Backend:      "software",
+			Slot:         "9a",
+			Algorithm:    "ecdsap256",
+			OutputFormat: format,
+		})
+		require.ErrorIs(t, err, auth.ErrUnauthenticated, "format %q", format)
+		assert.Nil(t, resp, "format %q", format)
+	}
+	assert.Zero(t, gen.generated, "no slot key was generated")
+	assert.Same(t, cert, store.certs[pivcert.PIVSlotAuthentication], "the slot certificate is unchanged")
+	assert.Len(t, store.certs, 1)
+}
+
 func TestGeneratePIVKey_DefaultAlgorithm(t *testing.T) {
 	setupPIVWithStore(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9c",
 	})
@@ -836,7 +874,7 @@ func TestGeneratePIVKey_DefaultAlgorithm(t *testing.T) {
 func TestGeneratePIVKey_WithSubject(t *testing.T) {
 	setupPIVWithStore(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -856,7 +894,7 @@ func TestGeneratePIVKey_WithSubject(t *testing.T) {
 func TestGeneratePIVKey_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "invalid",
 		Algorithm: "ecdsap256",
@@ -868,7 +906,7 @@ func TestGeneratePIVKey_InvalidSlot(t *testing.T) {
 func TestGeneratePIVKey_InvalidAlgorithm(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "invalid-algo",
@@ -880,7 +918,7 @@ func TestGeneratePIVKey_InvalidAlgorithm(t *testing.T) {
 func TestGeneratePIVKey_MissingBackend(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "nonexistent",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -908,7 +946,7 @@ func TestGeneratePIVKey_BackendResolverError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -937,7 +975,7 @@ func TestGeneratePIVKey_GeneratorError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -966,7 +1004,7 @@ func TestGeneratePIVKey_NilSignerIsAnError(t *testing.T) {
 
 	for _, format := range []string{PIVOutputSelfSigned, PIVOutputPublicKey, PIVOutputCSR} {
 		t.Run(format, func(t *testing.T) {
-			resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+			resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 				Backend:      "software",
 				Slot:         "9a",
 				Algorithm:    "ecdsap256",
@@ -985,7 +1023,7 @@ func TestGeneratePIVKey_StoreError(t *testing.T) {
 	store, _ := setupPIVWithMockResolver(t)
 	store.storeErr = errors.New("store write failed")
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -1024,7 +1062,7 @@ func TestGeneratePIVKey_CreateCertificateError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -1055,14 +1093,14 @@ func TestGeneratePIVCSR_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	// Generate key first (required for CSR to find signer)
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
 	})
 	require.NoError(t, err)
 
-	resp, err := GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	resp, err := GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "Test CSR Subject",
@@ -1094,13 +1132,13 @@ func TestGeneratePIVCSR_DefaultSubject(t *testing.T) {
 	require.NoError(t, err)
 
 	// Generate key first
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
 	require.NoError(t, err)
 
-	resp, err := GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	resp, err := GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -1118,7 +1156,7 @@ func TestGeneratePIVCSR_DefaultSubject(t *testing.T) {
 func TestGeneratePIVCSR_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err := GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "invalid",
 	})
@@ -1156,7 +1194,7 @@ func TestGeneratePIVCSR_BackendResolverError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -1184,7 +1222,7 @@ func TestGeneratePIVCSR_SignerError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -1233,7 +1271,7 @@ func TestGeneratePIVCSR_CreateCSRError(t *testing.T) {
 func TestImportPIVCertificate_DelegatesToStore(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := ImportPIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := ImportPIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -1247,7 +1285,7 @@ func TestExportPIVCertificate_DelegatesToGetPIVCertificate(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := ExportPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := ExportPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "der",
@@ -1276,7 +1314,7 @@ func TestResetPIV_ClearsState(t *testing.T) {
 func TestGeneratePIVKey_RSA2048(t *testing.T) {
 	setupPIVWithStore(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "rsa2048",
@@ -1289,7 +1327,7 @@ func TestGeneratePIVKey_RSA2048(t *testing.T) {
 func TestGeneratePIVKey_Ed25519(t *testing.T) {
 	setupPIVWithStore(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9d",
 		Algorithm: "ed25519",
@@ -1304,7 +1342,7 @@ func TestGetPIVCertificate_DERFormat(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "DER",
@@ -1321,7 +1359,7 @@ func TestGetPIVCertificate_DERFormat(t *testing.T) {
 func TestGeneratePIVKey_OutputFormat_PublicKeyOnly(t *testing.T) {
 	store, _ := setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1348,7 +1386,7 @@ func TestGeneratePIVKey_OutputFormat_PublicKeyOnly(t *testing.T) {
 func TestGeneratePIVKey_OutputFormat_CSR(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1379,7 +1417,7 @@ func TestGeneratePIVKey_OutputFormat_CSR(t *testing.T) {
 func TestGeneratePIVKey_OutputFormat_SelfSigned(t *testing.T) {
 	store, _ := setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1412,7 +1450,7 @@ func TestGeneratePIVKey_OutputFormat_SelfSigned(t *testing.T) {
 func TestGeneratePIVKey_SelfSigned_KeyUsageMatchesSlotMetadata(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9c",
 		Algorithm: "ecdsap256",
@@ -1437,7 +1475,7 @@ func TestGeneratePIVKey_SelfSigned_KeyUsageMatchesSlotMetadata(t *testing.T) {
 func TestGeneratePIVKey_OutputFormat_Invalid(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1450,7 +1488,7 @@ func TestGeneratePIVKey_OutputFormat_Invalid(t *testing.T) {
 func TestGeneratePIVKey_OutputFormat_EmptyDefault(t *testing.T) {
 	store, _ := setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:   "software",
 		Slot:      "9a",
 		Algorithm: "ecdsap256",
@@ -1531,7 +1569,7 @@ func TestGeneratePIVKey_OutputFormat_CASigned_Success(t *testing.T) {
 	err := SetPIVCASignFunc(testCASignFunc)
 	require.NoError(t, err)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1573,7 +1611,7 @@ func TestGeneratePIVKey_OutputFormat_CASigned_NoCAFunc(t *testing.T) {
 	setupPIVWithMockResolver(t)
 	// Do not call SetPIVCASignFunc - caSignFunc is nil.
 
-	_, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1592,7 +1630,7 @@ func TestGeneratePIVKey_OutputFormat_CASigned_CAError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1614,7 +1652,7 @@ func TestGeneratePIVKey_OutputFormat_CASigned_InvalidCertificatePEM(t *testing.T
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1627,7 +1665,7 @@ func TestGeneratePIVKey_OutputFormat_CASigned_InvalidCertificatePEM(t *testing.T
 func TestGeneratePIVKey_ValidityDays_SelfSigned(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1653,7 +1691,7 @@ func TestGeneratePIVKey_ValidityDays_SelfSigned(t *testing.T) {
 func TestGeneratePIVKey_ValidityDays_Default(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1679,7 +1717,7 @@ func TestGeneratePIVKey_ValidityDays_Default(t *testing.T) {
 func TestGeneratePIVKey_SubjectFields(t *testing.T) {
 	setupPIVWithMockResolver(t)
 
-	resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	resp, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend:      "software",
 		Slot:         "9a",
 		Algorithm:    "ecdsap256",
@@ -1784,7 +1822,7 @@ func setupPIVAndServiceForSelfSign(t *testing.T) (*mockPIVCertStorage, *mockKeyS
 
 func TestSelfSignExistingPIVKey_Success(t *testing.T) {
 	store, software := setupPIVAndServiceForSelfSign(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	slot, err := pivcert.ParseSlot("9a")
 	require.NoError(t, err)
@@ -1804,7 +1842,7 @@ func TestSelfSignExistingPIVKey_Success(t *testing.T) {
 
 func TestSelfSignExistingPIVKey_DefaultCommonNameWhenEmpty(t *testing.T) {
 	store, software := setupPIVAndServiceForSelfSign(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	slot, err := pivcert.ParseSlot("9c")
 	require.NoError(t, err)
@@ -1828,7 +1866,7 @@ func TestSelfSignExistingPIVKey_DefaultCommonNameWhenEmpty(t *testing.T) {
 // pivcert.DefaultSlotMetadata, not a copy hand-rolled at this call site.
 func TestSelfSignExistingPIVKey_KeyUsageMatchesSlotMetadata(t *testing.T) {
 	store, software := setupPIVAndServiceForSelfSign(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	slot, err := pivcert.ParseSlot("9c")
 	require.NoError(t, err)
@@ -1854,7 +1892,7 @@ func TestSelfSignExistingPIVKey_KeyUsageMatchesSlotMetadata(t *testing.T) {
 func TestSelfSignExistingPIVKey_InvalidSlot(t *testing.T) {
 	setupPIVAndServiceForSelfSign(t)
 
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "not-a-slot", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "not-a-slot", "", 30)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPIVInvalidSlot)
 }
@@ -1863,7 +1901,7 @@ func TestSelfSignExistingPIVKey_ListKeysError(t *testing.T) {
 	_, software := setupPIVAndServiceForSelfSign(t)
 	software.listKeysErr = errors.New("backend unavailable")
 
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "9a", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "9a", "", 30)
 	require.Error(t, err)
 	assert.EqualError(t, err, "backend unavailable")
 }
@@ -1873,7 +1911,7 @@ func TestSelfSignExistingPIVKey_KeyNotFound(t *testing.T) {
 
 	// No key was ever generated with the "piv-9a" CN, so the lookup by slot
 	// CN in the backend's key list comes up empty.
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "9a", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "9a", "", 30)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPIVNotInitialized)
 }
@@ -1885,7 +1923,7 @@ func TestSelfSignExistingPIVKey_PIVStoreNotRegistered(t *testing.T) {
 	require.NoError(t, err)
 
 	software, _ := setupService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	slot, err := pivcert.ParseSlot("9d")
 	require.NoError(t, err)
@@ -1905,7 +1943,7 @@ func TestSelfSignExistingPIVKey_StoreFailure(t *testing.T) {
 	store, software := setupPIVAndServiceForSelfSign(t)
 	store.storeErr = errors.New("slot write failed")
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	slot, err := pivcert.ParseSlot("9e")
 	require.NoError(t, err)
 	cn := PivSlotCN(slot)

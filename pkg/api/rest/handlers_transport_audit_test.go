@@ -64,7 +64,7 @@ func TestEncryptAsymHandler_HashNONERefusedNotPanic(t *testing.T) {
 	// "NONE" is the spelling xkms.ResolveHash recognizes, case-insensitively.
 	for _, spelling := range []string{"NONE", "none", "None"} {
 		body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: spelling})
-		req := httptest.NewRequest(http.MethodPost,
+		req := systemCallerRequest(http.MethodPost,
 			"/api/v1/keys/none-hash-key/encrypt-asym?backend=test-backend",
 			strings.NewReader(string(body)))
 		w := httptest.NewRecorder()
@@ -85,7 +85,7 @@ func TestEncryptAsymHandler_HashNONERefusedNotPanic(t *testing.T) {
 	// The handler is still serving: the refusals returned, they did not unwind
 	// the goroutine.
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: "SHA-256"})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/none-hash-key/encrypt-asym?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -123,7 +123,7 @@ func TestDecryptHandler_RoundTripsWithEncryptHandler(t *testing.T) {
 
 	encRouter := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 	encBody, _ := json.Marshal(EncryptRequest{Plaintext: plaintext})
-	encReq := httptest.NewRequest(http.MethodPost,
+	encReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/rt-key/encrypt?backend=test-backend", strings.NewReader(string(encBody)))
 	encW := httptest.NewRecorder()
 	encRouter.ServeHTTP(encW, encReq)
@@ -147,7 +147,7 @@ func TestDecryptHandler_RoundTripsWithEncryptHandler(t *testing.T) {
 
 	decRouter := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 	decBody, _ := json.Marshal(DecryptRequest{Ciphertext: encResp.Ciphertext})
-	decReq := httptest.NewRequest(http.MethodPost,
+	decReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/rt-key/decrypt?backend=test-backend", strings.NewReader(string(decBody)))
 	decW := httptest.NewRecorder()
 	decRouter.ServeHTTP(decW, decReq)
@@ -178,7 +178,7 @@ func TestDecryptHandler_PKCS1v15RefusedByDefault(t *testing.T) {
 
 	for _, padding := range []string{"", "pkcs1v15"} {
 		body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("irrelevant"), Padding: padding})
-		req := httptest.NewRequest(http.MethodPost,
+		req := systemCallerRequest(http.MethodPost,
 			"/api/v1/keys/v15-refused/decrypt?backend=test-backend", strings.NewReader(string(body)))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -238,7 +238,7 @@ func TestDecryptHandler_OAEPCiphertextWithoutPaddingFails(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: ciphertext})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/oaep-key/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -247,7 +247,7 @@ func TestDecryptHandler_OAEPCiphertextWithoutPaddingFails(t *testing.T) {
 
 	// Naming the padding reads the very same ciphertext back.
 	body, _ = json.Marshal(DecryptRequest{Ciphertext: ciphertext, Padding: "oaep", Hash: "SHA-256"})
-	req = httptest.NewRequest(http.MethodPost,
+	req = systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/oaep-key/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -330,7 +330,7 @@ func TestKeyTypeRenderedAsName(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	listRouter := createRouterWithHandler(http.MethodGet, "/api/v1/keys", ctx.ListKeysHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	listRouter.ServeHTTP(w, req)
 
@@ -354,7 +354,7 @@ func TestKeyTypeRenderedAsName(t *testing.T) {
 
 	// GetKey renders it the same way.
 	getRouter := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/keys/sig?backend=test-backend", nil)
+	req = systemCallerRequest(http.MethodGet, "/api/v1/keys/sig?backend=test-backend", nil)
 	w = httptest.NewRecorder()
 	getRouter.ServeHTTP(w, req)
 
@@ -381,7 +381,7 @@ func TestKeyTypeRenderedAsName_UnknownKeyType(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys", ctx.ListKeysHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 

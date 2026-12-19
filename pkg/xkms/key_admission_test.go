@@ -53,7 +53,7 @@ type admissionCase struct {
 
 // wrapByID wraps target under kek with AES key wrap.
 func wrapByID(svc *XKMSService, kek, target string) (*transport.WrapKeyByIDResponse, error) {
-	return svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	return svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID: kek, WrappingKeyBackend: "software", TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
 	})
 }
@@ -79,7 +79,7 @@ func admissionCases() []admissionCase {
 			calls := 0
 			return func() error {
 				calls++
-				_, err := svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
+				_, err := svc.UnwrapKeyByID(systemCtx(), &transport.UnwrapKeyByIDRequest{
 					WrappedKey: wrapped.WrappedKey, UnwrappingKeyID: "kek", UnwrappingKeyBackend: "software", Algorithm: string(types.WrapAESKW),
 					TargetKeyID: fmt.Sprintf("unwrapped-%d", calls), TargetKeyBackend: "software", TargetKeyType: "aes", TargetKeySize: 256,
 				})
@@ -93,14 +93,14 @@ func admissionCases() []admissionCase {
 			der, err := x509.MarshalPKIXPublicKey(&peer.PublicKey)
 			require.NoError(t, err)
 			return func() error {
-				_, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "ecdh", PeerPublicKey: der})
+				_, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "ecdh", PeerPublicKey: der})
 				return err
 			}
 		}},
 		{name: "derive key", keyID: "kdf-base", allow: transport.KeyUsageDeriveKey, prepare: func(t *testing.T, svc *XKMSService) func() error {
 			storeSymmetricKey(t, svc, "kdf-base")
 			return func() error {
-				_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+				_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 					Backend: "software", KeyID: "kdf-base", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"),
 				})
 				return err
@@ -109,7 +109,7 @@ func admissionCases() []admissionCase {
 		{name: "seal", keyID: "sealer", allow: transport.KeyUsageEncrypt, prepare: func(t *testing.T, svc *XKMSService) func() error {
 			storeTenantECDSAKey(t, svc, "", "sealer")
 			return func() error {
-				_, err := svc.Seal(context.Background(), &transport.SealRequest{Backend: "software", KeyID: "sealer", Data: []byte("sealed")})
+				_, err := svc.Seal(systemCtx(), &transport.SealRequest{Backend: "software", KeyID: "sealer", Data: []byte("sealed")})
 				return err
 			}
 		}},
@@ -124,14 +124,14 @@ func admissionCases() []admissionCase {
 		{name: "export key", keyID: "exported", prepare: func(t *testing.T, svc *XKMSService) func() error {
 			storeSymmetricKey(t, svc, "exported")
 			return func() error {
-				_, err := svc.ExportKey(context.Background(), &transport.ExportKeyRequest{Backend: "software", KeyID: "exported", Algorithm: "RSAES_OAEP_SHA_256"})
+				_, err := svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{Backend: "software", KeyID: "exported", Algorithm: "RSAES_OAEP_SHA_256"})
 				return err
 			}
 		}},
 		{name: "export key material", keyID: "exported", prepare: func(t *testing.T, svc *XKMSService) func() error {
 			storeSymmetricKey(t, svc, "exported")
 			return func() error {
-				_, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "exported"})
+				_, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "exported"})
 				return err
 			}
 		}},
@@ -140,7 +140,7 @@ func admissionCases() []admissionCase {
 			calls := 0
 			return func() error {
 				calls++
-				_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+				_, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 					SourceBackend: "software", SourceKeyID: "exported", DestBackend: "software", DestKeyID: fmt.Sprintf("copy-%d", calls),
 				})
 				return err
@@ -162,7 +162,7 @@ func admissionService(t *testing.T) *XKMSService {
 
 func setPolicy(t *testing.T, svc *XKMSService, keyID string, usages ...transport.KeyUsage) {
 	t.Helper()
-	_, err := svc.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{
+	_, err := svc.SetKeyPolicy(systemCtx(), &transport.SetKeyPolicyRequest{
 		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{AllowedOperations: usages},
 	})
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 			t.Run("revoked", func(t *testing.T) {
 				svc := admissionService(t)
 				call := tc.prepare(t, svc)
-				_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: tc.keyID, Reason: "compromised"})
+				_, err := svc.RevokeKey(systemCtx(), &transport.RevokeKeyRequest{Backend: "software", KeyID: tc.keyID, Reason: "compromised"})
 				require.NoError(t, err)
 				var unavailable *keypolicy.KeyUnavailableError
 				require.ErrorAs(t, call(), &unavailable)
@@ -191,7 +191,7 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 			t.Run("disabled", func(t *testing.T) {
 				svc := admissionService(t)
 				call := tc.prepare(t, svc)
-				_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: tc.keyID, Status: transport.KeyStatusDisabled})
+				_, err := svc.UpdateKeyStatus(systemCtx(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: tc.keyID, Status: transport.KeyStatusDisabled})
 				require.NoError(t, err)
 				var unavailable *keypolicy.KeyUnavailableError
 				require.ErrorAs(t, call(), &unavailable)
@@ -225,12 +225,12 @@ func TestWrapKeyByID_ConsumesTheSafetyLimit(t *testing.T) {
 	// An AES-GCM wrap is an authenticated encryption, which the limit bounds
 	// (an AES key wrap is not, see key_policy_wrap_meter_test.go).
 	call := func() error {
-		_, err := svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+		_, err := svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 			WrappingKeyID: "kek", WrappingKeyBackend: "software", TargetKeyID: "target", TargetKeyBackend: "software", Algorithm: string(types.WrapAESGCM),
 		})
 		return err
 	}
-	_, err := svc.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "kek", MaxOperations: 1})
+	_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "kek", MaxOperations: 1})
 	require.NoError(t, err)
 
 	require.NoError(t, call())
@@ -255,7 +255,7 @@ func TestGetPublicKey_SoftwareKeys(t *testing.T) {
 		t.Run(tc.algorithm, func(t *testing.T) {
 			svc := setupDeriveService(t)
 			genKey(t, svc, "", "k", tc.algorithm, tc.size)
-			resp, err := svc.GetPublicKey(context.Background(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
+			resp, err := svc.GetPublicKey(systemCtx(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
 			require.NoError(t, err)
 			pub, err := x509.ParsePKIXPublicKey(resp.PublicKey)
 			require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestGetPublicKey_X25519(t *testing.T) {
 	svc := setupDeriveService(t)
 	b, err := svc.resolveTenantBackend("software", "")
 	require.NoError(t, err)
-	_, err = b.KeyProvider().GenerateKey(context.Background(), &types.KeyAttributes{
+	_, err = b.KeyProvider().GenerateKey(systemCtx(), &types.KeyAttributes{
 		CN: "x", KeyType: types.KeyTypeEncryption, StoreType: types.StoreSoftware, X25519Attributes: &types.X25519Attributes{},
 	})
 	if fips140.Enforced() {
@@ -280,7 +280,7 @@ func TestGetPublicKey_X25519(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	resp, err := svc.GetPublicKey(context.Background(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "x"})
+	resp, err := svc.GetPublicKey(systemCtx(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "x"})
 	require.NoError(t, err)
 	pub, err := x509.ParsePKIXPublicKey(resp.PublicKey)
 	require.NoError(t, err)
@@ -369,7 +369,7 @@ func TestGetPublicKey_NonExtractableKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := nonExtractableService(t, tc.wrapper)
 			genKey(t, svc, "", "k", "rsa", 2048)
-			resp, err := svc.GetPublicKey(context.Background(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
+			resp, err := svc.GetPublicKey(systemCtx(), &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
 			if tc.wantErr {
 				var op *ErrKeyOperation
 				require.ErrorAs(t, err, &op)

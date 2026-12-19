@@ -314,7 +314,7 @@ func doJSONRequest(t *testing.T, handler http.HandlerFunc, method, path string, 
 	} else {
 		reqBody = bytes.NewBuffer(nil)
 	}
-	req := httptest.NewRequest(method, path, reqBody)
+	req := systemCallerRequest(method, path, reqBody)
 	w := httptest.NewRecorder()
 	handler(w, req)
 	return w
@@ -390,7 +390,7 @@ func TestAttestKeyHandler_NotInitialized(t *testing.T) {
 func TestAttestKeyHandler_InvalidJSON(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/attest", bytes.NewBufferString("{not json"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/attest", bytes.NewBufferString("{not json"))
 	w := httptest.NewRecorder()
 	h.AttestKeyHandler(w, req)
 
@@ -480,7 +480,7 @@ func TestDeriveKeyECDHHandler_NotInitialized(t *testing.T) {
 func TestDeriveKeyECDHHandler_InvalidJSON(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/derive-ecdh", bytes.NewBufferString("{not json"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/derive-ecdh", bytes.NewBufferString("{not json"))
 	w := httptest.NewRecorder()
 	h.DeriveKeyECDHHandler(w, req)
 
@@ -506,7 +506,7 @@ func TestExportKeyMaterialHandler_Success(t *testing.T) {
 	})
 
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export-material", h.ExportKeyMaterialHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=hardware", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=hardware", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -522,7 +522,7 @@ func TestExportKeyMaterialHandler_BackendLacksCapability(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export-material", h.ExportKeyMaterialHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=software", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=software", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -533,7 +533,7 @@ func TestExportKeyMaterialHandler_MissingBackend(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export-material", h.ExportKeyMaterialHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -544,7 +544,7 @@ func TestExportKeyMaterialHandler_MissingBackend(t *testing.T) {
 func TestExportKeyMaterialHandler_MissingKeyID(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//export-material?backend=hardware", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//export-material?backend=hardware", nil)
 	w := httptest.NewRecorder()
 	h.ExportKeyMaterialHandler(w, req)
 
@@ -556,7 +556,7 @@ func TestExportKeyMaterialHandler_NotInitialized(t *testing.T) {
 	h := NewHandlerContext("1.0.0")
 
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export-material", h.ExportKeyMaterialHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=hardware", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/aes-key/export-material?backend=hardware", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -643,7 +643,7 @@ func TestWrapKeyByIDHandler_NotInitialized(t *testing.T) {
 func TestWrapKeyByIDHandler_InvalidJSON(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/wrap-by-id", bytes.NewBufferString("{not json"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/wrap-by-id", bytes.NewBufferString("{not json"))
 	w := httptest.NewRecorder()
 	h.WrapKeyByIDHandler(w, req)
 
@@ -747,7 +747,7 @@ func TestUnwrapKeyByIDHandler_NotInitialized(t *testing.T) {
 func TestUnwrapKeyByIDHandler_InvalidJSON(t *testing.T) {
 	h, _ := setupKeyOpsHandlerContext(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/unwrap-by-id", bytes.NewBufferString("{not json"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/unwrap-by-id", bytes.NewBufferString("{not json"))
 	w := httptest.NewRecorder()
 	h.UnwrapKeyByIDHandler(w, req)
 
@@ -811,7 +811,7 @@ func requireRBACDenied(t *testing.T, method, path string, body interface{}) {
 		reqBody = bytes.NewBuffer(nil)
 	}
 
-	req := httptest.NewRequest(method, path, reqBody)
+	req := systemCallerRequest(method, path, reqBody)
 	w := httptest.NewRecorder()
 	server.server.Handler.ServeHTTP(w, req)
 
