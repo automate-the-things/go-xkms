@@ -647,6 +647,35 @@ func TestReleaseKey_ErrReleaseNotPermitted(t *testing.T) {
 	}
 }
 
+// A refusal at steps 1 and 2 names the step, not the key policy: the
+// principals it lists and the contents of an invalid condition stay out
+// of the text the caller sees.
+func TestReleaseKey_RefusalHidesPolicyContents(t *testing.T) {
+	const hidden = "spiffe://acme/hidden-admin"
+	for name, tc := range map[string]struct {
+		want   error
+		change func(*Request)
+	}{
+		"not allowed": {ErrReleaseNotPermitted, func(req *Request) {
+			req.Record.Policy.AllowedPrincipals = []string{hidden}
+		}},
+		"invalid condition": {ErrNoReleasePolicy, func(req *Request) {
+			req.Record.Policy.Release.MinTCB = map[string]keypolicy.TCB{hidden: {"firmware": 1}}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			req, _ := f.request(t)
+			tc.change(&req)
+			_, err := f.r.ReleaseKey(context.Background(), req)
+			require.ErrorIs(t, err, tc.want)
+			assert.NotContains(t, err.Error(), hidden)
+			require.Len(t, f.sink.events, 1)
+			assert.NotContains(t, fmt.Sprint(f.sink.events[0]), hidden)
+		})
+	}
+}
+
 // A release counts as one use of the key (section 5): MaxUsageCount runs
 // out by releases, and a refused release uses nothing.
 func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {

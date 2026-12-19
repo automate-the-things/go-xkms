@@ -333,9 +333,11 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	// No other release of this key by this Releaser runs in between the
 	// usage limit checked at step 1 and the use counted; the guarded write
 	// of that use refuses a release whose record another server changed
-	// meanwhile. The lock is held only that long: the audit and a
-	// give-back run outside it, so a slow audit sink or record store stalls
-	// no other key.
+	// meanwhile. The lock is one of a fixed set of stripes shared by keys
+	// that hash alike, and the nonce store's Consume and the record
+	// store's CompareAndPut run while it is held, so a slow nonce or record
+	// store also delays the other keys of that stripe. The audit and a
+	// give-back run outside it, so a slow audit sink delays no other key.
 	unlock := r.lock(req.Tenant, req.Record.KeyID)
 	ev, rel, prior, next, err := r.decide(ctx, req)
 	unlock()
@@ -534,7 +536,7 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrReleaseNotPermitted, "caller not authenticated")
 	}
 	if err := rec.CheckMetered(req.Caller, keypolicy.OpReleaseKey, false, 0, now); err != nil {
-		return decision{}, refuse(ErrReleaseNotPermitted, err.Error())
+		return decision{}, refuse(ErrReleaseNotPermitted, "policy does not permit release_key")
 	}
 
 	// 2. The key has a release condition.
@@ -543,7 +545,7 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	}
 	cond := rec.Policy.Release
 	if err := cond.Validate(); err != nil {
-		return decision{}, refuse(ErrNoReleasePolicy, err.Error())
+		return decision{}, refuse(ErrNoReleasePolicy, "release condition is not valid")
 	}
 
 	// 3. The nonce was issued to this caller for this key, is unused and
