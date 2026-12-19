@@ -135,6 +135,13 @@ type RevokeCertificateRequest = pkgtransport.RevokeCertificateRequest
 type RevokeCertificateResponse = pkgtransport.RevokeCertificateResponse
 type GenerateCRLRequest = pkgtransport.GenerateCRLRequest
 type GenerateCRLResponse = pkgtransport.GenerateCRLResponse
+
+// Offline root (SPEC row ca-continuity).
+type OfflineSigningRequest = pkgtransport.OfflineSigningRequest
+type OfflineSigningRequestsRequest = pkgtransport.OfflineSigningRequestsRequest
+type OfflineSigningRequestsResponse = pkgtransport.OfflineSigningRequestsResponse
+type ImportIssuedCARequest = pkgtransport.ImportIssuedCARequest
+type ImportIssuedCAResponse = pkgtransport.ImportIssuedCAResponse
 type IsRevokedRequest = pkgtransport.IsRevokedRequest
 type IsRevokedResponse = pkgtransport.IsRevokedResponse
 

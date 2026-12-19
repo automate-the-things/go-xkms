@@ -40,8 +40,9 @@ func isShardStep(run string) bool {
 }
 
 // wantShards is the integration matrix, balanced by measured suite time
-// (#2525); nine groups since #3012, none over 10 min with its setup.
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+// (#2525); nine groups since #3012, none over 10 min with its setup; group
+// 10 runs the Kubernetes API server acceptance alone (#3488).
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
 
 // gatedSuites pins the integration-test shard of each suite a SPEC row names
 // as its gate: the generic checks hold every suite of integration-test in a
@@ -49,6 +50,9 @@ var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
 // #3089 slice 2: virtual-tpm-appraisal runs in "Integration [integration image] (1)".
 var gatedSuites = map[string]string{
 	"integration-test-virtual-tpm-appraisal": "1",
+	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
+	// kube-apiserver of every supported minor (#3488).
+	"integration-test-kubernetes": "10",
 }
 
 // integrationSuites returns the integration-test-* prerequisites of target.

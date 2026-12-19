@@ -466,7 +466,9 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost
+# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
+# and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
@@ -920,6 +922,7 @@ test-scripts:
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
 	@bash test/scripts/lint-scope.test.sh
+	@bash test/scripts/unit-test-pkgs.test.sh
 	@$(GO) test -count=1 ./test/e2e/
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
@@ -958,23 +961,34 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # The coverage gates (coverage, coverage-unit-shard, coverage-total) never
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
-# unit_test_list is the shell pipeline printing the unit-test packages of the
-# patterns $(1), less UNIT_TEST_EXCLUDE.
-unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# unit_test_list is the shell command printing the unit-test packages of the
+# patterns $(1) under the build tags $(2), less UNIT_TEST_EXCLUDE. Discovery
+# takes the tags the tests then run with: an untagged go list leaves out a
+# package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
+# kubernetes), so it never reached the test command at all.
+# scripts/unit-test-pkgs.sh keeps go list's errors: it prints them and exits
+# non-zero on a failure, retrying a module-fetch error once (go-xkms#3191).
+unit_test_list = bash scripts/unit-test-pkgs.sh "$(UNIT_TEST_EXCLUDE)" -tags="$(call go_tags,$(2))" $(1)
+unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
-unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
-unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+# Both list under TEST_TAGS, the tags of TEST_FLAGS.
+unit_test_pkg_list = $(call unit_test_list,$(unit_test_pkg_patterns),$(TEST_TAGS))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(TEST_TAGS))
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
+# unit-test-pkgs lists the packages batch.yml's race job runs `go test
+# -tags="$$RACE_TAGS"` over, so it lists under RACE_TAGS when that is set:
+# discovery and execution take the one tag set. Elsewhere it is test-go's
+# list, under TEST_TAGS.
+## unit-test-pkgs: Print the unit-test package list under RACE_TAGS, else TEST_TAGS (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@$(unit_test_pkg_list)
+	@$(call unit_test_list,$(unit_test_pkg_patterns),$(if $(strip $(RACE_TAGS)),$(RACE_TAGS),$(TEST_TAGS)))
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
-	pkgs=$$($(unit_test_pkg_list)); \
+	pkgs=$$($(unit_test_pkg_list)) || exit $$?; \
 	if [ -z "$$pkgs" ]; then \
 		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
 		exit 1; \
@@ -1184,7 +1198,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list -e ./pkg/... 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$($(call unit_test_list,./pkg/...,$(TEST_TAGS))) \
 		2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
@@ -1882,7 +1896,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-kubernetes
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -1893,17 +1907,18 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The nine shards (#3012) are the nine groups of ci.yml's
+# them (#2525). The ten shards (#3012, #3488) are the ten groups of ci.yml's
 # integration matrix and nightly.yml's, suite for suite, so a shard name means
 # the same suites everywhere; a group may name the sub-suites of an
 # integration-test suite (integration-test-pkcs11-module-all's, and the
 # suites of its -compat-all and -openssl-all), each in one shard only.
 # They are balanced by measured suite time so that no shard runs over 10 min
-# with its setup, with challenges and cli alone and bootstrap first in its
+# with its setup, with challenges, cli and kubernetes (shard 10: the stock
+# kube-apiserver acceptance of every supported minor, #3488) alone and bootstrap first in its
 # shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
 # build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
 # three shards (4, 5 and 6), the fewest the 10 min cap allows.
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
@@ -1913,6 +1928,7 @@ integration-test-shard-6: clean-test-containers integration-images-pull integrat
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
 integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
 integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
+integration-test-shard-10: clean-test-containers integration-images-pull integration-test-kubernetes
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1931,6 +1947,8 @@ integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-8: SUITE_BUILD :=
 integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-9: SUITE_BUILD :=
+integration-test-shard-10: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-10: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -1989,6 +2007,21 @@ clean-run-images:
 		echo "$(GREEN)✓ Removed this run's images tagged :$(XKMS_IMAGE_TAG)$(RESET)"; \
 	fi
 
+# The stock API server harness (test/integration/kubernetes) starts its etcd
+# and kube-apiserver containers with docker run, outside any compose project,
+# and labels each with the run that owns it: KUBERNETES_HARNESS_RUN_LABEL =
+# COMPOSE_NS (harness.go, harnessRunLabel). clean_kubernetes_harness removes
+# this run's, and only this run's, by that label: a go test timeout or a
+# cancelled job skips the harness's own cleanup, and the stale-stack reaper
+# never takes a running container. A job that dies before this runs leaves
+# them running; the next harness to start removes them once the container
+# the dead job's test ran in is gone or stopped (harness.go, reapOrphans). One line, so it splices into a
+# recipe's shell chain; it fails when docker cannot list the run's containers
+# (an unreachable daemon would otherwise pass for a clean run) or cannot
+# remove one it found.
+KUBERNETES_HARNESS_RUN_LABEL := xkms-kubernetes-harness.run
+clean_kubernetes_harness = ids=$$(docker ps -aq --filter "label=$(KUBERNETES_HARNESS_RUN_LABEL)=$(COMPOSE_NS)") || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) could not be listed"; exit 1; }; if [ -n "$$ids" ]; then echo "→ Removing this run's Kubernetes harness containers"; docker rm -f -v $$ids >/dev/null || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) not removed"; exit 1; }; fi
+
 .PHONY: clean-test-containers
 ## clean-test-containers: Clean up Docker containers from previous test runs
 # Failures are NOT swallowed (go-xkms#2): the script exits non-zero when a
@@ -1998,6 +2031,7 @@ clean-run-images:
 # when it fails.
 clean-test-containers:
 	@echo "$(CYAN)→ Cleaning up test containers...$(RESET)"
+	@$(clean_kubernetes_harness)
 	@# COMPOSE_RUN_ID is passed explicitly so the script cannot compute a
 	@# different project name than the Makefile did and silently clean nothing.
 	@#
@@ -2248,8 +2282,26 @@ integration-test-pkcs11-barrier: integration-gocache
 
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
+# The package's top-level tests run as one go test invocation per
+# PKCS11_MODULE_TEST_GROUPS -run pattern, in turn, each under its own
+# PKCS11_TEST_TIMEOUT (#2991). As one invocation the 140 tests ran serially
+# under a single 10-minute budget that a green run used about half of, so a
+# slow runner overran it part way through whichever test was then running
+# (TestLoginLogout, TestRSA*, TestV30_*), and the eviction cancelled the
+# merge groups behind it. The patterns cover every top-level test exactly once,
+# in the package and the subpackages ./... reaches, under any tags GO_BUILD_TAGS
+# adds; internal/buildgates/pkcs11_module_groups_test.go fails a test name that
+# no pattern, or more than one, selects.
+PKCS11_MODULE_TEST_GROUPS := ^Test[^M-Z] ^Test([M-UW-Z]|V[^3]|V3[^0]|V30[^_]) ^TestV30_[A-G] ^TestV30_[^A-G]
+PKCS11_MODULE_TEST_ENV = PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER)
+# PKCS11_MODULE_TEST_CMDS is the command list the target runs, one go test per
+# group joined by && so the first failing group fails the target;
+# internal/buildgates expands it through make to check it. -count=1 is on the
+# command line so a -count in the caller's GOFLAGS cannot change how often
+# each test runs: the command line overrides GOFLAGS.
+PKCS11_MODULE_TEST_CMDS = $(foreach group,$(PKCS11_MODULE_TEST_GROUPS),$(PKCS11_MODULE_TEST_ENV) $(GO) test -v -count=1 -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run '$(group)' &&) true
 integration-test-pkcs11-module:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-module)
+	$(call run_with_server,$(PKCS11_MODULE_TEST_CMDS),integration-test-pkcs11-module)
 
 .PHONY: integration-test-logins
 ## integration-test-logins: Run the login-plane verification matrix (mTLS, PIV, FIDO2) against a real xkmsd (runs in devcontainer with xkms-server)
@@ -2785,7 +2837,10 @@ endif
 # backslash-continued shell chain with $(ci_sync_devcontainer_workspace).
 ci_sync_devcontainer_workspace = if [ "$(COMPOSE_RUN_ID)" != "local" ] && ! $(DOCKER_COMPOSE) exec -T devcontainer test -f /workspace/go.mod >/dev/null 2>&1; then echo "$(CYAN)$(BOLD)→ Populating devcontainer /workspace from this job's checkout (CI)...$(RESET)"; tar -cf - . | $(DOCKER_COMPOSE) exec -T devcontainer tar -xf - --no-same-owner -C /workspace; fi
 
-# Helper to run command in devcontainer (auto-starts if needed)
+# Helper to run command in devcontainer (auto-starts if needed). An optional
+# third argument is a shell step run once the devcontainer is up, before the
+# command; it may set exec_user, the --user the command is exec'd as, and
+# exits the recipe when it fails.
 define run_in_devcontainer
 	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
@@ -2793,9 +2848,9 @@ define run_in_devcontainer
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth; \
 		$(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; \
-		$(ci_sync_devcontainer_workspace); \
+		$(ci_sync_devcontainer_workspace); exec_user=; $(if $(3),$(3);) \
 		echo "$(CYAN)$(BOLD)→ Running in devcontainer: $(2)$(RESET)"; \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && $(1)"; \
+		$(DOCKER_COMPOSE) exec -T $${exec_user:+--user "$$exec_user"} devcontainer bash -c "cd $(DEVCONTAINER_REPO) && $(1)"; \
 	fi
 endef
 
@@ -2928,7 +2983,18 @@ devcontainer-down:
 # (they hold the go module and build caches a developer wants across restarts),
 # but in CI the project name is unique per run, so those volumes are never
 # reused -- keeping them just leaks a fresh set onto the runner host every run.
+# A cancelled job stops only the docker compose exec client: the go test it
+# started in the devcontainer runs on and can start Kubernetes harness
+# containers after clean-test-containers has removed the run's. So the stack
+# is stopped first, and nothing can start another; then the run's harness
+# containers are removed; then the stack goes down with its volumes. The
+# order matters: a harness container joins the devcontainer's mounts
+# (--volumes-from), and compose cannot remove a named volume a container
+# still holds, so a down -v before the harness is gone leaves those volumes
+# on the runner.
 devcontainer-clean:
+	$(DOCKER_COMPOSE) --profile quicbaas stop
+	@$(clean_kubernetes_harness)
 	$(DOCKER_COMPOSE) --profile quicbaas down -v --remove-orphans
 
 .PHONY: devcontainer-shell
@@ -3181,6 +3247,7 @@ IT_IMAGES.integration-test-api-quic := $(IT_IMAGES_API)
 IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-kubernetes := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
@@ -5384,9 +5451,23 @@ integration-test-initceremony:
 
 .PHONY: integration-test-kubernetes
 ## integration-test-kubernetes: Start and stop a stock kube-apiserver with etcd of each supported Kubernetes minor (test/integration/kubernetes/versions.go; needs docker)
+# XKMS_K8S_RUN names the run that owns the harness's containers: they are
+# named and labelled with COMPOSE_NS (KUBERNETES_HARNESS_RUN_LABEL). The test's
+# own cleanup does not run when go test's -timeout panics, so the recipe
+# removes the run's harness containers after go test, whatever its exit code;
+# a job cancelled before that leaves them to clean-test-containers and, for
+# those its still-running go test starts later, devcontainer-clean, both of
+# which CI's teardown runs if: always().
+#
+# The suite calls docker on the host's socket, bind-mounted into the
+# devcontainer, which keeps the host's docker group id; the devcontainer's user
+# is not in that group. kubernetes_docker_user runs this one go test as the
+# same user with the socket's group as its group (exec --user uid:gid), and
+# refuses a socket owned by group 0, which would hand it root's group.
+kubernetes_docker_user = exec_user=$$($(DOCKER_COMPOSE) exec -T devcontainer sh -c 'gid=$$(stat -c %g /var/run/docker.sock) && [ "$$gid" -ne 0 ] && echo "$$(id -u):$$gid"') && [ -n "$$exec_user" ] || { echo "✗ The docker socket group in the devcontainer is unreadable or root"; exit 1; }
 integration-test-kubernetes:
 	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration kubernetes)' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes)
+	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes,$(kubernetes_docker_user)); rc=$$?; $(clean_kubernetes_harness); exit $$rc
 	@echo "$(GREEN)✓ Kubernetes API server integration tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go-remote

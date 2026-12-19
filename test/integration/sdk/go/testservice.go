@@ -1013,6 +1013,14 @@ func (s *TestXKMSService) GenerateCRL(ctx context.Context, req *xkms.GenerateCRL
 	return &xkms.GenerateCRLResponse{}, nil
 }
 
+func (s *TestXKMSService) OfflineSigningRequests(_ context.Context, _ *xkms.OfflineSigningRequestsRequest) (*xkms.OfflineSigningRequestsResponse, error) {
+	return &xkms.OfflineSigningRequestsResponse{}, nil
+}
+
+func (s *TestXKMSService) ImportIssuedCA(_ context.Context, _ *xkms.ImportIssuedCARequest) (*xkms.ImportIssuedCAResponse, error) {
+	return &xkms.ImportIssuedCAResponse{}, nil
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (s *TestXKMSService) IsRevoked(ctx context.Context, req *xkms.IsRevokedRequest) (*xkms.IsRevokedResponse, error) {
 	return &xkms.IsRevokedResponse{}, nil

@@ -393,6 +393,13 @@ type CAService interface {
 
 	// IsRevoked checks if a certificate is revoked.
 	IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error)
+
+	// OfflineSigningRequests lists the signing requests of the children of
+	// an offline root still waiting for their certificate.
+	OfflineSigningRequests(ctx context.Context, req *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
+
+	// ImportIssuedCA imports one CA certificate the offline root signed.
+	ImportIssuedCA(ctx context.Context, req *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
 }
 
 // TCGCAService handles TCG-specific Certificate Authority operations
