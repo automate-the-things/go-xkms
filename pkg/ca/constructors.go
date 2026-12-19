@@ -240,7 +240,11 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 		Profiles:           params.Profiles,
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
-		AuditLogger:        params.AuditLogger,
+		// The root built here is the one ca.expected-root-spki pins.
+		// NewIntermediateCA does not take the pin: its issuer is the
+		// parent, already checked, and its own key is not the root's.
+		ExpectedRootSPKI: params.ExpectedRootSPKI,
+		AuditLogger:      params.AuditLogger,
 		// Pass the root Identity as index 0 so New() builds the keystoreMap
 		// from its full multi-key slice (the flat CAConfig keeps only Keys[0]).
 		Identity: []Identity{root},

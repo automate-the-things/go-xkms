@@ -17,10 +17,18 @@ package gcpkms
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/pem"
+	"fmt"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -166,5 +174,113 @@ func TestListKeys_SignatureAlgorithmFollowsThePinnedVersion(t *testing.T) {
 	}
 	if want := key.Name + "/cryptoKeyVersions/1"; asked != want {
 		t.Errorf("public key read from %q, want the pinned version %q", asked, want)
+	}
+}
+
+// One signing key that cannot be used does not fail the listing of the ring:
+// a destroyed key, a key whose pinned version Cloud KMS reports is no longer
+// enabled and a key
+// whose fixed scheme x509 has no name for (raw PKCS#1) are each listed with
+// types.UnsupportedSignatureAlgorithm, never with an empty scheme, and a
+// healthy sibling is listed with its own scheme and still signs.
+func TestListKeys_BrokenKeyLeavesSiblingsUsable(t *testing.T) {
+	config := &Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	keyName := func(id string) string { return config.KeyRingName() + "/cryptoKeys/" + id }
+	signingKey := func(id string) *kmspb.CryptoKey {
+		return &kmspb.CryptoKey{Name: keyName(id), Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}
+	}
+	versions := map[string]*kmspb.CryptoKeyVersion{
+		"healthy":    {Name: keyName("healthy") + "/cryptoKeyVersions/1", State: kmspb.CryptoKeyVersion_ENABLED, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256},
+		"destroyed":  {Name: keyName("destroyed") + "/cryptoKeyVersions/1", State: kmspb.CryptoKeyVersion_DESTROYED, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256},
+		"unreadable": {Name: keyName("unreadable") + "/cryptoKeyVersions/1", State: kmspb.CryptoKeyVersion_ENABLED, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256},
+		"raw":        {Name: keyName("raw") + "/cryptoKeyVersions/1", State: kmspb.CryptoKeyVersion_ENABLED, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_RAW_PKCS1_2048},
+	}
+	ring := []*kmspb.CryptoKey{signingKey("destroyed"), signingKey("healthy"), signingKey("unreadable"), signingKey("raw")}
+	mockClient := &MockKMSClient{
+		ListCryptoKeysFunc: func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
+			return ring, nil
+		},
+		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+		},
+		ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+			return []*kmspb.CryptoKeyVersion{versions[req.Parent[len(config.KeyRingName()+"/cryptoKeys/"):]]}, nil
+		},
+		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+			switch req.Name {
+			case versions["unreadable"].Name:
+				// Cloud KMS's answer for a version that is no longer
+				// enabled: a fact about the version, not a failed read.
+				return nil, status.Error(codes.FailedPrecondition, "version is not enabled")
+			case versions["raw"].Name:
+				return &kmspb.PublicKey{Name: req.Name, Pem: pubPEM, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_RAW_PKCS1_2048}, nil
+			case versions["healthy"].Name:
+				return &kmspb.PublicKey{Name: req.Name, Pem: pubPEM, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256}, nil
+			}
+			return nil, fmt.Errorf("unexpected public key read of %s", req.Name)
+		},
+		AsymmetricSignFunc: func(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+			if req.Name != versions["healthy"].Name {
+				return nil, fmt.Errorf("unexpected sign with %s", req.Name)
+			}
+			sig, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, req.GetDigest().GetSha256())
+			if err != nil {
+				return nil, err
+			}
+			return &kmspb.AsymmetricSignResponse{Signature: sig}, nil
+		},
+	}
+	b, err := NewBackendWithClient(config, mockClient)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+
+	listed, err := b.ListKeys(context.Background())
+	if err != nil {
+		t.Fatalf("ListKeys() error = %v; one broken key must not fail the ring", err)
+	}
+	want := map[string]x509.SignatureAlgorithm{
+		"healthy":    x509.SHA256WithRSA,
+		"destroyed":  types.UnsupportedSignatureAlgorithm,
+		"unreadable": types.UnsupportedSignatureAlgorithm,
+		"raw":        types.UnsupportedSignatureAlgorithm,
+	}
+	got := make(map[string]x509.SignatureAlgorithm, len(listed))
+	for _, attrs := range listed {
+		got[attrs.CN] = attrs.SignatureAlgorithm
+	}
+	for id, alg := range want {
+		if g, ok := got[id]; !ok || g != alg {
+			t.Errorf("key %s listed = %v (present %v), want %v", id, g, ok, alg)
+		}
+	}
+
+	signer, err := b.Signer(context.Background(), &types.KeyAttributes{CN: "healthy", KeyAlgorithm: x509.RSA})
+	if err != nil {
+		t.Fatalf("Signer(healthy) error = %v", err)
+	}
+	digest := sha256.Sum256([]byte("sibling still signs"))
+	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatalf("Sign(healthy) error = %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest[:], sig); err != nil {
+		t.Fatalf("healthy sibling signature does not verify: %v", err)
 	}
 }
