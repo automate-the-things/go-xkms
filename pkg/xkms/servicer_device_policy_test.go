@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -425,6 +426,34 @@ func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
 	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
 	_, err = svc.devices.load().ProvisionedPolicyKey(ctx, "tenant-1")
 	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyNotProvisioned, "the planted key is not recorded")
+}
+
+// An exportable key is never used as the tenant's policy key, even when a
+// provisioning record names it with its public key: the policy key is never
+// exported.
+func TestDeviceSharePolicy_ExportableRecordedKeyIsRefused(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: deviceSharePolicyKeyID, KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
+	require.NoError(t, err)
+	attrs.Exportable = true
+	_, err = generateKeyWithAttributes(ctx, b, backendName, attrs)
+	require.NoError(t, err)
+	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	require.NoError(t, err)
+	require.True(t, stored.Exportable, "the planted key is exportable")
+	signer, err := b.Signer(ctx, stored)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	require.NoError(t, err)
+	require.NoError(t, svc.devices.load().RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), "tenant-1",
+		&devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}))
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
 }
 
 // TestDeviceSharePolicy_RecordedKeyGoneFailsClosed holds that a write after

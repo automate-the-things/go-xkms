@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
@@ -48,7 +49,7 @@ func provision(t *testing.T, r *Registry, tenant string, pub ed25519.PublicKey) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.RecordPolicyKey(context.Background(), tenant, &PolicyKey{Backend: "software", KeyID: "policy-key", PublicKey: der}); err != nil {
+	if err := r.RecordPolicyKey(context.Background(), devicepolicykey.ProvisioningGrant(), tenant, &PolicyKey{Backend: "software", KeyID: devicepolicykey.KeyCN, PublicKey: der}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -340,26 +341,36 @@ func TestPolicyKeyRecord(t *testing.T) {
 	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
 		t.Fatalf("ReplacePolicy(no key) = %v; want ErrPolicyKeyNotProvisioned", err)
 	}
-	for name, rec := range map[string]*PolicyKey{
-		"nil":        nil,
-		"no backend": {KeyID: "k", PublicKey: []byte{1}},
-		"no key id":  {Backend: "b", PublicKey: []byte{1}},
-		"garbage":    {Backend: "b", KeyID: "k", PublicKey: []byte{1}},
-	} {
-		if err := r.RecordPolicyKey(ctx, "acme", rec); !errors.Is(err, ErrInvalidPolicy) {
-			t.Errorf("%s: RecordPolicyKey = %v; want ErrInvalidPolicy", name, err)
-		}
-	}
-	provision(t, r, "acme", pub)
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.RecordPolicyKey(ctx, "acme", &PolicyKey{Backend: "other", KeyID: "other", PublicKey: der}); !errors.Is(err, ErrPolicyConflict) {
+	grant := devicepolicykey.ProvisioningGrant()
+	for name, rec := range map[string]*PolicyKey{
+		"nil":                nil,
+		"no backend":         {KeyID: devicepolicykey.KeyCN, PublicKey: der},
+		"no key id":          {Backend: "b", PublicKey: der},
+		"not the policy key": {Backend: "b", KeyID: "signing-key", PublicKey: der},
+		"garbage":            {Backend: "b", KeyID: devicepolicykey.KeyCN, PublicKey: []byte{1}},
+	} {
+		if err := r.RecordPolicyKey(ctx, grant, "acme", rec); !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("%s: RecordPolicyKey = %v; want ErrInvalidPolicy", name, err)
+		}
+	}
+	// A caller without the provisioning grant records nothing, however
+	// well-formed its record: it cannot choose the tenant's trust anchor.
+	if err := r.RecordPolicyKey(ctx, devicepolicykey.Grant{}, "acme", &PolicyKey{Backend: "b", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("RecordPolicyKey(no grant) = %v; want ErrInvalidPolicy", err)
+	}
+	if _, err := r.ProvisionedPolicyKey(ctx, "acme"); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
+		t.Fatalf("ProvisionedPolicyKey after refusals = %v; want ErrPolicyKeyNotProvisioned", err)
+	}
+	provision(t, r, "acme", pub)
+	if err := r.RecordPolicyKey(ctx, grant, "acme", &PolicyKey{Backend: "other", KeyID: devicepolicykey.KeyCN, PublicKey: der}); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("RecordPolicyKey(again) = %v; want ErrPolicyConflict", err)
 	}
 	got, err := r.ProvisionedPolicyKey(ctx, "acme")
-	if err != nil || got.Backend != "software" || got.KeyID != "policy-key" || !bytes.Equal(got.PublicKey, der) {
+	if err != nil || got.Backend != "software" || got.KeyID != devicepolicykey.KeyCN || !bytes.Equal(got.PublicKey, der) {
 		t.Fatalf("ProvisionedPolicyKey = %+v, %v; want the first record", got, err)
 	}
 	if _, err := r.CurrentPolicyKey(ctx, "acme"); !errors.Is(err, ErrPolicyNotFound) {
