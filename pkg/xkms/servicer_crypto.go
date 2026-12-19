@@ -332,7 +332,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
-	if err := s.permitSignature(ctx, k, req.Hash, req.Padding, req.Data, false); err != nil {
+	if err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, false); err != nil {
 		return nil, err
 	}
 	// The version and scheme the caller checked are checked before the use
@@ -812,7 +812,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.permitSignature(ctx, k, req.Hash, req.Padding, req.Data, true); err != nil {
+	if err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, true); err != nil {
 		return nil, err
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
