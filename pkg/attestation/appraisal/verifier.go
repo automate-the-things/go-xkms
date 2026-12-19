@@ -1622,6 +1622,12 @@ func judgeComponents(manifest *refvalue.Manifest, bank crypto.Hash, replay *boot
 	if err := stageTableFault(manifest); err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error())
 	}
+	// A stored table is held to the digest rules of upload in every bank:
+	// one stored before them, or written past PutReferenceValues, is not
+	// judged in the quoted bank alone.
+	if err := componentDigestFault(manifest); err != nil {
+		return absentCheck(AppraisalCheckBaseline, err.Error())
+	}
 	components, uncovered, err := bankComponents(manifest, bank)
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error())
