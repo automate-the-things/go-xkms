@@ -14,10 +14,13 @@ package refvalue
 
 import (
 	"bytes"
+	"context"
+	"crypto/elliptic"
 	"errors"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/veraison/go-cose"
 )
 
 // payloadTag is a concise-swid-tag whose payload (6) is the given map.
@@ -82,10 +85,11 @@ func TestSoftwareTagFromCoSWID_NestedFilesRefused(t *testing.T) {
 	})
 }
 
-// Sign refuses a CoRIM whose CoSWID reference measures a file inside a
-// directory, the reference VerifySigned's reader refuses: a signer must not
-// produce a CoRIM its own verifier cannot read (#3268).
-func TestSignRefusesNestedFilesInACoSWIDPayload(t *testing.T) {
+// A CoRIM whose CoSWID measures a file inside a directory serves appraisals
+// other than a DICE layer's: Sign accepts it and VerifySigned reads it, and
+// the tag is no software reference, so an image naming its tag-id finds none
+// rather than matching on the top-level files (#3268).
+func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 	wrap := func(body []byte) []byte {
 		t.Helper()
 		embedded := append([]byte{0xd9, 0x01, 0xf9}, body...)
@@ -99,11 +103,27 @@ func TestSignRefusesNestedFilesInACoSWIDPayload(t *testing.T) {
 		17: []any{payloadFile("fw", 0x22)},
 		16: []any{map[int]any{24: "lib", 26: map[int]any{17: []any{payloadFile("app", 0x33)}}}},
 	})
-	if err := signCoSWID(t, wrap(nested)); !errors.Is(err, ErrMalformed) {
-		t.Fatalf("Sign with a nested file: error = %v, want ErrMalformed", err)
-	}
 	flat := payloadTag(t, map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}})
-	if err := signCoSWID(t, wrap(flat)); err != nil {
-		t.Fatalf("Sign with top-level files: %v", err)
+	for name, tc := range map[string]struct {
+		body []byte
+		tags int
+	}{
+		"a nested file":   {nested, 0},
+		"top-level files": {flat, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := newKey(t, elliptic.P256())
+			signed, err := Sign(context.Background(), wrap(tc.body), key, cose.AlgorithmES256, testSignerName)
+			if err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			m, err := VerifySigned(signed, VerifyOptions{PublicKey: key.Public()})
+			if err != nil {
+				t.Fatalf("VerifySigned: %v", err)
+			}
+			if len(m.SoftwareTags) != tc.tags {
+				t.Fatalf("software tags = %d, want %d", len(m.SoftwareTags), tc.tags)
+			}
+		})
 	}
 }
