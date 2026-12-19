@@ -30,8 +30,6 @@ var (
 	_ pkgtruststore.OSCertStore   = truststore.OSCertStore(nil)
 	_ truststore.OSCertStore      = pkgtruststore.OSCertStore(nil)
 
-	_ []pkgtruststore.RootListPosition = []truststore.RootListPosition(nil)
-
 	_ func(*x509.Certificate) pkgtruststore.CertPurpose = truststore.ClassifyCertificate
 )
 
