@@ -58,7 +58,7 @@ func tfwStatementOther(t *testing.T) map[int64][]byte {
 		dice.ClaimUeid:         mustCBOR(t, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}),
 		dice.ClaimOemid:        mustCBOR(t, 29377),
 		dice.ClaimHwmodel:      mustCBOR(t, []byte{0x00, 0x0C, 0x04}),
-		dice.ClaimEatProfile:   []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01},
+		dice.ClaimEatProfile:   {0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x01},
 		dice.ClaimMeasurements: mustCBOR(t, []any{[]any{258, coswid}}),
 	}
 }
@@ -324,9 +324,9 @@ func TestVerifyRefusesAnUnanchoredVersion2ClaimsSet(t *testing.T) {
 // keys, and is appraised like a longer chain. An alias whose issuer is not
 // configured is still refused.
 func TestVerifyAnchorsAnAliasSuppliedAlone(t *testing.T) {
-	newIssuer := func(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
+	newIssuer := func(t *testing.T, curve elliptic.Curve, extensions ...pkix.Extension) (*x509.Certificate, *ecdsa.PrivateKey) {
 		t.Helper()
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
 		require.NoError(t, err)
 		template := &x509.Certificate{
 			SerialNumber:          big.NewInt(2),
@@ -337,6 +337,7 @@ func TestVerifyAnchorsAnAliasSuppliedAlone(t *testing.T) {
 			BasicConstraintsValid: true,
 			IsCA:                  true,
 			SignatureAlgorithm:    x509.ECDSAWithSHA256,
+			ExtraExtensions:       extensions,
 		}
 		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 		require.NoError(t, err)
@@ -344,48 +345,93 @@ func TestVerifyAnchorsAnAliasSuppliedAlone(t *testing.T) {
 		require.NoError(t, err)
 		return cert, key
 	}
-	issuer, issuerKey := newIssuer(t)
-
 	nonce := make([]byte, 32)
 	_, err := rand.Read(nonce)
 	require.NoError(t, err)
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)})
-	require.NoError(t, err)
-	aliasKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(3),
-		Subject:               pkix.Name{CommonName: "Test DICE Alias"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
-		ExtraExtensions:       []pkix.Extension{uccs},
+	// newStatement is a statement over an alias that issuer signed,
+	// supplied alone and signed by the alias key.
+	newStatement := func(t *testing.T, issuer *x509.Certificate, issuerKey *ecdsa.PrivateKey) (*AttestationStatement, *ecdsa.PrivateKey) {
+		t.Helper()
+		uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)})
+		require.NoError(t, err)
+		aliasKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		template := &x509.Certificate{
+			SerialNumber:          big.NewInt(3),
+			Subject:               pkix.Name{CommonName: "Test DICE Alias"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			SignatureAlgorithm:    x509.ECDSAWithSHA256,
+			ExtraExtensions:       []pkix.Extension{uccs},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, issuer, aliasKey.Public(), issuerKey)
+		require.NoError(t, err)
+		alias, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		stmt := &AttestationStatement{
+			Format:                FormatDICE,
+			AttestingKeyAlgorithm: x509.ECDSA,
+			SignatureAlgorithm:    x509.ECDSAWithSHA256,
+			CertificateChain:      []*x509.Certificate{alias},
+			AttestedKeyPublic:     aliasKey.Public(),
+			AttestationData:       []byte("dice attestation data"),
+		}
+		signStatement(t, stmt, aliasKey)
+		return stmt, aliasKey
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, aliasKey.Public(), issuerKey)
-	require.NoError(t, err)
-	alias, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	stmt := &AttestationStatement{
-		Format:                FormatDICE,
-		AttestingKeyAlgorithm: x509.ECDSA,
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
-		CertificateChain:      []*x509.Certificate{alias},
-		AttestedKeyPublic:     aliasKey.Public(),
-		AttestationData:       []byte("dice attestation data"),
-	}
-	signStatement(t, stmt, aliasKey)
+	issuer, issuerKey := newIssuer(t, elliptic.P256())
+	stmt, _ := newStatement(t, issuer, issuerKey)
 
 	t.Run("its issuer is a configured anchor", func(t *testing.T) {
 		result, err := NewVerifier([]*x509.Certificate{issuer}).Verify(stmt, tfwOptions(t, nonce))
 		require.NoError(t, err)
 		assert.True(t, result.Valid)
 		require.NotNil(t, result.DICEClaimsTrustedFirmware)
-		require.NoError(t, NewVerifier([]*x509.Certificate{issuer}).VerifyChainAnchored(stmt, nil))
+	})
+	t.Run("chain anchoring alone does not pass its layers", func(t *testing.T) {
+		// Chain anchoring, as CSR issuance runs it, appraises no layers: a
+		// trusted-firmware set is refused there, alone or in a full chain.
+		err := NewVerifier([]*x509.Certificate{issuer}).VerifyChainAnchored(stmt, nil)
+		assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+		full := *stmt
+		full.CertificateChain = []*x509.Certificate{stmt.CertificateChain[0], issuer}
+		err = NewVerifier([]*x509.Certificate{issuer}).VerifyChainAnchored(&full, nil)
+		assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+	})
+	t.Run("the certificate is the signed evidence", func(t *testing.T) {
+		// The issuer signed the certificate that carries the claims: that
+		// signature, verified under the issuer key on the path, is evidence.
+		signed := *stmt
+		alias := stmt.CertificateChain[0]
+		signed.AttestationData = alias.RawTBSCertificate
+		signed.Signature = alias.Signature
+		signed.AttestingKeyPublic = issuerKey.Public()
+		result, err := NewVerifier([]*x509.Certificate{issuer}).Verify(&signed, tfwOptions(t, nonce))
+		require.NoError(t, err)
+		assert.True(t, result.Valid)
+
+		// The issuer key over other data is not the certificate signature.
+		other := *stmt
+		signStatement(t, &other, issuerKey)
+		_, err = NewVerifier([]*x509.Certificate{issuer}).Verify(&other, tfwOptions(t, nonce))
+		assert.ErrorIs(t, err, ErrKeyNotBound)
+	})
+	t.Run("a device issuer off P-256 is refused whether or not it is sent", func(t *testing.T) {
+		ueid, err := dice.CreateUeidExtension([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08})
+		require.NoError(t, err)
+		issuer, issuerKey := newIssuer(t, elliptic.P384(), ueid)
+		stmt, _ := newStatement(t, issuer, issuerKey)
+		_, err = NewVerifier([]*x509.Certificate{issuer}).Verify(stmt, tfwOptions(t, nonce))
+		assert.ErrorIs(t, err, dice.ErrUnsupportedKeyType)
+		full := *stmt
+		full.CertificateChain = []*x509.Certificate{stmt.CertificateChain[0], issuer}
+		_, err = NewVerifier([]*x509.Certificate{issuer}).Verify(&full, tfwOptions(t, nonce))
+		assert.ErrorIs(t, err, dice.ErrUnsupportedKeyType)
 	})
 	t.Run("its issuer is not configured", func(t *testing.T) {
-		other, _ := newIssuer(t)
+		other, _ := newIssuer(t, elliptic.P256())
 		result, err := NewVerifier([]*x509.Certificate{other}).Verify(stmt, tfwOptions(t, nonce))
 		assert.ErrorIs(t, err, ErrChainNotAnchored)
 		require.NotNil(t, result)
