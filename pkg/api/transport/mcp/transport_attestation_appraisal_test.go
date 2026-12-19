@@ -131,6 +131,49 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	assert.True(t, appraised.Load())
 }
 
+// TestAttestationAppraisal_IMALogIgnoredByAnOlderServer refuses a verified
+// result from a server that dropped the request's IMA list: it carries no
+// ima-log check (#3376). A result that carries one is returned.
+func TestAttestationAppraisal_IMALogIgnoredByAnOlderServer(t *testing.T) {
+	var answer atomic.Value
+	answer.Store(`{"verified":true}`)
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		return jsonrpcResponse{Result: []byte(answer.Load().(string))}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", IMALog: []byte{1}}
+	res, err := tr.AppraiseAttestationQuote(context.Background(), req)
+	assert.ErrorIs(t, err, appraisal.ErrIMALogIgnored)
+	assert.Nil(t, res, "a verdict that never read the list is not returned")
+
+	// A verified verdict whose ima-log check is absent affirms a list the
+	// server could not judge (#3395).
+	answer.Store(`{"verified":true,"checks":[{"name":"ima-log","outcome":"absent"}]}`)
+	res, err = tr.AppraiseAttestationQuote(context.Background(), req)
+	assert.ErrorIs(t, err, appraisal.ErrIMALogVerdictContradicted)
+	assert.Nil(t, res)
+
+	answer.Store(`{"verified":false,"checks":[{"name":"ima-log","outcome":"absent"}]}`)
+	res, err = tr.AppraiseAttestationQuote(context.Background(), req)
+	assert.NoError(t, err)
+	if assert.NotNil(t, res) {
+		assert.False(t, res.Verified)
+	}
+
+	answer.Store(`{"verified":true,"checks":[{"name":"ima-log","outcome":"pass"}]}`)
+	res, err = tr.AppraiseAttestationQuote(context.Background(), req)
+	assert.NoError(t, err)
+	if assert.NotNil(t, res) {
+		assert.True(t, res.Verified)
+	}
+}
+
 // Evidence the server refuses reaches the caller
 // as appraisal.ErrEvidenceRefused, as on the REST and QUIC transports.
 func TestAttestationAppraisal_EvidenceRefusal(t *testing.T) {

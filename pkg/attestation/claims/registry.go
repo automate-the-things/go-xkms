@@ -64,6 +64,12 @@ const (
 	// TypeIndexedDigest is a set of digests keyed by register index, such
 	// as the PCR values a quote covers.
 	TypeIndexedDigest Type = "indexed_digest"
+	// TypeObject is a JSON object of named members, such as the counts and
+	// paths of an IMA list appraisal (ima_measurements).
+	TypeObject Type = "object"
+	// TypeStringList is a list of strings, such as the folders the signed
+	// reference values excuse (ima_policy_exceptions).
+	TypeStringList Type = "string_list"
 )
 
 var (
@@ -71,7 +77,7 @@ var (
 	layers  = []Layer{LayerHardware, LayerFirmware, LayerBoot, LayerOS, LayerNode,
 		LayerVM, LayerUnit, LayerApplication, LayerProperties, LayerDeclarations}
 	levels = []Level{LevelPublic, LevelMember, LevelCustomer, LevelParty}
-	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest}
+	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest, TypeObject, TypeStringList}
 )
 
 // rank orders a level: a lower rank is a wider audience.

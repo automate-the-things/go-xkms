@@ -70,6 +70,7 @@ var aliasTypes = []struct {
 	{"ListSigningKeyBindingsResponse", typeOf[ListSigningKeyBindingsResponse](), typeOf[xkmsappraisal.ListSigningKeyBindingsResponse]()},
 	{"MeasurementLog", typeOf[MeasurementLog](), typeOf[xkmsappraisal.MeasurementLog]()},
 	{"MeasurementLogEntry", typeOf[MeasurementLogEntry](), typeOf[xkmsappraisal.MeasurementLogEntry]()},
+	{"IMAMeasurements", typeOf[IMAMeasurements](), typeOf[xkmsappraisal.IMAMeasurements]()},
 	{"MeasurementLogError", typeOf[MeasurementLogError](), typeOf[xkmsappraisal.MeasurementLogError]()},
 	{"NameError", typeOf[NameError](), typeOf[xkmsappraisal.NameError]()},
 	{"Option", typeOf[Option](), typeOf[xkmsappraisal.Option]()},
@@ -117,6 +118,7 @@ var aliasFuncs = []struct {
 	want   any
 }{
 	{"AttestationSubject", AttestationSubject, xkmsappraisal.AttestationSubject},
+	{"CheckIMALogAcknowledged", CheckIMALogAcknowledged, xkmsappraisal.CheckIMALogAcknowledged},
 	{"LaunchMeasurementRecord", LaunchMeasurementRecord, xkmsappraisal.LaunchMeasurementRecord},
 	{"LayerResultID", LayerResultID, xkmsappraisal.LayerResultID},
 	{"NewAppraiser", NewAppraiser, xkmsappraisal.NewAppraiser},
@@ -152,6 +154,7 @@ var aliasValues = []struct {
 	{"AppraisalCheckEKCertificate", AppraisalCheckEKCertificate, xkmsappraisal.AppraisalCheckEKCertificate},
 	{"AppraisalCheckEventLog", AppraisalCheckEventLog, xkmsappraisal.AppraisalCheckEventLog},
 	{"AppraisalCheckLaunchLog", AppraisalCheckLaunchLog, xkmsappraisal.AppraisalCheckLaunchLog},
+	{"AppraisalCheckIMALog", AppraisalCheckIMALog, xkmsappraisal.AppraisalCheckIMALog},
 	{"AppraisalCheckQuote", AppraisalCheckQuote, xkmsappraisal.AppraisalCheckQuote},
 	{"AppraisalForged", AppraisalForged, xkmsappraisal.AppraisalForged},
 	{"AppraisalPass", AppraisalPass, xkmsappraisal.AppraisalPass},
@@ -172,6 +175,8 @@ var aliasValues = []struct {
 	{"ErrInvalidSigningKey", ErrInvalidSigningKey, xkmsappraisal.ErrInvalidSigningKey},
 	{"ErrInvalidTenant", ErrInvalidTenant, xkmsappraisal.ErrInvalidTenant},
 	{"ErrMeasurementRegisterNotReset", ErrMeasurementRegisterNotReset, xkmsappraisal.ErrMeasurementRegisterNotReset},
+	{"ErrIMALogIgnored", ErrIMALogIgnored, xkmsappraisal.ErrIMALogIgnored},
+	{"ErrIMALogVerdictContradicted", ErrIMALogVerdictContradicted, xkmsappraisal.ErrIMALogVerdictContradicted},
 	{"ErrNilRequest", ErrNilRequest, xkmsappraisal.ErrNilRequest},
 	{"ErrPCRBankUnavailable", ErrPCRBankUnavailable, xkmsappraisal.ErrPCRBankUnavailable},
 	{"ErrPCRMismatch", ErrPCRMismatch, xkmsappraisal.ErrPCRMismatch},

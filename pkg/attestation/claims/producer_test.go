@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,6 +34,10 @@ func decodeAs(typ claims.Type, raw json.RawMessage) (any, error) {
 		v = new(time.Time)
 	case claims.TypeIndexedDigest:
 		v = new(map[uint32][]byte)
+	case claims.TypeObject:
+		v = new(map[string]json.RawMessage)
+	case claims.TypeStringList:
+		v = new([]string)
 	default:
 		return nil, fmt.Errorf("no consumer shape for type %q", typ)
 	}
@@ -180,8 +185,18 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		KeyOrigin:            "generated",
 		AppraisedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		RootClass:            claims.RootHardwareRooted,
+		IMAMeasurements: &appraisal.IMAMeasurements{
+			Class: "measured", Entries: 3, Proven: 3, Matched: 2,
+			Forged: []string{"/usr/bin/bash"}, Violations: 1, ViolationPathsListed: []string{"/var/log/app.log"},
+		},
+		IMAPolicyExceptions: []string{"/var/lib/data/", "/var/log/"},
 	}
 	fields := producerFields(t, result)
+	for _, name := range []string{"ima_measurements", "ima_policy_exceptions"} {
+		if _, ok := fields[name]; !ok {
+			t.Fatalf("the result carries no %s", name)
+		}
+	}
 	for name, raw := range fields {
 		if name == "checks" {
 			continue
@@ -198,6 +213,20 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 	for _, name := range []string{"verified", "cryptographic_failure"} {
 		if err := claims.Check(name, claims.ClassVerified); err != nil {
 			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
+		}
+	}
+	if c, ok := claims.Lookup("ima_policy_exceptions"); ok {
+		v, err := decodeAs(c.Type, fields["ima_policy_exceptions"])
+		if err != nil || !slices.Equal(*v.(*[]string), result.IMAPolicyExceptions) {
+			t.Errorf("ima_policy_exceptions = %v, %v; want %v", v, err, result.IMAPolicyExceptions)
+		}
+	}
+	if c, ok := claims.Lookup("ima_measurements"); ok {
+		v, err := decodeAs(c.Type, fields["ima_measurements"])
+		if err != nil {
+			t.Errorf("ima_measurements: %v", err)
+		} else if m := *v.(*map[string]json.RawMessage); string(m["forged"]) != `["/usr/bin/bash"]` || string(m["class"]) != `"measured"` {
+			t.Errorf("ima_measurements = %s, want its members", m)
 		}
 	}
 	if c, ok := claims.Lookup("cryptographic_failure"); ok {
