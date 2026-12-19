@@ -358,7 +358,6 @@ func TestWrapKeyByIDExportsTargetVersionAdmitted(t *testing.T) {
 	assert.Equal(t, current.KeyMaterial, recovered.KeyMaterial, "the wrap must carry the target version admitted")
 }
 
-
 // TestWrapKeyByIDPrecheckJudgesRotatedWrappingKey proves the wrap policy
 // precheck judges a wrapping key the way its admission will: a key whose
 // overdue schedule was met by a rotation the record has not yet reconciled
