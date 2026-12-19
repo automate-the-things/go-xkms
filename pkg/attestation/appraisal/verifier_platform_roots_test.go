@@ -32,7 +32,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
-	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -54,20 +53,19 @@ func (p *platformRoots) RemovedFingerprints() ([]string, error) {
 
 // PlatformRootSnapshot reads the quarantine and the removals together, as
 // the appraiser requires of a platform store.
-func (p *platformRoots) PlatformRootSnapshot(context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
+func (p *platformRoots) PlatformRootSnapshot(context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
 	certs, err := p.CertificatesByPurpose(truststore.PurposeSynced)
 	if err != nil {
-		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
+		return nil, nil, nil, err
 	}
-	removed, err := p.RemovedFingerprints()
+	removed, err = p.RemovedFingerprints()
 	if err != nil {
-		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
+		return nil, nil, nil, err
 	}
-	snap := rootsnapshot.Snapshot[truststore.RootListPosition]{Removed: removed}
 	for _, cert := range certs {
-		snap.Quarantined = append(snap.Quarantined, truststore.Fingerprint(cert))
+		quarantined = append(quarantined, truststore.Fingerprint(cert))
 	}
-	return snap, nil
+	return quarantined, removed, nil, nil
 }
 
 func (p *platformRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
@@ -292,16 +290,15 @@ func (p *positionedRoots) RootListPositions() ([]truststore.RootListPosition, er
 }
 
 // PlatformRootSnapshot reads the withdrawals and the positions together.
-func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error) {
-	snap, err := p.platformRoots.PlatformRootSnapshot(ctx)
+func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	quarantined, removed, _, err = p.platformRoots.PlatformRootSnapshot(ctx)
 	if err != nil {
-		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, err
+		return nil, nil, nil, err
 	}
 	if p.positionsErr != nil {
-		return rootsnapshot.Snapshot[truststore.RootListPosition]{}, p.positionsErr
+		return nil, nil, nil, p.positionsErr
 	}
-	snap.Positions = p.positions
-	return snap, nil
+	return quarantined, removed, p.positions, nil
 }
 
 func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {

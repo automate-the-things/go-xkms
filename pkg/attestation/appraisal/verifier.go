@@ -554,7 +554,7 @@ type Option func(*Appraiser)
 // the tenant's ak-root endorsements: an endorsed root the store holds in
 // quarantine (the synced purpose) or has removed (a tombstone that keeps its
 // fingerprint) anchors no attestation key, and a store error fails the
-// appraisal.
+// appraisal. Another store must have platformRootSnapshotter's method.
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
@@ -1490,14 +1490,17 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 		return nil, nil, nil
 	}
 	var (
-		snap rootsnapshot.Snapshot[truststore.RootListPosition]
-		err  error
+		quarantined, removed []string
+		positions            []truststore.RootListPosition
+		err                  error
 	)
 	switch roots := a.platformRoots.(type) {
 	case *truststore.DAOStore:
+		var snap rootsnapshot.Snapshot[truststore.RootListPosition]
 		snap, err = rootsnapshot.Read[truststore.RootListPosition](ctx, roots)
+		quarantined, removed, positions = snap.Quarantined, snap.Removed, snap.Positions
 	case platformRootSnapshotter:
-		snap, err = roots.PlatformRootSnapshot(ctx)
+		quarantined, removed, positions, err = roots.PlatformRootSnapshot(ctx)
 	default:
 		// The quarantine and the removals read apart can each miss a
 		// root that moves between them on every read, so a store that
@@ -1507,14 +1510,18 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 	if err != nil {
 		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 	}
-	return withdrawnSet(snap.Quarantined, snap.Removed), snap.Positions, nil
+	return withdrawnSet(quarantined, removed), positions, nil
 }
 
 // platformRootSnapshotter is a platform trust-root store that reads its
-// quarantined roots, withdrawals and list positions together
-// (as rootsnapshot.Read reads a DAOStore).
+// quarantined roots, withdrawals and list positions together (as
+// rootsnapshot.Read reads a DAOStore). A store of any package implements it
+// with public types: the fingerprints of the quarantined roots, those of
+// the roots withdrawn for the attestation-key judgement, and the positions
+// of the lists held, sorted by purpose, all read from one state of the
+// store.
 type platformRootSnapshotter interface {
-	PlatformRootSnapshot(ctx context.Context) (rootsnapshot.Snapshot[truststore.RootListPosition], error)
+	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
 }
 
 // errPlatformRootsNoSnapshot is the cause of the StoreError an appraisal
