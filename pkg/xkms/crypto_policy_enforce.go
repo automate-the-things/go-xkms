@@ -251,7 +251,6 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	return ecdsaCurveRefusal(use, attrs, operator, tenant)
 }
 
-
 // backendType is the type of a backend's key provider; empty when it has
 // none.
 func backendType(b Backend) types.BackendType {

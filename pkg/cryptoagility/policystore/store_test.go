@@ -204,7 +204,6 @@ func TestStore_PutTenantFencedOnOperatorRevision(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // TestStore_PutTenantPastItsFenceLosesToAnOperatorWrite: an operator write
 // that commits after a tenant write's fence passed, and before that write
 // commits, drops it: the wider tenant policy is never stored.
