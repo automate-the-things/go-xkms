@@ -381,6 +381,9 @@ type ExportKeyResponse struct {
 	WrappedKey  []byte `json:"wrapped_key"`
 	Algorithm   string `json:"algorithm"`
 	ImportToken []byte `json:"import_token,omitempty"`
+	// Metadata is the exporting backend's description of the wrapped
+	// material; it travels with the blob to ImportKey.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // SealRequest represents a request to seal data.
