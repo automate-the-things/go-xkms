@@ -279,6 +279,11 @@ func TestAuthorizeMethod_EveryPrivilegedMethod(t *testing.T) {
 		t.Run(method+"/allowed_with_permission", func(t *testing.T) {
 			rbac := newFakeRBAC(grant)
 			server := newRBACServer(t, svc, rbac)
+			// The device share and sync verbs also ask the service's own
+			// Authorizer and refuse when none is wired, so the service
+			// decides with the same grants as the gate.
+			svc.SetAuthorizer(auth.NewAuthorizer(rbac))
+			defer svc.SetAuthorizer(nil)
 
 			resp := call(server, authedCtx(), method)
 
@@ -415,7 +420,7 @@ func TestAuthorizeMethod_UnknownMethod_StillMethodNotFound(t *testing.T) {
 // TestIssueEKTool_Removed proves a caller holding certs:issue cannot obtain
 // an EK certificate over MCP (go-xkms#2876, owner ruling 1965): the
 // xkms.ca.tcg.issue-ek tool is unknown and answers -32601, while its sibling
-// xkms.ca.tcg.issue-ak on the same grant still reaches its handler.
+// xkms.ca.tcg.sign-csr on the same grant still reaches its handler.
 //
 // TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
 // issuer of an EK credential must satisfy itself that the EK is resident in
@@ -439,12 +444,12 @@ func TestIssueEKTool_Removed(t *testing.T) {
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 	assert.Zero(t, rbac.callCount(), "an unknown tool is refused before any permission check")
 
-	resp = call(server, authedCtx(), "xkms.ca.tcg.issue-ak")
+	resp = call(server, authedCtx(), "xkms.ca.tcg.sign-csr")
 	require.NotNil(t, resp)
 	if resp.Error != nil {
-		assert.NotEqual(t, ErrCodeMethodNotFound, resp.Error.Code, "control: the AK tool stays registered")
+		assert.NotEqual(t, ErrCodeMethodNotFound, resp.Error.Code, "control: the TCG CSR tool stays registered")
 	}
-	assert.Equal(t, 1, rbac.callCount(), "control: the AK tool is gated on certs:issue")
+	assert.Equal(t, 1, rbac.callCount(), "control: the TCG CSR tool is gated on certs:issue")
 }
 
 // TestAuthorizeMethod_HealthIsPublic proves liveness stays reachable without a
@@ -572,9 +577,9 @@ func TestRBACDisabled_ParityWithRESTAndQUIC(t *testing.T) {
 // TestHandle_RegistersResourceActionPermission proves handle binds the
 // resource:action pair to the registration.
 func TestHandle_RegistersResourceActionPermission(t *testing.T) {
-	entry := handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleHealth)
+	entry := handle("keys", auth.ActionSign, (*Server).handleHealth)
 
-	assert.Equal(t, qrdbsdk.Permission(auth.ResourceKeys+":"+auth.ActionSign), entry.perm)
+	assert.Equal(t, qrdbsdk.Permission("keys"+":"+auth.ActionSign), entry.perm)
 	assert.False(t, entry.public())
 	assert.NotNil(t, entry.handler)
 }
@@ -638,6 +643,9 @@ var goldenMethodPermissions = map[string]string{
 	// and RevokeDevice.
 	"device.pair":                "device:pair",
 	"device.revoke":              "device:revoke",
+	"device.share":               "device:share",
+	"device.unshare":             "device:share",
+	"device.sync":                "device:sync",
 	"xkms.listKeyVersions":       "keys:list",
 	"xkms.enableKeyVersion":      "keys:rotate",
 	"xkms.disableKeyVersion":     "keys:rotate",
@@ -700,9 +708,10 @@ var goldenMethodPermissions = map[string]string{
 	// TCG certificate authority — pkg/api/quic/handlers_ca_tcg.go.
 	"xkms.ca.tcg.enroll":          "certs:issue",
 	"xkms.ca.tcg.enroll-complete": "certs:issue",
-	"xkms.ca.tcg.issue-ak":        "certs:issue",
-	"xkms.ca.tcg.issue-lak":       "certs:issue",
-	"xkms.ca.tcg.sign-csr":        "certs:issue",
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// "xkms.ca.tcg.issue-ak":        "certs:issue",
+	"xkms.ca.tcg.issue-lak": "certs:issue",
+	"xkms.ca.tcg.sign-csr":  "certs:issue",
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": "bootstrap:read",
@@ -905,11 +914,11 @@ func registeredPermissions() map[string]string {
 // as consumed by the other xkms transports.
 func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 	resources := map[string]struct{}{
-		auth.ResourceKeys: {}, auth.ResourceCerts: {}, auth.ResourceBackends: {},
-		auth.ResourcePIV: {}, auth.ResourceSSH: {}, auth.ResourceSeal: {},
+		"keys": {}, "certs": {}, auth.ResourceBackends: {},
+		"piv": {}, "ssh": {}, auth.ResourceSeal: {},
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
-		auth.ResourceCredentials: {}, auth.ResourcePasswords: {},
-		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
+		auth.ResourceCredentials: {}, "passwords": {},
+		"audit": {}, auth.ResourceBootstrap: {},
 		auth.ResourceTPMPolicy:                  {},
 		auth.ResourceOIDCCredentials:            {},
 		auth.ResourceAttestationSigningKeys:     {},
@@ -918,9 +927,9 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceAttestationVerifier:        {},
 		auth.ResourceTrustRoots:                 {},
 		auth.ResourcePeerAttestation:            {},
-		auth.ResourcePIN:                        {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
-		auth.ResourceUsers: {}, auth.ResourceBackup: {},
-		auth.ResourceDevice: {},
+		"pin":                                   {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
+		"users":             {},
+		auth.ResourceBackup: {}, auth.ResourceDevice: {},
 	}
 
 	for method, perm := range registeredPermissions() {

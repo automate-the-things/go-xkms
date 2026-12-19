@@ -166,11 +166,18 @@ declares the scope of every name it knows; xkms declares only the names it owns
 
 | Scope | Meaning | Families (actions) |
 |---|---|---|
-| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `admin` (peers, status) · `audit` (read) · `backends` (list, read) · `barrier` (unseal-share) · `bootstrap`† (read) · `ceremony` (claim_cert, claim_share_begin, claim_share_complete, enroll_custodian, revoke_custodian, sign_csr, status) · `certs` (generate, list, read, revoke) · `device` (pair, revoke, share, sync) · `keys` (create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, update†, verify, wrap) · `passwords` (administer_shared†, delete, generate, lock, read, unlock, write) · `pin` (read, write) · `piv` (delete, read, use, write) · `seal` (bootstrap, enable_encryption, generate_recovery, initialize_shamir, recover_with_keys, rekey, rotate_root_key, seal, status, unseal) · `ssh` (delete, read, write, service†) · `tenants` (create, delete, list, read, set_entitlements, set_quotas) · `tpm_policy`† (create, delete, get, list, revoke, rotate, update, verify) · `users` (create, delete, disable, enable, list, read, update) |
+| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `admin` (peers, status) · `audit` (read) · `backends` (list, read) · `barrier` (unseal-share) · `bootstrap`† (read) · `ceremony` (claim_cert, claim_share_begin, claim_share_complete, enroll_custodian, revoke_custodian, sign_csr, status) · `certs` (generate, list, read, revoke) · `credentials` (strategy, submit) · `device` (pair, revoke, share, sync) · `keys` (create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, update†, verify, wrap) · `passwords` (administer_shared†, delete, generate, lock, read, unlock, write) · `pin` (read, write) · `piv` (delete, read, use, write) · `seal` (bootstrap, enable_encryption, generate_recovery, initialize_shamir, recover_with_keys, rekey, rotate_root_key, seal, status, unseal) · `ssh` (delete, read, write, service†) · `tenants` (create, delete, list, read, set_entitlements, set_quotas) · `tpm_policy`† (create, delete, get, list, revoke, rotate, update, verify) · `users` (create, delete, disable, enable, list, read, update) |
 | `ScopeTenantOnly` | exercised only in the identity's own tenant, never lifted across tenants | `tenant_barrier` (init, status, unseal) |
-| `ScopeCross` | exercised only by a system-tenant identity | `credentials` (strategy, submit) · `tenants` (set_tpm_mode†) · `trust`† (auto_import_aia, publish_dane) · `trust_roots`† (delete, get, import, list, update) |
+| `ScopeCross` | exercised only by a system-tenant identity | `tenants` (set_tpm_mode†) · `trust`† (auto_import_aia, publish_dane) · `trust_roots`† (delete, get, import, list, update) |
 
 † declared by xkms; every other entry is go-qrdb's declaration.
+
+The `credentials` pairs are go-qrdb's self-scoped declarations, so the
+permission gate passes a tenant-scoped identity whose role holds them (a
+tenant's Admin does); the platform-only refusal of Submit, Strategy and List is the
+service's, past the gate (`TestCredentialPermissions_DeclaredSelfScoped`,
+`TestCredentialRoutes_WireAnswersWithPinnedAuthorizer`,
+`pkg/api/rest/credentials_scope_authz_test.go`).
 
 `trust:publish_dane` and `trust:auto_import_aia` (`pkg/auth/permissions.go:142`,
 `:209-210`) gate the trust write verbs — DANE TLSA publication and AIA issuer
@@ -188,9 +195,9 @@ not decide which objects in that tenant it reaches. Object reach is the
 ownership scope (`pkg/scope`): `passwords:read` reaches the tenant's shared
 entries and the caller's own personal ones, never another user's; `ssh:read`
 likewise. Platform-global state (the sealed platform store, the system
-barrier, the backend credential strategy) is additionally refused to
-tenant-scoped callers by `qrdbsdk.IdentityIsSystemTenant`, whatever permission they
-hold.
+barrier, the stored backend credentials, the backend credential strategy) is
+additionally refused to tenant-scoped callers by
+`qrdbsdk.IdentityIsSystemTenant`, whatever permission they hold.
 
 The `ScopeSelf` lift is go-qrdb's permission rule and stops at the
 permission gate. It lets a system-tenant identity pass the gate for a request
@@ -268,7 +275,8 @@ Each was replaced by the model the operation already declared:
   [`../clustering/architecture.md`](../clustering/architecture.md).
 - **The ACME admin surface has its own, separate `roles:*` API** for
   per-tenant ACME role CRUD (`pkg/acme/admin`, `pkg/acme/api/server`). It
-  reuses the `auth.ResourceRoles`/`auth.ResourceUsers` constants but is a
+  gates on the same go-qrdb `qrdbsdk.PermissionRoles*`/`PermissionUsers*`
+  constants but is a
   distinct feature (documented under `acme-issuance`), not the xkms-core
   RBAC surface this folder documents, and not reachable through xkms's own
   `/api/v1/users` routes.

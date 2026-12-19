@@ -6,14 +6,21 @@ services:
       dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
   suite-softhsm:
     build:
       context: ../..
       dockerfile: test/integration/Dockerfile.suite
       target: softhsm
+      secrets:
+        - apt_proxy
     image: go-xkms-integration-suite-softhsm:${XKMS_IMAGE_TAG:-latest}
 
 secrets:
   gomodauth:
     file: ../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # layer and no history entry keeps; unset on a hosted runner, it is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY

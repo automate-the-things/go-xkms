@@ -175,6 +175,10 @@ func TestSerialFromDER_EmptyDER(t *testing.T) {
 
 // ========================================================================
 // IssueAKCertificate
+//
+// Owner ruling 2026 (#3013) disabled the standalone AK certificate command:
+// the servicer method answers transport.ErrMethodNotFound, as an absent verb
+// does, whatever the request and CA wiring, and never reaches the CA.
 // ========================================================================
 
 func TestIssueAKCertificate_Success(t *testing.T) {
@@ -188,12 +192,8 @@ func TestIssueAKCertificate_Success(t *testing.T) {
 		Organization: "Test Org",
 		PublicKey:    []byte("fake-ak-pub-der"),
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.Equal(t, certDER, resp.CertificateDER)
-	assert.NotEmpty(t, resp.CertificatePEM)
-	assert.NotEmpty(t, resp.SerialNumber)
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NilRequest(t *testing.T) {
@@ -203,7 +203,7 @@ func TestIssueAKCertificate_NilRequest(t *testing.T) {
 
 	resp, err := svc.IssueAKCertificate(ctx, nil)
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilRequest)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_EmptyCommonName(t *testing.T) {
@@ -216,8 +216,7 @@ func TestIssueAKCertificate_EmptyCommonName(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
-	assert.Contains(t, err.Error(), "common name required")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_EmptyPublicKey(t *testing.T) {
@@ -230,8 +229,7 @@ func TestIssueAKCertificate_EmptyPublicKey(t *testing.T) {
 		PublicKey:  nil,
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilData)
-	assert.Contains(t, err.Error(), "public key required")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NoCA(t *testing.T) {
@@ -243,7 +241,7 @@ func TestIssueAKCertificate_NoCA(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotConfigured)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NonTCGCA(t *testing.T) {
@@ -256,7 +254,7 @@ func TestIssueAKCertificate_NonTCGCA(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotSupported)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_CAError(t *testing.T) {
@@ -271,8 +269,8 @@ func TestIssueAKCertificate_CAError(t *testing.T) {
 	})
 	assert.Nil(t, resp)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, caErr)
-	assert.Contains(t, err.Error(), "ca: issue ak certificate")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+	assert.NotErrorIs(t, err, caErr, "the CA must not be reached")
 }
 
 // ========================================================================

@@ -619,6 +619,11 @@ func issueCertificate(
 		if len(dnsNames) == 0 {
 			spec.DNSNames = []string{cn}
 		}
+	case client.ProfileNameTLSPeer:
+		spec.Profile = client.NewTLSPeerProfile()
+		if len(dnsNames) == 0 {
+			spec.DNSNames = []string{cn}
+		}
 	case "client":
 		spec.Profile = client.NewClientProfile()
 		spec.EmailAddresses = emailAddresses
@@ -1128,7 +1133,7 @@ func init() {
 	certIssueCmd.Flags().String("ca-cert", "", "CA certificate file (PEM)")
 	certIssueCmd.Flags().String("ca-key", "", "CA private key file (PEM)")
 	certIssueCmd.Flags().String("cn", "", "common name for the certificate (required)")
-	certIssueCmd.Flags().String("type", "server", "certificate type: server, client")
+	certIssueCmd.Flags().String("type", "server", "certificate type: server, client, tls-peer")
 	certIssueCmd.Flags().String("org", "", "organization name")
 	certIssueCmd.Flags().String("ou", "", "organizational unit")
 	certIssueCmd.Flags().String("country", "", "country code (e.g., US)")

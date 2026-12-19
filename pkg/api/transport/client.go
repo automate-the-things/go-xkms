@@ -745,8 +745,12 @@ type InviteService interface {
 }
 
 // DeviceService is the client side of DeviceServicer: pair a device into,
-// and revoke one from, the caller's tenant device registry.
+// revoke one from, share one out of and sync the caller's tenant device
+// registry.
 type DeviceService interface {
 	PairDevice(ctx context.Context, req *PairDeviceRequest) (*PairDeviceResponse, error)
 	RevokeDevice(ctx context.Context, deviceID string) error
+	ShareDevice(ctx context.Context, deviceID, subject string) error
+	UnshareDevice(ctx context.Context, deviceID, subject string) error
+	SyncDevices(ctx context.Context) (*SyncDevicesResponse, error)
 }

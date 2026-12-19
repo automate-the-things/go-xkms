@@ -108,8 +108,11 @@ type TCGCA interface {
 	// (go-xkms#2876). EK certificates come only from ACME endorse-01 and the
 	// platform's in-process CA.IssueEKCertificate path.
 
-	// IssueAKCertificateRaw issues an Attestation Key certificate.
-	// pubDER is DER-encoded public key bytes.
+	// IssueAKCertificateRaw is the direct AK certificate route. It refuses
+	// with ca.ErrTCGAKResidencyRequired and signs nothing: a DER public key
+	// is no proof of TPM residency, and an AK certificate carries the TCG
+	// residency OIDs only after credential activation against a verified EK
+	// (go-xkms#2859).
 	IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error)
 
 	// SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It

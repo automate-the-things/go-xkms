@@ -467,7 +467,10 @@ func (s *stubClient) DeleteTenant(context.Context, string) error                
 func (s *stubClient) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
 	panic("stub")
 }
-func (s *stubClient) RevokeDevice(context.Context, string) error { panic("stub") }
+func (s *stubClient) RevokeDevice(context.Context, string) error                { panic("stub") }
+func (s *stubClient) ShareDevice(context.Context, string, string) error         { panic("stub") }
+func (s *stubClient) UnshareDevice(context.Context, string, string) error       { panic("stub") }
+func (s *stubClient) SyncDevices(context.Context) (*SyncDevicesResponse, error) { panic("stub") }
 func (s *stubClient) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
