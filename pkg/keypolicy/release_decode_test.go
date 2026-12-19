@@ -38,6 +38,29 @@ func TestReleaseCondition_DecodesOldLaunchMeasurements(t *testing.T) {
 	require.NoError(t, p.Release.Validate())
 }
 
+
+// Launch measurements stored in the old form that were invalid then stay
+// invalid after they load, until they are changed.
+func TestReleaseCondition_OldFormKeepsInvalid(t *testing.T) {
+	for name, tc := range map[string]struct{ launch, age string }{
+		"unnamed launch measurement": {launch: `[{"name":" ","digest":"qrvM"}]`, age: "300"},
+		"repeated name":              {launch: `[{"name":"a","digest":"qrvM"},{"name":"a","digest":"AQID"}]`, age: "300"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c ReleaseCondition
+			require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+				`"launch_measurements":`+tc.launch+`,"max_evidence_age_seconds":`+tc.age+`}`), &c))
+			var invalid *InvalidReleaseConditionError
+			require.ErrorAs(t, c.Validate(), &invalid, "invalid when stored stays invalid")
+
+			fixed := cloneRelease(&c)
+			fixed.LaunchMeasurements = [][]byte{{1, 2, 3}}
+			fixed.MaxEvidenceAgeSeconds = 60
+			require.NoError(t, fixed.Validate(), "a changed condition is judged as it is now")
+		})
+	}
+}
+
 // The current form, bare base64 digests, decodes as it is written, and an
 // absent or null list is no launch condition.
 func TestReleaseCondition_DecodesLaunchMeasurements(t *testing.T) {
