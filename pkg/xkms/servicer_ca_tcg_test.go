@@ -35,8 +35,6 @@ import (
 type mockTCGCA struct {
 	mockCA // embeds CA methods
 
-	ekCertDER []byte
-	ekCertErr error
 	akCertDER []byte
 	akCertErr error
 	iakDER    []byte
@@ -56,7 +54,7 @@ type mockTCGCA struct {
 	lakCertDER []byte
 	lakCertErr error
 
-	// tenant records the tenantID the last EK, AK, IDevID, enrollment or
+	// tenant records the tenantID the last AK, IDevID, enrollment or
 	// LAK call was asked to stamp.
 	tenant string
 }
