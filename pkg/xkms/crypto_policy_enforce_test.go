@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -159,6 +160,82 @@ func TestEnforce_FailedPolicyStoreRefuses(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetCryptoPolicyStore(store)
 	sign(t, svc, "signer", []byte("d"))
+}
+
+
+// peMLDSA returns a policy enforcer whose service also has a quantum
+// backend, with an ML-DSA-65 signing key "pq" and its signature over "d".
+func peMLDSA(t *testing.T) (*policyEnforcer, []byte) {
+	t.Helper()
+	Reset()
+	t.Cleanup(Reset)
+	backends := map[string]Backend{}
+	for name, cfg := range map[BackendType]map[string]interface{}{
+		BackendSoftware: {"key_dir": "memory"},
+		BackendQuantum:  {},
+	} {
+		factory, ok := GetBackendFactory(name)
+		require.True(t, ok, name)
+		provider, err := factory(cfg)
+		require.NoError(t, err)
+		b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+		require.NoError(t, err)
+		backends[string(name)] = b
+	}
+	require.NoError(t, Initialize(&ServiceConfig{Backends: backends, DefaultBackend: string(BackendSoftware)}))
+	svc, err := Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+
+	_, err = e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "quantum", KeyID: "pq", KeyType: "signing", Algorithm: "ml-dsa-65",
+	})
+	require.NoError(t, err)
+	sig, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: []byte("d")})
+	require.NoError(t, err)
+	return e, sig.Signature
+}
+
+func peVerifyMLDSA(svc *XKMSService, sig []byte) (*transport.VerifyResponse, error) {
+	return svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: []byte("d"), Signature: sig})
+}
+
+// TestEnforce_MLDSAVerifies: an ML-DSA signature verifies when its name is
+// allowed and while it is retired inside grace, and fails with
+// ErrAlgorithmRetired after it.
+func TestEnforce_MLDSAVerifies(t *testing.T) {
+	mldsa65 := string(types.QuantumAlgorithmMLDSA65)
+	t.Run("allowed", func(t *testing.T) {
+		e, sig := peMLDSA(t)
+		e.operator(t, cryptoagility.UseSignedDocument, []string{mldsa65})
+		resp, err := peVerifyMLDSA(e.svc, sig)
+		require.NoError(t, err)
+		assert.True(t, resp.Valid)
+		tampered := append([]byte(nil), sig...)
+		tampered[0] ^= 1
+		resp, err = peVerifyMLDSA(e.svc, tampered)
+		require.NoError(t, err)
+		assert.False(t, resp.Valid, "a changed signature does not verify")
+	})
+	t.Run("in grace", func(t *testing.T) {
+		e, sig := peMLDSA(t)
+		e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(mldsa65, peInGrace()))
+		_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: []byte("d")})
+		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+		resp, err := peVerifyMLDSA(e.svc, sig)
+		require.NoError(t, err)
+		assert.True(t, resp.Valid)
+	})
+	t.Run("past grace", func(t *testing.T) {
+		e, sig := peMLDSA(t)
+		e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(mldsa65, pePastGrace()))
+		_, err := peVerifyMLDSA(e.svc, sig)
+		require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+	})
 }
 
 // --- stored-secret: Encrypt and Decrypt ---
