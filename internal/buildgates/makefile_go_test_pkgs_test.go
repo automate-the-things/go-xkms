@@ -247,7 +247,9 @@ func goListLines(t *testing.T, target, out string) []string {
 	t.Helper()
 	var lines []string
 	for _, l := range nonEmptyLines(out) {
-		if strings.Contains(l, "go list -e") {
+		// scripts/unit-test-pkgs.sh runs go list -e on its arguments, so
+		// its command line carries the patterns and tags go list takes.
+		if strings.Contains(l, "go list -e") || strings.Contains(l, "scripts/unit-test-pkgs.sh") {
 			lines = append(lines, l)
 		}
 	}
