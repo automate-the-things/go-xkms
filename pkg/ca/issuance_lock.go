@@ -40,10 +40,38 @@ type issuanceLocks struct {
 }
 
 // issuanceLock is one keyed lock and the number of goroutines holding or
-// waiting on it; the entry is dropped when that count reaches zero.
+// waiting on it; the entry is dropped when that count reaches zero. The lock
+// is held while held carries a token, so a wait for it can also end with
+// the waiter's context.
 type issuanceLock struct {
-	mu   sync.Mutex
+	held chan struct{}
 	refs int
+}
+
+// acquire takes the lock, waiting until it is free or ctx ends; it reports
+// whether the lock is held.
+func (e *issuanceLock) acquire(ctx context.Context) bool {
+	select {
+	case e.held <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// tryAcquire takes the lock if it is free and reports whether it did.
+func (e *issuanceLock) tryAcquire() bool {
+	select {
+	case e.held <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// release frees the lock.
+func (e *issuanceLock) release() {
+	<-e.held
 }
 
 // heldIssuanceLocks is the context key of the sorted lock keys the caller
@@ -93,8 +121,14 @@ func keyLockKey(keyCN string) string {
 // itself; the release function releases only the locks this call took. A
 // further lock that sorts after every held one is waited on; one that sorts
 // before a held lock is tried for at most issuanceNestedLockWait, after
-// which lock returns errIssuanceLockBusy holding nothing new.
+// which lock returns errIssuanceLockBusy holding nothing new. Every wait
+// ends with ctx: a context that has ended, before or during the wait, makes
+// lock return its error holding nothing new, so a canceled operation never
+// starts the work the locks protect.
 func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return ctx, func() {}, err
+	}
 	held, _ := ctx.Value(heldIssuanceLocks{guard: l}).([]string)
 	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
 		return k == "" || slices.Contains(held, k)
@@ -112,20 +146,31 @@ func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Conte
 	acquired := make([]*issuanceLock, 0, len(keys))
 	release := func() {
 		for i := len(acquired) - 1; i >= 0; i-- {
-			acquired[i].mu.Unlock()
+			acquired[i].release()
 			l.unref(keys[i], acquired[i])
 		}
 	}
 	for _, k := range keys {
 		entry := l.ref(k)
+		var ok bool
 		if k > highest {
-			entry.mu.Lock()
-		} else if !waitIssuanceLock(ctx, entry) {
+			ok = entry.acquire(ctx)
+		} else {
+			ok = waitIssuanceLock(ctx, entry)
+		}
+		if !ok {
 			l.unref(k, entry)
 			release()
+			if err := ctx.Err(); err != nil {
+				return ctx, func() {}, err
+			}
 			return ctx, func() {}, errIssuanceLockBusy
 		}
 		acquired = append(acquired, entry)
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return ctx, func() {}, err
 	}
 
 	all := slices.Concat(held, keys)
@@ -143,7 +188,7 @@ func (l *issuanceLocks) ref(k string) *issuanceLock {
 	}
 	entry := l.locks[k]
 	if entry == nil {
-		entry = &issuanceLock{}
+		entry = &issuanceLock{held: make(chan struct{}, 1)}
 		l.locks[k] = entry
 	}
 	entry.refs++
@@ -169,7 +214,7 @@ func waitIssuanceLock(ctx context.Context, entry *issuanceLock) bool {
 	tick := time.NewTicker(issuanceNestedLockPoll)
 	defer tick.Stop()
 	for {
-		if entry.mu.TryLock() {
+		if entry.tryAcquire() {
 			return true
 		}
 		select {
