@@ -1639,7 +1639,9 @@ func judgeComponents(manifest *refvalue.Manifest, bank crypto.Hash, replay *boot
 // bankComponents returns the components of manifest's stage table that
 // carry a digest of bank, and names each stage entry that carries none. An
 // uncovered stage cannot be judged in bank, but it never stops the covered
-// ones being compared: a proven mismatch outranks missing coverage.
+// ones being compared: a proven mismatch outranks missing coverage. An
+// uncovered stage is returned as a component without a digest, so its
+// event's presence is still checked.
 func bankComponents(manifest *refvalue.Manifest, bank crypto.Hash) ([]refvalue.Component, []string, error) {
 	var components []refvalue.Component
 	var uncovered []string
@@ -1649,6 +1651,15 @@ func bankComponents(manifest *refvalue.Manifest, bank crypto.Hash) ([]refvalue.C
 		}
 		if !coversBank(rv, bank) {
 			uncovered = append(uncovered, "stage "+strconv.Quote(rv.Environment.Model)+" has no "+bank.String()+" digest")
+			// Its signed register and position still say where an event
+			// must be: a component without a digest is checked for presence.
+			for _, meas := range rv.Measurements {
+				if meas.Key.Kind == refvalue.KeyKindUint && meas.Key.Uint < uint64(evidence.MaxEvents) {
+					components = append(components, refvalue.Component{
+						PCR: int(meas.Key.Uint), Ordinal: int(*rv.Environment.Index), Stage: rv.Environment.Model,
+					})
+				}
+			}
 			continue
 		}
 		entry := refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{rv}}
