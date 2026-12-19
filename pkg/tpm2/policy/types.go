@@ -290,6 +290,20 @@ func (p *Policy) approvedAt(i int) bool {
 	return len(p.Approvals) == len(p.Branches) && i < len(p.Approvals) && p.Approvals[i] != nil
 }
 
+// partial reports whether p is approved in part: some branch holds an
+// approval and another does not.
+func (p *Policy) partial() bool {
+	if !p.approved() {
+		return false
+	}
+	for i := range p.Branches {
+		if !p.approvedAt(i) {
+			return true
+		}
+	}
+	return false
+}
+
 // allBranches selects every branch of a policy for approval.
 func allBranches(int) bool { return true }
 
