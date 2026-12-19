@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
@@ -74,11 +75,10 @@ func TestAlgorithms_Connected(t *testing.T) {
 
 func TestUpdateTenantEntitlements_Connected(t *testing.T) {
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if req.Method != "xkms.updateTenantEntitlements" {
+		if req.Method != "UpdateTenantEntitlements" {
 			return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 		}
-		d, _ := json.Marshal(transport.UpdateTenantEntitlementsResponse{Tenant: transport.TenantInfo{ID: "acme"}})
-		return jsonrpcResponse{Result: d}
+		return protoResult(&pb.UpdateTenantEntitlementsResponse{Tenant: &pb.TenantInfo{Id: "acme"}})
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
@@ -91,11 +91,10 @@ func TestUpdateTenantEntitlements_Connected(t *testing.T) {
 
 func TestUpdateTenantQuotas_Connected(t *testing.T) {
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if req.Method != "xkms.updateTenantQuotas" {
+		if req.Method != "UpdateTenantQuotas" {
 			return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 		}
-		d, _ := json.Marshal(transport.UpdateTenantQuotasResponse{Tenant: transport.TenantInfo{ID: "acme"}})
-		return jsonrpcResponse{Result: d}
+		return protoResult(&pb.UpdateTenantQuotasResponse{Tenant: &pb.TenantInfo{Id: "acme"}})
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)

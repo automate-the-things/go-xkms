@@ -594,15 +594,13 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	return t.keystore().SignOTAImage(ctx, req)
 }
 
-// GetImportParameters gets the parameters needed to import a key.
-// GetImportParameters asks the backend what it will accept for an import.
-//
-// Params are built by name into the handler's own struct, and the result is
-// decoded from the handler's own struct: the two sides carry the wrapping
-// key in different encodings (PEM text here, DER bytes on the contract), so
-// marshalling req and decoding into the contract's response sent the
-// caller's key type nowhere and brought the wrapping key back empty.
+// GetImportParameters asks the backend what it will accept for an import,
+// through the GetImportParameters tool go-qrdb derives: the wrapping key
+// travels as DER bytes, as on the contract.
 func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetImportParametersRequest) (*transport.GetImportParametersResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
 	return t.keystore().GetImportParameters(ctx, req)
 }
 

@@ -742,6 +742,7 @@ func TestDeleteCertificate_ServerError(t *testing.T) {
 	err := tr.DeleteCertificate(context.Background(), "software", "k1")
 	require.Error(t, err)
 }
+
 // TestCertificateExists_ServerError proves a server failure is reported, not
 // read as "no certificate".
 func TestCertificateExists_ServerError(t *testing.T) {
