@@ -319,6 +319,84 @@ func TestVerifyRefusesAnUnanchoredVersion2ClaimsSet(t *testing.T) {
 	}
 }
 
+// A device may send its alias alone when the verifier already holds the
+// issuer: the alias verifies to that anchor, with distinct alias and issuer
+// keys, and is appraised like a longer chain. An alias whose issuer is not
+// configured is still refused.
+func TestVerifyAnchorsAnAliasSuppliedAlone(t *testing.T) {
+	newIssuer := func(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		template := &x509.Certificate{
+			SerialNumber:          big.NewInt(2),
+			Subject:               pkix.Name{CommonName: "Test DICE DeviceID"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert, key
+	}
+	issuer, issuerKey := newIssuer(t)
+
+	nonce := make([]byte, 32)
+	_, err := rand.Read(nonce)
+	require.NoError(t, err)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)})
+	require.NoError(t, err)
+	aliasKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(3),
+		Subject:               pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		ExtraExtensions:       []pkix.Extension{uccs},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, aliasKey.Public(), issuerKey)
+	require.NoError(t, err)
+	alias, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	stmt := &AttestationStatement{
+		Format:                FormatDICE,
+		AttestingKeyAlgorithm: x509.ECDSA,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		CertificateChain:      []*x509.Certificate{alias},
+		AttestedKeyPublic:     aliasKey.Public(),
+		AttestationData:       []byte("dice attestation data"),
+	}
+	signStatement(t, stmt, aliasKey)
+
+	t.Run("its issuer is a configured anchor", func(t *testing.T) {
+		result, err := NewVerifier([]*x509.Certificate{issuer}).Verify(stmt, tfwOptions(t, nonce))
+		require.NoError(t, err)
+		assert.True(t, result.Valid)
+		require.NotNil(t, result.DICEClaimsTrustedFirmware)
+		require.NoError(t, NewVerifier([]*x509.Certificate{issuer}).VerifyChainAnchored(stmt, nil))
+	})
+	t.Run("its issuer is not configured", func(t *testing.T) {
+		other, _ := newIssuer(t)
+		result, err := NewVerifier([]*x509.Certificate{other}).Verify(stmt, tfwOptions(t, nonce))
+		assert.ErrorIs(t, err, ErrChainNotAnchored)
+		require.NotNil(t, result)
+		assert.False(t, result.Valid)
+	})
+	t.Run("no anchor is configured", func(t *testing.T) {
+		_, err := NewVerifier(nil).Verify(stmt, tfwOptions(t, nonce))
+		assert.ErrorIs(t, err, ErrInvalidSelfSignedCert)
+	})
+}
+
 // A trusted-firmware set is always appraised: a chain that verifies to no
 // trust anchor is refused with no references set too, not passed unread
 // (#3268).
