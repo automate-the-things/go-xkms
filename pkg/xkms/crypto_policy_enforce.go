@@ -213,6 +213,14 @@ func gcpKMSSignatureTemplate(attrs *types.KeyAttributes) (algorithms []x509.Sign
 // from a fixed template, so only the schemes of that template are its names
 // (gcpKMSSignatureTemplate).
 func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	if _, limited := gcpKMSSignatureTemplate(attrs); limited && backendType(b) == types.BackendTypeGCPKMS {
+		// GCP KMS creates an RSA or ECDSA key as an ASYMMETRIC_SIGN key
+		// whatever purpose the request names: judge it as the signing key
+		// it is, so the purpose exempts nothing.
+		signing := *attrs
+		signing.KeyType = types.KeyTypeSigning
+		attrs = &signing
+	}
 	use, names, ok := keyCreationNames(attrs)
 	if !ok {
 		return nil
@@ -241,6 +249,19 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 		return err
 	}
 	return ecdsaCurveRefusal(use, attrs, operator, tenant)
+}
+
+
+// backendType is the type of a backend's key provider; empty when it has
+// none.
+func backendType(b Backend) types.BackendType {
+	if b == nil {
+		return ""
+	}
+	if kp := b.KeyProvider(); kp != nil {
+		return kp.Type()
+	}
+	return ""
 }
 
 // policyRefusal carries a cryptoagility refusal as a validation error, so
