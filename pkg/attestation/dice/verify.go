@@ -144,8 +144,8 @@ type VerifyOptions struct {
 	// trusted-firmware claims set and appraises its layers against them
 	// with AppraiseModelLayers, refusing any other set with
 	// ErrLayerReferenceNotFound and a layer that differs with
-	// ErrLayerMismatch. Nil leaves the appraisal to the caller, which reads
-	// the layers from Evidence.ClaimsTrustedFirmware.
+	// ErrLayerMismatch. With nil, a trusted-firmware claims set is refused
+	// with ErrLayerReferenceNotFound: it is never returned unappraised.
 	//
 	// Migration: before the references were scoped to a model this field
 	// was []refvalue.SoftwareTag. A caller wraps each tag in a
@@ -337,6 +337,11 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err
+	}
+	// A trusted-firmware set is always appraised: with no references it is
+	// refused, never returned unappraised.
+	if claimsTFW != nil && opts.LayerReferences == nil {
+		return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "the claims set carries trusted-firmware layers and no layer references are given"}
 	}
 
 	flags := OperationalFlags{}

@@ -702,15 +702,13 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 		TrustedRoots:            roots,
 		ExpectedNonce:           opts.ExpectedNonce,
 		RequireDeviceSignedLeaf: true,
+		LayerReferences:         opts.DICELayerReferences,
 	}
 	if opts.CurrentTime != nil {
 		diceOpts.CurrentTime = time.Unix(*opts.CurrentTime, 0)
 	}
 	evidence, err := dice.Verify(chain, diceOpts)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := dice.AppraiseModelLayers(evidence.ClaimsTrustedFirmware, opts.DICELayerReferences); err != nil {
 		return nil, nil, err
 	}
 	return nil, evidence.ClaimsTrustedFirmware, nil
