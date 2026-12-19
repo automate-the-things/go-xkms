@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // Layer names the attester layer a result judges.
@@ -29,6 +30,10 @@ const (
 	// LayerBoot is the measured boot: the signed quote, the event log and
 	// the reference-value baseline.
 	LayerBoot Layer = "boot"
+	// LayerVM is a virtual machine judged through its virtual TPM: the
+	// vTPM's certificates, the host's binding quote and the VM's quote,
+	// never above the host's own result.
+	LayerVM = Layer(claims.LayerVM)
 )
 
 // Attester classes: the evidence format the appraisal judged.
@@ -47,6 +52,9 @@ type Basis struct {
 	BaselineSource  string                     `json:"baseline-source,omitempty"`
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
+	// HostAppraisal is the identifier of the host's appraisal a vm layer
+	// result rests on.
+	HostAppraisal string `json:"host-appraisal,omitempty"`
 }
 
 // Result is one layer's attestation result, the JWS payload the Issuer
@@ -63,6 +71,17 @@ type Result struct {
 	Status      Tier        `json:"status"`
 	TrustVector TrustVector `json:"trust-vector"`
 	Basis       Basis       `json:"basis"`
+
+	// RootClass is what the TPM's keys are rooted in, set from
+	// certificates only; a result signed before it was carried has none.
+	RootClass claims.RootClass `json:"root.class,omitempty"`
+	// VTPMBoundary, VTPMGeneration, HostClass and HostResult describe a
+	// virtual TPM (layer vm): where it runs, its state generation, how its
+	// host protects guest memory, and the tier of the host's result.
+	VTPMBoundary   string `json:"vtpm.boundary,omitempty"`
+	VTPMGeneration uint64 `json:"vtpm.generation,omitempty"`
+	HostClass      string `json:"host.class,omitempty"`
+	HostResult     Tier   `json:"host.result,omitempty"`
 }
 
 // layerChecks returns the checks of ar that belong to layer, skipping the
@@ -136,19 +155,28 @@ func classOf(ar *appraisal.AttestationResult) string {
 }
 
 // layerResults builds the unsigned result of every layer ar has a check
-// for, hardware first.
+// for, hardware first. A virtual TPM's appraisal has no hardware layer: its
+// hardware is the host's, judged in the vm layer (Issuer.IssueVM).
 func layerResults(ar *appraisal.AttestationResult) []Result {
 	class := classOf(ar)
 	var out []Result
-	if checks := layerChecks(ar, LayerHardware); len(checks) > 0 {
+	if checks := layerChecks(ar, LayerHardware); len(checks) > 0 && ar.RootClass != claims.RootVirtual {
 		v := TrustVector{
 			Hardware: judge(checks, appraisal.AppraisalCheckEKCertificate,
 				appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckAndroidKey),
 			InstanceIdentity: judge(checks, appraisal.AppraisalCheckAKCertificate,
 				appraisal.AppraisalCheckAndroidKey),
 		}
+		// A TPM's hardware claim affirms only when the appraisal tied the
+		// attestation key to an EK certificate under a TPM manufacturer or
+		// the endorsement intermediate; a verified AK alone says nothing
+		// about the hardware behind it.
+		if class == ClassTPM2 && v.Hardware == ValueAffirming &&
+			ar.RootClass != claims.RootHardwareRooted && ar.RootClass != claims.RootPlatformRooted {
+			v.Hardware = ValueWarning
+		}
 		out = append(out, Result{
-			Layer: LayerHardware, Class: class, TrustVector: v, Status: v.Status(),
+			Layer: LayerHardware, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
 			Basis: Basis{Checks: checks, TrustAnchor: ar.TrustAnchor, BootState: ar.BootState},
 		})
 	}
@@ -160,7 +188,7 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 			Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
 		}
 		out = append(out, Result{
-			Layer: LayerBoot, Class: class, TrustVector: v, Status: v.Status(),
+			Layer: LayerBoot, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
 			Basis: Basis{
 				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
 				Signer: ar.Signer, BaselineSource: ar.BaselineSource,
