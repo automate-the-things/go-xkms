@@ -15,7 +15,13 @@ import (
 const pkcs11GateGoodRecipe = "\t$(call run_with_server,$(PKCS11_MODULE_TEST_CMDS),integration-test-pkcs11-module)\n"
 
 func pkcs11GateInvocation(tags, pkg, timeout, run string) string {
-	return "PKCS11_MODULE=/m XKMS_PKCS11_TOKEN_LABEL=t go test -v -tags='" + tags + "' " + pkg + " -timeout " + timeout + " -run '" + run + "'"
+	return pkcs11GateInvocationWith("", "-count=1", tags, pkg, timeout, run)
+}
+
+// pkcs11GateInvocationWith is pkcs11GateInvocation with env put before the
+// command's own environment assignments and count in place of -count=1.
+func pkcs11GateInvocationWith(env, count, tags, pkg, timeout, run string) string {
+	return env + " PKCS11_MODULE=/m XKMS_PKCS11_TOKEN_LABEL=t go test -v " + count + " -tags='" + tags + "' " + pkg + " -timeout " + timeout + " -run '" + run + "'"
 }
 
 func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *testing.T) {
@@ -28,10 +34,11 @@ func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *test
 	if problems := pkcs11ModuleRecipeProblems(pkcs11GateGoodRecipe, good, groups); len(problems) != 0 {
 		t.Errorf("a recipe that runs each group as its own go test was refused: %q", problems)
 	}
-	once := pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " -count=1 && " +
-		pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true"
-	if problems := pkcs11ModuleRecipeProblems(pkcs11GateGoodRecipe, once, groups); len(problems) != 0 {
-		t.Errorf("a recipe whose group runs each test once with -count=1 was refused: %q", problems)
+	// groupB is a recipe whose second group runs with env before it and
+	// count in place of -count=1.
+	groupB := func(env, count string) string {
+		return pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
+			pkcs11GateInvocationWith(env, count, tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true"
 	}
 
 	bad := map[string]struct{ recipe, expanded string }{
@@ -84,14 +91,36 @@ func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *test
 				pkcs11GateInvocation("integration,pkcs11gate_extra_a", pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
 		},
 		"a group runs no test (-count=0)": {
-			recipe: pkcs11GateGoodRecipe,
-			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " && " +
-				pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " -count=0 && true",
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("", "-count=0"),
 		},
 		"a group runs each test twice (-count=2)": {
-			recipe: pkcs11GateGoodRecipe,
-			expanded: pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestA") + " -count=2 && " +
-				pkcs11GateInvocation(tags, pkg, pkcs11ModuleGateTimeout, "^TestB") + " && true",
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("", "-count=2"),
+		},
+		"a group sets no -count, so a -count in the caller's GOFLAGS applies": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("", ""),
+		},
+		"a group's GOFLAGS runs no test (-count=0)": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("GOFLAGS=-count=0", ""),
+		},
+		"a group's GOFLAGS sets a -count beside the command line's -count=1": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("GOFLAGS=-count=2", "-count=1"),
+		},
+		"a group's quoted GOFLAGS runs no test": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("GOFLAGS='-count=0 -v'", ""),
+		},
+		"a group's GOFLAGS skips tests": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("GOFLAGS=-skip=TestB1", "-count=1"),
+		},
+		"a group's GOENV names a go env file that can set GOFLAGS": {
+			recipe:   pkcs11GateGoodRecipe,
+			expanded: groupB("GOENV=/tmp/pkcs11-gate-goenv", "-count=1"),
 		},
 		"a group sets -count twice": {
 			recipe: pkcs11GateGoodRecipe,
@@ -115,6 +144,28 @@ func TestPKCS11ModuleRecipeProblemsCatchesARecipeThatDoesNotRunTheGroups(t *test
 				t.Errorf("accepted:\nrecipe:\n%s\nexpanded:\n%s", c.recipe, c.expanded)
 			}
 		})
+	}
+}
+
+// TestPKCS11ModuleTestCmdsExpandsWithTheGatePIN holds the gate to keeping the
+// PINs a caller configures out of the commands it quotes in its failures: make
+// expands the command list with pkcs11ModuleGatePIN even when the environment
+// sets PKCS11_PIN and PKCS11_SO_PIN.
+func TestPKCS11ModuleTestCmdsExpandsWithTheGatePIN(t *testing.T) {
+	const userPIN, soPIN = "pkcs11-gate-configured-user-pin", "pkcs11-gate-configured-so-pin"
+	t.Setenv("PKCS11_PIN", userPIN)
+	t.Setenv("PKCS11_SO_PIN", soPIN)
+
+	cmds := pkcs11ModuleTestCmds(t)
+	for _, pin := range []string{userPIN, soPIN} {
+		if strings.Contains(cmds, pin) {
+			t.Errorf("the expanded command list holds the configured PIN %q the gate would quote in a failure", pin)
+		}
+	}
+	for _, v := range []string{"PKCS11_PIN", "PKCS11_SO_PIN", "XKMS_PKCS11_USER_PIN", "XKMS_PKCS11_SO_PIN"} {
+		if want := " " + v + "=" + pkcs11ModuleGatePIN + " "; !strings.Contains(cmds, want) {
+			t.Errorf("the expanded command list does not set %s to the gate PIN %q", v, pkcs11ModuleGatePIN)
+		}
 	}
 }
 

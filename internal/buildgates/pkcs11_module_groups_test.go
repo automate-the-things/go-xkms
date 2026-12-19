@@ -31,6 +31,11 @@ const pkcs11ModuleGateTimeout = "17m"
 // caller adds on top of integration.
 const pkcs11ModuleGateExtraTags = "pkcs11gate_extra_a pkcs11gate_extra_b"
 
+// pkcs11ModuleGatePIN is the PKCS11_PIN and PKCS11_SO_PIN the gate expands the
+// target's command list with. The gate quotes the expanded commands in its
+// failures, so it never expands them with the PINs a caller configures.
+const pkcs11ModuleGatePIN = "pkcs11-gate-dummy-pin"
+
 // pkcs11ModuleGroupsAssign finds the PKCS11_MODULE_TEST_GROUPS assignment.
 var pkcs11ModuleGroupsAssign = regexp.MustCompile(`(?m)^PKCS11_MODULE_TEST_GROUPS\s*:?=\s*(.*)$`)
 
@@ -128,7 +133,8 @@ func pkcs11ModuleRecipeProblems(recipe, expanded string, groups []string) []stri
 // pkcs11ModuleInvocationProblems lists the ways cmd is not one go test of the
 // module suite, built with the integration tag, under the gate's
 // PKCS11_TEST_TIMEOUT, with every tag of pkcs11ModuleGateExtraTags, running
-// each test once, selecting exactly group.
+// each test once (-count=1, no GOFLAGS or GOENV assignment), selecting
+// exactly group.
 func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 	if strings.ContainsAny(unquoted(cmd), ";|&`<>") {
 		return []string{"holds a shell operator: want a single go test"}
@@ -140,8 +146,16 @@ func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 	}
 	var problems []string
 	for _, env := range fields[:at-1] {
-		if strings.HasPrefix(env, "-") || !strings.Contains(env, "=") {
+		name, _, ok := strings.Cut(env, "=")
+		if strings.HasPrefix(env, "-") || !ok {
 			problems = append(problems, fmt.Sprintf("%q before go test is not an environment assignment", env))
+			continue
+		}
+		// go test reads test flags such as -count, -skip and -run from
+		// GOFLAGS, and from the go env file GOENV names: a flag set there runs
+		// out of the gate's sight, so the command sets neither.
+		if name == "GOFLAGS" || name == "GOENV" {
+			problems = append(problems, fmt.Sprintf("%q before go test: go test reads test flags from %s, which the gate cannot check; put the flag on the go test command line", env, name))
 		}
 	}
 	var tags, timeouts, runs, pkgs, counts []string
@@ -172,9 +186,11 @@ func pkcs11ModuleInvocationProblems(cmd, group string) []string {
 		}
 	}
 	// -count=0 runs no test and -count=2 runs each twice: the gate counts
-	// every test as run once, so only -count=1 (or none) is allowed.
-	if len(counts) > 1 || (len(counts) == 1 && counts[0] != "1") {
-		problems = append(problems, fmt.Sprintf("-count %q: want none or one -count=1, so each test runs exactly once", counts))
+	// every test as run once, so the command holds exactly one -count=1. It
+	// must hold one: a -count in the GOFLAGS of the caller's environment
+	// applies when the command line sets none, and the command line wins.
+	if len(counts) != 1 || counts[0] != "1" {
+		problems = append(problems, fmt.Sprintf("-count %q: want exactly one -count=1, so each test runs exactly once whatever GOFLAGS holds", counts))
 	}
 	wantTags := append([]string{"integration"}, strings.Fields(pkcs11ModuleGateExtraTags)...)
 	if len(tags) != 1 {
@@ -217,12 +233,15 @@ func unquoted(cmd string) string {
 }
 
 // pkcs11ModuleTestCmds expands PKCS11_MODULE_TEST_CMDS through make, with the
-// gate's GO_BUILD_TAGS and PKCS11_TEST_TIMEOUT.
+// gate's GO_BUILD_TAGS and PKCS11_TEST_TIMEOUT, and with pkcs11ModuleGatePIN
+// for both PINs: a make command-line variable overrides the caller's
+// environment, so no configured PIN reaches the gate's failure messages.
 func pkcs11ModuleTestCmds(t *testing.T) string {
 	t.Helper()
 	const marker = "PKCS11_MODULE_TEST_CMDS="
 	cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot,
 		"GO_BUILD_TAGS="+pkcs11ModuleGateExtraTags, "PKCS11_TEST_TIMEOUT="+pkcs11ModuleGateTimeout,
+		"PKCS11_PIN="+pkcs11ModuleGatePIN, "PKCS11_SO_PIN="+pkcs11ModuleGatePIN,
 		"--eval", "pkcs11-module-gate-print: ; $(info "+marker+"$(PKCS11_MODULE_TEST_CMDS))@:",
 		"pkcs11-module-gate-print")
 	out, err := cmd.Output()
