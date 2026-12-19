@@ -15,6 +15,12 @@ package xkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -199,4 +206,72 @@ func TestCryptoPolicy_NotConfigured(t *testing.T) {
 	require.NoError(t, err, "no store limits nothing")
 	assert.Nil(t, operator)
 	assert.Nil(t, tenant)
+}
+
+
+// lockoutCA is a CA whose certificate is cert, or unreadable when err is set.
+type lockoutCA struct {
+	provider.CA
+	cert *x509.Certificate
+	err  error
+}
+
+func (c lockoutCA) CACertificate() (*x509.Certificate, error) { return c.cert, c.err }
+
+func signedDocumentPolicy(names ...types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+	allowed := make([]string, len(names))
+	for i, n := range names {
+		allowed[i] = string(n)
+	}
+	return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{
+		{Use: string(cryptoagility.UseSignedDocument), Allowed: allowed},
+	}}
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutTheCAKey: an operator policy that
+// lets none of the CA key's signatures into signed-document use is refused,
+// naming the CA key, and the prior revision stays (plan 3211, Risks).
+func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc.SetCA(lockoutCA{cert: &x509.Certificate{PublicKey: &key.PublicKey, Subject: pkix.Name{CommonName: "root-ca"}}})
+
+	first, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, signedDocumentPolicy(types.SigECDSAWithSHA256, types.SigEd25519))
+	require.NoError(t, err, "a policy the CA key can sign under is written")
+
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, first.Revision, signedDocumentPolicy(types.SigEd25519))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), "CA key")
+	assert.Contains(t, err.Error(), "root-ca")
+	got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	require.NoError(t, err)
+	assert.Equal(t, first.Revision, got.Revision, "the refused write left the prior revision")
+
+	svc.SetCA(lockoutCA{err: errors.New("ca store unreadable")})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, first.Revision, signedDocumentPolicy(types.SigECDSAWithSHA256))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy, "a CA the guard cannot read refuses the write")
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutTheSealingKey: while the default
+// backend seals, an operator policy that forbids the sealing AEAD for
+// stored-secret is refused, naming the sealing key.
+func TestCryptoPolicy_OperatorCannotLockOutTheSealingKey(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	require.True(t, e.svc.CanSealDirect(), "the software backend seals")
+	doc := func(names ...types.AEADAlgorithm) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: allowed}}}
+	}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADChaCha20Poly1305))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), "sealing key")
+	_, err = e.svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	require.NoError(t, err)
+
+	_, err = setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADAES256GCM, types.AEADChaCha20Poly1305))
+	require.NoError(t, err, "a policy keeping the sealing AEAD is written")
 }
