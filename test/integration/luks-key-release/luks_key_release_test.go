@@ -26,7 +26,8 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
-	"crypto/sha512"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,23 +53,52 @@ const (
 
 var now = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
+// appraisal is the node's appraised evidence. Its report data binds the
+// nonce of the call and spki, the node's recipient key.
 type appraisal struct {
 	verified bool
-	pub      []byte
+	spki     []byte
+	nonce    []byte
 }
+
+// pcr7 is the launch digest the volume's release condition names.
+var pcr7 = bytes.Repeat([]byte{0x07}, 32)
 
 func (a appraisal) ResultID() string                  { return "ar-node-1" }
 func (a appraisal) Format() keyrelease.EvidenceFormat { return format }
-func (a appraisal) Verified() bool                    { return a.verified }
-func (a appraisal) ReferenceValues() string           { return refValues }
-func (a appraisal) Measurements() map[string][]byte   { return map[string][]byte{"pcr7": {0x07}} }
-func (a appraisal) PolicyExceptions() []string        { return nil }
-func (a appraisal) EvidenceTime() time.Time           { return now.Add(-10 * time.Second) }
-func (a appraisal) BoundKey() []byte                  { return a.pub }
-func (a appraisal) KeyBinding() []byte                { s := sha512.Sum512(a.pub); return s[:] }
-func (a appraisal) RootClass() string                 { return string(claims.RootHardwareRooted) }
-func (a appraisal) VTPMBoundary() string              { return "" }
-func (a appraisal) HostResult() (string, bool)        { return "", false }
+func (a appraisal) Failure() error {
+	if a.verified {
+		return nil
+	}
+	return errors.New("quote signature does not verify")
+}
+func (a appraisal) ReferenceValues() string    { return refValues }
+func (a appraisal) TCB() keypolicy.TCB         { return nil }
+func (a appraisal) LogReplayed() bool          { return true }
+func (a appraisal) LaunchEntries() [][]byte    { return [][]byte{pcr7} }
+func (a appraisal) PolicyExceptions() []string { return nil }
+func (a appraisal) RootClass() string          { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string       { return "" }
+func (a appraisal) HostResult() (string, bool) { return "", false }
+func (a appraisal) KeyBinding() []byte {
+	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
+	if err != nil {
+		return nil
+	}
+	return d
+}
+
+// records stores each counted use: every call here builds its key's
+// record afresh, as a server loads it, so the guarded write always holds.
+type records struct{}
+
+func (records) Load(context.Context, string, string, string) (*keypolicy.Record, bool, error) {
+	return nil, false, nil
+}
+
+func (records) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
+	return true, nil
+}
 
 type auditLog struct{ events []keyrelease.AuditEvent }
 
@@ -80,6 +110,7 @@ func (l *auditLog) RecordRelease(_ context.Context, ev keyrelease.AuditEvent) er
 // keyService is attested-key-release over the tenant's volume keys.
 type keyService struct {
 	releaser *keyrelease.Releaser
+	nonces   *keyrelease.ChallengeStore
 	audit    *auditLog
 	material map[string][]byte
 }
@@ -89,9 +120,11 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	reg := keyrelease.NewRegistry()
 	require.NoError(t, reg.Register(format, class))
 	audit := &auditLog{}
-	r, err := keyrelease.NewReleaser(reg, audit, keyrelease.WithClock(func() time.Time { return now }))
+	clock := func() time.Time { return now }
+	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
+	r, err := keyrelease.NewReleaser(reg, nonces, records{}, audit, keyrelease.WithClock(clock))
 	require.NoError(t, err)
-	s := &keyService{releaser: r, audit: audit, material: map[string][]byte{}}
+	s := &keyService{releaser: r, nonces: nonces, audit: audit, material: map[string][]byte{}}
 	for _, id := range keyIDs {
 		m := make([]byte, 32)
 		_, err := rand.Read(m)
@@ -101,7 +134,9 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	return s
 }
 
-func (s *keyService) node(a keyrelease.Appraisal) luks.ReleaseFunc {
+// node returns the node's ReleaseKey call: each call takes a fresh nonce,
+// and a's evidence binds it with the node's key.
+func (s *keyService) node(a appraisal) luks.ReleaseFunc {
 	return func(ctx context.Context, req luks.KeyReleaseRequest) (*keyrelease.Release, error) {
 		m, ok := s.material[req.KeyID]
 		if !ok || req.ReleasePolicy != policy {
@@ -111,10 +146,19 @@ func (s *keyService) node(a keyrelease.Appraisal) luks.ReleaseFunc {
 		rec.Policy = &keypolicy.Policy{Version: 1, Release: &keypolicy.ReleaseCondition{
 			PlatformClasses:       []string{class},
 			ReferenceValues:       []string{refValues},
-			LaunchMeasurements:    []keypolicy.LaunchMeasurement{{Name: "pcr7", Digest: []byte{0x07}}},
+			LaunchMeasurements:    [][]byte{pcr7},
 			MaxEvidenceAgeSeconds: 60,
 		}}
-		return s.releaser.ReleaseKey(ctx, keyrelease.Request{Record: rec, Material: bytes.Clone(m), Appraisal: a})
+		c, err := s.nonces.Issue("tenant-a", "spiffe://tenant-a/node-1", req.KeyID)
+		if err != nil {
+			return nil, err
+		}
+		a.nonce = c.Nonce
+		return s.releaser.ReleaseKey(ctx, keyrelease.Request{
+			Record: rec, Material: bytes.Clone(m),
+			Tenant: "tenant-a", Caller: "spiffe://tenant-a/node-1", Nonce: c.Nonce,
+			RecipientPublicKey: a.spki, Appraisal: a,
+		})
 	}
 }
 
@@ -124,7 +168,9 @@ func newNode(t *testing.T) (*luks.HPKERecipient, []byte) {
 	require.NoError(t, err)
 	r, err := luks.NewHPKERecipient(priv)
 	require.NoError(t, err)
-	return r, priv.PublicKey().Bytes()
+	spki, err := x509.MarshalPKIXPublicKey(priv.PublicKey())
+	require.NoError(t, err)
+	return r, spki
 }
 
 func newVolume(t *testing.T) *luks2.Volume {
@@ -146,7 +192,7 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	ctx := context.Background()
 	svc := newKeyService(t, "tenant-a/volume/v1", "tenant-a/volume/v2")
 	recipient, pub := newNode(t)
-	release := svc.node(appraisal{verified: true, pub: pub})
+	release := svc.node(appraisal{verified: true, spki: pub})
 	v := newVolume(t)
 
 	p, err := luks.NewReleaseProvider("tenant-a/volume/v1", policy, release, recipient)
@@ -206,7 +252,7 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 
 	// A node whose evidence is refused opens nothing, and the refusal is
 	// audited.
-	refused := svc.node(appraisal{verified: false, pub: pub})
+	refused := svc.node(appraisal{verified: false, spki: pub})
 	key, err = luks.UnlockWithRelease(ctx, v, refused, recipient)
 	require.Error(t, err)
 	assert.Nil(t, key)
@@ -214,8 +260,8 @@ func TestLUKSKeyReleaseLifecycle(t *testing.T) {
 	var refusal *keyrelease.RefusalError
 	require.ErrorAs(t, err, &refusal)
 	last := svc.audit.events[len(svc.audit.events)-1]
-	assert.False(t, last.Released)
-	assert.Equal(t, keyrelease.ReasonNotVerified, last.Reason)
+	assert.Equal(t, "ErrEvidenceRefused", last.Verdict)
+	assert.ErrorIs(t, refusal, keyrelease.ErrEvidenceRefused)
 
 	// A node with another bound key cannot open a release made for this one.
 	other, _ := newNode(t)
@@ -230,7 +276,7 @@ func TestLUKSKeyReleasePolicyNarrowsAlgorithms(t *testing.T) {
 	svc := newKeyService(t, "tenant-a/volume/v1")
 	recipient, pub := newNode(t)
 	v := newVolume(t)
-	p, err := luks.NewReleaseProvider("tenant-a/volume/v1", policy, svc.node(appraisal{verified: true, pub: pub}), recipient)
+	p, err := luks.NewReleaseProvider("tenant-a/volume/v1", policy, svc.node(appraisal{verified: true, spki: pub}), recipient)
 	require.NoError(t, err)
 
 	_, err = luks.FormatWithRelease(ctx, v, p, luks.VolumeParams{KDF: kdf()}, luks.VolumePolicy{Ciphers: []string{"aes-cbc-essiv:sha256"}})
