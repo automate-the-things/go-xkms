@@ -399,8 +399,11 @@ func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
 	}
 
 	t.Run("UnlistedEventWarns", func(t *testing.T) {
+		// The appraiser leaves the shared baseline absent when either
+		// layer's stages do not affirm; the fixture does the same.
 		ar := stagedAppraisal()
 		ar.FirmwareStages = append(ar.FirmwareStages, stageAt("", appraisal.StageUnlisted, 0, 1))
+		ar.Checks[3] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalAbsent, Reason: "the stage table does not affirm the boot"}
 		rs, err := iss.Results("acme", ar)
 		if err != nil {
 			t.Fatal(err)
@@ -410,6 +413,21 @@ func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
 		}
 		if rs[2].Status != TierAffirming {
 			t.Fatalf("boot status = %s, want affirming: the unlisted event is a firmware one", rs[2].Status)
+		}
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		firmware, err := Verify(tokens[1], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil || firmware.Status != TierWarning {
+			t.Fatalf("signed firmware = %+v, %v; want warning", firmware, err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil || boot.Status != TierAffirming || boot.TrustVector.Configuration != ValueAffirming {
+			t.Fatalf("signed boot = %+v, %v; want affirming", boot, err)
+		}
+		if baseline := boot.Basis.Checks[len(boot.Basis.Checks)-1]; baseline.Name != appraisal.AppraisalCheckBaseline || baseline.Outcome != appraisal.AppraisalAbsent {
+			t.Fatalf("signed boot basis = %+v, want the appraisal's absent baseline recorded", boot.Basis.Checks)
 		}
 	})
 	t.Run("AbsentStageWarns", func(t *testing.T) {
