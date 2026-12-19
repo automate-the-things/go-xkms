@@ -429,6 +429,25 @@ func TestComponents_MissingDigestDoesNotHideMismatch(t *testing.T) {
 	})
 }
 
+// A stage with no digest in the quoted bank still has a signed register and
+// position. A log that replays that register and ends before the position
+// proves the event missing: forged and named, though the final values
+// admit the quoted registers, never absent for want of a digest.
+func TestComponents_MissingDigestDoesNotHideMissingEvent(t *testing.T) {
+	both := []crypto.Hash{crypto.SHA256, crypto.SHA384}
+	w := newHostWorld(t)
+	entries := stageEntries(both, genuineBoot)
+	delete(entries[1].Digests, crypto.SHA384)
+	missing := withStage(genuineBoot, "trusted-firmware", nil)
+	w.putStageTableOf(t, "partial-missing", both, missing, entries)
+
+	result := w.appraiseBoot(t, crypto.SHA384, missing, "partial-missing")
+	assertStageRefused(t, result, `stage "trusted-firmware" (PCR 0 event 1) is missing from the event log`)
+	if !result.CryptographicFailure {
+		t.Fatalf("result = %+v, want a cryptographic failure", result.Checks)
+	}
+}
+
 // u32 returns a pointer to v.
 func u32(v uint32) *uint32 { return &v }
 
@@ -875,7 +894,8 @@ func variableReplay(eventType uint32, digest, data []byte) *bootReplay {
 // A well-formed variable event whose data its recorded digest does not
 // bind is not the variable that was measured: the replay proves the digest
 // only. It fails the baseline by register and position, like one that does
-// not parse. EV_EFI_VARIABLE_BOOT may bind the variable's data alone.
+// not parse. Only a boot option variable may bind its data alone (see
+// TestComponents_VariableCheckKeysOnTheVariable); this one is not.
 func TestComponents_VariableDataMustMatchItsDigest(t *testing.T) {
 	whole := variableData(10, []byte{1, 2, 3})
 	wholeSum, dataSum := sha256.Sum256(whole), sha256.Sum256([]byte{1, 2, 3})
@@ -889,7 +909,7 @@ func TestComponents_VariableDataMustMatchItsDigest(t *testing.T) {
 		"AuthorityWhole":       {evEFIVariableAuthority, wholeSum[:], true},
 		"Boot2Whole":           {evEFIVariableBoot2, wholeSum[:], true},
 		"BootWhole":            {evEFIVariableBoot, wholeSum[:], true},
-		"BootDataOnly":         {evEFIVariableBoot, dataSum[:], true},
+		"BootDataOnly":         {evEFIVariableBoot, dataSum[:], false},
 		"DriverConfigOther":    {evEFIVariableDriverConfig, other[:], false},
 		"DriverConfigDataOnly": {evEFIVariableDriverConfig, dataSum[:], false},
 		"Boot2DataOnly":        {evEFIVariableBoot2, dataSum[:], false},
@@ -898,6 +918,61 @@ func TestComponents_VariableDataMustMatchItsDigest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
 			got := compareComponents(components, variableReplay(tc.eventType, tc.digest, whole))
+			if tc.pass {
+				if got.Outcome != AppraisalPass {
+					t.Fatalf("compareComponents = %+v, want pass", got)
+				}
+				return
+			}
+			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR 7 event 0 does not match its recorded digest") {
+				t.Fatalf("compareComponents = %+v, want forged naming the variable event", got)
+			}
+		})
+	}
+}
+
+// globalVariableData builds a UEFI_VARIABLE_DATA of the EFI global variable
+// name with the given data.
+func globalVariableData(name string, data []byte) []byte {
+	out := variableData(len(name), data)
+	copy(out, []byte{0x61, 0xDF, 0xE4, 0x8B, 0xCA, 0x93, 0xD2, 0x11, 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C})
+	for i, c := range name {
+		binary.LittleEndian.PutUint16(out[32+2*i:], uint16(c))
+	}
+	return out
+}
+
+// Whether an event is an EFI variable, and which digest binds it, is read
+// from the variable, never from the event type the caller submitted: the
+// replay authenticates the digest, not the type. A variable sent as another
+// type is still bound to its digest, and only BootOrder or Boot#### of the
+// EFI global variable GUID may bind its data alone, whatever its type.
+func TestComponents_VariableCheckKeysOnTheVariable(t *testing.T) {
+	const evIPL uint32 = 0x0000000D
+	payload := []byte{1, 2, 3}
+	dataSum := sha256.Sum256(payload)
+	plain := variableData(10, payload)
+	plainSum := sha256.Sum256(plain)
+	other := sha256.Sum256(variableData(10, []byte{9}))
+	for name, tc := range map[string]struct {
+		eventType uint32
+		data      []byte
+		digest    []byte
+		pass      bool
+	}{
+		"RelabelledVariableBound":       {evIPL, plain, plainSum[:], true},
+		"RelabelledVariableUnbound":     {evIPL, plain, other[:], false},
+		"RelabelledVariableDataOnly":    {evIPL, plain, dataSum[:], false},
+		"BootOptionDataOnly":            {evEFIVariableBoot, globalVariableData("Boot0001", payload), dataSum[:], true},
+		"BootOrderDataOnly":             {evEFIVariableBoot, globalVariableData("BootOrder", payload), dataSum[:], true},
+		"RelabelledBootOptionDataOnly":  {evIPL, globalVariableData("Boot000A", payload), dataSum[:], true},
+		"BootTypeOtherVariableDataOnly": {evEFIVariableBoot, globalVariableData("SecureBoot", payload), dataSum[:], false},
+		"BootNameOtherGUIDDataOnly":     {evEFIVariableBoot, variableData(8, payload), dataSum[:], false},
+		"LowerCaseBootOptionDataOnly":   {evEFIVariableBoot, globalVariableData("Boot000a", payload), dataSum[:], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
+			got := compareComponents(components, variableReplay(tc.eventType, tc.digest, tc.data))
 			if tc.pass {
 				if got.Outcome != AppraisalPass {
 					t.Fatalf("compareComponents = %+v, want pass", got)
