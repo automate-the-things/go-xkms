@@ -81,6 +81,30 @@ func TestTenantBinding_IdentityScopeUnchanged(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+// TestTenantTPMService_RefusesWithoutPlatformScope proves the policy-service
+// resolver itself fails closed: a context with no identity and a tenant caller
+// are both given the binding's refusal and no policy service, while the system
+// caller gets the service.
+func TestTenantTPMService_RefusesWithoutPlatformScope(t *testing.T) {
+	svc, _, _ := newTPMPolicyService(t)
+
+	got, err := svc.tenantTPMService(context.Background(), "get tenant tpm mode", "acme")
+	requireBindingRefusal(t, err, "no identity")
+	assert.Nil(t, got)
+
+	got, err = svc.tenantTPMService(tenantCtx("acme"), "get tenant tpm mode", "acme")
+	requireBindingRefusal(t, err, "tenant caller")
+	assert.Nil(t, got)
+
+	got, err = svc.tenantTPMService(systemCtx(), "get tenant tpm mode", "")
+	require.ErrorIs(t, err, ErrTenantIDRequired)
+	assert.Nil(t, got)
+
+	got, err = svc.tenantTPMService(systemCtx(), "get tenant tpm mode", "acme")
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+}
+
 // TestTenantTPMVerbs_NoIdentityNeverReachesThePolicyService proves the
 // system-scope tenant TPM verbs refuse a context with no identity with
 // auth.ErrUnauthenticated before the policy service is consulted: the mode

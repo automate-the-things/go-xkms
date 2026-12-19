@@ -70,7 +70,6 @@ func callerTenant(ctx context.Context, op string) (string, error) {
 
 // refuseTenant returns the binding refusal of op on target for the caller on
 // ctx.
-
 func refuseTenant(ctx context.Context, op, target string) error {
 	refusal := &TenantBindingError{Op: op, TargetTenantID: target}
 	if ctx == nil {
@@ -93,15 +92,6 @@ func tenantRefusal(ctx context.Context, op, target string, err error) error {
 	return err
 }
 
-// ownTenant resolves the tenant op acts on through auth.OwnTenant -- the
-// caller's own, which requested may name or leave empty -- and returns it in
-// the store's form, "" for the system tenant. The transports' RBAC gate cannot
-// do this: auth.Authorizer.Authorize binds the caller's OWN tenant as the
-// request's target tenant, so a self-scoped grant admits a caller no matter
-// which tenant the request names. Naming another tenant is refused to every
-// caller, the system tenant's included, with *TenantBindingError; a caller
-// whose "" names the system tenant passes qrdbsdk.NormalizeTenantID(target).
-// A context with no identity is refused with auth.ErrUnauthenticated (#2664).
 // requireIdentity refuses op for a context that carries no identity with
 // auth.ErrUnauthenticated (#2664). A request that reaches the service with no
 // identity is a wiring bug -- a transport or embedding host that forgot to
@@ -129,6 +119,15 @@ func requirePlatformScope(ctx context.Context, op, target string) error {
 	return nil
 }
 
+// ownTenant resolves the tenant op acts on through auth.OwnTenant -- the
+// caller's own, which requested may name or leave empty -- and returns it in
+// the store's form, "" for the system tenant. The transports' RBAC gate cannot
+// do this: auth.Authorizer.Authorize binds the caller's OWN tenant as the
+// request's target tenant, so a self-scoped grant admits a caller no matter
+// which tenant the request names. Naming another tenant is refused to every
+// caller, the system tenant's included, with *TenantBindingError; a caller
+// whose "" names the system tenant passes qrdbsdk.NormalizeTenantID(target).
+// A context with no identity is refused with auth.ErrUnauthenticated (#2664).
 func ownTenant(ctx context.Context, op, requested string) (string, error) {
 	if err := requireIdentity(ctx, op); err != nil {
 		return "", err
