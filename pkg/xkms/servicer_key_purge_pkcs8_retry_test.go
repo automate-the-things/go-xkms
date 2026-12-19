@@ -161,25 +161,11 @@ func interruptedPurge(t *testing.T, svc *XKMSService, faults *purgeFaultStorage,
 		assert.True(t, tenantSeesKey(t, svc, "acme", cn),
 			"a key whose material is left stays listed under its tenant for the next tick")
 	} else {
-		assert.False(t, tenantSeesKey(t, svc, "acme", cn),
-			"a key whose material is gone is not listed as a key")
-		assert.True(t, tenantRemnantListed(t, svc, "acme", cn),
-			"what is left of a key whose material is gone is listed as a deletion remnant under its tenant")
+		// Not listed here: a listing finishes the delete (see
+		// PKCS8Backend.ListKeys), which is what the next tick relies on.
+		assert.NotEmpty(t, left, "what is left of a key whose material is gone is kept for the next tick")
 	}
 	return left
-}
-
-// tenantRemnantListed reports whether the tenant's backend lists a deletion
-// remnant of the key cn.
-func tenantRemnantListed(t *testing.T, svc *XKMSService, tenantID, cn string) bool {
-	t.Helper()
-	b, err := svc.resolveTenantBackend("software", tenantID)
-	require.NoError(t, err)
-	lister, ok := b.KeyProvider().(deletionRemnantLister)
-	require.True(t, ok, "the software backend lists deletion remnants")
-	remnants, err := lister.ListDeletionRemnants(context.Background())
-	require.NoError(t, err)
-	return len(versionsIn(remnants, cn, recordTenant(tenantID))) > 0
 }
 
 // requirePurgeFinished runs the next purge tick and checks that it removed
@@ -335,7 +321,6 @@ func TestPurgeDueKeys_LegacyRecordOnlyOrphanIsPurged(t *testing.T) {
 		require.True(t, hasPathUnder(left, "meta/"), "the record is left: %v", left)
 		require.False(t, hasPathUnder(left, "keys/"), "the key blob is gone: %v", left)
 		require.False(t, tenantSeesKey(t, svc, "acme", "legacy-orphan"), "the orphan is not listed as a key")
-		require.True(t, tenantRemnantListed(t, svc, "acme", "legacy-orphan"))
 
 		requirePurgeFinished(t, svc, inner, "legacy-orphan")
 	})

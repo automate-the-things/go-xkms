@@ -350,6 +350,55 @@ func (b *PKCS8Backend) removeIntent(ctx context.Context, keyID string, intent []
 	return nil
 }
 
+// writeIntent writes keyID's delete-intent marker holding record, the record
+// this delete read, and reports whether the delete goes on.
+//
+// A marker already there holding the same record is this generation's and
+// stays. One holding another record is replaced only while the stored record
+// is still the one this delete read -- the marker is then an earlier
+// generation's, whose delete stopped -- and the replacement is guarded on the
+// marker read. Otherwise the generation this delete read is gone, and the
+// marker belongs to a newer one whose interrupted delete needs it: this
+// delete stops there and removes nothing. A marker is created only where
+// there is none; a store without the guarded swap gets a plain replacement.
+func (b *PKCS8Backend) writeIntent(ctx context.Context, keyID string, record []byte) (bool, error) {
+	intentKey := deleteIntentPath(keyID)
+	current, err := b.readOptional(ctx, intentKey)
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to read the key deletion marker", Err: err}
+	}
+	if bytes.Equal(current, record) {
+		return true, nil
+	}
+	if current == nil {
+		stored, err := b.storage.PutIfAbsent(ctx, intentKey, record)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "failed to record the key deletion", Err: err}
+		}
+		return stored, nil
+	}
+	stillStored, err := b.readOptional(ctx, metadataPath(keyID))
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
+	}
+	if !bytes.Equal(stillStored, record) {
+		return false, nil
+	}
+	if cas, ok := b.storage.(storage.CompareAndSwapper); ok {
+		swapped, _, err := cas.CompareAndSwap(ctx, intentKey, current, record)
+		if !errors.Is(err, storage.ErrCompareAndSwapUnsupported) {
+			if err != nil {
+				return false, &errs.Wrapped{Msg: "failed to record the key deletion", Err: err}
+			}
+			return swapped, nil
+		}
+	}
+	if err := b.storage.Put(ctx, intentKey, record); err != nil {
+		return false, &errs.Wrapped{Msg: "failed to record the key deletion", Err: err}
+	}
+	return true, nil
+}
+
 // holdsKeyBlob reports whether keyID's key blob is still data. A read failure
 // counts as yes.
 func (b *PKCS8Backend) holdsKeyBlob(ctx context.Context, keyID string, data []byte) bool {
@@ -518,7 +567,7 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 	metaKey := metadataPath(keyID)
-	if err := b.storage.Put(ctx, metaKey, metadataBytes); err != nil {
+	if err := b.publishRecord(ctx, keyID, keyData, metadataBytes); err != nil {
 		// Roll back the key blob so a failed generation does not leave an
 		// orphaned key that blocks regenerating under the same ID.
 		if delErr := storage.DeleteKey(ctx, b.storage, keyID); delErr != nil {
@@ -529,8 +578,10 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 
 	// A delete on another instance sharing the store can land between the
 	// key blob and the record writes: it finds the blob with no record yet
-	// and removes it, and the record written after would outlive the key. So
-	// when the blob is no longer this key's, the record goes again, guarded
+	// and removes it, and the record written after would outlive the key.
+	// publishRecord writes no record once the blob is no longer this key's,
+	// and none over a record another key wrote; when the blob goes between
+	// its check and its write, the record goes again here, guarded
 	// on its own bytes (the nonce makes them this write's alone) so that a
 	// record a later key wrote stays. Without the guarded removal it is left
 	// for the next DeleteKey of the identifier, which finishes it.
@@ -542,6 +593,37 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	}
 
 	return privateKey, nil
+}
+
+// publishRecord writes keyID's metadata record, record, for the key blob
+// keyData GenerateKey stored, and only while that blob is the stored one: a
+// delete on another instance sharing the store may have removed it, and
+// another key may have been created under the identifier since. The write
+// is guarded on the record read before the blob check -- created when there
+// was none, swapped when there was one -- so a record the replacement wrote
+// in between stays its own; the key whose blob is gone publishes nothing. A
+// store without the guarded swap gets a plain write over a record that was
+// there before.
+func (b *PKCS8Backend) publishRecord(ctx context.Context, keyID string, keyData, record []byte) error {
+	metaKey := metadataPath(keyID)
+	prior, err := b.readOptional(ctx, metaKey)
+	if err != nil {
+		return err
+	}
+	if !b.holdsKeyBlob(ctx, keyID, keyData) {
+		return nil
+	}
+	if prior == nil {
+		_, err = b.storage.PutIfAbsent(ctx, metaKey, record)
+		return err
+	}
+	if cas, ok := b.storage.(storage.CompareAndSwapper); ok {
+		_, _, err = cas.CompareAndSwap(ctx, metaKey, prior, record)
+		if !errors.Is(err, storage.ErrCompareAndSwapUnsupported) {
+			return err
+		}
+	}
+	return b.storage.Put(ctx, metaKey, record)
 }
 
 // isClosed reports b.closed under the read lock.
@@ -611,15 +693,18 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 	if err := attrs.Validate(); err != nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("%v", err)}
 	}
+	return b.deleteKey(ctx, attrs.ID())
+}
 
-	keyID := attrs.ID()
-
+// deleteKey removes keyID's key blob, metadata record and delete-intent
+// marker. The caller holds b.mu and the store's lock (see lockStore).
+func (b *PKCS8Backend) deleteKey(ctx context.Context, keyID string) error {
 	// The store offers no atomic batch, so the delete goes in an order that
 	// leaves what is left of the key listed under its tenant wherever it
-	// stops -- by ListKeys while its key blob remains, by
-	// ListDeletionRemnants once it is gone:
-	//  1. a delete-intent marker holding a copy of the record is written;
-	//     the listings read it in place of a missing record.
+	// stops -- ListKeys lists it while its key blob remains, and finishes the
+	// delete once the blob is gone (see finishInterruptedDeletes):
+	//  1. a delete-intent marker holding a copy of the record is written (see
+	//     writeIntent); ListKeys reads it in place of a missing record.
 	//  2. the record is removed (see removeRecord).
 	//  3. the key blob is removed (see removeKeyBlob).
 	//  4. the marker is removed (see removeIntent).
@@ -651,8 +736,9 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 	}
 
 	if record != nil {
-		if err := b.storage.Put(ctx, deleteIntentPath(keyID), record); err != nil {
-			return &errs.Wrapped{Msg: "failed to record the key deletion", Err: err}
+		ours, err := b.writeIntent(ctx, keyID, record)
+		if err != nil || !ours {
+			return err
 		}
 		proceed, err := b.removeRecord(ctx, keyID, record)
 		if err != nil || !proceed {
@@ -768,6 +854,10 @@ func parseStorageKeyID(id string) storageKeyID {
 // reported no owner, so a tenant saw an empty listing and could not resolve
 // even its own keys.
 func (b *PKCS8Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	if err := b.finishInterruptedDeletes(ctx); err != nil {
+		return nil, err
+	}
+
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -783,21 +873,15 @@ func (b *PKCS8Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, er
 	return b.listAttributes(ctx, keyIDs)
 }
 
-// ListDeletionRemnants lists what an interrupted delete or an older version
-// of this package left of a key whose key blob is gone: a delete-intent
-// marker or a metadata record with no key blob. ListKeys lists none of them:
-// they are no keys -- nothing can sign with them or have its deletion
-// cancelled -- but each still names its key's tenant, and a purge of the key
-// lists them here and passes each to DeleteKey, which removes it. Each is
-// listed with the attributes ListKeys would give its key.
-func (b *PKCS8Backend) ListDeletionRemnants(ctx context.Context) ([]*types.KeyAttributes, error) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.closed {
-		return nil, ErrStorageClosed
-	}
-
+// deletionRemnants returns the identifiers of what an interrupted delete or
+// an older version of this package left of a key whose key blob is gone: a
+// delete-intent marker or a metadata record with no key blob. They are no
+// keys -- nothing can sign with them or have its deletion cancelled -- and
+// finishInterruptedDeletes removes them. Records another provider sharing
+// the store writes (storage.MetadataPath's "meta/{id}.json") and records of
+// symmetric and quantum keys are none of this package's. The caller holds
+// b.mu.
+func (b *PKCS8Backend) deletionRemnants(ctx context.Context) ([]string, error) {
 	keyIDs, err := storage.ListKeys(ctx, b.storage)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to list keys", Err: err}
@@ -814,13 +898,64 @@ func (b *PKCS8Backend) ListDeletionRemnants(ctx context.Context) ([]*types.KeyAt
 		}
 		for _, path := range listed {
 			id := strings.TrimPrefix(path, prefix)
-			if id != "" && !seen[id] {
-				seen[id] = true
-				remnants = append(remnants, id)
+			if id == "" || seen[id] || strings.HasSuffix(id, ".json") || !isAsymmetricKeyID(id) {
+				continue
 			}
+			seen[id] = true
+			remnants = append(remnants, id)
 		}
 	}
-	return b.listAttributes(ctx, remnants)
+	return remnants, nil
+}
+
+// isAsymmetricKeyID reports whether id names a key this package lists: not a
+// symmetric or a quantum key, which their own providers keep.
+func isAsymmetricKeyID(id string) bool {
+	parsed := parseStorageKeyID(id)
+	if strings.EqualFold(parsed.KeyType, "secret") {
+		return false
+	}
+	quantumAlgo := types.QuantumAlgorithm(strings.ToUpper(parsed.Algorithm))
+	return !quantumAlgo.IsSignature() && !quantumAlgo.IsKEM()
+}
+
+// finishInterruptedDeletes finishes the delete of every key an interrupted
+// delete left without its key blob (see deletionRemnants), so that what is
+// left of a deleted key -- the record or marker that still names its tenant
+// -- does not outlive it. ListKeys runs it first: a purge lists the key's
+// versions before it removes them and the key's policy, so it never drops a
+// policy while a remnant of any version is left, and a remnant that one
+// listing could not remove is removed by the next. A failed removal fails
+// the listing, as a record that cannot be read does.
+func (b *PKCS8Backend) finishInterruptedDeletes(ctx context.Context) error {
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return ErrStorageClosed
+	}
+	remnants, err := b.deletionRemnants(ctx)
+	b.mu.RUnlock()
+	if err != nil || len(remnants) == 0 {
+		return err
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	defer lockStore(b.storage)()
+	if b.closed {
+		return ErrStorageClosed
+	}
+	// Listed again under the locks: a delete that was running when the first
+	// listing ran has finished since.
+	if remnants, err = b.deletionRemnants(ctx); err != nil {
+		return err
+	}
+	for _, id := range remnants {
+		if err := b.deleteKey(ctx, id); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // listAttributes builds the attributes of each identifier in keyIDs, from

@@ -911,13 +911,9 @@ func purgeTenant(t *testing.T, be *PKCS8Backend, tenantID string) {
 	if err != nil {
 		t.Fatalf("ListKeys failed: %v", err)
 	}
-	// A purge also passes what a delete left of a key whose blob is gone to
-	// DeleteKey, as the service's purge does.
-	remnants, err := be.ListDeletionRemnants(ctx)
-	if err != nil {
-		t.Fatalf("ListDeletionRemnants failed: %v", err)
-	}
-	for _, k := range append(listed, remnants...) {
+	// The listing itself finishes what a delete left of a key whose blob is
+	// gone.
+	for _, k := range listed {
 		if k.TenantID != tenantID {
 			continue
 		}
@@ -1249,6 +1245,16 @@ func (s *beforeRecordPutStorage) Put(ctx context.Context, key string, value []by
 }
 
 // CompareAndDelete forwards to the wrapped store's guarded delete.
+// PutIfAbsent runs the hook as Put does: a record is created with it.
+func (s *beforeRecordPutStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if strings.HasPrefix(key, "meta/") && s.hook != nil {
+		hook := s.hook
+		s.hook = nil
+		hook()
+	}
+	return s.Backend.PutIfAbsent(ctx, key, value)
+}
+
 func (s *beforeRecordPutStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
