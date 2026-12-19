@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -41,12 +40,11 @@ func (p *pausingRecordStore) Put(ctx context.Context, key string, value []byte) 
 	return p.Backend.Put(ctx, key, value)
 }
 
-// TestRevokeCert_ReadsIssuedKeyRecordAfterIssuanceFinishes: an issuance
-// that has published its certificate but not yet written its issued-key
-// record is revoked with DeleteKeys meanwhile. The cleanup waits for the
-// issuance, reads the record it wrote and deletes the key; it never reports
-// success while the key it recorded stays behind.
-func TestRevokeCert_ReadsIssuedKeyRecordAfterIssuanceFinishes(t *testing.T) {
+// TestIssueCertificate_RecordsIssuedKeyBeforePublication: an issuance
+// writes its issued-key record before its certificate becomes visible under
+// its name, so a revocation of the newly visible certificate always reads
+// the record and deletes the key.
+func TestIssueCertificate_RecordsIssuedKeyBeforePublication(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	const cn = "record-race.example.com"
@@ -59,39 +57,61 @@ func TestRevokeCert_ReadsIssuedKeyRecordAfterIssuanceFinishes(t *testing.T) {
 	ca.revocationStore = store
 	store.pause.Store(true)
 
-	attrs := sharedKeyAttrs(cn)
 	issued := make(chan error, 1)
 	go func() {
 		_, err := ca.IssueCertificate(context.Background(), &CertificateRequest{
 			TenantID:      testTenant,
 			Subject:       Subject{CommonName: cn},
 			Valid:         365,
-			KeyAttributes: attrs,
+			KeyAttributes: sharedKeyAttrs(cn),
 		})
 		issued <- err
 	}()
 
-	// The certificate is published; its issued-key record is not written.
 	<-store.writing
+	_, err := ca.certStore.GetCertificate(cn)
+	visible := err == nil
+	close(store.release)
+	require.NoError(t, <-issued)
+	require.False(t, visible, "the certificate is not visible before its issued-key record is written")
+
 	cert, err := ca.certStore.GetCertificate(cn)
 	require.NoError(t, err)
-
-	revoked := make(chan error, 1)
-	go func() {
-		revoked <- ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true})
-	}()
-	select {
-	case <-revoked:
-		t.Fatal("the cleanup finished while the issuance still held its name")
-	case <-time.After(300 * time.Millisecond):
-	}
-	close(store.release)
-
-	require.NoError(t, <-issued)
-	require.NoError(t, <-revoked)
-
+	require.NoError(t, ca.RevokeCert(ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise, DeleteKeys: true}))
 	_, err = ca.keyStore.Signer(ctx, sharedKeyAttrs(cn))
 	require.Error(t, err, "the key the issuance recorded is deleted")
 	_, err = ca.certStore.GetCertificate(cn)
 	require.Error(t, err, "the certificate is deleted")
+}
+
+// TestSignCSR_BoundKeyRecordsBeforePublication: SignCSR for a bound key
+// writes the key-user record before the certificate becomes visible under
+// its name.
+func TestSignCSR_BoundKeyRecordsBeforePublication(t *testing.T) {
+	ca := setupTestCA(t)
+	ctx := context.Background()
+	_, attrs := issueServerKeyedCert(t, ca, "bound-record-owner.example.com")
+	const cn = "bound-record-user.example.com"
+	csrPEM := boundKeyCSR(t, ca, attrs, cn)
+
+	store := &pausingRecordStore{
+		Backend: ca.revocationStore,
+		writing: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	ca.revocationStore = store
+	store.pause.Store(true)
+
+	signed := make(chan error, 1)
+	go func() {
+		_, err := ca.SignCSR(ctx, csrPEM, &SignOptions{TenantID: testTenant, BoundKey: attrs})
+		signed <- err
+	}()
+
+	<-store.writing
+	_, err := ca.certStore.GetCertificate(cn)
+	visible := err == nil
+	close(store.release)
+	require.NoError(t, <-signed)
+	require.False(t, visible, "the certificate is not visible before its key record is written")
 }
