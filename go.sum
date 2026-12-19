@@ -353,10 +353,10 @@ github.com/jeremyhahn/go-luks2 v1.0.3-rc.1 h1:iRL1N8dXaeY/xkLUndye+XcPvy7Tix6tqB
 github.com/jeremyhahn/go-luks2 v1.0.3-rc.1/go.mod h1:1oaTElFn5c4X4CFrXQpNNvAm5d4bY1UR8MxZlcYa8mk=
 github.com/jeremyhahn/go-objstore v0.9.2-alpha h1:+2QlFBqDotxJH4fBzy72dNproHYGqpf0zHUhnLeGJwc=
 github.com/jeremyhahn/go-objstore v0.9.2-alpha/go.mod h1:c9up6YRo6dVjeGoCPfjzEtlXX3E0bbLLiAa8yhwX2T4=
-github.com/jeremyhahn/go-qrdb v0.59.0-alpha h1:p2lr7soRZIJ0CvQcHT+Cx2n4s7/APWOFi4Fst7Rh6g4=
-github.com/jeremyhahn/go-qrdb v0.59.0-alpha/go.mod h1:2v6ycd/5AIUS9vVtPfsoCvJjKhP/vazKzGwsV7kXUC0=
-github.com/jeremyhahn/go-qrdb/sdk/go v0.59.0-alpha h1:o5sxCF/sb8mSBcDD6UR+dRp3fpNL9JDpkTfMEu8AVlg=
-github.com/jeremyhahn/go-qrdb/sdk/go v0.59.0-alpha/go.mod h1:alWuITrXoxEXZ6hlOIc6HLn/bW/wE5QsgFtPL+0JcAM=
+github.com/jeremyhahn/go-qrdb v0.59.1-alpha h1:pVj+Hl2L8q2fGScezWCs+bWTc95FjZZtlEqtf3ClsM4=
+github.com/jeremyhahn/go-qrdb v0.59.1-alpha/go.mod h1:4PYYwFDvBCI4CDMxjM+lIM7h0MQ9RYCFg0VagBmyO30=
+github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha h1:ZmrcR/Iv+c6ZzQ+sKP2Af1JnpKCBNyJLoHTL+9LbRbQ=
+github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha/go.mod h1:pjskDtFIJr8trhe01gd9E9uygT76cTieTPQe3P4e0XI=
 github.com/jeremyhahn/go-quicraft v0.24.3-alpha h1:H3THFLG7y2MNuwOpKD4qYLbNsc+e+p7HpSmw8XPZx/o=
 github.com/jeremyhahn/go-quicraft v0.24.3-alpha/go.mod h1:Hm/paNouotRYgQhlqw59vKuSRQplQg+pPyRuAl5tQT8=
 github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f h1:WurSKYWHVDIHPHv7NcvVCo9o6JoQRmBBlsYtOYAqaZg=
