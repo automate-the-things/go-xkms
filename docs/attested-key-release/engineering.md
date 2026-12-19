@@ -77,7 +77,6 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
-| `AllowExceptions` | bool | Policy-exception entries in the log since boot do not block the release | exceptions refused: the log must hold no policy-exception entry since boot |
 | `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
 | `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
@@ -129,7 +128,7 @@ In this order; the first failure ends the call with the error named in section 1
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
 8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. Unless `AllowExceptions` is set, the log holds no policy-exception entry.
+9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
