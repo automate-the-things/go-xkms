@@ -172,10 +172,11 @@ func TestWriteHTTP01TokenFile_PendingRetryScopedToPair(t *testing.T) {
 	CleanupHTTP01TokenFile(other, token, testLogger())
 }
 
-// TestWriteHTTP01TokenFile_RefusesEmptyOrDotDotWebroot: an empty webroot
-// would name the working directory, and a ".." element after a symlink
-// names another directory than lexical cleaning would: both are refused.
-func TestWriteHTTP01TokenFile_RefusesEmptyOrDotDotWebroot(t *testing.T) {
+// TestWriteHTTP01TokenFile_EmptyAndDotDotWebroot: an empty webroot
+// would name the working directory and is refused; a ".." element is
+// accepted and resolved by the filesystem (after a symlink it names the
+// parent of the link's target), and cleanup removes the file it created.
+func TestWriteHTTP01TokenFile_EmptyAndDotDotWebroot(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		cwd := t.TempDir()
 		t.Chdir(cwd)
@@ -191,13 +192,33 @@ func TestWriteHTTP01TokenFile_RefusesEmptyOrDotDotWebroot(t *testing.T) {
 		link := filepath.Join(base, "link")
 		require.NoError(t, os.Symlink(inner, link))
 		const token = "dot-dot"
-		err := WriteHTTP01TokenFile(link+"/..", token, "ka", testLogger())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `".."`)
-		for _, dir := range []string{base, filepath.Join(base, "a")} {
-			_, err := os.Lstat(filepath.Join(dir, ".well-known"))
-			assert.True(t, os.IsNotExist(err), "nothing may be written under %s", dir)
-		}
+		webroot := link + "/.."
+		// ".." after the link names the parent of its target (base/a), as
+		// the filesystem resolves it, not the link's parent (base).
+		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+		want := http01ChallengePath(filepath.Join(base, "a"), token)
+		assert.Equal(t, "ka", readString(t, want))
+		_, err := os.Lstat(filepath.Join(base, ".well-known"))
+		assert.True(t, os.IsNotExist(err), "nothing may be written under the link's parent")
+		assert.True(t, http01Registered(webroot, token))
+
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		_, err = os.Lstat(want)
+		assert.True(t, os.IsNotExist(err), "cleanup removes the file through the same path")
+		assert.False(t, http01Registered(webroot, token))
+	})
+	t.Run("relative-dot-dot", func(t *testing.T) {
+		base := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(base, "cwd"), 0o750))
+		t.Chdir(filepath.Join(base, "cwd"))
+		const token = "relative-dot-dot"
+		webroot := "../www"
+		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+		want := http01ChallengePath(filepath.Join(base, "www"), token)
+		assert.Equal(t, "ka", readString(t, want))
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		_, err := os.Lstat(want)
+		assert.True(t, os.IsNotExist(err))
 	})
 }
 
