@@ -104,6 +104,8 @@ func newTenantTestTransport(t *testing.T) (*Transport, *httptest.Server) {
 		t.Fatal(err)
 	}
 	svc.SetTenantService(tenantSvc)
+	admins := testutil.NewFirstAdminUsers()
+	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 
 	handlers, err := restapi.NewTenantHandlers(registry, svc)
 	if err != nil {

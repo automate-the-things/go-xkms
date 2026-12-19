@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"sync"
 	"time"
@@ -83,4 +84,82 @@ func FirstAdminKeyFingerprint() string {
 func NoFirstAdmin() qrdbsdk.CreateTenantOption {
 	return qrdbsdk.WithFirstAdmin(qrdbsdk.FirstAdminBinderFunc(
 		func(context.Context, *qrdbsdk.ServiceTenantInfo) error { return nil }))
+}
+
+// FirstAdminUsers is an in-memory stand-in for the embedded node's user
+// service a new tenant's first admin is created through
+// (xkms.XKMSService.SetFirstAdminUsers), for fixtures with no node. It keeps
+// the users it creates and their key bindings; BindErr, when set, fails
+// every AddCertBinding.
+type FirstAdminUsers struct {
+	mu       sync.Mutex
+	nextID   uint64
+	users    map[uint64]*qrdbsdk.User
+	bindings map[uint64]string
+	BindErr  error
+}
+
+// NewFirstAdminUsers returns an empty FirstAdminUsers.
+func NewFirstAdminUsers() *FirstAdminUsers {
+	return &FirstAdminUsers{users: map[uint64]*qrdbsdk.User{}, bindings: map[uint64]string{}}
+}
+
+// CreateUser records a user in req.TenantID; a username taken in that tenant
+// is refused.
+func (f *FirstAdminUsers) CreateUser(_ context.Context, req *qrdbsdk.CreateUserRequest) (*qrdbsdk.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.TenantID == req.TenantID && u.Username == req.Username {
+			return nil, errors.New("testutil: username taken in tenant")
+		}
+	}
+	f.nextID++
+	u := &qrdbsdk.User{ID: f.nextID, Username: req.Username, TenantID: req.TenantID, RoleIDs: append([]string(nil), req.RoleIDs...)}
+	f.users[u.ID] = u
+	return u, nil
+}
+
+// AddCertBinding binds thumbprint to the user, or fails with BindErr.
+func (f *FirstAdminUsers) AddCertBinding(_ context.Context, userID uint64, thumbprint string, _ int64) (*qrdbsdk.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.BindErr != nil {
+		return nil, f.BindErr
+	}
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, errors.New("testutil: no such user")
+	}
+	f.bindings[userID] = thumbprint
+	return u, nil
+}
+
+// DeleteUser removes the user and its binding.
+func (f *FirstAdminUsers) DeleteUser(_ context.Context, id uint64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.users, id)
+	delete(f.bindings, id)
+	return nil
+}
+
+// Admin returns the user named username in tenantID and the thumbprint bound
+// to it; ok is false when there is none.
+func (f *FirstAdminUsers) Admin(tenantID, username string) (u *qrdbsdk.User, thumbprint string, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, rec := range f.users {
+		if rec.TenantID == tenantID && rec.Username == username {
+			return rec, f.bindings[id], true
+		}
+	}
+	return nil, "", false
+}
+
+// Count returns how many users FirstAdminUsers holds.
+func (f *FirstAdminUsers) Count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.users)
 }
