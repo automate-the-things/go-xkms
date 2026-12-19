@@ -30,15 +30,16 @@ func TestIssuanceLocks_SharedByCAsOverTheSameStores(t *testing.T) {
 	ctx := context.Background()
 	const cn = "shared-guard.example.com"
 
-	older, _ := issueServerKeyedCert(t, ca1, cn)
-	require.NoError(t, ca1.certStore.DeleteCertificate(cn))
-
+	// Both CAs use one store value from their first issuance on.
 	store := &cleanupCertStore{
 		CertStore: ca1.certStore,
 		storing:   make(chan struct{}),
 		release:   make(chan struct{}),
 	}
 	ca1.certStore = store
+
+	older, _ := issueServerKeyedCert(t, ca1, cn)
+	require.NoError(t, store.DeleteCertificate(cn))
 
 	ca2 := &CA{
 		keyStore:        ca1.keyStore,

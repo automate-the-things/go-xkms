@@ -343,8 +343,11 @@ type CA struct {
 
 	// issueLocks serialises key acquisition and certificate publication
 	// under a name with revocation cleanup under the same name (see
-	// issuance_lock.go). The zero value is ready to use.
-	issueLocks issuanceLocks
+	// issuance_lock.go). It is shared by every CA in the process over the
+	// same certificate and revocation stores; read it through
+	// issuanceGuard, which resolves it on first use.
+	issueLocks     *issuanceLocks
+	issueLocksOnce sync.Once
 
 	// fetchClient downloads the PKI objects certificate extensions point at
 	// (AIA caIssuers certificates, CRL distribution points). nil in
@@ -2489,7 +2492,7 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// the issued-key record, so a revocation cleanup of the key's other
 	// certificates either finishes first or sees this certificate as a user.
 	if opts != nil && opts.BoundKey != nil {
-		lockedCtx, unlock, err := ca.issueLocks.lock(ctx, keyLockKey(opts.BoundKey.CN))
+		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, keyLockKey(opts.BoundKey.CN))
 		if err != nil {
 			return nil, err
 		}
@@ -2812,7 +2815,7 @@ func (ca *CA) issueSignedSpec(
 	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
 		// Publication under the name waits for a revocation cleanup of the
 		// same name; an issuance that already holds the name lock goes on.
-		_, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+		_, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
 		if err != nil {
 			return nil, err
 		}
@@ -2894,7 +2897,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	// Hold the name and the key from the existence check until the issued
 	// key is recorded, so a revocation cleanup under the same name or key
 	// waits for this issuance and then sees what it published.
-	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
 	if err != nil {
 		return nil, err
 	}
@@ -2988,7 +2991,7 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(request.Subject.CommonName))
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(request.Subject.CommonName))
 	if err != nil {
 		return nil, err
 	}
