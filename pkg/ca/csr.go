@@ -118,7 +118,7 @@ func (ca *CA) CreateCSR(ctx context.Context, request *CertificateRequest) ([]byt
 	}
 
 	// A key acquired here waits for a revocation cleanup of the same key.
-	ctx, unlock, err := ca.issueLocks.lock(ctx, keyLockKey(issuanceKeyCN(request)))
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, keyLockKey(issuanceKeyCN(request)))
 	if err != nil {
 		return nil, err
 	}

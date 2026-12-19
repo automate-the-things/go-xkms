@@ -15,6 +15,8 @@ package ca
 import (
 	"context"
 	"errors"
+	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -29,7 +31,9 @@ import (
 // in which an issuance holds a key but has not yet published or recorded
 // the certificate that uses it.
 //
-// The lock is process-local. The zero value is ready to use.
+// The lock is process-local: every CA in the process over the same
+// certificate and revocation stores uses one issuanceLocks (see
+// issuanceGuard). The zero value is ready to use.
 type issuanceLocks struct {
 	mu    sync.Mutex
 	locks map[string]*issuanceLock
@@ -45,8 +49,9 @@ type issuanceLock struct {
 // heldIssuanceLocks is the context key of the sorted lock keys the caller
 // already holds, so the steps it calls (CreateCSR, the publish step of CSR
 // signing) acquire only the locks it does not hold yet: the name a profile
-// rewrote the subject to, for one.
-type heldIssuanceLocks struct{}
+// rewrote the subject to, for one. The key names its guard, so locks held
+// in one guard never stand for locks of another.
+type heldIssuanceLocks struct{ guard *issuanceLocks }
 
 // issuanceNestedLockWait bounds the wait of an operation that holds
 // issuance locks for a further lock that sorts before one it holds. Such a
@@ -90,7 +95,7 @@ func keyLockKey(keyCN string) string {
 // before a held lock is tried for at most issuanceNestedLockWait, after
 // which lock returns errIssuanceLockBusy holding nothing new.
 func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Context, func(), error) {
-	held, _ := ctx.Value(heldIssuanceLocks{}).([]string)
+	held, _ := ctx.Value(heldIssuanceLocks{guard: l}).([]string)
 	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
 		return k == "" || slices.Contains(held, k)
 	})
@@ -125,7 +130,7 @@ func (l *issuanceLocks) lock(ctx context.Context, keys ...string) (context.Conte
 
 	all := slices.Concat(held, keys)
 	slices.Sort(all)
-	return context.WithValue(ctx, heldIssuanceLocks{}, all), release, nil
+	return context.WithValue(ctx, heldIssuanceLocks{guard: l}, all), release, nil
 }
 
 // ref returns the lock entry of k, creating it, and counts one more holder
@@ -188,4 +193,80 @@ func issuanceKeyCN(request *CertificateRequest) string {
 		return request.KeyAttributes.CN
 	}
 	return request.Subject.CommonName
+}
+
+// issuanceStores identifies a certificate store and revocation store pair by
+// the addresses of the values behind them.
+type issuanceStores struct {
+	certStore, revocationStore uintptr
+}
+
+// sharedIssuanceGuard is one pair's issuanceLocks and the number of CAs
+// using it; the entry is dropped when the last of them is collected.
+type sharedIssuanceGuard struct {
+	locks *issuanceLocks
+	users int
+}
+
+// issuanceGuards holds the issuanceLocks of every store pair a CA in the
+// process uses.
+var issuanceGuards = struct {
+	mu     sync.Mutex
+	guards map[issuanceStores]*sharedIssuanceGuard
+}{guards: make(map[issuanceStores]*sharedIssuanceGuard)}
+
+// issuanceGuard returns the issuance locks of ca's certificate and
+// revocation stores, the same locks for every CA in the process over the
+// same pair. A CA whose stores cannot be identified by address, or that has
+// neither store, gets locks of its own.
+func (ca *CA) issuanceGuard() *issuanceLocks {
+	ca.issueLocksOnce.Do(func() {
+		certID, certOK := storeIdentity(ca.certStore)
+		revocationID, revocationOK := storeIdentity(ca.revocationStore)
+		if !certOK || !revocationOK || (certID == 0 && revocationID == 0) {
+			ca.issueLocks = &issuanceLocks{}
+			return
+		}
+		key := issuanceStores{certStore: certID, revocationStore: revocationID}
+		issuanceGuards.mu.Lock()
+		shared := issuanceGuards.guards[key]
+		if shared == nil {
+			shared = &sharedIssuanceGuard{locks: &issuanceLocks{}}
+			issuanceGuards.guards[key] = shared
+		}
+		shared.users++
+		issuanceGuards.mu.Unlock()
+		ca.issueLocks = shared.locks
+		runtime.AddCleanup(ca, releaseIssuanceGuard, key)
+	})
+	return ca.issueLocks
+}
+
+// releaseIssuanceGuard counts one CA using key's locks less, dropping the
+// entry when none is left.
+func releaseIssuanceGuard(key issuanceStores) {
+	issuanceGuards.mu.Lock()
+	defer issuanceGuards.mu.Unlock()
+	shared := issuanceGuards.guards[key]
+	if shared == nil {
+		return
+	}
+	shared.users--
+	if shared.users == 0 {
+		delete(issuanceGuards.guards, key)
+	}
+}
+
+// storeIdentity is the address of the value behind store, 0 for a nil
+// store. It reports false for a store that is not held by pointer, whose
+// identity cannot be told from its address.
+func storeIdentity(store any) (uintptr, bool) {
+	if store == nil {
+		return 0, true
+	}
+	v := reflect.ValueOf(store)
+	if v.Kind() != reflect.Pointer {
+		return 0, false
+	}
+	return v.Pointer(), true
 }

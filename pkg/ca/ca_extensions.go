@@ -225,7 +225,7 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 	if cn == "" {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
-	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
 	if err != nil {
 		return err
 	}
@@ -262,7 +262,7 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
-	ctx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
 	if err != nil {
 		return err
 	}
@@ -746,7 +746,7 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 		if attrs != nil {
 			lockedCN = attrs.CN
 		}
-		lockedCtx, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
+		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
 		if err != nil {
 			return ctx, nil, func() {}, err
 		}
@@ -763,7 +763,7 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 // certificate with that name never runs between the publication and its own
 // cleanup.
 func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate) error {
-	_, unlock, err := ca.issueLocks.lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	_, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
 	if err != nil {
 		return err
 	}
