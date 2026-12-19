@@ -146,4 +146,3 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 		}
 	}
 }
-

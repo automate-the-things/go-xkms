@@ -36,9 +36,10 @@ The store is xkey's truststore, moved with its history to
   `removed` rather than erasing it, so a root an operator removed is not
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
-  recorded `config_seeded` (`entity.go`); adopting a root already held does so
-  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:277`),
-  which ends with `ErrConfigSeedConflict` instead of spinning. Both fields are
+  recorded `config_seeded` (`entity.go`); the seed commits all its records in
+  one guarded batch against the records it read (`SeedConfig`), retried a
+  bounded number of times, ending with `ErrConfigSeedConflict` instead of
+  spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
 - **Verbs**: list, get, import, quarantine and remove, served by
   `XKMSService` (`pkg/xkms/servicer_trust_roots.go`) on every transport. See
