@@ -362,13 +362,17 @@ func (x *acceptanceXkmsd) startPlugin(t *testing.T, bin, socket, encryptKey stri
 	p.cmd = exec.Command(bin, "-config", config)
 	p.cmd.Stdout = logFile
 	p.cmd.Stderr = logFile
-	if err := p.cmd.Start(); err != nil {
+	// startTied, not Start: a go test -timeout panic skips the t.Cleanup
+	// below, and the plugin must not outlive the test process.
+	waited, err := startTied(p.cmd)
+	if err != nil {
 		_ = logFile.Close()
 		t.Fatalf("start the plugin: %v", err)
 	}
 	go func() {
-		p.done <- p.cmd.Wait()
+		err := <-waited
 		_ = logFile.Close()
+		p.done <- err
 	}()
 	t.Cleanup(func() { p.stop(t) })
 
