@@ -662,6 +662,9 @@ func TestVerify_InvalidClaims(t *testing.T) {
 			token, err := verifier.Verify(tokenString, &privateKey.PublicKey)
 			require.Error(t, err)
 			assert.Nil(t, token)
+			// Verify wraps the parser's error in an errs.Wrapped, whose
+			// Unwrap keeps the jwt sentinels reachable through errors.Is.
+			assert.ErrorContains(t, err, "failed to parse token")
 			assert.ErrorIs(t, err, jwt.ErrTokenInvalidClaims)
 			assert.ErrorIs(t, err, tt.wantErr)
 		})

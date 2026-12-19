@@ -145,6 +145,9 @@ type Server struct {
 	// second metrics server on the listener that Shutdown never stopped.
 	startOnce    sync.Once
 	startErr     error
+	// shutdownCalled is set when Shutdown begins, so a later Start reports
+	// ErrServerShutdown instead of the first Start's result.
+	shutdownCalled atomic.Bool
 	backends     map[string]xkms.Backend
 	keyProviders map[string]types.KeyProvider
 
@@ -3119,11 +3122,28 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
+// ErrServerShutdown is returned by Start once Shutdown has been called: a
+// server is not restarted after Shutdown.
+var ErrServerShutdown = errors.New("server: start after shutdown")
+
 // Start starts all enabled protocol servers. The setup runs once: a repeated
 // or concurrent call waits until the first call's setup has finished and
-// returns that call's result.
+// returns that call's result. A failed first Start is final: later calls
+// return the same error and never retry the setup; build a new Server to try
+// again. A panic during the setup is recovered and returned as the error.
+// Start after Shutdown returns ErrServerShutdown.
 func (s *Server) Start() error {
-	s.startOnce.Do(func() { s.startErr = s.start() })
+	if s.shutdownCalled.Load() {
+		return ErrServerShutdown
+	}
+	s.startOnce.Do(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.startErr = fmt.Errorf("server: start panicked: %v", r)
+			}
+		}()
+		s.startErr = s.start()
+	})
 	return s.startErr
 }
 
@@ -4237,6 +4257,7 @@ func (s *Server) Shutdown() error {
 	// bootstrap server and could destroy the same protected key twice. Now
 	// the first caller performs the shutdown and everyone receives its
 	// result.
+	s.shutdownCalled.Store(true)
 	s.shutdownOnce.Do(func() { s.shutdownErr = s.shutdown() })
 	return s.shutdownErr
 }

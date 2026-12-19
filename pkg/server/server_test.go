@@ -2753,6 +2753,54 @@ func TestServer_Start_ConcurrentWaitsForFirst(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "the started server must serve %s", url)
 }
 
+
+// Start after Shutdown reports ErrServerShutdown, both on a server that was
+// never started and on one whose first Start succeeded: neither is running.
+func TestServer_Start_AfterShutdown(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	t.Run("never started", func(t *testing.T) {
+		server, _, _ := metricsTestServer(t)
+		_ = server.Shutdown()
+		assert.ErrorIs(t, server.Start(), ErrServerShutdown)
+	})
+	t.Run("started then shut down", func(t *testing.T) {
+		server, _, _ := metricsTestServer(t)
+		require.NoError(t, server.Start())
+		_ = server.Shutdown()
+		assert.ErrorIs(t, server.Start(), ErrServerShutdown)
+	})
+}
+
+type panickingListBackend struct {
+	xkms.Backend
+}
+
+func (b *panickingListBackend) ListKeys(context.Context) ([]*types.KeyAttributes, error) {
+	panic("list keys exploded")
+}
+
+// A panic during Start's setup is recovered into the error Start returns, and
+// a later Start returns that same error instead of nil.
+func TestServer_Start_PanicIsFinalError(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, _, _ := metricsTestServer(t)
+	require.NotEmpty(t, server.backends)
+	for name, b := range server.backends {
+		server.backends[name] = &panickingListBackend{Backend: b}
+		break
+	}
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	err := server.Start()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "list keys exploded")
+	assert.Equal(t, err, server.Start(), "a failed first Start is final")
+}
+
 // Two servers with metrics enabled start and shut down one after the other in
 // the same process: each initialises its own resource collector (no state left
 // by the first stands in for the second's) and serves metrics on its own
