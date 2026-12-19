@@ -452,7 +452,9 @@ func TestProvision_FoundingNodeAdvertisesAfterCachedRestart(t *testing.T) {
 		return
 	}
 	require.NoError(t, err, "a joiner bootstraps over Noise from the restarted founding node")
-	assert.Equal(t, res.MTLS.CACert, anchorPEM)
+	// The advertiser serves the whole bundle (joiners build their chain from
+	// it); Raft trusts only its root (#3426).
+	assert.Equal(t, res.MTLS.CACert, anchorRootsPEM(anchorPEM))
 }
 
 // ---------------------------------------------------------------------------

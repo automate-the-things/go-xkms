@@ -94,6 +94,8 @@ field xkms.v1.AttestationResult 16 platform_class json=platformClass singular st
 field xkms.v1.AttestationResult 17 launch_entries json=launchEntries repeated xkms.v1.AttestationLaunchEntry
 field xkms.v1.AttestationResult 18 policy_exceptions json=policyExceptions repeated xkms.v1.AttestationPolicyException
 field xkms.v1.AttestationResult 19 root_class json=rootClass singular string
+field xkms.v1.AttestationResult 20 firmware_stages json=firmwareStages repeated xkms.v1.AttestationStageClaim
+field xkms.v1.AttestationResult 21 boot_stages json=bootStages repeated xkms.v1.AttestationStageClaim
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
@@ -102,6 +104,13 @@ field xkms.v1.AttestationResult 6 signer json=signer singular string
 field xkms.v1.AttestationResult 7 baseline_source json=baselineSource singular string
 field xkms.v1.AttestationResult 8 appraised_at json=appraisedAt singular google.protobuf.Timestamp
 field xkms.v1.AttestationResult 9 trust_anchor json=trustAnchor singular string
+field xkms.v1.AttestationStageClaim 1 stage json=stage singular string
+field xkms.v1.AttestationStageClaim 2 class json=class singular string
+field xkms.v1.AttestationStageClaim 3 register json=register optional uint32
+field xkms.v1.AttestationStageClaim 4 position json=position optional uint32
+field xkms.v1.AttestationStageClaim 5 algorithm json=algorithm singular string
+field xkms.v1.AttestationStageClaim 6 digest json=digest singular bytes
+field xkms.v1.AttestationStageClaim 7 report json=report singular string
 field xkms.v1.BackendInfo 1 name json=name singular string
 field xkms.v1.BackendInfo 2 type json=type singular string
 field xkms.v1.BackendInfo 3 description json=description singular string
@@ -643,6 +652,9 @@ field xkms.v1.HashResponse 1 digest json=digest singular bytes
 field xkms.v1.HashResponse 2 hash json=hash singular string
 field xkms.v1.HealthResponse 1 status json=status singular string
 field xkms.v1.HealthResponse 2 version json=version singular string
+field xkms.v1.ImportIssuedCARequest 1 certificate_pem json=certificatePem singular bytes
+field xkms.v1.ImportIssuedCAResponse 1 common_name json=commonName singular string
+field xkms.v1.ImportIssuedCAResponse 2 awaiting json=awaiting repeated string
 field xkms.v1.ImportKeyRequest 1 key_id json=keyId singular string
 field xkms.v1.ImportKeyRequest 10 hash json=hash singular string
 field xkms.v1.ImportKeyRequest 11 partition json=partition singular string
@@ -852,6 +864,10 @@ field xkms.v1.OTAImagePublicKeyResponse 2 board_id json=boardId singular string
 field xkms.v1.OTAImagePublicKeyResponse 3 version json=version singular uint32
 field xkms.v1.OTAImagePublicKeyResponse 4 raw json=raw singular bytes
 field xkms.v1.OTAImagePublicKeyResponse 5 cose_key json=coseKey singular bytes
+field xkms.v1.OfflineSigningRequest 1 common_name json=commonName singular string
+field xkms.v1.OfflineSigningRequest 2 csr_pem json=csrPem singular bytes
+field xkms.v1.OfflineSigningRequestsResponse 1 requests json=requests repeated xkms.v1.OfflineSigningRequest
+field xkms.v1.OfflineSigningRequestsResponse 2 awaiting json=awaiting repeated string
 field xkms.v1.OperationParams 1 algorithm json=algorithm singular string
 field xkms.v1.OperationParams 2 iv json=iv singular bytes
 field xkms.v1.OperationParams 3 aad json=aad singular bytes
@@ -1561,6 +1577,7 @@ message xkms.v1.AttestationMeasurementLogEntry
 message xkms.v1.AttestationPolicyException
 message xkms.v1.AttestationReferenceValues
 message xkms.v1.AttestationResult
+message xkms.v1.AttestationStageClaim
 message xkms.v1.BackendInfo
 message xkms.v1.BackendStatusRequest
 message xkms.v1.BackendStatusResponse
@@ -1736,6 +1753,8 @@ message xkms.v1.HashRequest
 message xkms.v1.HashResponse
 message xkms.v1.HealthRequest
 message xkms.v1.HealthResponse
+message xkms.v1.ImportIssuedCARequest
+message xkms.v1.ImportIssuedCAResponse
 message xkms.v1.ImportKeyRequest
 message xkms.v1.ImportKeyResponse
 message xkms.v1.InviteInfo
@@ -1792,6 +1811,9 @@ message xkms.v1.OIDCCredentialTokens
 message xkms.v1.OIDCDeviceLogin
 message xkms.v1.OTAImageKeyRequest
 message xkms.v1.OTAImagePublicKeyResponse
+message xkms.v1.OfflineSigningRequest
+message xkms.v1.OfflineSigningRequestsRequest
+message xkms.v1.OfflineSigningRequestsResponse
 message xkms.v1.OperationParams
 message xkms.v1.PIVSlotStatus
 message xkms.v1.PKCS11StateCADRequest
@@ -2134,6 +2156,7 @@ rpc xkms.v1.KeystoreService.GetTenantTPMMode(xkms.v1.TenantTPMModeRequest) retur
 rpc xkms.v1.KeystoreService.GetUser(xkms.v1.GetUserRequest) returns (xkms.v1.UserResponse)
 rpc xkms.v1.KeystoreService.Hash(xkms.v1.HashRequest) returns (xkms.v1.HashResponse)
 rpc xkms.v1.KeystoreService.Health(xkms.v1.HealthRequest) returns (xkms.v1.HealthResponse)
+rpc xkms.v1.KeystoreService.ImportIssuedCA(xkms.v1.ImportIssuedCARequest) returns (xkms.v1.ImportIssuedCAResponse)
 rpc xkms.v1.KeystoreService.ImportKey(xkms.v1.ImportKeyRequest) returns (xkms.v1.ImportKeyResponse)
 rpc xkms.v1.KeystoreService.ImportPIVCertificate(xkms.v1.StorePIVCertificateRequest) returns (google.protobuf.Empty)
 rpc xkms.v1.KeystoreService.IsRevoked(xkms.v1.IsRevokedRequest) returns (xkms.v1.IsRevokedResponse)
@@ -2161,6 +2184,7 @@ rpc xkms.v1.KeystoreService.OIDCCredentialGetAccessToken(xkms.v1.OIDCCredentialR
 rpc xkms.v1.KeystoreService.OIDCCredentialImport(xkms.v1.OIDCCredentialImportRequest) returns (xkms.v1.OIDCCredential)
 rpc xkms.v1.KeystoreService.OIDCCredentialList(xkms.v1.OIDCCredentialListRequest) returns (xkms.v1.OIDCCredentialListResponse)
 rpc xkms.v1.KeystoreService.OIDCCredentialRefresh(xkms.v1.OIDCCredentialRef) returns (xkms.v1.OIDCCredential)
+rpc xkms.v1.KeystoreService.OfflineSigningRequests(xkms.v1.OfflineSigningRequestsRequest) returns (xkms.v1.OfflineSigningRequestsResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateCAD(xkms.v1.PKCS11StateCADRequest) returns (xkms.v1.PKCS11StateCADResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateCAS(xkms.v1.PKCS11StateCASRequest) returns (xkms.v1.PKCS11StateCASResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateDelete(xkms.v1.PKCS11StateDeleteRequest) returns (xkms.v1.PKCS11StateDeleteResponse)
