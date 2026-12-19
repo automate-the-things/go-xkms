@@ -273,10 +273,10 @@ func TestListKeys_RemnantsAreNotKeys(t *testing.T) {
 	}
 }
 
-// TestListKeys_UnreadableRecordFails (round 2): a record -- or, for a key
-// reduced to its marker, the marker -- that the store fails to read fails
-// the listing instead of being taken for an absent one, which would list the
-// key under no tenant.
+// TestListKeys_UnreadableRecordFails (round 2): a record that the store fails
+// to read fails the listing instead of being taken for an absent one, which
+// would list the key under no tenant. The marker of a key reduced to it is no
+// key: one that cannot be read is left for the next listing (round 4).
 func TestListKeys_UnreadableRecordFails(t *testing.T) {
 	ctx := context.Background()
 	keyStorage := storage.New()
@@ -295,8 +295,24 @@ func TestListKeys_UnreadableRecordFails(t *testing.T) {
 	if err := be.DeleteKey(ctx, attrs); err == nil {
 		t.Fatal("DeleteKey must report the failed marker removal")
 	}
+	// The key blob is gone, so the marker is a remnant, not a key: one that
+	// cannot be read is left for the next listing and fails none.
 	be.storage = &pathFaultStorage{Backend: keyStorage, prefix: "deleting/", failReads: true}
-	if _, err := be.ListKeys(ctx); !errors.Is(err, errInjectedPathFault) {
-		t.Fatalf("ListKeys with an unreadable marker: err = %v, want the read failure", err)
+	keys, err := be.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys with an unreadable remnant marker: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("ListKeys listed a remnant as a key: %v", keys)
+	}
+	if paths, _ := keyStorage.List(ctx, "deleting/"); len(paths) != 1 {
+		t.Fatalf("the unreadable marker must be left for the next listing: %v", paths)
+	}
+	be.storage = keyStorage
+	if _, err := be.ListKeys(ctx); err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	if paths, _ := keyStorage.List(ctx, ""); len(paths) != 0 {
+		t.Fatalf("the next listing must finish the delete: the store still holds %v", paths)
 	}
 }
