@@ -966,6 +966,13 @@ func (ca *CA) storedCertificateUsesKey(ctx context.Context, cert *x509.Certifica
 		if bytes.Equal(other.Raw, cert.Raw) || !bytes.Equal(other.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo) {
 			continue
 		}
+		// This CA's revocation store holds the revocations of the
+		// certificates it issued, as the revoked one was: it says nothing
+		// about a certificate of another issuer, whose serial may be one
+		// revoked here, so that certificate is a live user of the key.
+		if !bytes.Equal(other.RawIssuer, cert.RawIssuer) || !bytes.Equal(other.AuthorityKeyId, cert.AuthorityKeyId) {
+			return true, nil
+		}
 		revoked, err := ca.lookupRevocation(ctx, other.SerialNumber)
 		if err != nil {
 			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
