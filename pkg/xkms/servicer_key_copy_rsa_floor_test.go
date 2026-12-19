@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -170,8 +171,11 @@ func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
 		return b
 	}
 	srcB, dstB := newSoftware(), newSoftware()
+	// The software backend lists every RSA key at 2048 bits, so only the
+	// attributes ImportKey receives show the size CopyKey measured.
+	recorder := &importRecorder{ImportBackend: dstB.KeyProvider().(backend.ImportBackend)}
 	require.NoError(t, Initialize(&ServiceConfig{
-		Backends:       map[string]Backend{"pkcs11": srcB, "software": dstB},
+		Backends:       map[string]Backend{"pkcs11": srcB, "software": &importRecordingBackend{Backend: dstB, recorder: recorder}},
 		DefaultBackend: "software",
 	}))
 	svc, err := Get()
@@ -183,7 +187,7 @@ func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
 		KeyType:       types.KeyTypeEncryption,
 		StoreType:     types.StoreSoftware,
 		KeyAlgorithm:  x509.RSA,
-		RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize2048},
+		RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize3072},
 		Exportable:    true,
 	})
 	require.NoError(t, err)
@@ -203,14 +207,35 @@ func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
 		}
 	}
 	require.NotNil(t, dstAttrs, "the destination must hold the copy")
-	require.NotNil(t, dstAttrs.RSAAttributes)
-	assert.Equal(t, types.RSAKeySize2048, dstAttrs.RSAAttributes.KeySize,
-		"the destination attributes must carry the measured size")
+	require.NotNil(t, recorder.imported, "the destination must be asked to import")
+	require.NotNil(t, recorder.imported.RSAAttributes)
+	assert.Equal(t, types.RSAKeySize3072, recorder.imported.RSAAttributes.KeySize,
+		"the destination must be told the source's measured size, not the size it is listed at")
 	dstPriv, err := dstB.GetKey(ctx, dstAttrs)
 	require.NoError(t, err)
 	assert.Equal(t, rsaPublicOf(t, srcPriv).N, rsaPublicOf(t, dstPriv).N,
 		"the destination must hold the source's key material")
 }
+
+// importRecorder is a destination key provider that records the attributes
+// ImportKey receives.
+type importRecorder struct {
+	backend.ImportBackend
+	imported *types.KeyAttributes
+}
+
+func (r *importRecorder) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial) error {
+	r.imported = attrs
+	return r.ImportBackend.ImportKey(ctx, attrs, wrapped)
+}
+
+// importRecordingBackend serves recorder as its key provider.
+type importRecordingBackend struct {
+	Backend
+	recorder *importRecorder
+}
+
+func (b *importRecordingBackend) KeyProvider() types.KeyProvider { return b.recorder }
 
 // TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey proves a source listed
 // as RSA whose backend reports no usable RSA public key is refused with an
