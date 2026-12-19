@@ -354,6 +354,64 @@ func TestVerifyRefusesLayerReferencesWithoutATrustedFirmwareSet(t *testing.T) {
 	}
 }
 
+
+// An explicitly empty reference set is still the caller's policy: an older
+// leaf (no claims set, or a version-1 set) cannot meet it, so it is refused,
+// anchored or not, never passed unappraised.
+func TestVerifyRefusesAnEmptyLayerReferenceSetForAnOlderLeaf(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	for name, claims := range map[string]*dice.ClaimsSet{
+		"no claims set":   nil,
+		"a version-1 set": {Nonce: nonce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stmt := diceLeafStatement(t, elliptic.P256(), claims)
+			opts := &VerifyOptions{ExpectedNonce: nonce, DICELayerReferences: []dice.LayerReference{}}
+			result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+			assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+			require.NotNil(t, result)
+			assert.False(t, result.Valid)
+
+			result, err = NewVerifier(nil).Verify(stmt, opts)
+			assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
+			require.NotNil(t, result)
+			assert.False(t, result.Valid)
+		})
+	}
+}
+
+// The caller's layer references are its policy for the device, so a
+// statement that names another format, and so never reaches the DICE
+// appraisal, is refused rather than passed unappraised.
+func TestVerifyRefusesLayerReferencesForAnotherFormat(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	stmt := diceLeafStatement(t, elliptic.P256(), nil)
+	stmt.Format = FormatYubiKeyPIV
+	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+	assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+
+	// Without references the same statement verifies as its format.
+	result, err = NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{})
+	require.NoError(t, err)
+	assert.True(t, result.Valid)
+}
+
+// The trusted-firmware set's signed challenge is always held to
+// ExpectedNonce, so the result reports freshness even when CheckFreshness
+// is off.
+func TestVerifyReportsTheTrustedFirmwareChallengeWithoutCheckFreshness(t *testing.T) {
+	stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+	opts := tfwOptions(t, nonce)
+	opts.CheckFreshness = false
+	result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+	require.NoError(t, err)
+	require.NotNil(t, result.DICEClaimsTrustedFirmware)
+	assert.True(t, result.Valid)
+	assert.True(t, result.FreshnessValid)
+}
+
 // The second trusted-firmware revision is read by the profile's rules like
 // the first: appraised when anchored, refused unappraised or unanchored
 // (#3268).
