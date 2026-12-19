@@ -68,7 +68,7 @@ the protobuf breaking-change check.
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `crypto-agility` algorithm identifiers and their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2) | platform version | `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden`, test `pkg/cryptoagility/identifiers_golden_test.go` |
+| `crypto-agility` algorithm identifiers, their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2), and the composed suite (`<KEM>/<KDF>/<AEAD>`) and hybrid signature (`<classical>+<ML-DSA>`) names | platform version | `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden` (every identifier and code point; representative suite and hybrid names, among them the key-release suite, parsed and re-encoded), test `pkg/cryptoagility/identifiers_golden_test.go` |
 
 ## Not yet in the code
 
