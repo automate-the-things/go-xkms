@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"testing"
 	"time"
@@ -569,6 +570,46 @@ func TestEnforce_GenerateKeyRefusesARetiredName(t *testing.T) {
 	})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 	genKey(t, e.svc, "", "ec", "ecdsa", 0)
+}
+
+
+// templatedProvider is a key provider that creates every RSA key from a
+// fixed PKCS#1 SHA-256 template, as GCP KMS does.
+type templatedProvider struct{ types.KeyProvider }
+
+func (templatedProvider) GeneratedSignatureAlgorithms(attrs *types.KeyAttributes) ([]x509.SignatureAlgorithm, bool) {
+	if attrs.KeyAlgorithm != x509.RSA {
+		return nil, false
+	}
+	return []x509.SignatureAlgorithm{x509.SHA256WithRSA}, true
+}
+
+type templatedBackend struct{ Backend }
+
+func (b templatedBackend) KeyProvider() types.KeyProvider {
+	return templatedProvider{b.Backend.KeyProvider()}
+}
+
+// TestEnforce_GenerateKeyJudgesTheBackendTemplate: a backend that creates a
+// key from a fixed template is judged on the schemes of that template, so
+// a PSS-only policy refuses an RSA key that could sign only PKCS#1 v1.5.
+func TestEnforce_GenerateKeyJudgesTheBackendTemplate(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = templatedBackend{e.svc.backends["software"]}
+	gen := func(id string) error {
+		_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: id, KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+		return err
+	}
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigSHA256WithRSAPSS)})
+	require.ErrorIs(t, gen("pss"), cryptoagility.ErrNoAllowedAlgorithm, "the template signs no PSS scheme")
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigSHA256WithRSA)})
+	require.NoError(t, gen("pkcs1"), "the template's own scheme is allowed")
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "software", KeyID: "ec", KeyType: "signing", Algorithm: "ecdsa"})
+	require.NoError(t, err, "a key the template does not limit keeps its own names")
 }
 
 // --- tenant policy and cache ---

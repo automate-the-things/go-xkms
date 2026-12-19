@@ -156,12 +156,30 @@ func (s *XKMSService) permitVerifyAlgorithm(ctx context.Context, use cryptoagili
 	return policyRefusal(cryptoagility.PermitVerify(use, name, operator, tenant, cryptoPolicyNow()))
 }
 
+// generatedSignatureAlgorithms is a key provider whose new signing keys
+// sign with a fixed set of schemes its generation template names (GCP KMS
+// creates an RSA key as RSA_SIGN_PKCS1_<size>_SHA256, so it never signs
+// PSS or with another hash). ok false means the template does not limit
+// the key's schemes, or attrs is not a key the provider creates that way.
+type generatedSignatureAlgorithms interface {
+	GeneratedSignatureAlgorithms(attrs *types.KeyAttributes) (algorithms []x509.SignatureAlgorithm, ok bool)
+}
+
 // permitKeyCreation refuses a key no name of which the caller's policies
-// let into new use for the key's use.
-func (s *XKMSService) permitKeyCreation(ctx context.Context, attrs *types.KeyAttributes) error {
+// let into new use for the key's use. When b's provider creates the key
+// from a fixed template (generatedSignatureAlgorithms), only the schemes of
+// that template are its names.
+func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
 	use, names, ok := keyCreationNames(attrs)
 	if !ok {
 		return nil
+	}
+	if use == cryptoagility.UseSignedDocument && b != nil {
+		if g, isTemplated := b.KeyProvider().(generatedSignatureAlgorithms); isTemplated {
+			if algorithms, limited := g.GeneratedSignatureAlgorithms(attrs); limited {
+				names = templateSignatureNames(attrs, algorithms)
+			}
+		}
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
@@ -221,6 +239,43 @@ func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoag
 		return "", nil, false
 	}
 	return cryptoagility.UseSignedDocument, names, true
+}
+
+
+// x509SignatureSchemes is the hash and padding of each x509 signature
+// algorithm a key-generation template can name.
+var x509SignatureSchemes = map[x509.SignatureAlgorithm]struct {
+	hash crypto.Hash
+	pss  bool
+}{
+	x509.SHA256WithRSA:    {crypto.SHA256, false},
+	x509.SHA384WithRSA:    {crypto.SHA384, false},
+	x509.SHA512WithRSA:    {crypto.SHA512, false},
+	x509.SHA256WithRSAPSS: {crypto.SHA256, true},
+	x509.SHA384WithRSAPSS: {crypto.SHA384, true},
+	x509.SHA512WithRSAPSS: {crypto.SHA512, true},
+	x509.ECDSAWithSHA256:  {crypto.SHA256, false},
+	x509.ECDSAWithSHA384:  {crypto.SHA384, false},
+	x509.ECDSAWithSHA512:  {crypto.SHA512, false},
+	x509.PureEd25519:      {0, false},
+}
+
+// templateSignatureNames names the schemes a generation template fixes for
+// a new key. A scheme the policy cannot name is left out, so a template of
+// none the policy can judge creates a key outside every policy that lists
+// the use.
+func templateSignatureNames(attrs *types.KeyAttributes, algorithms []x509.SignatureAlgorithm) []cryptoagility.Name {
+	var names []cryptoagility.Name
+	for _, a := range algorithms {
+		scheme, known := x509SignatureSchemes[a]
+		if !known {
+			continue
+		}
+		if name := signatureName(attrs, scheme.hash, scheme.pss); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // aeadName returns the contract name of a symmetric key's AEAD.

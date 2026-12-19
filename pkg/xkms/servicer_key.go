@@ -82,7 +82,7 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.permitKeyCreation(ctx, attrs); err != nil {
+	if err := s.permitKeyCreation(ctx, b, attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
