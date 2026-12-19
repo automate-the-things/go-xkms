@@ -192,7 +192,7 @@ func encryptECDHES(pub *ecdsa.PublicKey, alg jose.KeyAlgorithm, enc jose.Content
 	}
 	_, apuSet := header["apu"]
 	_, apvSet := header["apv"]
-	if err = distinctPartyInfo(apu, apv, apuSet, apvSet); err != nil {
+	if err := distinctPartyInfo(apu, apv, apuSet, apvSet); err != nil {
 		return "", err
 	}
 
@@ -411,7 +411,7 @@ func decryptECDHES(parts []string, h *ecdhesHeader, priv *ecdsa.PrivateKey) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if err = distinctPartyInfo(apu, apv, h.Apu != nil, h.Apv != nil); err != nil {
+	if err := distinctPartyInfo(apu, apv, h.Apu != nil, h.Apv != nil); err != nil {
 		return nil, err
 	}
 
