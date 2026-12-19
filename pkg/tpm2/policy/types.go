@@ -129,6 +129,12 @@ type Scope struct {
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// revokeEpoch is the counter value a revoke of a policy of the scope
+	// moves it to, stored before the revoke stores the policy: reopening
+	// the scope finishes a revoke recorded above the counter. Zero when
+	// none.
+	revokeEpoch uint64
 }
 
 // Approval is the authority's signed approval of one policy branch, with
@@ -255,6 +261,11 @@ type Policy struct {
 	// counter only while it is below, finishing an interrupted revoke and
 	// leaving a completed one alone. Zero when unknown.
 	revokeEpoch uint64
+
+	// indeterminate marks a policy read as revoked because its stored
+	// approvals could not be trusted: approvals of it may have been
+	// exported, so a revoke of it moves the counter. Never stored.
+	indeterminate bool
 }
 
 // branchIndex returns the position of p's branch named name, or -1 when p

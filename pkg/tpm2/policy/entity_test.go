@@ -16,10 +16,12 @@ package policy
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +39,19 @@ func twoBranchPolicy(approvals ...*Approval) *Policy {
 	return p
 }
 
+// signedApproval returns an approval holding everything a signed one holds,
+// at epoch 3.
+func signedApproval() *Approval {
+	signature := tpm2.TPMTSignature{
+		SigAlg: tpm2.TPMAlgRSASSA,
+		Signature: tpm2.NewTPMUSignature(tpm2.TPMAlgRSASSA, &tpm2.TPMSSignatureRSA{
+			Hash: tpm2.TPMAlgSHA256,
+			Sig:  tpm2.TPM2BPublicKeyRSA{Buffer: []byte{1, 2}},
+		}),
+	}
+	return &Approval{Epoch: 3, AuthorityGeneration: 1, Signature: tpm2.Marshal(signature)}
+}
+
 // legacyEntity is the policy record as a service built before branches
 // could be approved in part decodes it: policyEntity without its JSON
 // methods, whose Policy reads a nil approval as a revoked policy.
@@ -50,7 +65,7 @@ type legacyEntity = plainPolicyEntity
 // the revoked branch. A policy approved in full or revoked is stored as
 // before, and every form reads back unchanged.
 func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
-	approval := &Approval{Epoch: 3, AuthorityGeneration: 1, Signature: []byte{1, 2}}
+	approval := signedApproval()
 	for name, tc := range map[string]struct {
 		policy         *Policy
 		legacyBranches []string
@@ -113,7 +128,7 @@ func TestPolicyEntity_OlderServiceBindsAgainstEveryBranch(t *testing.T) {
 // upgrade each branch can still be restored by name, and the policy reads as
 // revoked, authorizing nothing.
 func TestPolicyEntity_OlderServiceWriteKeepsEveryBranch(t *testing.T) {
-	p := twoBranchPolicy(nil, &Approval{Epoch: 3, Signature: []byte{1}})
+	p := twoBranchPolicy(nil, signedApproval())
 	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *p})
 	require.NoError(t, err)
 
@@ -135,7 +150,7 @@ func TestPolicyEntity_OlderServiceWriteKeepsEveryBranch(t *testing.T) {
 func TestRegistry_StoresAPartialApproval(t *testing.T) {
 	r := newTestRegistry(t)
 	ctx := context.Background()
-	p := twoBranchPolicy(nil, &Approval{Epoch: 3, Signature: []byte{1}})
+	p := twoBranchPolicy(nil, signedApproval())
 	require.NoError(t, r.CreatePolicy(ctx, "acme", p))
 
 	got, err := r.Policy(ctx, "acme", "boot")
@@ -166,12 +181,12 @@ func TestRegistry_MalformedPartialApprovalFailsItsPolicyAlone(t *testing.T) {
 			r, err := NewRegistry(dao.NewStoreFactory(kv), 0)
 			require.NoError(t, err)
 			ctx := context.Background()
-			require.NoError(t, r.CreatePolicy(ctx, "acme", twoBranchPolicy(nil, &Approval{Epoch: 3, Signature: []byte{1}})))
+			require.NoError(t, r.CreatePolicy(ctx, "acme", twoBranchPolicy(nil, signedApproval())))
 			healthy := testPolicy("boot")
 			healthy.Approvals = []*Approval{{Epoch: 3, Signature: []byte{2}}}
 			require.NoError(t, r.CreatePolicy(ctx, "globex", healthy))
 
-			signature := []byte(`"signature":"AQ=="`)
+			signature := []byte(`"signature":"` + base64.StdEncoding.EncodeToString(signedApproval().Signature) + `"`)
 			corrupted := map[string][]byte{}
 			require.NoError(t, kv.Scan(ctx, "", func(key string, value []byte) error {
 				if bytes.Contains(value, []byte(`"partial"`)) && bytes.Contains(value, signature) {
@@ -223,7 +238,7 @@ func TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked(t *testing.T) {
 // counter, rather than failing to decode: a record that fails to decode
 // fails the listing of every scope.
 func TestPolicyEntity_MalformedPartialApprovalReadsRevoked(t *testing.T) {
-	approval := &Approval{Epoch: 3, Signature: []byte{1, 2}}
+	approval := signedApproval()
 	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *twoBranchPolicy(nil, approval)})
 	require.NoError(t, err)
 	var raw map[string]json.RawMessage
@@ -253,7 +268,28 @@ func TestPolicyEntity_MalformedPartialApprovalReadsRevoked(t *testing.T) {
 			var got policyEntity
 			require.NoError(t, json.Unmarshal(malformed, &got))
 			assert.False(t, got.Policy.approved())
+			assert.True(t, got.Policy.indeterminate, "its revoke moves the counter")
 			assert.Len(t, got.Policy.Approvals, len(got.Policy.Branches))
+		})
+	}
+}
+
+func TestPolicyEntity_IncompletePartialApprovalReadsRevoked(t *testing.T) {
+	noAuthority := signedApproval()
+	noAuthority.AuthorityGeneration = 0
+	for name, approval := range map[string]*Approval{
+		"no signature":         {Epoch: 3, AuthorityGeneration: 1},
+		"unreadable signature": {Epoch: 3, AuthorityGeneration: 1, Signature: []byte{1, 2}},
+		"no authority":         noAuthority,
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *twoBranchPolicy(nil, approval)})
+			require.NoError(t, err)
+			var got policyEntity
+			require.NoError(t, json.Unmarshal(data, &got))
+			assert.False(t, got.Policy.approvedAt(1), "the incomplete approval is never re-signed")
+			assert.False(t, got.Policy.approved())
+			assert.True(t, got.Policy.indeterminate, "its revoke moves the counter")
 		})
 	}
 }

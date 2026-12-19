@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 
 	"github.com/google/go-tpm/tpm2"
@@ -589,13 +588,11 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 
 // finishRevoke finishes a revoke a crash stopped after it stored the
 // revocation and before the counter moved: the counter moves, and every
-// other policy is re-signed at its new value. The caller holds st.mu.
+// other policy is re-signed at its new value. The scope records the revoke,
+// so a scope with none opens without reading its policies. The caller holds
+// st.mu.
 func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope, counter uint64) error {
-	policies, err := s.registry.ListPolicies(ctx, st.name)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(policies, func(p *Policy) bool { return p.revokeEpoch > counter }) {
+	if scope.revokeEpoch <= counter {
 		return nil
 	}
 	s.logger.Warn("tpmpolicy: finishing an interrupted revoke",
