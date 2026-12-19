@@ -81,6 +81,11 @@ func (r recordResolver) Approvals(string, string) ([]*PolicyApproval, error) {
 }
 
 // recordBinding returns a binding record of recordPolicy carrying approvals.
+// deployedBindingVersion is the binding record version deployed readers
+// take. A test pins a record to it, never to store.TPMPolicyBindingVersion,
+// which a change could move along with the writer.
+const deployedBindingVersion uint8 = 3
+
 func recordBinding(t *testing.T, approvals ...*PolicyApproval) *store.TPMPolicyBinding {
 	t.Helper()
 	binding := &store.TPMPolicyBinding{
@@ -309,7 +314,16 @@ func TestStaticPolicyResolver(t *testing.T) {
 	later := recordApproval(recordAuthority(1))
 	partial := recordBinding(t, later)
 	partialRecord := marshalRecord(t, partial)
-	assert.Equal(t, store.TPMPolicyBindingVersion, partialRecord[4], "a version 3 reader takes the record")
+	// Deployed readers take version 3 alone, and refuse an empty approval
+	// entry: the record is pinned to that version and form, not to the
+	// constant a later change could move with the writer.
+	require.Equal(t, deployedBindingVersion, partialRecord[4], "a version 3 reader takes the record")
+	decoded, err := store.UnmarshalTPMPolicyBinding(partialRecord)
+	require.NoError(t, err)
+	require.Len(t, decoded.Approvals, 1, "the revoked branch has no entry")
+	for _, entry := range decoded.Approvals {
+		assert.NotEmpty(t, entry, "a version 3 reader refuses an empty entry")
+	}
 	r, err = NewStaticPolicyResolver(partialRecord)
 	require.NoError(t, err)
 	approvals, err = r.Approvals(recordScope, recordPolicy)

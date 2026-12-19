@@ -35,7 +35,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 )
 
 // referenceImages are the digests of the image a platform boots into the
@@ -355,7 +354,7 @@ func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {
 	require.Len(t, approvals, 1, "only branch-2 is approved, and no entry is nil")
 
 	record := f.bindingRecord("acme", key)
-	assert.Equal(t, store.TPMPolicyBindingVersion, record[4], "a version 3 reader takes the record")
+	assert.Equal(t, uint8(3), record[4], "a version 3 reader, as deployed, takes the record")
 	for name, sign := range map[string]func() error{
 		"registry": func() error { return f.sign("acme", key) },
 		"offline":  func() error { return f.signOffline("acme", key, record) },
