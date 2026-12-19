@@ -89,13 +89,24 @@ func tfwStatementReference(t *testing.T) refvalue.SoftwareTag {
 // the leaf's own key, with the nonce the claims set holds.
 func tfwLeafStatement(t *testing.T, curve elliptic.Curve, extensions ...pkix.Extension) (*AttestationStatement, []byte) {
 	t.Helper()
+	nonce := make([]byte, 32)
+	_, err := rand.Read(nonce)
+	require.NoError(t, err)
+	return diceLeafStatement(t, curve, &dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)}, extensions...), nonce
+}
+
+// diceLeafStatement is a statement over a self-signed alias leaf on curve
+// that carries claims, or no claims set when claims is nil, beside
+// extensions, signed by the leaf's own key.
+func diceLeafStatement(t *testing.T, curve elliptic.Curve, claims *dice.ClaimsSet, extensions ...pkix.Extension) *AttestationStatement {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	require.NoError(t, err)
-	nonce := make([]byte, 32)
-	_, err = rand.Read(nonce)
-	require.NoError(t, err)
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: tfwStatementOther(t)})
-	require.NoError(t, err)
+	if claims != nil {
+		uccs, err := dice.CreateUccsEvidenceExtension(claims)
+		require.NoError(t, err)
+		extensions = append([]pkix.Extension{uccs}, extensions...)
+	}
 
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -106,7 +117,7 @@ func tfwLeafStatement(t *testing.T, curve elliptic.Curve, extensions ...pkix.Ext
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		SignatureAlgorithm:    x509.ECDSAWithSHA256,
-		ExtraExtensions:       append([]pkix.Extension{uccs}, extensions...),
+		ExtraExtensions:       extensions,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err)
@@ -122,7 +133,7 @@ func tfwLeafStatement(t *testing.T, curve elliptic.Curve, extensions ...pkix.Ext
 		AttestationData:       []byte("dice attestation data"),
 	}
 	signStatement(t, stmt, key)
-	return stmt, nonce
+	return stmt
 }
 
 // signStatement signs the statement's data with key and names key as the
@@ -317,4 +328,63 @@ func TestVerifyDefaultFreshnessReadsTheTrustedFirmwareChallenge(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Valid)
 	assert.True(t, result.FreshnessValid)
+}
+
+// Layer references the caller set are a policy the leaf must meet: an
+// anchored leaf with no claims set, or with a version-1 set, carries no
+// layers to appraise, so it is refused, never passed unappraised (#3268).
+func TestVerifyRefusesLayerReferencesWithoutATrustedFirmwareSet(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	for name, claims := range map[string]*dice.ClaimsSet{
+		"no claims set":   nil,
+		"a version-1 set": {Nonce: nonce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stmt := diceLeafStatement(t, elliptic.P256(), claims)
+			result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+			assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+			require.NotNil(t, result)
+			assert.False(t, result.Valid)
+
+			// Without references the same leaf verifies as before.
+			result, err = NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{ExpectedNonce: nonce})
+			require.NoError(t, err)
+			assert.True(t, result.Valid)
+		})
+	}
+}
+
+// The second trusted-firmware revision is read by the profile's rules like
+// the first: appraised when anchored, refused unappraised or unanchored
+// (#3268).
+func TestVerifyReadsTheSecondTrustedFirmwareRevision(t *testing.T) {
+	statement := func(t *testing.T) (*AttestationStatement, []byte) {
+		t.Helper()
+		other := tfwStatementOther(t)
+		other[dice.ClaimEatProfile] = []byte{0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02}
+		nonce := bytes.Repeat([]byte{0x6D}, 32)
+		return diceLeafStatement(t, elliptic.P256(), &dice.ClaimsSet{Nonce: nonce, Other: other}), nonce
+	}
+
+	t.Run("appraised against the image's reference", func(t *testing.T) {
+		stmt, nonce := statement(t)
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, tfwOptions(t, nonce))
+		require.NoError(t, err)
+		assert.True(t, result.Valid)
+		assert.Nil(t, result.DICEClaimsV2)
+		require.NotNil(t, result.DICEClaimsTrustedFirmware)
+		assert.Len(t, result.DICEClaimsTrustedFirmware.Measurements.Layers, 3)
+	})
+
+	t.Run("no reference for the image", func(t *testing.T) {
+		stmt, nonce := statement(t)
+		_, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{ExpectedNonce: nonce})
+		assert.ErrorIs(t, err, dice.ErrLayerReferenceNotFound)
+	})
+
+	t.Run("unanchored", func(t *testing.T) {
+		stmt, _ := statement(t)
+		_, err := NewVerifier(nil).Verify(stmt, &VerifyOptions{AllowSelfSigned: true})
+		assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
+	})
 }
