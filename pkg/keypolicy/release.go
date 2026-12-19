@@ -78,6 +78,7 @@ type (
 // replacement decodes into a fresh ReleaseCondition. A list data gives is
 // decoded into fresh storage: a list c shares with another condition is
 // never written into, and [null] never keeps the entry it would overwrite.
+// A member given as null keeps the field (fieldGiven).
 // A field the condition does not define is refused, whatever decoder calls
 // this, so an unknown restriction is never ignored. A null data leaves c as
 // it was.
@@ -103,15 +104,24 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 }
 
 // fieldGiven reports whether keys, the object members of the decoded data,
-// name f, matching its JSON name case-insensitively as the decoder does.
+// name f, matching its JSON name case-insensitively as the decoder does,
+// with a value other than null. A null member keeps the field of the
+// condition decoded onto, as the decoder keeps a string it is given null
+// for: an update never lowers a stored minimum root class, drops a list of
+// restrictions or zeroes the age by naming it null.
 func fieldGiven(keys map[string]json.RawMessage, f reflect.StructField) bool {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	for k := range keys {
-		if strings.EqualFold(k, name) {
-			return true
+	given := false
+	for k, v := range keys {
+		if !strings.EqualFold(k, name) {
+			continue
 		}
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return false
+		}
+		given = true
 	}
-	return false
+	return given
 }
 
 // UnmarshalJSON replaces m with the launch measurement data gives, refusing
@@ -200,20 +210,6 @@ func (c *ReleaseCondition) validAge() string {
 		return fmt.Sprintf("maximum evidence age %d seconds exceeds %d", c.MaxEvidenceAgeSeconds, maxEvidenceAgeSeconds)
 	}
 	return ""
-}
-
-// validAtWrite is the check a policy write applies (Store.Put and
-// Store.CompareAndPut): the root class and vTPM boundary rules, and a
-// maximum age that fits a time.Duration. It does not refuse an omitted
-// (zero) age: Validate judges the rest when the key is released.
-func (c *ReleaseCondition) validAtWrite() error {
-	if reason := c.validRootClass(); reason != "" {
-		return &InvalidReleaseConditionError{Reason: reason}
-	}
-	if reason := c.validAge(); reason != "" {
-		return &InvalidReleaseConditionError{Reason: reason}
-	}
-	return nil
 }
 
 // validRootClass checks MinRootClass and VTPMBoundaries: a known class, and

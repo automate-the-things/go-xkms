@@ -152,7 +152,7 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrNoReleasePolicy` | Step 2: the key has no release condition |
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
-| `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set |
+| `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set; a release refused for it is audited as `no-allowed-algorithm` (the bound offer names no suite the release is wrapped with, or its binding hash is not computed) |
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
 | `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
