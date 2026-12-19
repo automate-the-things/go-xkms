@@ -1362,8 +1362,15 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 // Credential Management Methods
 
 // SubmitCredential submits a credential for manual mode.
+//
+// KeystoreService has no RPC for it, so go-qrdb derives no tool: it stays on
+// xkmsd's credentials.submit tool, which pkg/api/mcp serves.
 func (t *Transport) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
-	return t.keystore().SubmitCredential(ctx, req)
+	var result transport.CredentialSubmitResponse
+	if err := t.rpcCall(ctx, "credentials.submit", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // GetCredentialStrategy returns the configured credential strategy.

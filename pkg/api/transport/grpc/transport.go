@@ -606,12 +606,13 @@ func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string
 		return false, ErrNotConnected
 	}
 
-	// Try to get the certificate - if it fails, it doesn't exist
-	_, err := t.client.GetCert(ctx, &pb.GetCertRequest{KeyId: keyID})
+	// Ask the server: an error (a refusal, an unreachable server) is
+	// reported, never read as "no certificate".
+	resp, err := t.client.CertExists(ctx, &pb.CertExistsRequest{KeyId: keyID})
 	if err != nil {
-		return false, nil
+		return false, &errs.Wrapped{Msg: "certificate exists failed", Err: err}
 	}
-	return true, nil
+	return resp.GetExists(), nil
 }
 
 // ImportKey imports a key.
