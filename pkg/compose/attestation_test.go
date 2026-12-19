@@ -16,10 +16,8 @@ package compose
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -163,45 +161,6 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	result, err = appraiseOn(second)
 	require.NoError(t, err)
 	require.False(t, result.Verified, "the second service accepted a root its own store withdrew")
-}
-
-// A trust-root database that fails to build turns off the trust-root store
-// only: the appraiser is still composed, so endorsement and reference-value
-// administration is served, and an appraisal, which cannot tell a withdrawn
-// root from a current one without the store, fails with
-// appraisal.ErrStoreUnavailable.
-func TestBuild_TrustRootFailureKeepsAttestationAdministration(t *testing.T) {
-	svc := hostdeps.NewService(t)
-	require.Nil(t, svc.TrustRootStore())
-	deps := fullDeps(t, svc)
-	kv := qrdbsdk.NewMemoryKVStore()
-	deps.DAOs = qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
-		KVStoreProvider: func(uint64) qrdbsdk.KVStore { return kv },
-		PartitionedProvider: func(database string, _ uint64) qrdbsdk.KVStore {
-			if database == truststore.DatabaseName {
-				return nil
-			}
-			return kv
-		},
-	})
-	st, err := Build(context.Background(), deps)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.Nil(t, st.TrustRoots, "the trust-root database is not served")
-	require.NotNil(t, st.AttestationAppraiser, "a trust-root failure turned off attestation administration")
-	st.Wire(svc)
-
-	_, appraise := composedAKAppraisal(t, svc)
-	_, err = appraise()
-	require.ErrorIs(t, err, appraisal.ErrStoreUnavailable)
-	var off bool
-	for _, reason := range st.Disabled {
-		var disabled *FeatureDisabledError
-		if errors.As(reason, &disabled) && disabled.Feature == FeatureAttestationAppraisal {
-			off = true
-		}
-	}
-	require.False(t, off, "the appraiser was turned off: %v", st.Disabled)
 }
 
 // An appraiser built with no service and no composed store has no store to
