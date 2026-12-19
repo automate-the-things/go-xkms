@@ -204,6 +204,36 @@ func TestStore_PutTenantFencedOnOperatorRevision(t *testing.T) {
 	require.NoError(t, err)
 }
 
+
+// TestStore_PutTenantPastItsFenceLosesToAnOperatorWrite: an operator write
+// that commits after a tenant write's fence passed, and before that write
+// commits, drops it: the wider tenant policy is never stored.
+func TestStore_PutTenantPastItsFenceLosesToAnOperatorWrite(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, digests(sha256, sha384, sha512))
+	require.NoError(t, err)
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha512))
+	require.NoError(t, err)
+
+	store.afterTenantFence = func() {
+		store.afterTenantFence = nil
+		_, err := store.PutOperator(ctx, 1, digests(sha384, sha512))
+		require.NoError(t, err)
+	}
+	_, err = store.PutTenant(ctx, "tenant-a", 1, digests(sha256, sha384))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+
+	got, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, []cryptoagility.Name{sha512}, got.Policy.Uses[0].Allowed, "the prior policy stands")
+
+	// The aborted stage leaves the tenant writable at its revision.
+	_, err = store.PutTenant(ctx, "tenant-a", 1, digests(sha384))
+	require.NoError(t, err)
+}
+
 // TestStore_PutTenantCandidateInvisibleUntilCommitted: a tenant write the
 // fence later refuses is never seen by a reader, even while it is staged.
 func TestStore_PutTenantCandidateInvisibleUntilCommitted(t *testing.T) {
