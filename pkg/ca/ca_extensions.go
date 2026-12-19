@@ -644,6 +644,11 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	if !ca.initialized.Load() {
 		return ErrNotInitialized
 	}
+	// An unassigned reason is refused before the first storage operation,
+	// so a refused request leaves no revocation or cleanup state behind.
+	if !IsValidRevocationReason(opts.Reason) {
+		return &errs.Detail{Err: ErrInvalidRequest, Detail: fmt.Sprintf("unassigned revocation reason %d", opts.Reason)}
+	}
 
 	if !opts.DeleteKeys {
 		return ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, false)
