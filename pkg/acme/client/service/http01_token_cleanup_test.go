@@ -61,7 +61,6 @@ func readString(t *testing.T, path string) string {
 	return string(b)
 }
 
-
 // http01PendingCount is the number of registrations whose removal is pending.
 func http01PendingCount() int {
 	createdHTTP01TokenFiles.Lock()
