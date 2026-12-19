@@ -362,9 +362,11 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		RevocationStore: revocationStore,
 		BackendForStore: p.BackendForStore,
 		AuditLogger:     p.AuditLogger,
-		// No node has a verifiable-log appender yet (SPEC row
-		// transparency-log, go-qrdb pkg/vlog): until one is wired as
-		// IssuanceLog, this CA issues under the explicit opt-out (#2661).
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and the start-up warning says so (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
 		UnloggedIssuance: true,
 	})
 	if err != nil {
