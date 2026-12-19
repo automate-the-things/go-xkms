@@ -651,4 +651,9 @@ type SignOptions struct {
 	// records it, with authority to delete the key on revocation, before
 	// the certificate becomes visible under its name.
 	issuedKey *types.KeyAttributes
+
+	// resolvedProfile is the provider IssueCertificateWithProfile resolved
+	// and checked for Profile before generating the key; signing applies it
+	// rather than looking Profile up a second time.
+	resolvedProfile ProfileProvider
 }

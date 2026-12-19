@@ -169,14 +169,14 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 
 // mapSignCSRError maps a SignCSR refusal to its gRPC status: a malformed
 // request or SPIFFE kind is InvalidArgument, a SPIFFE kind the caller may not
-// issue is PermissionDenied, a foreign tenant reads as NotFound, and anything
+// issue or an AK profile (owner ruling 2026, #3140) is PermissionDenied, a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
 	var validation *xkms.ErrValidation
 	switch {
 	case errors.As(err, &validation):
 		return status.Error(codes.InvalidArgument, validationMessage(validation))
-	case errors.Is(err, xkms.ErrSPIFFEKindForbidden):
+	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), errors.Is(err, ca.ErrAKProfileRefused):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ca.ErrFleetAgentClaimRequested):
 		return status.Error(codes.InvalidArgument, err.Error())
@@ -184,6 +184,17 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 		return status.Error(codes.NotFound, err.Error())
 	}
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
+}
+
+// mapIssueCertificateError maps an IssueCertificate failure to its gRPC
+// status: generic issuance refusing an AK profile is a permanent policy
+// refusal, PermissionDenied (owner ruling 2026, #3140); anything else is the
+// CA failure it always was.
+func mapIssueCertificateError(err error) error {
+	if errors.Is(err, ca.ErrAKProfileRefused) {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
 }
 
 // IssueCertificate issues a new certificate with the specified parameters.
@@ -215,7 +226,7 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		Algorithm:    req.GetAlgorithm(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
+		return nil, mapIssueCertificateError(err)
 	}
 
 	return &pb.IssueCertificateResponse{
