@@ -233,6 +233,9 @@ func (s *stubClient) GenerateCRL(context.Context, *GenerateCRLRequest) (*Generat
 func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	panic("stub")
 }
+func (s *stubClient) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
+	panic("stub")
+}
 func (s *stubClient) IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
 	panic("stub")
 }
