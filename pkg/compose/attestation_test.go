@@ -16,6 +16,8 @@ package compose
 import (
 	"context"
 	"crypto/x509"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -189,6 +191,35 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	result, err = appraiseOn(second)
 	require.NoError(t, err)
 	require.False(t, result.Verified, "the second service accepted a root its own store withdrew")
+}
+
+
+// TestStores_WireSecondServiceReportsAppraiserBuildFailure: when the
+// appraiser of a second wired service cannot be built (its appraisal or
+// result DAO does not reopen), the cause is recorded in Disabled, not
+// dropped.
+func TestStores_WireSecondServiceReportsAppraiserBuildFailure(t *testing.T) {
+	ctx := context.Background()
+	first := hostdeps.NewService(t)
+	st, err := Build(ctx, fullDeps(t, first))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	st.Wire(first)
+	before := len(st.Disabled)
+
+	daoFailed := errors.New("appraisal DAO did not reopen")
+	st.buildAppraiser = func(*xkms.XKMSService, *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
+		return nil, daoFailed
+	}
+	second := hostdeps.NewService(t)
+	st.Wire(second)
+
+	require.Nil(t, second.AttestationAppraiser())
+	require.Len(t, st.Disabled, before+1, "the second service's appraiser failure was discarded")
+	var buildErr *FeatureBuildError
+	require.ErrorAs(t, st.Disabled[before], &buildErr)
+	require.Equal(t, FeatureAttestationAppraisal, buildErr.Feature)
+	require.ErrorIs(t, st.Disabled[before], daoFailed)
 }
 
 // An appraiser built with no service and no composed store has no store to
