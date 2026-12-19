@@ -799,9 +799,19 @@ func rsaWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttrib
 	if !ok || rsaPub == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyType, Detail: "wrapping key is not RSA"}
 	}
-	// The wrapping key protects the material it wraps: its measured modulus
-	// must be inside the project's RSA bounds, the same rule the export
-	// wrapping helpers apply (go-xkms#2509). A nil modulus measures 0 bits.
+	return rsaPub, nil
+}
+
+// rsaOAEPWrappingPublicKey is rsaWrappingPublicKey for an RSA-OAEP wrap: the
+// wrapping key protects the material it wraps, so its measured modulus must
+// be inside the project's RSA bounds, the same rule the export wrapping
+// helpers apply (go-xkms#2509). A nil modulus measures 0 bits. The legacy
+// PKCS#1 v1.5 wrap keeps rsaWrappingPublicKey's behaviour.
+func rsaOAEPWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*rsa.PublicKey, error) {
+	rsaPub, err := rsaWrappingPublicKey(ctx, b, attrs)
+	if err != nil {
+		return nil, err
+	}
 	bits := 0
 	if rsaPub.N != nil {
 		bits = rsaPub.N.BitLen()
@@ -828,7 +838,7 @@ func rsaWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttrib
 // CK_RSA_PKCS_OAEP_PARAMS) still needs an explicit OAEP-hash field on
 // WrapKeyByIDRequest/UnwrapKeyByIDRequest.
 func wrapRSAOAEP(ctx context.Context, b Backend, attrs *types.KeyAttributes, digest crypto.Hash, label, keyMaterial []byte) ([]byte, error) {
-	rsaPub, err := rsaWrappingPublicKey(ctx, b, attrs)
+	rsaPub, err := rsaOAEPWrappingPublicKey(ctx, b, attrs)
 	if err != nil {
 		return nil, err
 	}
