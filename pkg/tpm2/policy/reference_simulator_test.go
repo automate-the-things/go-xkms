@@ -339,6 +339,38 @@ func TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy(t *testing.T
 // earlier branch stays revoked authorizes through its restored later branch,
 // through the registry and through the key's offline record, which stays at
 // the binding record version every deployed reader takes.
+// TestService_RetriedRevokeMovesTheCounter proves a revoke interrupted after
+// it was stored, before the counter moved, is finished by its retry: the
+// retry moves the counter, so the restored branch's approval, held offline
+// in the key's record, no longer authorizes.
+func TestService_RetriedRevokeMovesTheCounter(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-2", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	record := f.bindingRecord("acme", key)
+	require.NoError(t, f.signOffline("acme", key, record), "the restored branch authorizes offline")
+
+	// The interrupted revoke: the revocation is stored, the counter is not
+	// moved.
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.revoke()
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+	require.NoError(t, f.signOffline("acme", key, record), "the interrupted revoke left the approval redeemable")
+
+	revoked, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, revoked.approved())
+	require.Error(t, f.signOffline("acme", key, record), "the retried revoke moved the counter")
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+}
+
 func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)
