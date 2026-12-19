@@ -14,8 +14,10 @@ package xkms
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
@@ -255,6 +257,64 @@ func TestEnforce_MLDSAVerifies(t *testing.T) {
 		_, err := peVerifyMLDSA(e.svc, sig)
 		require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 	})
+}
+
+
+// handleSigner is a signer whose public half is an opaque handle, as a
+// PKCS#11 token's ML-DSA key is.
+type handleSigner struct{ crypto.Signer }
+
+type handlePublicKey struct{}
+
+func (handleSigner) Public() crypto.PublicKey { return handlePublicKey{} }
+
+// opaqueProvider checks a signature itself, with the key the wrapped
+// backend holds, as a PKCS#11 token does.
+type opaqueProvider struct {
+	types.KeyProvider
+	keys Backend
+}
+
+func (p opaqueProvider) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
+	key, err := p.keys.GetKey(context.Background(), attrs)
+	if err != nil {
+		return err
+	}
+	mpk, err := key.(crypto.Signer).Public().(mldsaPublicKey).MLDSA()
+	if err != nil {
+		return err
+	}
+	return mldsa.Verify(mpk, digest, signature, nil)
+}
+
+type opaqueBackend struct{ Backend }
+
+func (b opaqueBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := b.Backend.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return handleSigner{key.(crypto.Signer)}, nil
+}
+
+func (b opaqueBackend) KeyProvider() types.KeyProvider {
+	return opaqueProvider{KeyProvider: b.Backend.KeyProvider(), keys: b.Backend}
+}
+
+// TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend: an ML-DSA key whose
+// public half is an opaque handle verifies through its backend's verifier.
+func TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend(t *testing.T) {
+	e, sig := peMLDSA(t)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.QuantumAlgorithmMLDSA65)})
+	e.svc.backends["quantum"] = opaqueBackend{e.svc.backends["quantum"]}
+	resp, err := peVerifyMLDSA(e.svc, sig)
+	require.NoError(t, err)
+	assert.True(t, resp.Valid)
+	tampered := append([]byte(nil), sig...)
+	tampered[0] ^= 1
+	resp, err = peVerifyMLDSA(e.svc, tampered)
+	require.NoError(t, err)
+	assert.False(t, resp.Valid, "a changed signature does not verify")
 }
 
 // --- stored-secret: Encrypt and Decrypt ---
