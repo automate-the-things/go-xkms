@@ -300,6 +300,12 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
 
+	// The host's datastore failed to open, which is not a storeless
+	// embedding: the key verbs refuse instead of running unrestricted.
+	_, _, err = h.svc.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorContains(t, err, "crypto policy store failed to open")
+
 	w = h.call(t, http.MethodGet, "/api/v1/ca/certificate", "/api/v1/ca/certificate", nil, nil)
 	assert.Equal(t, http.StatusNotImplemented, w.Code, "no CA is composed, so the CA subsystem is absent")
 
@@ -328,4 +334,9 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 		reasons = append(reasons, reason.Error())
 	}
 	assert.Contains(t, strings.Join(reasons, "\n"), "compose: passwords is off: no DAO factory was supplied")
+
+	// No datastore was configured at all: a storeless embedding, whose
+	// key verbs no crypto policy limits.
+	_, _, err = svc.CryptoPolicies(context.Background())
+	require.NoError(t, err)
 }
