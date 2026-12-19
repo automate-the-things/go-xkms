@@ -347,6 +347,14 @@ func (m *mockCertClient) GenerateCRL(ctx context.Context, req *transport.Generat
 	return nil, nil
 }
 
+func (m *mockCertClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockCertClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockCertClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }

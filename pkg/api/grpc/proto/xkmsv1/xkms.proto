@@ -585,6 +585,17 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:read";
   }
 
+  // OfflineSigningRequests lists the signing requests of the children of an
+  // offline root still waiting for their certificate.
+  rpc OfflineSigningRequests(OfflineSigningRequestsRequest) returns (OfflineSigningRequestsResponse) {
+    option (qrdb.v1.permission) = "certs:read";
+  }
+
+  // ImportIssuedCA imports one CA certificate the offline root signed.
+  rpc ImportIssuedCA(ImportIssuedCARequest) returns (ImportIssuedCAResponse) {
+    option (qrdb.v1.permission) = "certs:issue";
+  }
+
   // ==================== TCG Certificate Operations ====================
 
   // IssueEKCertificate issues an Endorsement Key certificate for a TPM.
@@ -3652,6 +3663,36 @@ message IsRevokedResponse {
   bool revoked = 1;
   int32 reason = 2;
   string message = 3;
+}
+
+// OfflineSigningRequest is the signing request of one child of an offline
+// root.
+message OfflineSigningRequest {
+  string common_name = 1;
+  bytes csr_pem = 2;
+}
+
+// OfflineSigningRequestsRequest asks for the waiting children's requests.
+message OfflineSigningRequestsRequest {}
+
+// OfflineSigningRequestsResponse lists the requests and the identities
+// still waiting.
+message OfflineSigningRequestsResponse {
+  repeated OfflineSigningRequest requests = 1;
+  repeated string awaiting = 2;
+}
+
+// ImportIssuedCARequest carries one CA certificate the offline root signed,
+// PEM or DER.
+message ImportIssuedCARequest {
+  bytes certificate_pem = 1;
+}
+
+// ImportIssuedCAResponse names the identity completed and those still
+// waiting.
+message ImportIssuedCAResponse {
+  string common_name = 1;
+  repeated string awaiting = 2;
 }
 
 // ==================== TCG Certificate Messages ====================

@@ -230,6 +230,14 @@ func (s *stubClient) RevokeCertificate(context.Context, *RevokeCertificateReques
 func (s *stubClient) GenerateCRL(context.Context, *GenerateCRLRequest) (*GenerateCRLResponse, error) {
 	panic("stub")
 }
+
+func (s *stubClient) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
+}
+
+func (s *stubClient) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
 func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	panic("stub")
 }
