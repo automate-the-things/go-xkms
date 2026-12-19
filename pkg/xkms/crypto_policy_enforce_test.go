@@ -198,6 +198,54 @@ func TestEnforce_CiphertextRetiredAfterGrace(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 }
 
+
+// peMetered returns a policy enforcer over keyManagementService, so a key's
+// uses are counted.
+func peMetered(t *testing.T) *policyEnforcer {
+	t.Helper()
+	svc := keyManagementService(t)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	return &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+}
+
+func peSafetyOperations(t *testing.T, svc *XKMSService, keyID string) uint64 {
+	t.Helper()
+	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest(keyID))
+	require.NoError(t, err)
+	return got.Metadata.UsageStats.SafetyOperations
+}
+
+func TestEnforce_EncryptBatchRefusedOutsidePolicy(t *testing.T) {
+	e := peMetered(t)
+	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADChaCha20Poly1305)})
+
+	_, err := e.svc.EncryptBatch(context.Background(), &transport.EncryptBatchRequest{
+		Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("a")}, {Plaintext: []byte("b")}},
+	})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	require.Zero(t, peSafetyOperations(t, e.svc, "aead"), "a refused batch counts no use")
+}
+
+func TestEnforce_DecryptBatchRetiredAfterGrace(t *testing.T) {
+	e := peMetered(t)
+	enc, err := peEncrypt(e.svc, "aead")
+	require.NoError(t, err)
+	items := []transport.DecryptBatchItem{{Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode}}
+
+	e.operator(t, cryptoagility.UseStoredSecret, nil, peRetire(string(types.AEADAES256GCM), peInGrace()))
+	got, err := e.svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: items})
+	require.NoError(t, err)
+	require.Equal(t, []byte("secret"), got.Results[0].Plaintext, "a retired AEAD decrypts inside its grace period")
+
+	e.operator(t, cryptoagility.UseStoredSecret, nil, peRetire(string(types.AEADAES256GCM), pePastGrace()))
+	mid := peSafetyOperations(t, e.svc, "aead")
+	_, err = e.svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: items})
+	require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+	require.Equal(t, mid, peSafetyOperations(t, e.svc, "aead"), "a refused batch counts no use")
+}
+
 // --- key-service-wrap: WrapKeyByID, UnwrapKeyByID, WrapKey and UnwrapKey ---
 
 // peWrapFixture generates a KEK and an exportable target and wraps the

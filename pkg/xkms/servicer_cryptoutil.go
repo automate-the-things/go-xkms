@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -88,6 +89,11 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	if err != nil {
 		return nil, err
 	}
+	// The batch runs the key's AEAD in its default mode, the one Encrypt
+	// checks; a refused batch counts no use.
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, "")); err != nil {
+		return nil, err
+	}
 	sizes := make([]uint64, len(req.Items))
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
@@ -137,6 +143,9 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, "")); err != nil {
 		return nil, err
 	}
 	// Each ciphertext is one decryption.
