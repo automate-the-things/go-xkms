@@ -168,6 +168,21 @@ func TestVerifyReadsTheTrustedFirmwareProfile(t *testing.T) {
 		assert.Len(t, result.DICEClaimsTrustedFirmware.Measurements.Layers, 3)
 	})
 
+	t.Run("a reference with another digest", func(t *testing.T) {
+		stmt, nonce := tfwLeafStatement(t, elliptic.P256())
+		opts := tfwOptions(t, nonce)
+		// The model, tag-id and layer names stay the reference's; only the
+		// fw layer's digest differs from the one the device measured.
+		files := opts.DICELayerReferences[0].Tag.Files
+		require.Len(t, files, 3)
+		files[1].Digest.Value = bytes.Repeat([]byte{0x23}, 32)
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+		assert.ErrorIs(t, err, dice.ErrLayerMismatch)
+		require.NotNil(t, result)
+		assert.False(t, result.Valid)
+		assert.Nil(t, result.DICEClaimsTrustedFirmware)
+	})
+
 	t.Run("no reference for the image", func(t *testing.T) {
 		stmt, nonce := tfwLeafStatement(t, elliptic.P256())
 		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{ExpectedNonce: nonce})
@@ -437,6 +452,21 @@ func TestVerifyReadsTheSecondTrustedFirmwareRevision(t *testing.T) {
 		assert.Nil(t, result.DICEClaimsV2)
 		require.NotNil(t, result.DICEClaimsTrustedFirmware)
 		assert.Len(t, result.DICEClaimsTrustedFirmware.Measurements.Layers, 3)
+	})
+
+	t.Run("a reference with another digest", func(t *testing.T) {
+		stmt, nonce := statement(t)
+		opts := tfwOptions(t, nonce)
+		// The model, tag-id and layer names stay the reference's; only the
+		// fw layer's digest differs from the one the device measured.
+		files := opts.DICELayerReferences[0].Tag.Files
+		require.Len(t, files, 3)
+		files[1].Digest.Value = bytes.Repeat([]byte{0x23}, 32)
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, opts)
+		assert.ErrorIs(t, err, dice.ErrLayerMismatch)
+		require.NotNil(t, result)
+		assert.False(t, result.Valid)
+		assert.Nil(t, result.DICEClaimsTrustedFirmware)
 	})
 
 	t.Run("no reference for the image", func(t *testing.T) {
