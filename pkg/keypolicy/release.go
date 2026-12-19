@@ -82,6 +82,12 @@ type ReleaseCondition struct {
 	// encodes it back as read, so a stored record re-encodes to its stored
 	// bytes and a guarded write of it compares equal.
 	legacyLaunch json.RawMessage
+
+	// legacyZeroAge reports that max_evidence_age_seconds was read as an
+	// explicit 0, as the store wrote it before the field had omitempty.
+	// While MaxEvidenceAgeSeconds is still 0, the condition encodes it back,
+	// so the stored record re-encodes to its stored bytes.
+	legacyZeroAge bool
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
@@ -93,11 +99,17 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	type plain ReleaseCondition
 	var doc struct {
 		*plain
-		LaunchMeasurements json.RawMessage `json:"launch_measurements,omitempty"`
+		LaunchMeasurements    json.RawMessage `json:"launch_measurements,omitempty"`
+		MaxEvidenceAgeSeconds *int64          `json:"max_evidence_age_seconds,omitempty"`
 	}
 	doc.plain = (*plain)(c)
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
+	}
+	c.MaxEvidenceAgeSeconds, c.legacyZeroAge = 0, false
+	if doc.MaxEvidenceAgeSeconds != nil {
+		c.MaxEvidenceAgeSeconds = *doc.MaxEvidenceAgeSeconds
+		c.legacyZeroAge = c.MaxEvidenceAgeSeconds == 0
 	}
 	digests, legacy, err := decodeLaunchMeasurements(doc.LaunchMeasurements)
 	if err != nil {
@@ -112,12 +124,30 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON encodes the condition with its launch measurements as bare
 // base64 digests, except a condition read in the old form whose launch
-// measurements are unchanged: those are encoded as they were read.
+// measurements are unchanged: those are encoded as they were read. A
+// condition read with an explicit zero evidence age, still zero, encodes
+// it back.
 func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 	type plain ReleaseCondition
-	enc, err := json.Marshal(plain(c))
-	if err != nil || c.legacyLaunch == nil {
-		return enc, err
+	p := plain(c)
+	zeroAge := c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0
+	if zeroAge {
+		p.MaxEvidenceAgeSeconds = 1 // a placeholder the stored 0 replaces
+	}
+	enc, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	if zeroAge {
+		// The field is the last that can hold this text: min_tcb, the only
+		// earlier object, precedes it, and later fields are strings.
+		key := []byte(`"max_evidence_age_seconds":1`)
+		if i := bytes.LastIndex(enc, key); i >= 0 {
+			enc[i+len(key)-1] = '0'
+		}
+	}
+	if c.legacyLaunch == nil {
+		return enc, nil
 	}
 	read, _, err := decodeLaunchMeasurements(c.legacyLaunch)
 	if err != nil || !slices.EqualFunc(read, c.LaunchMeasurements, bytes.Equal) {
