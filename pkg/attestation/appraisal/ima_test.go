@@ -108,7 +108,7 @@ func withPCR(idx uint32, value []byte) map[uint32][]byte {
 	return pcrs
 }
 
-func checkOf(r *AttestationResult, name string) AppraisalCheck {
+func findCheck(r *AttestationResult, name string) AppraisalCheck {
 	for _, c := range r.Checks {
 		if c.Name == name {
 			return c
@@ -130,7 +130,7 @@ func TestAppraise_NoListMeansNoOSClaim(t *testing.T) {
 	if result.IMAMeasurements != nil || result.IMAPolicyExceptions != nil {
 		t.Fatalf("os claims without a list: %+v %v", result.IMAMeasurements, result.IMAPolicyExceptions)
 	}
-	if c := checkOf(result, AppraisalCheckIMALog); c.Name != "" {
+	if c := findCheck(result, AppraisalCheckIMALog); c.Name != "" {
 		t.Fatalf("ima-log check without a list: %+v", c)
 	}
 	if !result.Verified {
@@ -166,7 +166,7 @@ func TestAppraise_UnanchoredNeverAffirms(t *testing.T) {
 	list, pcr10 := genuineIMAList()
 
 	result := w.appraiseIMA(t, ref, list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") {
 		t.Fatalf("ima-log = %+v, want absent and unanchored", check)
 	}
@@ -209,7 +209,7 @@ func TestAppraise_WrongFileIsNamed(t *testing.T) {
 	list, pcr10 := appraisaltest.IMAList(entries...)
 
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a file, spaced"`) {
 		t.Fatalf("ima-log = %+v, want forged naming the file", check)
 	}
@@ -236,7 +236,7 @@ func TestAppraise_UnknownFile(t *testing.T) {
 
 	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, `"/var/lib/data/state.db"`) {
 		t.Fatalf("ima-log = %+v, want absent naming the unknown file", check)
 	}
@@ -280,7 +280,7 @@ func TestAppraise_QuoteWithoutRegister10IsUnanchored(t *testing.T) {
 	list, _ := genuineIMAList()
 
 	result := w.appraiseIMA(t, ref, list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "register 10") {
 		t.Fatalf("ima-log = %+v, want absent naming register 10", check)
 	}
@@ -305,7 +305,7 @@ func TestAppraise_ResetRegister10WithOtherRegistersIsUnanchored(t *testing.T) {
 	// The signed baseline holds another value of register 10.
 	w := newIMAWorld(t, withPCR(10, appraisaltest.ExtendSHA256(reset, reset)))
 	result := w.appraiseIMA(t, withPCR(10, reset), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") {
 		t.Fatalf("ima-log = %+v, want absent and unanchored", check)
 	}
@@ -328,7 +328,7 @@ func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 	// boot_aggregate matches and every file is signed.
 	list, pcr10 := genuineIMAList()
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
+	if check := findCheck(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
 		t.Fatalf("ima-log = %+v, verified %v; want the list without the other register's entry to pass", check, result.Verified)
 	}
 
@@ -339,7 +339,7 @@ func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 	mixed := append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(imaBoot()), entries[0], trojan}, entries[1:]...)
 	list, pcr10 = appraisaltest.IMAList(mixed...)
 	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "another register") || strings.Contains(check.Reason, "boot_aggregate") {
 		t.Fatalf("ima-log = %+v, want absent naming only the other register's entries", check)
 	}
@@ -358,7 +358,7 @@ func TestAppraise_EmptyListIsMalformed(t *testing.T) {
 	nonce := []byte("ima-nonce")
 	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, imaBoot(), []byte{}, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "empty") {
 		t.Fatalf("ima-log = %+v, want forged naming the empty list", check)
 	}
@@ -555,7 +555,7 @@ func TestFileConditions_RefusedAtUploadAndAppraisal(t *testing.T) {
 	}
 	list, pcr10 := genuineIMAList()
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome == AppraisalPass || result.Verified {
+	if check := findCheck(result, AppraisalCheckIMALog); check.Outcome == AppraisalPass || result.Verified {
 		t.Fatalf("ima-log = %+v verified=%t, want a conditional file policy never to pass", check, result.Verified)
 	}
 }
@@ -619,7 +619,7 @@ func TestAppraise_BootAggregate(t *testing.T) {
 			pcrs := maps.Clone(tc.quoted)
 			pcrs[10] = pcr10
 			result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
-			check := checkOf(result, AppraisalCheckIMALog)
+			check := findCheck(result, AppraisalCheckIMALog)
 			if check.Outcome != tc.want || !strings.Contains(check.Reason, tc.reason) {
 				t.Fatalf("ima-log = %+v, want %s naming %q", check, tc.want, tc.reason)
 			}
@@ -643,7 +643,7 @@ func TestAppraise_BaselineOfRegister10AloneIsAbsent(t *testing.T) {
 	w := newIMAWorld(t, only10)
 
 	result := w.appraiseIMA(t, only10, list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckBaseline)
+	check := findCheck(result, AppraisalCheckBaseline)
 	if check.Outcome != AppraisalAbsent || check.Reason != reasonNothingToCompare || result.Verified {
 		t.Fatalf("baseline = %+v, verified %v, want absent: nothing to compare", check, result.Verified)
 	}
@@ -686,7 +686,7 @@ func TestAppraise_PCROnlyManifestKeepsRegister10(t *testing.T) {
 			if got := outcomeOf(result, AppraisalCheckBaseline); got != tc.baseline {
 				t.Fatalf("baseline = %s, want %s: register 10 stays in the fixed comparison", got, tc.baseline)
 			}
-			check := checkOf(result, AppraisalCheckIMALog)
+			check := findCheck(result, AppraisalCheckIMALog)
 			if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, reasonNoFilePolicy) {
 				t.Fatalf("ima-log = %+v, want absent: no os file policy", check)
 			}
@@ -712,7 +712,7 @@ func TestAppraise_QuoteFactsWithoutReferenceValues(t *testing.T) {
 	other := appraisaltest.IMABootAggregate(withPCR(0, bytes.Repeat([]byte{0xAA}, 32)))
 	list, pcr10 := appraisaltest.IMAList(other, imaEntries()[0], violation)
 	result := w.appraiseIMANamed(t, withPCR(10, pcr10), list, nonce, nonce, "missing")
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "boot_aggregate does not match") {
 		t.Fatalf("ima-log = %+v, want forged: the boot_aggregate contradicts the quote", check)
 	}
@@ -722,7 +722,7 @@ func TestAppraise_QuoteFactsWithoutReferenceValues(t *testing.T) {
 
 	list, pcr10 = appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()), imaEntries()[0], violation)
 	result = w.appraiseIMANamed(t, withPCR(10, pcr10), list, nonce, nonce, "missing")
-	check = checkOf(result, AppraisalCheckIMALog)
+	check = findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "no signed reference values") || !strings.Contains(check.Reason, "could not measure") {
 		t.Fatalf("ima-log = %+v, want absent naming the missing reference values and the violation", check)
 	}
@@ -747,7 +747,7 @@ func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
 
 	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, imaBoot(), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
 		t.Fatalf("ima-log = %+v, want absent: unsupported template ima-buf", check)
 	}
@@ -788,7 +788,7 @@ func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
 
 	list, pcr10 := withSuffix(true)
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a file, spaced"`) {
 		t.Fatalf("ima-log = %+v, want forged naming the file", check)
 	}
@@ -799,7 +799,7 @@ func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
 
 	list, pcr10 = withSuffix(false)
 	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	check = checkOf(result, AppraisalCheckIMALog)
+	check = findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
 		t.Fatalf("ima-log = %+v, want absent naming the unsupported suffix", check)
 	}
@@ -864,7 +864,7 @@ func TestAppraise_BootAggregateAloneJudgesNoFile(t *testing.T) {
 	w := newIMAWorld(t, imaBoot())
 	list, pcr10 := appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()))
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "no file") {
 		t.Fatalf("ima-log = %+v, want absent: no file judged", check)
 	}
@@ -928,7 +928,7 @@ func TestAppraise_InvalidPCRSetStillAppraisesTheList(t *testing.T) {
 	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
 		t.Fatalf("checks = %+v, want the quote forged", result.Checks)
 	}
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") {
 		t.Fatalf("ima-log = %+v, want absent: unanchored", check)
 	}
@@ -1038,7 +1038,7 @@ func TestAppraise_IndependentVector(t *testing.T) {
 
 	nonce := []byte("ima-nonce")
 	result := w.appraiseIMA(t, pcrs, list, nonce, nonce)
-	if check := checkOf(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
+	if check := findCheck(result, AppraisalCheckIMALog); check.Outcome != AppraisalPass || !result.Verified {
 		t.Fatalf("ima-log = %+v, verified %v; want the independent vector to pass", check, result.Verified)
 	}
 	m := result.IMAMeasurements

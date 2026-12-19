@@ -512,6 +512,202 @@ func TestNewIssuer_RefusesKeyThatMisfitsAlgorithm(t *testing.T) {
 	}
 }
 
+// stageAt is a stage claim of class at PCR pcr, event pos.
+func stageAt(stage, class string, pcr, pos uint32) appraisal.StageClaim {
+	return appraisal.StageClaim{Stage: stage, Class: class, Register: &pcr, Position: &pos, Algorithm: "sha256", Digest: make([]byte, 32)}
+}
+
+// stagedAppraisal is a verified TPM appraisal whose stage table named
+// firmware and boot stages.
+func stagedAppraisal() *appraisal.AttestationResult {
+	ar := tpmAppraisal()
+	ar.Checks[2].Outcome = appraisal.AppraisalPass // the event log replayed
+	ar.FirmwareStages = appraisal.StageList{
+		{Stage: "boot-rom", Class: appraisal.StageEndorsed, Report: "hardware-report"},
+		stageAt("trusted-firmware", appraisal.StageMeasured, 0, 0),
+	}
+	ar.BootStages = appraisal.StageList{stageAt("kernel", appraisal.StageMeasured, 4, 0)}
+	return ar
+}
+
+// The firmware layer has a signed result of its own only when the
+// appraisal made firmware stage claims. It rests on the same quote, log
+// and baseline as the boot layer and lists its stages; the boot result
+// lists the boot stages. A layer with an unlisted event warns.
+func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
+	iss, key := newIssuer(t)
+	ar := stagedAppraisal()
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[0].Layer != LayerHardware || rs[1].Layer != LayerFirmware || rs[2].Layer != LayerBoot {
+		t.Fatalf("layers = %+v, want hardware, firmware, boot", rs)
+	}
+	firmware, boot := rs[1], rs[2]
+	want := TrustVector{InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Configuration: ValueAffirming}
+	if firmware.TrustVector != want || firmware.Status != TierAffirming || firmware.Class != ClassTPM2 {
+		t.Fatalf("firmware = %+v (%s), want %+v", firmware.TrustVector, firmware.Status, want)
+	}
+	if len(firmware.Basis.Stages) != 2 || firmware.Basis.Stages[0].Stage != "boot-rom" || firmware.Basis.Stages[1].Stage != "trusted-firmware" {
+		t.Fatalf("firmware stages = %+v", firmware.Basis.Stages)
+	}
+	if len(firmware.Basis.Checks) != 3 || firmware.Basis.ReferenceValues != "golden" || firmware.Basis.ManifestID != "manifest-1" {
+		t.Fatalf("firmware basis = %+v, want the quote, log and baseline against the stage table", firmware.Basis)
+	}
+	if len(boot.Basis.Stages) != 1 || boot.Basis.Stages[0].Stage != "kernel" || boot.Status != TierAffirming {
+		t.Fatalf("boot = %+v (%s), want the kernel stage, affirming", boot.Basis, boot.Status)
+	}
+	if rs[0].ID == rs[1].ID || rs[1].ID == rs[2].ID {
+		t.Fatal("layers share a result ID")
+	}
+	tokens, err := iss.IssueResults("acme", ar)
+	if err != nil || len(tokens) != 3 {
+		t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+	}
+	signed, err := Verify(tokens[1], key.Public(), es256, fixedAt.Add(time.Minute))
+	if err != nil || signed.Layer != LayerFirmware || len(signed.Basis.Stages) != 2 {
+		t.Fatalf("signed firmware result = %+v, %v", signed, err)
+	}
+
+	t.Run("UnlistedEventWarns", func(t *testing.T) {
+		// The appraiser leaves the shared baseline absent when either
+		// layer's stages do not affirm; the fixture does the same.
+		ar := stagedAppraisal()
+		ar.FirmwareStages = append(ar.FirmwareStages, stageAt("", appraisal.StageUnlisted, 0, 1))
+		ar.Checks[3] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalAbsent, Reason: "the stage table does not affirm the boot"}
+		rs, err := iss.Results("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rs[1].TrustVector.Executables != ValueWarning || rs[1].Status != TierWarning {
+			t.Fatalf("firmware = %+v (%s), want its executables warning", rs[1].TrustVector, rs[1].Status)
+		}
+		if rs[2].Status != TierAffirming {
+			t.Fatalf("boot status = %s, want affirming: the unlisted event is a firmware one", rs[2].Status)
+		}
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		firmware, err := Verify(tokens[1], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil || firmware.Status != TierWarning {
+			t.Fatalf("signed firmware = %+v, %v; want warning", firmware, err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil || boot.Status != TierAffirming || boot.TrustVector.Configuration != ValueAffirming {
+			t.Fatalf("signed boot = %+v, %v; want affirming", boot, err)
+		}
+		if baseline := boot.Basis.Checks[len(boot.Basis.Checks)-1]; baseline.Name != appraisal.AppraisalCheckBaseline || baseline.Outcome != appraisal.AppraisalAbsent {
+			t.Fatalf("signed boot basis = %+v, want the appraisal's absent baseline recorded", boot.Basis.Checks)
+		}
+	})
+	t.Run("AbsentStageWarns", func(t *testing.T) {
+		ar := stagedAppraisal()
+		ar.FirmwareStages[0] = appraisal.StageClaim{Stage: "boot-rom", Class: appraisal.StageAbsent}
+		rs, err := iss.Results("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rs[1].TrustVector.Executables != ValueWarning {
+			t.Fatalf("firmware = %+v, want its executables warning", rs[1].TrustVector)
+		}
+	})
+	t.Run("FirmwareOnlyAbsentStageKeepsBootFromAffirming", func(t *testing.T) {
+		// A firmware-only table with an absent stage: the appraiser leaves
+		// the shared baseline absent and makes no boot stage claim. The
+		// boot result has no stage of its own to affirm, so it keeps the
+		// absent baseline and does not affirm.
+		ar := stagedAppraisal()
+		ar.BootStages = nil
+		ar.FirmwareStages[0] = appraisal.StageClaim{Stage: "boot-rom", Class: appraisal.StageAbsent}
+		ar.Checks[3] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalAbsent, Reason: "the stage table does not affirm the boot"}
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if boot.Layer != LayerBoot || boot.Status == TierAffirming ||
+			boot.TrustVector.Executables == ValueAffirming || boot.TrustVector.Configuration == ValueAffirming {
+			t.Fatalf("signed boot = %+v (%s), want no affirming executables or configuration", boot.TrustVector, boot.Status)
+		}
+	})
+	t.Run("ForgedLaunchLogStaysInBoot", func(t *testing.T) {
+		// A forged container launch log judges what ran after the
+		// firmware: the firmware result, whose quote, replay, baseline and
+		// stages all passed, still affirms; the boot result does not.
+		ar := stagedAppraisal()
+		ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckLaunchLog, appraisal.AppraisalForged))
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		firmware, err := Verify(tokens[1], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if firmware.Layer != LayerFirmware || firmware.Status != TierAffirming || firmware.TrustVector.Executables != ValueAffirming {
+			t.Fatalf("signed firmware = %+v (%s), want affirming", firmware.TrustVector, firmware.Status)
+		}
+		for _, c := range firmware.Basis.Checks {
+			if c.Name == appraisal.AppraisalCheckLaunchLog {
+				t.Fatalf("firmware basis holds the launch-log check: %+v", firmware.Basis.Checks)
+			}
+		}
+		if boot.Layer != LayerBoot || boot.TrustVector.Executables != ValueContraindicated || boot.Status == TierAffirming {
+			t.Fatalf("signed boot = %+v (%s), want its executables contraindicated", boot.TrustVector, boot.Status)
+		}
+	})
+	t.Run("BootStagesOnly", func(t *testing.T) {
+		ar := stagedAppraisal()
+		ar.FirmwareStages = nil
+		ar.BootStages = append(ar.BootStages, stageAt("", appraisal.StageUnlisted, 4, 1))
+		rs, err := iss.Results("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 2 || rs[1].Layer != LayerBoot || len(rs[1].Basis.Stages) != 2 || rs[1].TrustVector.Executables != ValueWarning {
+			t.Fatalf("results = %+v, want hardware and a warning boot result with its stages", rs)
+		}
+	})
+}
+
+// An appraisal without stage claims gives the same two results as before:
+// hardware then boot, and a boot basis with no stages member.
+func TestResults_OldConsumersSeeTheSameTwo(t *testing.T) {
+	iss, key := newIssuer(t)
+	tokens, err := iss.IssueResults("acme", tpmAppraisal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens) != 2 {
+		t.Fatalf("IssueResults = %d tokens, want two", len(tokens))
+	}
+	for n, layer := range []Layer{LayerHardware, LayerBoot} {
+		r, err := Verify(tokens[n], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Layer != layer || r.Basis.Stages != nil {
+			t.Fatalf("result %d = layer %s with stages %+v, want %s without stages", n, r.Layer, r.Basis.Stages, layer)
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(strings.Split(tokens[n], ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(payload), `"stages"`) {
+			t.Fatalf("%s payload %s carries a stages member", layer, payload)
+		}
+	}
+}
+
 // vmResult is the unsigned vm layer result of a vTPM on a hypervisor whose
 // host's stored result affirms.
 func vmResult() Result {

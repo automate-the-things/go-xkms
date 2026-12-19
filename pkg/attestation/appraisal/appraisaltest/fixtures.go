@@ -290,7 +290,7 @@ var swidHashAlgs = map[crypto.Hash]uint64{
 // SignCoRIMDigests is SignCoRIM over digests in any mix of PCR banks: one
 // measurement per PCR, carrying every digest given for it.
 func SignCoRIMDigests(digests []PCRDigest, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
-	return SignCoRIMFiles(digests, nil, nil, signer, chain)
+	return signCoRIMFiles(digests, nil, nil, nil, signer, chain)
 }
 
 // FileDigest is the expected digest of one file, in the algorithm Hash.
@@ -326,6 +326,16 @@ func SignCoRIMIndexedFiles(digests []PCRDigest, files []FileDigest, folders []st
 // signCoRIMFiles signs the CoRIM of SignCoRIMFiles; osIndex, when not nil,
 // is the index of the file entries' os environment.
 func signCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, osIndex *uint64, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	platform, err := platformReferenceValue(digests)
+	if err != nil {
+		return nil, err
+	}
+	return signReferenceValues([]comid.ReferenceValue{platform}, files, folders, osIndex, signer, chain)
+}
+
+// platformReferenceValue is the reference value holding the final PCR
+// digests, one uint-keyed measurement per register.
+func platformReferenceValue(digests []PCRDigest) (comid.ReferenceValue, error) {
 	byIndex := make(map[uint32][]PCRDigest)
 	for _, d := range digests {
 		byIndex[d.Index] = append(byIndex[d.Index], d)
@@ -340,12 +350,12 @@ func signCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, o
 	for _, idx := range indices {
 		m, err := comid.NewMeasurement(uint64(idx), comid.UintType)
 		if err != nil {
-			return nil, &FixtureError{Step: "measurement", Cause: err}
+			return comid.ReferenceValue{}, &FixtureError{Step: "measurement", Cause: err}
 		}
 		for _, d := range byIndex[idx] {
 			alg, ok := swidHashAlgs[d.Hash]
 			if !ok {
-				return nil, &FixtureError{Step: "measurement digest " + d.Hash.String()}
+				return comid.ReferenceValue{}, &FixtureError{Step: "measurement digest " + d.Hash.String()}
 			}
 			m.AddDigest(alg, d.Value)
 		}
@@ -353,12 +363,63 @@ func signCoRIMFiles(digests []PCRDigest, files []FileDigest, folders []string, o
 	}
 	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
 	class.SetVendor("Example Vendor").SetModel("Example Platform")
-	c := comid.NewComid().SetTagIdentity("platform-reference-values", 0).AddReferenceValue(comid.ReferenceValue{
-		Environment:  comid.Environment{Class: class},
-		Measurements: *measurements,
-	})
-	if c == nil {
-		return nil, &FixtureError{Step: "comid"}
+	return comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements}, nil
+}
+
+// StageEntry is one entry of a stage table: a component reference value
+// that names a boot stage (the class model) and its layer (the class
+// layer). PCR and Ordinal place the event: the Ordinal-th event extended
+// into PCR. A nil PCR is a stage the hardware root vouches for, which no
+// register records. Digests holds the event's digest per bank.
+type StageEntry struct {
+	Stage   string
+	Layer   uint64
+	PCR     *uint32
+	Ordinal uint64
+	Digests map[crypto.Hash][]byte
+}
+
+// SignCoRIMStages builds a signed CoRIM holding the final PCR digests, as
+// SignCoRIMDigests does, and one component reference value per stage.
+func SignCoRIMStages(digests []PCRDigest, stages []StageEntry, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	platform, err := platformReferenceValue(digests)
+	if err != nil {
+		return nil, err
+	}
+	values := []comid.ReferenceValue{platform}
+	for _, stage := range stages {
+		var m *comid.Measurement
+		if stage.PCR != nil {
+			if m, err = comid.NewMeasurement(uint64(*stage.PCR), comid.UintType); err != nil {
+				return nil, &FixtureError{Step: "stage measurement", Cause: err}
+			}
+		} else {
+			m = &comid.Measurement{}
+		}
+		for _, hash := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+			if value, ok := stage.Digests[hash]; ok {
+				m.AddDigest(swidHashAlgs[hash], value)
+			}
+		}
+		class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+		class.SetVendor("Example Vendor").SetModel(stage.Stage).SetLayer(stage.Layer).SetIndex(stage.Ordinal)
+		measurements := comid.NewMeasurements()
+		measurements.AddMeasurement(m)
+		values = append(values, comid.ReferenceValue{Environment: comid.Environment{Class: class}, Measurements: *measurements})
+	}
+	return signReferenceValues(values, nil, nil, nil, signer, chain)
+}
+
+// signReferenceValues signs a CoRIM holding one CoMID with values and the
+// file entries of signCoRIMFiles; osIndex, when not nil, is the index of
+// the file entries' os environment.
+func signReferenceValues(values []comid.ReferenceValue, files []FileDigest, folders []string, osIndex *uint64, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	c := comid.NewComid().SetTagIdentity("platform-reference-values", 0)
+	for _, value := range values {
+		c = c.AddReferenceValue(value)
+		if c == nil {
+			return nil, &FixtureError{Step: "comid"}
+		}
 	}
 	paths, err := addFileEntries(c, files, folders, osIndex)
 	if err != nil {
@@ -454,6 +515,17 @@ type Quote struct {
 // SignQuote builds a TPMS_ATTEST of type quote over the SHA-256 bank values
 // pcrs with nonce as qualifying data, signed by ak, as TPM2_Quote produces.
 func SignQuote(ak *AttestationKey, pcrs map[uint32][]byte, nonce []byte) (*Quote, error) {
+	return SignQuoteBank(ak, crypto.SHA256, pcrs, nonce)
+}
+
+// SignQuoteBank is SignQuote over the values of the bank of hash, SHA-256
+// or SHA-384. The PCR digest is the signing scheme's, SHA-256, whatever the
+// bank.
+func SignQuoteBank(ak *AttestationKey, hash crypto.Hash, pcrs map[uint32][]byte, nonce []byte) (*Quote, error) {
+	bank := tpm2.TPMAlgSHA256
+	if hash == crypto.SHA384 {
+		bank = tpm2.TPMAlgSHA384
+	}
 	indices := make([]uint32, 0, len(pcrs))
 	for idx := range pcrs {
 		indices = append(indices, idx)
@@ -473,7 +545,7 @@ func SignQuote(ak *AttestationKey, pcrs map[uint32][]byte, nonce []byte) (*Quote
 		ClockInfo:       tpm2.TPMSClockInfo{Clock: 1, Safe: true},
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
 			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
-				Hash:      tpm2.TPMAlgSHA256,
+				Hash:      bank,
 				PCRSelect: tpm2.PCClientCompatible.PCRs(selection...),
 			}}},
 			PCRDigest: tpm2.TPM2BDigest{Buffer: h.Sum(nil)},

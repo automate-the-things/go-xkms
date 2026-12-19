@@ -70,6 +70,10 @@ const (
 	// TypeStringList is a list of strings, such as the folders the signed
 	// reference values excuse (ima_policy_exceptions).
 	TypeStringList Type = "string_list"
+	// TypeStageList is a list of boot stages, each with its stage name, the
+	// register and position of its event (none for a stage the hardware
+	// root vouches for), and the digest with its algorithm.
+	TypeStageList Type = "stage_list"
 )
 
 var (
@@ -77,7 +81,7 @@ var (
 	layers  = []Layer{LayerHardware, LayerFirmware, LayerBoot, LayerOS, LayerNode,
 		LayerVM, LayerUnit, LayerApplication, LayerProperties, LayerDeclarations}
 	levels = []Level{LevelPublic, LevelMember, LevelCustomer, LevelParty}
-	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest, TypeObject, TypeStringList}
+	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest, TypeObject, TypeStringList, TypeStageList}
 )
 
 // rank orders a level: a lower rank is a wider audience.

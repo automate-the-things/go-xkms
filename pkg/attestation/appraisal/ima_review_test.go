@@ -42,7 +42,7 @@ func TestAppraise_OversizeListIsNotForged(t *testing.T) {
 	w := newIMAWorld(t, imaBoot())
 	list := make([]byte, evidence.MaxIMASize+1)
 	result := w.appraiseIMA(t, imaBoot(), list, nonce, nonce)
-	check := checkOf(result, AppraisalCheckIMALog)
+	check := findCheck(result, AppraisalCheckIMALog)
 	if check.Outcome != AppraisalAbsent || result.CryptographicFailure {
 		t.Fatalf("ima-log = %+v cryptographic_failure=%t, want absent and no cryptographic failure", check, result.CryptographicFailure)
 	}
@@ -188,7 +188,7 @@ func TestAppraise_FirmwareLogExtendingRegister10BesideAnUnjudgedList(t *testing.
 
 	runtime := appraisaltest.ExtendSHA256(firmware10, []byte("runtime"))[:32]
 	result := appraise(runtime)
-	if check := checkOf(result, AppraisalCheckEventLog); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "register 10") {
+	if check := findCheck(result, AppraisalCheckEventLog); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "register 10") {
 		t.Fatalf("event-log = %+v, want absent naming register 10's unverified history", check)
 	}
 
