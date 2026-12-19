@@ -11,7 +11,8 @@ import (
 )
 
 // errReservedKey refuses a user-addressable operation on a key the node
-// keeps for internal use. No role or key policy lifts it: keys:sign, held by
+// keeps for internal use: a tenant's login CA key and its device-share
+// policy key (DeviceSharePolicyKeyID). No role or key policy lifts it: keys:sign, held by
 // User and Operator, would otherwise let them mint login certificates.
 var errReservedKey = errors.New("keystore: key is reserved for internal use")
 
@@ -27,7 +28,7 @@ func refuseReservedKey(ref string) error {
 	if base, _, ok := keyversion.Parse(name); ok {
 		name = base
 	}
-	if loginca.IsKeyName(name) {
+	if loginca.IsKeyName(name) || isDeviceSharePolicyKeyName(name) {
 		return fmt.Errorf("%w: %q", errReservedKey, ref)
 	}
 	return nil
