@@ -687,7 +687,12 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate store indexes a certificate under its CertificateKey:
 	// the common name, or the SPKI thumbprint of one without.
 	name := certstore.CertificateKey(cert)
-	ctx, attrs, unlock, attrsErr := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
+	ctx, attrs, unlock, attrsErr, err := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
+	if err != nil {
+		// No lock is held: nothing may be read for or deleted by the
+		// cleanup, which stays pending for a retry.
+		return err
+	}
 	defer unlock()
 
 	// The certificate currently stored under the revoked certificate's
@@ -761,8 +766,10 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 // held; when it then names a key whose lock is not held, the locks are
 // released and taken again with that key's, keeping the fixed lock order.
 // It returns the locked context, the record's attributes (nil when there is
-// none), the release function and the error reading the record.
-func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *types.KeyAttributes, func(), error) {
+// none), the release function, the error reading the record and, last, the
+// error taking the locks, when none is held and the release function does
+// nothing.
+func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *types.KeyAttributes, func(), error, error) {
 	// The read before the locks only picks the key lock to take first; its
 	// error is not reported, since the read under the locks decides.
 	attrs, _ := ca.resolveIssuedKeyAttributes(ctx, serial)
@@ -773,12 +780,12 @@ func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name 
 		}
 		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
 		if err != nil {
-			return ctx, nil, func() {}, err
+			return ctx, nil, func() {}, nil, err
 		}
 		var attrsErr error
 		attrs, attrsErr = ca.resolveIssuedKeyAttributes(lockedCtx, serial)
 		if attrsErr != nil || attrs == nil || attrs.CN == lockedCN {
-			return lockedCtx, attrs, unlock, attrsErr
+			return lockedCtx, attrs, unlock, attrsErr, nil
 		}
 		unlock()
 	}
