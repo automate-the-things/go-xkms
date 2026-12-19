@@ -416,8 +416,9 @@ const (
 // once another writer has changed it, it takes one release use off the
 // record stored now, retrying while writers race it. A record store
 // failure is retried until ctx ends, so a store outage shorter than that
-// does not keep the use. A record deleted, or no longer counting a
-// release, has no use to give back.
+// does not keep the use. A record deleted, replaced by a key created
+// again under the same ID, or no longer counting a release, has no use to
+// give back.
 func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy.Record) error {
 	expected, restored := counted, req.Record
 	wait := giveBackRetry
@@ -433,7 +434,7 @@ func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy
 			var cur *keypolicy.Record
 			var found bool
 			if cur, found, err = r.records.Load(ctx, req.Tenant, req.Record.Backend, req.Record.KeyID); err == nil {
-				if !found || cur.Usage.Uses == 0 || cur.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+				if !found || replaced(cur, counted) || cur.Usage.Uses == 0 || cur.OperationCounts[keypolicy.OpReleaseKey] == 0 {
 					return nil
 				}
 				expected, restored = cur, takeBack(cur, counted.Policy)
@@ -451,15 +452,27 @@ func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy
 	}
 }
 
+// replaced reports whether cur is the record of a key created again under
+// the ID of the key counted was stored for: it was created at another
+// time, or carries a policy version older than the one counted.
+func replaced(cur, counted *keypolicy.Record) bool {
+	if cur.CreatedAt != counted.CreatedAt {
+		return true
+	}
+	return counted.Policy != nil && (cur.Policy == nil || cur.Policy.Version < counted.Policy.Version)
+}
+
 // takeBack returns cur with one release use taken off. The base of the
-// usage limit cur enforces is lowered with it unless that limit is the one
-// at, the policy the use was counted under, enforced: a limit set since
-// took its base from a count that held the use, whichever other uses were
-// given back meanwhile.
+// usage limit cur enforces is lowered with it unless that base predates
+// the use: the limit at, the policy the use was counted under, enforced
+// had its base before the use, and a limited policy that replaced it
+// keeps that base. A limit set on an unlimited policy since took its base
+// from a count that held the use, whichever other uses were given back
+// meanwhile.
 func takeBack(cur *keypolicy.Record, at *keypolicy.Policy) *keypolicy.Record {
 	next := cur.Clone()
 	next.Usage.Uses--
-	if p := next.Policy; p != nil && p.MaxUsageCount > 0 && p.UsesBase > 0 && !sameLimit(p, at) {
+	if p := next.Policy; p != nil && p.MaxUsageCount > 0 && p.UsesBase > 0 && !basePredates(p, at) {
 		p.UsesBase--
 	}
 	if next.OperationCounts[keypolicy.OpReleaseKey]--; next.OperationCounts[keypolicy.OpReleaseKey] == 0 {
@@ -468,10 +481,11 @@ func takeBack(cur *keypolicy.Record, at *keypolicy.Policy) *keypolicy.Record {
 	return next
 }
 
-// sameLimit reports whether p is the limited policy at, unchanged since.
-func sameLimit(p, at *keypolicy.Policy) bool {
-	return at != nil && at.MaxUsageCount > 0 &&
-		p.Version == at.Version && p.UpdatedAt == at.UpdatedAt && p.MaxUsageCount == at.MaxUsageCount
+// basePredates reports whether the base of p's limit was taken before the
+// use counted under at: at was limited, and p's base is no later than at's,
+// as the base a limited policy keeps when another replaces it.
+func basePredates(p, at *keypolicy.Policy) bool {
+	return at != nil && at.MaxUsageCount > 0 && p.UsesBase <= at.UsesBase
 }
 
 // decision is what a passed judgement seals with.

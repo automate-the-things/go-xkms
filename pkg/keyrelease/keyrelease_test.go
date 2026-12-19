@@ -1480,6 +1480,74 @@ func TestReleaseKeyAuditFailureGivesBackUnderALimitSetMeanwhile(t *testing.T) {
 	}
 }
 
+// A key deleted and created again under the same ID while a release
+// awaits its audit is another key: the failed audit gives back no use of
+// it.
+func TestReleaseKeyAuditFailureLeavesAReplacementKeysUses(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.records.strict = true
+	sinkErr := errors.New("audit store down")
+	replace := func(rec *keypolicy.Record) {
+		// The replacement key, created later, has one release of its own.
+		next := testRecord()
+		next.CreatedAt = testNow.Unix() + 1
+		next.Usage.Uses = 1
+		next.OperationCounts = map[keypolicy.Operation]uint64{keypolicy.OpReleaseKey: 1}
+		*rec = *next
+	}
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records,
+		changingSink{t: t, records: f.records, err: sinkErr, change: replace},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	req, _ := f.request(t)
+	req.Record.CreatedAt = testNow.Unix() - 60
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	_, err = r.ReleaseKey(ctx, req)
+	require.ErrorIs(t, err, sinkErr)
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Equal(t, uint64(1), got.Usage.Uses, "the replacement key keeps its use")
+	assert.Equal(t, uint64(1), got.OperationCounts[keypolicy.OpReleaseKey])
+}
+
+// A limited policy replaced by another while a release awaits its audit
+// passes its base on (as the key management policy setter does); that base
+// was taken before the use, so a failed audit gives back the use and
+// leaves the base.
+func TestReleaseKeyAuditFailureKeepsTheBaseOfAReplacedLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.records.strict = true
+	sinkErr := errors.New("audit store down")
+	relimit := func(rec *keypolicy.Record) {
+		rec.Policy.Version++
+		rec.Policy.MaxUsageCount = 5
+		rec.Policy.UpdatedAt = testNow.Unix()
+	}
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records,
+		changingSink{t: t, records: f.records, err: sinkErr, change: relimit},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	req, _ := f.request(t)
+	// Two uses counted for reporting before the key was first limited.
+	req.Record.Usage.Uses = 2
+	req.Record.Policy.MaxUsageCount, req.Record.Policy.UsesBase = 3, 2
+	swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	_, err = r.ReleaseKey(ctx, req)
+	require.ErrorIs(t, err, sinkErr)
+	assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Equal(t, uint64(2), got.Usage.Uses, "the stored use is given back")
+	assert.Equal(t, uint64(5), got.Policy.MaxUsageCount, "the other writer's limit is kept")
+	assert.Equal(t, uint64(2), got.Policy.UsesBase, "the replaced limit's base is kept")
+}
+
 // cancelingSink cancels the request's context and fails to record a
 // release, as an audit that timed out.
 type cancelingSink struct {
