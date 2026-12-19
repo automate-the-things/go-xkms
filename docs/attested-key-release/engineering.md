@@ -76,7 +76,7 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 |---|---|---|---|
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
-| `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers. A condition stored with `{name, digest}` pairs under the same key still loads, keeping the digests | no launch condition (a node-level key) |
+| `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers. A condition stored with `{name, digest}` pairs under the same key still loads, keeping the digests, each once; it is written back in the form it was read until its measurements change, so a guarded write of the stored record still matches it | no launch condition (a node-level key) |
 | `AllowExceptions` (`allow_exceptions`) | bool | Policy-exception entries in the log since boot do not block the release | exceptions refuse: the log must replay and hold no policy-exception entry since boot, so a condition written before the field existed refuses them |
 | `MinTCB` | per class name, a map of TCB component name to minimum version | The result's class is a key of the map: every component it names is in the reported TCB and at or above its minimum. A component the result does not report fails | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
@@ -140,7 +140,7 @@ The key is sealed to the recipient key with the chosen key-encapsulation suite (
 
 ## 9. The audit record
 
-One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released`, the refusal error name, or `error` when the nonce store fails), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
+One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released`, the refusal error name, or `error` when the nonce store fails or a passed decision cannot be wrapped, in which case nothing is released), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
 
 ## 10. Errors
 
