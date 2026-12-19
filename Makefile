@@ -466,7 +466,8 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost
+# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
@@ -970,17 +971,22 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 # honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
 # unit_test_list is the shell pipeline printing the unit-test packages of the
-# patterns $(1), less UNIT_TEST_EXCLUDE.
-unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# patterns $(1) under the build tags $(2), less UNIT_TEST_EXCLUDE. Discovery
+# takes the tags the tests then run with: an untagged go list leaves out a
+# package whose every file carries a tag (pkg/kubernetes/tokensigner, tag
+# kubernetes), so it never reached the test command at all.
+unit_test_list = go list -e -tags="$(call go_tags,$(2))" $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+unit_test_pkg_patterns = $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE))
 # unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
 # unit_test_full_pkg_list prints the full list the coverage gates measure.
-unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
-unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+# Both list under TEST_TAGS, the tags of TEST_FLAGS.
+unit_test_pkg_list = $(call unit_test_list,$(unit_test_pkg_patterns),$(TEST_TAGS))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(TEST_TAGS))
 # coverage_unit_pkg_list prints the coverage shards' package list (#3475):
 # UNIT_TEST_SCOPE listed under COVERAGE_UNIT_TAGS, less UNIT_TEST_EXCLUDE, so
 # the packages that exist only with a backend tag (pkg/backend/awskms, azurekv,
 # gcpkms, pkcs11, vault) are in it. GO_TEST_PKGS never narrows it.
-coverage_unit_pkg_list = go list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+coverage_unit_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE),$(COVERAGE_UNIT_TAGS))
 # race_rest_pkg_list prints every package of the module under
 # COVERAGE_UNIT_TAGS that coverage_unit_pkg_list leaves out (internal/...,
 # test/..., scripts/..., examples/..., web, the generated proto packages, the
@@ -997,9 +1003,13 @@ race_rest_pkg_list = go list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" ./
 # is left out: its stub files are integration-tagged.
 backend_stub_pkg_list = grep -rlE --include='*.go' '^//go:build .*!($(subst $(space),|,$(strip $(BACKEND_TAGS))))\b' pkg cmd sdk internal scripts web 2>/dev/null | xargs -r -n1 dirname | LC_ALL=C sort -u | xargs -r -I{} echo ./{}
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
+# unit-test-pkgs lists the packages batch.yml's race job runs `go test
+# -tags="$$RACE_TAGS"` over, so it lists under RACE_TAGS when that is set:
+# discovery and execution take the one tag set. Elsewhere it is test-go's
+# list, under TEST_TAGS.
+## unit-test-pkgs: Print the unit-test package list under RACE_TAGS, else TEST_TAGS (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@$(unit_test_pkg_list)
+	@$(call unit_test_list,$(unit_test_pkg_patterns),$(if $(strip $(RACE_TAGS)),$(RACE_TAGS),$(TEST_TAGS)))
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
@@ -1275,7 +1285,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list -e ./pkg/... 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$($(call unit_test_list,./pkg/...,$(TEST_TAGS))) \
 		2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
