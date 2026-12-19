@@ -149,7 +149,6 @@ func TestCryptoPolicyREST_MapsErrors(t *testing.T) {
 	}
 }
 
-
 // TestCryptoPolicyREST_RefusalsLeaveThePolicy proves a refused write, of an
 // out-of-range strength or a body with a field the API does not name,
 // leaves the stored operator policy and its revision as they were.

@@ -35,7 +35,6 @@ func (disabledUserAuthenticator) AuthenticateHTTP(*http.Request) (*auth.Identity
 	return nil, auth.ErrUserDisabled
 }
 
-
 // TestOptionalIdentity_AttachesOnlyAnAuthenticatedCaller proves the public
 // discovery route sees the identity of a request that authenticates, and
 // serves one that does not without an identity instead of refusing it. An
@@ -53,9 +52,9 @@ func TestOptionalIdentity_AttachesOnlyAnAuthenticatedCaller(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		server     *Server
-		wantTenant string
+		name        string
+		server      *Server
+		wantTenant  string
 		wantNone    bool
 		wantBarrier bool
 	}{

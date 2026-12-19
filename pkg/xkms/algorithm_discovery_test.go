@@ -114,7 +114,6 @@ func TestAlgorithms_AnonymousGetsNoTenantSet(t *testing.T) {
 	assert.Equal(t, string(types.AEADAES256GCM), stored.Default)
 }
 
-
 // TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery
 // does not fail for an authenticated caller whose policies cannot be read:
 // it gets the public lists without an allowed set, as an anonymous caller
