@@ -362,11 +362,21 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		}
 		claims.Other[key] = bytes.Clone(value)
 	}
+	// A trusted-firmware claims set has one encoding (eat-profile.md §1,
+	// §5), the whole map in core deterministic encoding, so every reader of
+	// the set refuses another. An eat_profile that cannot be read is left to
+	// ClaimsSetProfile's callers to refuse.
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
+		if err := canonicalClaimsCBOR(uccs, "the claims set"); err != nil {
+			return nil, err
+		}
+	}
 	return claims, nil
 }
 
 // MarshalClaimsSet encodes a claims set as the CBOR the uccs octet string
-// carries.
+// carries. A trusted-firmware claims set whose claims are not each in
+// preferred serialization is refused, as ParseClaimsSet refuses it.
 func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet
@@ -400,6 +410,13 @@ func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 	encoded, err := uccsEncMode.Marshal(raw)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "could not encode the claims set", Cause: err}
+	}
+	// A claim value is written verbatim, so a trusted-firmware set is held
+	// here to the one encoding ParseClaimsSet reads it in.
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
+		if err := canonicalClaimsCBOR(encoded, "the claims set"); err != nil {
+			return nil, err
+		}
 	}
 	return encoded, nil
 }
