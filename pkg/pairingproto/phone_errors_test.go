@@ -21,6 +21,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -386,6 +387,32 @@ const (
 	}, codes)
 }
 
+// A constant whose value depends on the size of int collides on a 32-bit
+// target even when no file of the package is architecture-specific.
+func TestErrorCodeScan_SeesIntSizes(t *testing.T) {
+	dir := t.TempDir()
+	src := `package fixture
+
+const (
+	ErrorCodeFixturePINLocked = -32065
+	ErrorCodeFixtureNext      = -32065 - int(^uint(0)>>63)
+)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(src), 0o600))
+	t.Chdir(dir)
+
+	builds := errorCodeConstantsByBuild(t, ".")
+	assert.Equal(t, map[string]int64{"ErrorCodeFixturePINLocked": -32065, "ErrorCodeFixtureNext": -32066}, builds[""])
+	assert.Equal(t, map[string]int64{"ErrorCodeFixturePINLocked": -32065, "ErrorCodeFixtureNext": -32065}, builds["32-bit"])
+	assert.Contains(t, errorCodeConflicts(builds), `build "32-bit": error code -32065 is claimed by [ErrorCodeFixtureNext ErrorCodeFixturePINLocked]`)
+
+	// A file for a named 32-bit architecture is sized for it.
+	require.NoError(t, os.Rename(filepath.Join(dir, "fixture.go"), filepath.Join(dir, "fixture_386.go")))
+	builds = errorCodeConstantsByBuild(t, ".")
+	assert.Equal(t, map[string]int64{"ErrorCodeFixturePINLocked": -32065, "ErrorCodeFixtureNext": -32065}, builds["386"])
+	assert.Contains(t, errorCodeConflicts(builds), `build "386": error code -32065 is claimed by [ErrorCodeFixtureNext ErrorCodeFixturePINLocked]`)
+}
+
 // errorCodeConstantsByBuild returns the ErrorCode constants declared in the
 // package's non-test Go files for each build configuration (every
 // combination of the tags their build constraints and their file names
@@ -498,7 +525,7 @@ func errorCodeScan(t *testing.T, dir string) (map[string]map[string]int64, []str
 						names = append(names, tag)
 					}
 				}
-				redeclared = append(redeclared, scanBuild(t, fset, sources, enabled, strings.Join(names, ","), builds)...)
+				redeclared = append(redeclared, scanBuild(t, fset, sources, enabled, goarch, strings.Join(names, ","), builds)...)
 			}
 		}
 	}
@@ -531,7 +558,7 @@ func targetTags(goos, goarch string) (map[string]bool, []string) {
 // scanBuild records in builds, under build, the ErrorCode constants of the
 // sources whose constraint the enabled tags satisfy, and returns a line for
 // each such constant declared more than once in that build.
-func scanBuild(t *testing.T, fset *token.FileSet, sources []errorCodeSource, enabled map[string]bool, build string, builds map[string]map[string]int64) []string {
+func scanBuild(t *testing.T, fset *token.FileSet, sources []errorCodeSource, enabled map[string]bool, goarch, build string, builds map[string]map[string]int64) []string {
 	t.Helper()
 	var files []*ast.File
 	declared := make(map[string]int)
@@ -554,7 +581,21 @@ func scanBuild(t *testing.T, fset *token.FileSet, sources []errorCodeSource, ena
 			}
 		}
 	}
-	builds[build] = errorCodeConstants(t, fset, files)
+	// The type checker sizes int and uint for one architecture. A build
+	// that names its architecture is sized for it; one that names none
+	// builds for every architecture, so it is sized for a 32-bit and a
+	// 64-bit target, and the 32-bit values are kept beside the 64-bit ones
+	// when they differ, as their own build.
+	sizes := []types.Sizes{types.SizesFor("gc", goarch)}
+	if goarch == "" || sizes[0] == nil {
+		sizes = []types.Sizes{types.SizesFor("gc", "amd64"), types.SizesFor("gc", "386")}
+	}
+	builds[build] = errorCodeConstants(t, fset, files, sizes[0])
+	if len(sizes) > 1 {
+		if codes := errorCodeConstants(t, fset, files, sizes[1]); !maps.Equal(codes, builds[build]) {
+			builds[strings.TrimPrefix(build+",32-bit", ",")] = codes
+		}
+	}
 	var redeclared []string
 	for name, n := range declared {
 		if n > 1 {
@@ -665,13 +706,13 @@ func errorCodeConflictsIn(t *testing.T, dir string) []string {
 // errorCodeConstants type-checks the constant declarations of one build
 // configuration and returns its ErrorCode constants, by name, with their
 // values.
-func errorCodeConstants(t *testing.T, fset *token.FileSet, files []*ast.File) map[string]int64 {
+func errorCodeConstants(t *testing.T, fset *token.FileSet, files []*ast.File, sizes types.Sizes) map[string]int64 {
 	t.Helper()
 	// The type checker evaluates every constant as the compiler does: an
 	// inherited value, iota, or another constant's name. Only the constant
 	// declarations are checked, without imports, so a constant that needs
 	// an import has no value; an ErrorCode constant without one fails below.
-	conf := types.Config{Error: func(error) {}}
+	conf := types.Config{Error: func(error) {}, Sizes: sizes}
 	pkg, _ := conf.Check("errorcodes", fset, files, nil)
 
 	codes := make(map[string]int64)
