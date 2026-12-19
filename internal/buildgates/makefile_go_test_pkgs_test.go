@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -169,6 +170,56 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs"))
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("make unit-test-pkgs (GO_TEST_PKGS unset) listed %d packages, want the %d of go list filtered by UNIT_TEST_EXCLUDE", len(got), len(want))
+	}
+}
+
+// kubernetesOnlyPkgs are the KMS v2 plugin's packages, whose files all carry
+// the kubernetes build tag.
+var kubernetesOnlyPkgs = []string{
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+}
+
+// TestGoTestPkgsKubernetesUnitTestsRun asserts test-go, and through it the
+// coverage lanes, lists and tests the unit packages with TEST_TAGS, which
+// carries the kubernetes tag the KMS v2 plugin's packages need (#3452).
+func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
+	if !containsField(strings.Fields(makefileAssignment(t, "TEST_TAGS")), "kubernetes") {
+		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the unit lanes skip the KMS v2 plugin's unit tests")
+	}
+	// make -n test-go would run the suite (its recipe names $(MAKE)): print
+	// the list command test-go runs instead.
+	const target = "print-unit-test-pkg-list"
+	line := runGoTestPkgsMake(t, "--eval", target+": ; @echo '$(unit_test_pkg_list)'", target)
+	// The list runs go list -e, directly or through scripts/unit-test-pkgs.sh,
+	// which passes its flags to go list -e.
+	if !strings.Contains(line, "go list -e") && !strings.Contains(line, "scripts/unit-test-pkgs.sh") {
+		t.Fatalf("test-go's list command is neither go list -e nor scripts/unit-test-pkgs.sh: %s", line)
+	}
+	m := goTestTagsFlag.FindStringSubmatch(line)
+	if m == nil {
+		t.Fatalf("test-go lists its packages with no -tags: %s", line)
+	}
+	tags := strings.FieldsFunc(m[1]+m[2]+m[3], func(r rune) bool { return r == ',' || r == ' ' })
+	if !containsField(tags, "kubernetes") {
+		t.Errorf("test-go lists its packages with tags %q, without kubernetes: %s", tags, line)
+	}
+}
+
+// TestUnitTestPkgsBuildWithBatchRaceTags asserts make unit-test-pkgs, under
+// batch.yml's RACE_TAGS as that job runs it, lists no package batch.yml's race-full cannot build with its RACE_TAGS: that job
+// passes the list to go test -tags="$RACE_TAGS", and a package whose files
+// all need a tag RACE_TAGS lacks fails the whole job.
+func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
+	raceTags := batchRaceTags(t)
+	tags := strings.Fields(raceTags)
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	if !containsField(tags, "kubernetes") {
+		for _, pkg := range kubernetesOnlyPkgs {
+			if slices.Contains(got, pkg) {
+				t.Errorf("make unit-test-pkgs lists %s, which batch.yml's RACE_TAGS %v cannot build", pkg, tags)
+			}
+		}
 	}
 }
 
