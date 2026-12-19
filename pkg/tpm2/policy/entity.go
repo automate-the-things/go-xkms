@@ -47,6 +47,9 @@ type scopeEntity struct {
 
 	// RevokeEpoch stores Scope's revokeEpoch.
 	RevokeEpoch uint64 `json:"revoke_epoch,omitempty"`
+
+	// RevokePolicy stores Scope's revokePolicy.
+	RevokePolicy string `json:"revoke_policy,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -103,12 +106,21 @@ type storedPartialPolicy struct {
 	Partial json.RawMessage `json:"partial,omitempty"`
 }
 
-// MarshalJSON stores a policy approved in part as a partialPolicy, and any
-// other policy as it is.
+// MarshalJSON stores a policy approved in part, or read as indeterminate, as
+// a partialPolicy, and any other policy as it is.
 func (e *policyEntity) MarshalJSON() ([]byte, error) {
 	plain := plainPolicyEntity(*e)
 	plain.RevokeEpoch = e.Policy.revokeEpoch
-	if !e.Policy.partial() {
+	var partial *partialBranches
+	switch {
+	case e.Policy.partial():
+		partial = &partialBranches{Approvals: e.Policy.Approvals}
+	case e.Policy.indeterminate && !e.Policy.approved():
+		// A policy read as indeterminate keeps that mark, holding no
+		// approval, through any write but its revoke: approvals of it may
+		// have been exported, so its revoke still moves the counter.
+		partial = &partialBranches{}
+	default:
 		return json.Marshal(&plain)
 	}
 	revoked := e.Policy
@@ -120,7 +132,7 @@ func (e *policyEntity) MarshalJSON() ([]byte, error) {
 		plainPolicyEntity: &plain,
 		Policy: partialPolicy{
 			Policy:  &revoked,
-			Partial: &partialBranches{Approvals: e.Policy.Approvals},
+			Partial: partial,
 		},
 	})
 }

@@ -135,6 +135,11 @@ type Scope struct {
 	// the scope finishes a revoke recorded above the counter. Zero when
 	// none.
 	revokeEpoch uint64
+
+	// revokePolicy names the policy whose revoke revokeEpoch records, so
+	// reopening the scope stores that policy revoked before it moves the
+	// counter.
+	revokePolicy string
 }
 
 // Approval is the authority's signed approval of one policy branch, with

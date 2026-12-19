@@ -347,6 +347,57 @@ func TestService_ReopenFinishesRevokeStoppedBeforeTheCounter(t *testing.T) {
 	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "a finished revoke is not repeated")
 }
 
+// TestService_ReopenFinishesRevokeStoppedBeforeThePolicy restarts after a
+// revoke recorded itself on the scope but never stored the policy revoked:
+// reopening the scope revokes that policy and re-signs only the others.
+func TestService_ReopenFinishesRevokeStoppedBeforeThePolicy(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	bootKey := f.createKey("acme", "boot-key", "boot", nil)
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+
+	st, scope, _, unlock, err := f.svc.lockPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	before, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	scope.revokeEpoch = before + 1
+	scope.revokePolicy = "boot"
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
+	unlock()
+
+	f.restart()
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the revoke's counter move is finished")
+	require.ErrorIs(t, f.sign("acme", bootKey), ErrPolicyRevoked, "the policy being revoked is not re-signed")
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	boot, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, boot.approved())
+}
+
+// TestService_ResignSkipsAnApprovalNoAuthoritySigned stores a partial
+// approval that reads as complete but that the authority never signed for
+// its branch: re-signing the scope leaves that branch revoked.
+func TestService_ResignSkipsAnApprovalNoAuthoritySigned(t *testing.T) {
+	f := newSimFixture(t)
+	boot := f.createComposite("acme", "boot", pcrBranch(), authValueBranch())
+	f.createPolicy("acme", "other")
+
+	// The pcr branch's genuine approval, stored for the auth-value branch.
+	boot.Approvals = []*Approval{nil, boot.Approvals[0]}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", boot))
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.True(t, stored.approvedAt(1), "the record reads as approved in part")
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	got, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, got.approvedAt(1), "no fresh signature for an approval the authority never signed")
+	assert.False(t, got.approved())
+}
+
 // TestService_FailedRevokeIncrementReleasesTheScope: a revoke whose counter
 // increment fails releases the scope, so its next ordinary use finishes the
 // revoke.
