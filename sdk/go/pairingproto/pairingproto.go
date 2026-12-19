@@ -182,19 +182,6 @@ const (
 	ErrorCodeSyncVersionMismatch   = pairingproto.ErrorCodeSyncVersionMismatch
 	ErrorCodeUnsupportedAlg        = pairingproto.ErrorCodeUnsupportedAlg
 	ErrorCodeUserCancelled         = pairingproto.ErrorCodeUserCancelled
-
-	// Phone-only refusals (#2406), -32055 down.
-	ErrorCodeKeyGenerationFailed       = pairingproto.ErrorCodeKeyGenerationFailed
-	ErrorCodeSigningFailed             = pairingproto.ErrorCodeSigningFailed
-	ErrorCodeEncryptionFailed          = pairingproto.ErrorCodeEncryptionFailed
-	ErrorCodeStrongBoxUnavailable      = pairingproto.ErrorCodeStrongBoxUnavailable
-	ErrorCodeSessionExpired            = pairingproto.ErrorCodeSessionExpired
-	ErrorCodeRateLimited               = pairingproto.ErrorCodeRateLimited
-	ErrorCodeExportFailed              = pairingproto.ErrorCodeExportFailed
-	ErrorCodeDeviceAttestationRequired = pairingproto.ErrorCodeDeviceAttestationRequired
-	ErrorCodePINRequired               = pairingproto.ErrorCodePINRequired
-	ErrorCodePINIncorrect              = pairingproto.ErrorCodePINIncorrect
-	ErrorCodePINLocked                 = pairingproto.ErrorCodePINLocked
 )
 
 // Envelope, transport, framing and error types.
@@ -470,17 +457,4 @@ var (
 	ErrUnsupportedAlgorithm             = pairingproto.ErrUnsupportedAlgorithm
 	ErrUntrustedDevice                  = pairingproto.ErrUntrustedDevice
 	ErrUserCancelled                    = pairingproto.ErrUserCancelled
-
-	// Phone-only refusals (#2406). ErrSessionExpired, above, answers
-	// ErrorCodeSessionExpired.
-	ErrKeyGenerationFailed       = pairingproto.ErrKeyGenerationFailed
-	ErrSigningFailed             = pairingproto.ErrSigningFailed
-	ErrEncryptionFailed          = pairingproto.ErrEncryptionFailed
-	ErrStrongBoxUnavailable      = pairingproto.ErrStrongBoxUnavailable
-	ErrRateLimited               = pairingproto.ErrRateLimited
-	ErrExportFailed              = pairingproto.ErrExportFailed
-	ErrDeviceAttestationRequired = pairingproto.ErrDeviceAttestationRequired
-	ErrPINRequired               = pairingproto.ErrPINRequired
-	ErrPINIncorrect              = pairingproto.ErrPINIncorrect
-	ErrPINLocked                 = pairingproto.ErrPINLocked
 )
