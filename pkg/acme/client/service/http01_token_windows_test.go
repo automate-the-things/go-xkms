@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -37,4 +38,25 @@ func TestWriteHTTP01TokenFile_ReadableWhilePresentedOnWindows(t *testing.T) {
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	_, err = os.Lstat(tokenPath)
 	assert.True(t, os.IsNotExist(err), "cleanup removes the token file")
+}
+
+// TestNewHTTP01TokenKey_RootedAndDriveRelativeOnWindows: a webroot with ".."
+// that is rooted without a volume names that path on the working
+// directory's drive, and a drive-relative one is anchored at that drive's
+// working directory; neither is prefixed with the working directory.
+func TestNewHTTP01TokenKey_RootedAndDriveRelativeOnWindows(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	vol := filepath.VolumeName(wd)
+	if len(vol) != 2 {
+		t.Skipf("working directory %q is not on a drive letter", wd)
+	}
+
+	key, err := newHTTP01TokenKey(`\sites\..\www`, "tok")
+	require.NoError(t, err)
+	assert.Equal(t, vol+`\sites\..\www`, key.webroot)
+
+	key, err = newHTTP01TokenKey(vol+`sites\..\www\`, "tok")
+	require.NoError(t, err)
+	assert.Equal(t, strings.TrimRight(wd, `\`)+`\sites\..\www`, key.webroot)
 }

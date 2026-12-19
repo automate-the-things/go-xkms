@@ -231,11 +231,8 @@ func WriteHTTP01TokenFile(webroot, token, keyAuth string, logger *slog.Logger) e
 // true). It refuses an empty webroot (see newHTTP01TokenKey). It reserves the webroot/token pair before the file is
 // created, and the pair stays reserved until cleanup removes the file: an
 // overlapping setup is refused, so it can never take over the first setup's
-// registration. Pending removals in the same webroot are retried first
-// (ACME tokens are not reused, so a retry that waited for a setup of the
-// same pair would never come); registrations of other webroots are not
-// touched. It returns the registration cleanup takes, or nil when nothing
-// was left registered.
+// registration. Setup removes no other token's file. It returns the
+// registration cleanup takes, or nil when nothing was left registered.
 func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	if err := validateHTTP01Token(token); err != nil {
 		return nil, err
@@ -244,7 +241,6 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	if err != nil {
 		return nil, err
 	}
-	retryPendingInWebroot(key.webroot, logger)
 	tf, err := reserveHTTP01TokenFile(key, managed, logger)
 	if err != nil {
 		return nil, err
@@ -264,9 +260,12 @@ func writeHTTP01TokenFile(webroot, token, keyAuth string, managed bool, logger *
 	return tf, nil
 }
 
-// retryPendingInWebroot resumes the pending removals registered under
-// webroot. Each acts only on its own registration's file (see removeOwned),
-// and one whose setup or removal is running is skipped (see retryPending).
+// retryPendingInWebroot resumes the pending removals of managed requests
+// registered under webroot; a managed request's cleanup calls it once its own
+// removal is done (ACME tokens are not reused, so a retry that waited for a
+// setup of the same pair would never come). Each acts only on its own
+// registration's file (see removeOwned), and one whose setup or removal is
+// running, or that the public write made, is skipped (see retryPending).
 func retryPendingInWebroot(webroot string, logger *slog.Logger) {
 	createdHTTP01TokenFiles.Lock()
 	var regs []*http01TokenFile
@@ -283,12 +282,19 @@ func retryPendingInWebroot(webroot string, logger *slog.Logger) {
 
 // reserveHTTP01TokenFile registers a new registration for key and returns
 // it with its mutex held. An existing registration of key is retried if its
-// removal is pending; one that is live refuses the reservation.
+// removal is pending; one that is live refuses the reservation. Once
+// maxPendingHTTP01TokenFiles removals are pending, a new reservation is
+// refused, so every file created keeps its registration until it is
+// removed.
 func reserveHTTP01TokenFile(key http01TokenKey, managed bool, logger *slog.Logger) (*http01TokenFile, error) {
 	for {
 		createdHTTP01TokenFiles.Lock()
 		old, ok := createdHTTP01TokenFiles.files[key]
 		if !ok {
+			if createdHTTP01TokenFiles.pending >= maxPendingHTTP01TokenFiles {
+				createdHTTP01TokenFiles.Unlock()
+				return nil, caerrors.StorageFailureError("http-01 challenge token %q not set up under %s: too many token file removals pending", key.token, key.webroot)
+			}
 			tf := &http01TokenFile{key: key, managed: managed}
 			tf.mu.Lock()
 			createdHTTP01TokenFiles.files[key] = tf
@@ -346,8 +352,11 @@ type http01TokenKey struct {
 // ".." element is made absolute but never cleaned: after a symlink, ".."
 // names the parent of the link's target, which lexical cleaning would replace
 // by the link's parent, so the path is left for the filesystem to resolve and
-// the file is created in the directory the configured path names. Without
-// "..", making the path absolute and cleaning it only drops "." elements and
+// the file is created in the directory the configured path names; only
+// repeated or trailing separators and "." elements are dropped, so
+// equivalent spellings of it ("../www/", "../www") name one registration.
+// A path that is not absolute is anchored volume-aware (see
+// absHTTP01Webroot). Without "..", making the path absolute and cleaning it only drops "." elements and
 // repeated or trailing separators, which never change the directory the path
 // names: equivalent spellings ("/srv/www/", "/srv/www", "/srv/./www") name
 // one registration.
@@ -357,13 +366,9 @@ func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
 	}
 	for _, el := range strings.Split(filepath.ToSlash(webroot), "/") {
 		if el == ".." {
-			abs := webroot
-			if !filepath.IsAbs(abs) {
-				cwd, err := os.Getwd()
-				if err != nil {
-					return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
-				}
-				abs = cwd + string(filepath.Separator) + webroot
+			abs, err := absHTTP01Webroot(webroot)
+			if err != nil {
+				return http01TokenKey{}, caerrors.StorageFailureError("failed to resolve http-01 webroot %q: %v", webroot, err)
 			}
 			return http01TokenKey{webroot: abs, token: token}, nil
 		}
@@ -375,6 +380,36 @@ func newHTTP01TokenKey(webroot, token string) (http01TokenKey, error) {
 	return http01TokenKey{webroot: abs, token: token}, nil
 }
 
+// absHTTP01Webroot makes webroot absolute without resolving its ".."
+// elements. A relative path is anchored at the working directory of its
+// volume, and a rooted path without a volume (Windows "\www") at the root of
+// the working directory's volume; filepath.Abs resolves only that anchor, so
+// it never cleans the path itself. Empty and "." elements are dropped.
+func absHTTP01Webroot(webroot string) (string, error) {
+	vol := filepath.VolumeName(webroot)
+	rest := webroot[len(vol):]
+	base := vol
+	if !filepath.IsAbs(webroot) {
+		anchor := vol + "."
+		if rest != "" && os.IsPathSeparator(rest[0]) {
+			anchor = vol + string(filepath.Separator)
+		}
+		b, err := filepath.Abs(anchor)
+		if err != nil {
+			return "", err
+		}
+		base = b
+	}
+	var els []string
+	for _, el := range strings.Split(filepath.ToSlash(rest), "/") {
+		if el != "" && el != "." {
+			els = append(els, el)
+		}
+	}
+	sep := string(filepath.Separator)
+	return strings.TrimRight(base, sep) + sep + strings.Join(els, sep), nil
+}
+
 // createdHTTP01TokenFiles holds the registrations of the token files
 // writeHTTP01TokenFile reserved or created and cleanup has not yet released.
 // pending counts the registrations whose removal is pending.
@@ -384,10 +419,11 @@ var createdHTTP01TokenFiles = struct {
 	pending int
 }{files: map[http01TokenKey]*http01TokenFile{}}
 
-// maxPendingHTTP01TokenFiles bounds the pending removals kept for a retry.
-// Each keeps the challenge directory (and, where held, the token file) open,
-// so removals that keep failing must not accumulate without bound and
-// exhaust the process's file handles; tests lower it.
+// maxPendingHTTP01TokenFiles bounds the pending removals kept for a retry:
+// at the bound new setups are refused (see reserveHTTP01TokenFile). Each
+// keeps the challenge directory (and, where held, the token file) open, so
+// removals that keep failing must not accumulate without bound and exhaust
+// the process's file handles; tests lower it.
 var maxPendingHTTP01TokenFiles = 64
 
 // http01StatTokenFile, http01WriteTokenFile and http01RemoveTokenFile are
@@ -498,6 +534,12 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 		}
 		tf.info = info
 	}
+	if !http01HoldTokenFile && tf.file != nil {
+		// A failed setup reaches here with the write handle still open;
+		// where it is not held (Windows) it would refuse the removal.
+		_ = tf.file.Close()
+		tf.file = nil
+	}
 	cur, err := tf.dir.Lstat(tf.key.token)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -520,12 +562,10 @@ func (tf *http01TokenFile) removeOwned(logger *slog.Logger) error {
 
 // rollback removes the token file of a failed setup through removeOwned and
 // returns cause; if the removal could not finish it marks the registration
-// pending (see markPending) and joins the rollback failure to cause.
+// pending and joins the rollback failure to cause.
 func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 	if err := tf.removeOwned(logger); err != nil {
-		if !tf.markPending(logger, err) {
-			return errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (left in place): %w", tf.path, err))
-		}
+		tf.markPending(logger, err)
 		return errors.Join(cause, fmt.Errorf("rollback of token file %s could not finish (kept for a retry): %w", tf.path, err))
 	}
 	return cause
@@ -534,7 +574,10 @@ func (tf *http01TokenFile) rollback(logger *slog.Logger, cause error) error {
 // retryPending resumes this registration's removal if it is pending, and
 // reports whether the registration is released.
 // A registration whose setup or removal is running is not waited for: it
-// is live, and a stalled filesystem must not block this setup.
+// is live, and a stalled filesystem must not block this setup. A pending
+// registration the public write made is not retried: it stays reserved
+// until its own CleanupHTTP01TokenFile finishes, so that cleanup can never
+// find, and remove, a later write's file of the same pair.
 func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 	if !tf.mu.TryLock() {
 		return false
@@ -543,7 +586,7 @@ func (tf *http01TokenFile) retryPending(logger *slog.Logger) bool {
 	if tf.released {
 		return true
 	}
-	if !tf.pending {
+	if !tf.pending || !tf.managed {
 		return false
 	}
 	return tf.removeAndRelease(logger)
@@ -564,42 +607,32 @@ func (tf *http01TokenFile) cleanup(logger *slog.Logger) bool {
 }
 
 // removeAndRelease runs the removal; once its outcome is final it releases
-// the registration and returns true, otherwise it marks it pending (see
-// markPending) and returns whether that released it. The caller holds tf.mu.
+// the registration and returns true, otherwise it marks it pending and
+// returns false. The caller holds tf.mu.
 func (tf *http01TokenFile) removeAndRelease(logger *slog.Logger) bool {
 	if err := tf.removeOwned(logger); err != nil {
-		return !tf.markPending(logger, err)
+		tf.markPending(logger, err)
+		return false
 	}
 	tf.release()
 	return true
 }
 
-// release closes the registration's handles and removes it from the
-// registry. The caller holds tf.mu.
-// markPending records that the removal could not finish (err) and reports
-// whether the registration is kept, with its handles, for a retry. Once
-// maxPendingHTTP01TokenFiles removals are pending, a further one is not
-// kept: the registration is released and its file left in place, so
-// persistent failures cannot exhaust the process's file handles. The caller
-// holds tf.mu.
-func (tf *http01TokenFile) markPending(logger *slog.Logger, err error) bool {
+// markPending records that the removal could not finish (err): the
+// registration is kept, with its handles, for a retry. The caller holds
+// tf.mu.
+func (tf *http01TokenFile) markPending(logger *slog.Logger, err error) {
 	createdHTTP01TokenFiles.Lock()
-	if !tf.pending && createdHTTP01TokenFiles.pending >= maxPendingHTTP01TokenFiles {
-		createdHTTP01TokenFiles.Unlock()
-		logger.Error("failed to remove token file; too many removals pending, left in place",
-			slog.String("path", tf.path), slog.String("error", err.Error()))
-		tf.release()
-		return false
-	}
 	if !tf.pending {
 		tf.pending = true
 		createdHTTP01TokenFiles.pending++
 	}
 	createdHTTP01TokenFiles.Unlock()
 	logger.Warn("failed to remove token file; kept for a retry", slog.String("path", tf.path), slog.String("error", err.Error()))
-	return true
 }
 
+// release closes the registration's handles and removes it from the
+// registry. The caller holds tf.mu.
 func (tf *http01TokenFile) release() {
 	if tf.file != nil {
 		_ = tf.file.Close()

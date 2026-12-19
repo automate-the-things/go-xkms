@@ -69,10 +69,10 @@ func http01PendingCount() int {
 }
 
 // TestCleanupHTTP01TokenFile_BoundsPendingRemovals: removals that keep
-// failing are kept for a retry, each holding its handles open, only up to
-// maxPendingHTTP01TokenFiles; a further one is released (its handles
-// closed) and its file left in place, so the process cannot run out of file
-// handles. A retry that finishes frees its place.
+// failing are kept for a retry, each holding its handles open; once
+// maxPendingHTTP01TokenFiles are pending, new setups are refused, so the
+// process cannot run out of file handles and no created file loses its
+// registration. A retry that finishes frees its place.
 func TestCleanupHTTP01TokenFile_BoundsPendingRemovals(t *testing.T) {
 	restoreHTTP01Seams(t)
 	base := http01PendingCount()
@@ -83,44 +83,44 @@ func TestCleanupHTTP01TokenFile_BoundsPendingRemovals(t *testing.T) {
 	real := http01RemoveTokenFile
 	http01RemoveTokenFile = failRemoval
 	webroots := []string{t.TempDir(), t.TempDir(), t.TempDir()}
-	for i, webroot := range webroots {
+	for i, webroot := range webroots[:2] {
 		token := fmt.Sprintf("bounded-%d", i)
 		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
 		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		assert.True(t, http01Registered(webroot, token), "a failed removal keeps its registration")
 	}
-	assert.Equal(t, base+2, http01PendingCount(), "pending removals are bounded")
-	assert.True(t, http01Registered(webroots[0], "bounded-0"))
-	assert.True(t, http01Registered(webroots[1], "bounded-1"))
-	assert.False(t, http01Registered(webroots[2], "bounded-2"), "a removal beyond the bound is released")
-	_, err := os.Lstat(http01ChallengePath(webroots[2], "bounded-2"))
-	assert.NoError(t, err, "the released registration's file is left in place")
-
-	// A rollback that cannot finish beyond the bound is released too.
-	http01WriteTokenFile = func(*os.File, string) error { return os.ErrInvalid }
-	err = WriteHTTP01TokenFile(webroots[2], "bounded-rollback", "ka", testLogger())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "left in place")
-	assert.False(t, http01Registered(webroots[2], "bounded-rollback"))
 	assert.Equal(t, base+2, http01PendingCount())
 
-	http01WriteTokenFile = func(f *os.File, keyAuth string) error {
-		_, err := f.WriteString(keyAuth)
-		return err
-	}
+	// At the bound a new setup is refused before it creates anything, so
+	// no file is ever left without its registration.
+	err := WriteHTTP01TokenFile(webroots[2], "bounded-2", "ka", testLogger())
+	require.Error(t, err, "a setup at the bound is refused")
+	_, err = os.Lstat(http01ChallengePath(webroots[2], "bounded-2"))
+	assert.True(t, os.IsNotExist(err), "the refused setup creates nothing")
+	assert.False(t, http01Registered(webroots[2], "bounded-2"))
+
+	// Removals that keep failing stay pending, however many: the bound
+	// never releases a registration whose file is still in place.
+	CleanupHTTP01TokenFile(webroots[0], "bounded-0", testLogger())
+	assert.True(t, http01Registered(webroots[0], "bounded-0"))
+
 	http01RemoveTokenFile = real
 	for i, webroot := range webroots[:2] {
-		token := fmt.Sprintf("drain-%d", i)
-		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
+		token := fmt.Sprintf("bounded-%d", i)
 		CleanupHTTP01TokenFile(webroot, token, testLogger())
-		assert.False(t, http01Registered(webroot, fmt.Sprintf("bounded-%d", i)))
+		_, err = os.Lstat(http01ChallengePath(webroot, token))
+		assert.True(t, os.IsNotExist(err), "once storage recovers, cleanup removes the file")
+		assert.False(t, http01Registered(webroot, token))
 	}
 	assert.Equal(t, base, http01PendingCount(), "finished retries free their places")
+	require.NoError(t, WriteHTTP01TokenFile(webroots[2], "bounded-2", "ka", testLogger()))
+	CleanupHTTP01TokenFile(webroots[2], "bounded-2", testLogger())
 }
 
-// TestWriteHTTP01TokenFile_RetriesPendingRemovalInSameWebroot: a removal
-// that failed transiently is finished by the next setup in the same webroot,
-// even for another token.
-func TestWriteHTTP01TokenFile_RetriesPendingRemovalInSameWebroot(t *testing.T) {
+// TestWriteHTTP01TokenFile_SetupLeavesOtherPendingRemovals: a setup in the
+// webroot of a pending removal for another token does not retry it (it
+// must not block on that token's storage); its own cleanup finishes it.
+func TestWriteHTTP01TokenFile_SetupLeavesOtherPendingRemovals(t *testing.T) {
 	restoreHTTP01Seams(t)
 	webroot := t.TempDir()
 	const token = "removal-pending"
@@ -128,16 +128,21 @@ func TestWriteHTTP01TokenFile_RetriesPendingRemovalInSameWebroot(t *testing.T) {
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
 
 	real := http01RemoveTokenFile
-	http01RemoveTokenFile = failRemoval
+	calls := 0
+	http01RemoveTokenFile = func(*os.Root, string) error { calls++; return os.ErrPermission }
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	require.Equal(t, 1, calls)
 	require.True(t, http01Registered(webroot, token))
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, "next-token", "ka", testLogger()))
+	assert.Equal(t, 1, calls, "a setup must not retry another token's removal")
 	_, err := os.Lstat(tokenPath)
-	require.NoError(t, err, "a failed removal leaves the file")
+	require.NoError(t, err)
 
 	http01RemoveTokenFile = real
-	require.NoError(t, WriteHTTP01TokenFile(webroot, "next-token", "ka", testLogger()))
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	_, err = os.Lstat(tokenPath)
-	assert.True(t, os.IsNotExist(err), "the next setup in the webroot finishes the pending removal")
+	assert.True(t, os.IsNotExist(err), "the pending removal's own cleanup finishes it")
 	assert.False(t, http01Registered(webroot, token))
 	CleanupHTTP01TokenFile(webroot, "next-token", testLogger())
 }
@@ -163,6 +168,11 @@ func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
 
 	req := &client.CertificateRequest{}
 	cm.serveHTTP01(req)
+	require.Error(t, req.ChallengeSetup("http-01", token, "managed"),
+		"a pending public removal keeps the pair reserved until its own cleanup")
+	assert.Equal(t, "public", readString(t, tokenPath))
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	require.False(t, http01Registered(webroot, token))
 	require.NoError(t, req.ChallengeSetup("http-01", token, "managed"))
 	assert.Equal(t, "managed", readString(t, tokenPath))
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
@@ -178,6 +188,39 @@ func TestCleanupHTTP01TokenFile_BoundToOwnRegistration(t *testing.T) {
 
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	_, err := os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err))
+}
+
+// TestCleanupHTTP01TokenFile_SuccessivePublicOwners: a public write whose
+// removal is pending keeps the pair reserved, so a second public write of
+// the pair is refused until the first cleanup finishes, and the first
+// owner's retried cleanup can never remove the second owner's file.
+func TestCleanupHTTP01TokenFile_SuccessivePublicOwners(t *testing.T) {
+	restoreHTTP01Seams(t)
+	webroot := t.TempDir()
+	const token = "successive-public"
+	tokenPath := http01ChallengePath(webroot, token)
+	real := http01RemoveTokenFile
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "first", testLogger()))
+	http01RemoveTokenFile = failRemoval
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	http01RemoveTokenFile = real
+
+	errSecond := WriteHTTP01TokenFile(webroot, token, "second", testLogger())
+	// The first owner retries its cleanup.
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	if errSecond == nil {
+		assert.Equal(t, "second", readString(t, tokenPath),
+			"the first owner's retried cleanup must not remove the second owner's file")
+		return
+	}
+	_, err := os.Lstat(tokenPath)
+	assert.True(t, os.IsNotExist(err), "the first owner's retried cleanup removes its own file")
+	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "second", testLogger()))
+	assert.Equal(t, "second", readString(t, tokenPath))
+	CleanupHTTP01TokenFile(webroot, token, testLogger())
+	_, err = os.Lstat(tokenPath)
 	assert.True(t, os.IsNotExist(err))
 }
 
@@ -268,13 +311,15 @@ func TestWriteHTTP01TokenFile_EmptyAndDotDotWebroot(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(base, "cwd"), 0o750))
 		t.Chdir(filepath.Join(base, "cwd"))
 		const token = "relative-dot-dot"
-		webroot := "../www"
+		webroot := "../www/"
 		require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
 		want := http01ChallengePath(filepath.Join(base, "www"), token)
 		assert.Equal(t, "ka", readString(t, want))
-		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		// An equivalent spelling names the same registration.
+		CleanupHTTP01TokenFile(".//../www", token, testLogger())
 		_, err := os.Lstat(want)
 		assert.True(t, os.IsNotExist(err))
+		assert.False(t, http01Registered(webroot, token))
 	})
 }
 
@@ -341,8 +386,8 @@ func TestCertificateManager_HTTP01SharesReservation(t *testing.T) {
 }
 
 // TestCertificateManager_RetriesPendingTokenRemoval: a managed request
-// whose token removal failed leaves it pending, and the next request in the
-// webroot finishes it.
+// whose token removal failed leaves it pending, and the next request's
+// cleanup in the webroot finishes it.
 func TestCertificateManager_RetriesPendingTokenRemoval(t *testing.T) {
 	restoreHTTP01Seams(t)
 	fakeCert, _ := selfSignedCert(t, "example.com", 24*time.Hour)
@@ -361,7 +406,7 @@ func TestCertificateManager_RetriesPendingTokenRemoval(t *testing.T) {
 
 	http01RemoveTokenFile = real
 	_, err = newCertTestManager(t, cfg).Request(context.Background(), "web")
-	require.NoError(t, err, "the next request retries the pending removal first")
+	require.NoError(t, err, "the next request's cleanup retries the pending removal")
 	entries, err = os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "the pending removal and the new request's file are both done")
@@ -378,6 +423,9 @@ func TestWriteHTTP01TokenFile_FailedRollbackKeepsRegistration(t *testing.T) {
 			assert.True(t, os.IsNotExist(err), "cleanup must remove the file of the failed setup")
 		},
 		"setup again": func(t *testing.T, webroot, token string) {
+			require.Error(t, WriteHTTP01TokenFile(webroot, token, "again", testLogger()),
+				"the pair stays reserved until the failed write's cleanup")
+			CleanupHTTP01TokenFile(webroot, token, testLogger())
 			require.NoError(t, WriteHTTP01TokenFile(webroot, token, "again", testLogger()))
 			assert.Equal(t, "again", readString(t, http01ChallengePath(webroot, token)))
 			CleanupHTTP01TokenFile(webroot, token, testLogger())
