@@ -93,6 +93,10 @@ func (s *krSink) RecordRelease(context.Context, keyrelease.AuditEvent) error { r
 // record afresh, as a server loads it, so the guarded write always holds.
 type krRecords struct{}
 
+func (krRecords) Load(context.Context, string, string, string) (*keypolicy.Record, bool, error) {
+	return nil, false, nil
+}
+
 func (krRecords) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
 	return true, nil
 }

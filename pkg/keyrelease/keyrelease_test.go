@@ -197,6 +197,23 @@ func (m *memRecords) CompareAndPut(_ context.Context, tenant string, expected, n
 }
 
 // load returns the stored record of keyID.
+func (m *memRecords) Load(_ context.Context, tenant, _, keyID string) (*keypolicy.Record, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return nil, false, m.err
+	}
+	b, ok := m.recs[tenant+"/"+keyID]
+	if !ok {
+		return nil, false, nil
+	}
+	var rec keypolicy.Record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return nil, false, err
+	}
+	return &rec, true, nil
+}
+
 func (m *memRecords) load(t *testing.T, tenant, keyID string) *keypolicy.Record {
 	t.Helper()
 	m.mu.Lock()
@@ -1342,6 +1359,54 @@ func TestReleaseKeyAuditFailureWithholdsKey(t *testing.T) {
 	rel, err = f.r.ReleaseKey(context.Background(), next)
 	require.NoError(t, err)
 	assert.NotNil(t, rel)
+}
+
+
+// changingSink fails to record a release after another writer changed the
+// key's stored record, as a second server tagging the key meanwhile does.
+type changingSink struct {
+	t       *testing.T
+	records *memRecords
+	err     error
+}
+
+func (s changingSink) RecordRelease(ctx context.Context, ev AuditEvent) error {
+	if ev.Verdict != VerdictReleased {
+		return nil
+	}
+	cur := s.records.load(s.t, ev.Tenant, ev.KeyID)
+	changed := cur.Clone()
+	changed.Tags = map[string]string{"owner": "other"}
+	swapped, err := s.records.CompareAndPut(ctx, ev.Tenant, cur, changed)
+	require.NoError(s.t, err)
+	require.True(s.t, swapped)
+	return s.err
+}
+
+// A release whose audit fails after another writer changed the record
+// still gives its use back, and keeps the other writer's change.
+func TestReleaseKeyAuditFailureGivesBackAChangedRecordsUse(t *testing.T) {
+	f := newFixture(t)
+	sinkErr := errors.New("audit store down")
+	r, err := NewReleaser(testRegistry(t), f.nonces, f.records, changingSink{t: t, records: f.records, err: sinkErr},
+		WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	f.r = r
+	req, _ := f.request(t)
+	req.Record.Policy.MaxUsageCount = 1
+	stored, err := f.records.CompareAndPut(context.Background(), testTenant, nil, req.Record)
+	require.NoError(t, err)
+	require.True(t, stored)
+
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, sinkErr)
+	assert.NotContains(t, err.Error(), "restore use", "the use is given back")
+	got := f.records.load(t, testTenant, testKeyID)
+	assert.Zero(t, got.Usage.Uses, "the stored use is given back")
+	assert.Zero(t, got.OperationCounts[keypolicy.OpReleaseKey])
+	assert.Equal(t, "other", got.Tags["owner"], "the other writer's change is kept")
+	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
 }
 
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
