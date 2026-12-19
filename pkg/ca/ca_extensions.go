@@ -648,10 +648,11 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	if !opts.DeleteKeys {
 		return ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, false)
 	}
-	// A revocation with DeleteKeys marks its cleanup pending before the
-	// revocation is recorded and clears the mark once the cleanup is done,
-	// so a retry after an unfinished cleanup finishes it rather than
-	// reporting ErrAlreadyRevoked.
+	// A revocation with DeleteKeys records its cleanup pending in the
+	// revocation record itself and clears it once the cleanup is done, so a
+	// retry after an unfinished cleanup finishes it rather than reporting
+	// ErrAlreadyRevoked, and a revocation recorded without DeleteKeys is
+	// never turned into one.
 	if err := ca.beginRevocationCleanup(ctx, cert.SerialNumber, opts.Reason); err != nil {
 		return err
 	}
@@ -937,6 +938,10 @@ type persistedRevocation struct {
 	Reason      int       `json:"reason"`
 	RevokedAt   time.Time `json:"revoked_at"`
 	DeletedKeys bool      `json:"deleted_keys"`
+	// CleanupPending is set with DeletedKeys when the revocation is
+	// recorded and cleared once its key and certificate cleanup is done; a
+	// retry resumes only a cleanup its own record marks pending.
+	CleanupPending bool `json:"cleanup_pending,omitempty"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -1000,10 +1005,11 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 
 	now := time.Now()
 	payload := persistedRevocation{
-		Serial:      key,
-		Reason:      reason,
-		RevokedAt:   now,
-		DeletedKeys: deletedKeys,
+		Serial:         key,
+		Reason:         reason,
+		RevokedAt:      now,
+		DeletedKeys:    deletedKeys,
+		CleanupPending: deletedKeys,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
@@ -1343,53 +1349,66 @@ func (ca *CA) deleteIssuedKeyRecord(ctx context.Context, serial *big.Int) error 
 	return nil
 }
 
-// revocationCleanupPrefix is the object-store key prefix of the mark a
-// revocation with DeleteKeys leaves while its cleanup is unfinished, a
-// sibling of revocationKeyPrefix and issuedKeyPrefix in ca.revocationStore:
-// "revocation-cleanup/<serial-decimal>.json".
-const revocationCleanupPrefix = "revocation-cleanup/"
-
-// revocationCleanupKey returns the object-store key of serial's pending
-// cleanup mark.
-func revocationCleanupKey(serial *big.Int) string {
-	return revocationCleanupPrefix + serial.Text(10) + ".json"
-}
-
 // beginRevocationCleanup records the revocation of serial with reason and
-// marks its cleanup pending. When serial is already revoked and an earlier
-// revocation's cleanup is still marked pending, it returns nil without
-// touching the record, so the caller finishes that cleanup and the recorded
-// reason and time stay. A revocation already recorded with no cleanup
-// pending is reported as recordRevocation reports it, ErrAlreadyRevoked.
+// its cleanup pending, in the one guarded write of the revocation record,
+// so the intent to clean up is durable exactly when the revocation is. When
+// serial is already revoked and that revocation's own record says its
+// cleanup is pending, it returns nil without touching the record, so the
+// caller finishes that cleanup and the recorded reason and time stay. Any
+// other recorded revocation -- one without DeleteKeys, or one whose cleanup
+// finished -- is reported as recordRevocation reports it, ErrAlreadyRevoked.
 func (ca *CA) beginRevocationCleanup(ctx context.Context, serial *big.Int, reason int) error {
-	if serial == nil {
-		return ErrInvalidCertificate
+	err := ca.recordRevocation(ctx, serial, reason, true)
+	if err == nil || !errors.Is(err, ErrAlreadyRevoked) {
+		return err
 	}
-	mark := []byte(`{"serial":"` + serial.Text(10) + `"}`)
-	created, err := ca.revocationStore.PutIfAbsent(ctx, revocationCleanupKey(serial), mark)
-	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation cleanup", Cause: err}
+	rec, readErr := ca.readRevocationRecord(ctx, serial)
+	if readErr != nil {
+		return errors.Join(err, readErr)
 	}
-	err = ca.recordRevocation(ctx, serial, reason, true)
-	if err == nil || (!created && errors.Is(err, ErrAlreadyRevoked)) {
+	if rec != nil && rec.DeletedKeys && rec.CleanupPending {
 		return nil
-	}
-	if created {
-		// This call's mark stands for no revocation of its own.
-		if clearErr := ca.finishRevocationCleanup(ctx, serial); clearErr != nil {
-			return errors.Join(err, clearErr)
-		}
 	}
 	return err
 }
 
-// finishRevocationCleanup clears serial's pending cleanup mark. A mark that
-// is already absent is not an error.
+// finishRevocationCleanup records that the cleanup of serial's revocation is
+// done, rewriting its record with the same reason and time and no cleanup
+// pending. A record that has none pending is left as it is.
 func (ca *CA) finishRevocationCleanup(ctx context.Context, serial *big.Int) error {
-	if err := ca.revocationStore.Delete(ctx, revocationCleanupKey(serial)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	rec, err := ca.readRevocationRecord(ctx, serial)
+	if err != nil {
+		return err
+	}
+	if rec == nil || !rec.CleanupPending {
+		return nil
+	}
+	rec.CleanupPending = false
+	buf, err := json.Marshal(rec)
+	if err != nil {
+		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+	}
+	if err := ca.revocationStore.Put(ctx, revocationKey(serial)+".json", buf); err != nil {
 		return &errs.Joined{Lead: ErrStorageError, Detail: "clear revocation cleanup", Cause: err}
 	}
 	return nil
+}
+
+// readRevocationRecord reads serial's persisted revocation record, nil when
+// the store holds none.
+func (ca *CA) readRevocationRecord(ctx context.Context, serial *big.Int) (*persistedRevocation, error) {
+	data, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		if errors.Is(err, ErrCRLNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var rec persistedRevocation
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("unmarshal revocation: %v", err)}
+	}
+	return &rec, nil
 }
 
 // =============================================================================
