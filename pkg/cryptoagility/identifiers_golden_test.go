@@ -46,7 +46,65 @@ func identifierSurface() []byte {
 	for _, e := range cryptoagility.RegistryEntries() {
 		fmt.Fprintf(&b, "registry %s %s %s %s\n", e.Registry, e.Kind, e.Name, e.Value)
 	}
+	b.WriteString("# composed names, parsed and re-encoded: kind name class\n")
+	for _, c := range composedNames {
+		b.WriteString(composedLine(c.kind, c.name))
+		b.WriteByte('\n')
+	}
 	return []byte(b.String())
+}
+
+// composedNames are representative published suite and hybrid signature
+// names. Identifiers and RegistryEntries do not list composed names, so the
+// golden pins these through ParseName and the Suite and Hybrid encoders.
+// The first suite is the one key release offers
+// (keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM).
+var composedNames = []struct {
+	kind cryptoagility.Kind
+	name string
+}{
+	{cryptoagility.KindSuite, "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"},
+	{cryptoagility.KindSuite, "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM"},
+	{cryptoagility.KindSuite, "DHKEM-X25519/HKDF-SHA-256/ChaCha20-Poly1305"},
+	{cryptoagility.KindSuite, "DHKEM-P-384/HKDF-SHA-512/AES-128-GCM"},
+	{cryptoagility.KindSuite, "ML-KEM-768/HKDF-SHA-256/AES-256-GCM"},
+	{cryptoagility.KindSuite, "ML-KEM-1024/HKDF-SHA-384/AES-256-GCM"},
+	{cryptoagility.KindSuite, "DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"},
+	{cryptoagility.KindSuite, "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"},
+	{cryptoagility.KindSuite, "DHKEM-P-384+ML-KEM-1024/HKDF-SHA3-384/AES-256-GCM"},
+	{cryptoagility.KindSignature, "ECDSA-SHA384+ML-DSA-65"},
+	{cryptoagility.KindSignature, "Ed25519+ML-DSA-44"},
+	{cryptoagility.KindSignature, "SHA512-RSA-PSS+ML-DSA-87"},
+}
+
+// composedLine renders a composed name as the current code reads and
+// writes it: ParseName, then the Suite or Hybrid string encoder, then
+// ClassOf. A name the code refuses renders as "refused", so the golden
+// comparison fails on it.
+func composedLine(kind cryptoagility.Kind, name string) string {
+	parsed, err := cryptoagility.ParseName(kind, name)
+	if err != nil {
+		return fmt.Sprintf("composed %s %s refused: %v", kind, name, err)
+	}
+	var encoded string
+	if kind == cryptoagility.KindSuite {
+		s, err := cryptoagility.ParseSuite(string(parsed))
+		if err != nil {
+			return fmt.Sprintf("composed %s %s refused: %v", kind, name, err)
+		}
+		encoded = s.String()
+	} else {
+		h, err := cryptoagility.ParseHybrid(string(parsed))
+		if err != nil {
+			return fmt.Sprintf("composed %s %s refused: %v", kind, name, err)
+		}
+		encoded = h.String()
+	}
+	class, err := cryptoagility.ClassOf(kind, cryptoagility.Name(encoded))
+	if err != nil {
+		return fmt.Sprintf("composed %s %s refused: %v", kind, name, err)
+	}
+	return fmt.Sprintf("composed %s %s %s", kind, encoded, class)
 }
 
 // TestIdentifiersGolden_SurfaceMatchesTheGolden fails on any change to an
@@ -122,6 +180,44 @@ func TestIdentifiersGolden_EveryGoldenNameStillParses(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("the golden lists no identifier")
+	}
+}
+
+// TestIdentifiersGolden_EveryGoldenComposedNameStillParses reads each suite
+// and hybrid name of the golden with the current code: it must parse, its
+// encoder must write it back unchanged, and its class must hold.
+func TestIdentifiersGolden_EveryGoldenComposedNameStillParses(t *testing.T) {
+	want, err := os.ReadFile(identifiersGoldenPath)
+	if err != nil {
+		t.Fatalf("read golden %s: %v", identifiersGoldenPath, err)
+	}
+	kinds := map[string]cryptoagility.Kind{
+		cryptoagility.KindSuite.String():     cryptoagility.KindSuite,
+		cryptoagility.KindSignature.String(): cryptoagility.KindSignature,
+	}
+	seen := map[cryptoagility.Kind]int{}
+	for _, l := range strings.Split(string(want), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || f[0] != "composed" {
+			continue
+		}
+		if len(f) != 4 {
+			t.Errorf("golden line is not kind name class: %q", l)
+			continue
+		}
+		kind, ok := kinds[f[1]]
+		if !ok {
+			t.Errorf("golden composed name %s: kind %s is not suite or signature", f[2], f[1])
+			continue
+		}
+		seen[kind]++
+		if got := composedLine(kind, f[2]); got != l {
+			t.Errorf("golden composed name:\n got  %s\n want %s", got, l)
+		}
+	}
+	if seen[cryptoagility.KindSuite] == 0 || seen[cryptoagility.KindSignature] == 0 {
+		t.Fatalf("the golden lists %d suites and %d hybrid signatures, want both",
+			seen[cryptoagility.KindSuite], seen[cryptoagility.KindSignature])
 	}
 }
 
