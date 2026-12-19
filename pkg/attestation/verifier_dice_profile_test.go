@@ -331,13 +331,16 @@ func TestVerifyDefaultFreshnessReadsTheTrustedFirmwareChallenge(t *testing.T) {
 }
 
 // Layer references the caller set are a policy the leaf must meet: an
-// anchored leaf with no claims set, or with a version-1 set, carries no
-// layers to appraise, so it is refused, never passed unappraised (#3268).
+// anchored leaf with no claims set, a version-1 set or a version-2 set that
+// is not trusted-firmware's carries no layers to appraise, so it is refused,
+// never passed unappraised (#3268).
 func TestVerifyRefusesLayerReferencesWithoutATrustedFirmwareSet(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	v2, _ := claimsV2Other(t, dice.ProfileAliasClaimsSetV2)
 	for name, claims := range map[string]*dice.ClaimsSet{
 		"no claims set":   nil,
 		"a version-1 set": {Nonce: nonce},
+		"a version-2 set": {Nonce: nonce, Other: v2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stmt := diceLeafStatement(t, elliptic.P256(), claims)
@@ -355,13 +358,16 @@ func TestVerifyRefusesLayerReferencesWithoutATrustedFirmwareSet(t *testing.T) {
 }
 
 // An explicitly empty reference set is still the caller's policy: an older
-// leaf (no claims set, or a version-1 set) cannot meet it, so it is refused,
-// anchored or not, never passed unappraised.
+// leaf (no claims set, a version-1 set, or a version-2 set that is not
+// trusted-firmware's) cannot meet it, so it is refused, anchored or not,
+// never passed unappraised.
 func TestVerifyRefusesAnEmptyLayerReferenceSetForAnOlderLeaf(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	v2, _ := claimsV2Other(t, dice.ProfileAliasClaimsSetV2)
 	for name, claims := range map[string]*dice.ClaimsSet{
 		"no claims set":   nil,
 		"a version-1 set": {Nonce: nonce},
+		"a version-2 set": {Nonce: nonce, Other: v2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stmt := diceLeafStatement(t, elliptic.P256(), claims)
