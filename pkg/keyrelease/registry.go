@@ -24,47 +24,62 @@ import (
 type EvidenceFormat string
 
 // Registry maps evidence formats to the platform class a release
-// condition names, and records with each format how its evidence binds the
-// recipient key. The hardware classes are whatever formats are registered,
-// not a fixed list. A Registry is safe for concurrent use.
+// condition names. The hardware classes are whatever formats are
+// registered, not a fixed list. A Registry is safe for concurrent use.
 type Registry struct {
-	mu      sync.RWMutex
-	formats map[EvidenceFormat]registration
+	mu            sync.RWMutex
+	classes       map[EvidenceFormat]string
+	exceptionLogs map[LogFormat]struct{}
 }
 
-// registration is what Register records for one format.
-type registration struct {
-	class         string
-	protocolBound bool
-}
+// LogFormat names a measurement log format, for example a TPM event log.
+type LogFormat string
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{formats: make(map[EvidenceFormat]registration)}
+	return &Registry{classes: make(map[EvidenceFormat]string), exceptionLogs: make(map[LogFormat]struct{})}
 }
 
-// Register records that evidence in format belongs to class. The format
-// binds the recipient key by the protocol's binding digest (contract §3)
-// when it is a confidential-VM format (protocolBoundFormats) or of a
-// confidential-VM class (protocolBoundClasses), otherwise by the SHA-512
-// digest of the raw key; no other registration changes it. Registering the
-// same pair again is a no-op; registering a format under a second class
+// RegisterExceptionLog records that a measurement log in format records
+// every policy exception since boot, so a replayed log of it from boot
+// that holds none shows the platform had none (section 7, step 9). A blank
+// format returns ErrInvalidRegistration.
+func (r *Registry) RegisterExceptionLog(format LogFormat) error {
+	if strings.TrimSpace(string(format)) == "" {
+		return ErrInvalidRegistration
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.exceptionLogs[format] = struct{}{}
+	return nil
+}
+
+// RecordsExceptions reports whether format is registered as a measurement
+// log format that records policy exceptions.
+func (r *Registry) RecordsExceptions(format LogFormat) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.exceptionLogs[format]
+	return ok
+}
+
+// Register records that evidence in format belongs to class. Registering
+// the same pair again is a no-op; registering a format under a second class
 // returns ErrFormatConflict, and a blank format or class
 // ErrInvalidRegistration.
 func (r *Registry) Register(format EvidenceFormat, class string) error {
 	if strings.TrimSpace(string(format)) == "" || strings.TrimSpace(class) == "" {
 		return ErrInvalidRegistration
 	}
-	reg := registration{class: class, protocolBound: protocolBoundFormats[format] || protocolBoundClasses[class]}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if have, ok := r.formats[format]; ok {
-		if have == reg {
+	if have, ok := r.classes[format]; ok {
+		if have == class {
 			return nil
 		}
-		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have.class)
+		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have)
 	}
-	r.formats[format] = reg
+	r.classes[format] = class
 	return nil
 }
 
@@ -72,31 +87,6 @@ func (r *Registry) Register(format EvidenceFormat, class string) error {
 func (r *Registry) Class(format EvidenceFormat) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	reg, ok := r.formats[format]
-	return reg.class, ok
-}
-
-// The contract's confidential-VM platform classes, the names a release
-// condition's PlatformClasses and Register use. They are platform-class
-// names, kept apart from the claims host-class vocabulary, so a rename there
-// never changes which formats are protocol-bound.
-const (
-	platformClassSEVSNP = "sev-snp"
-	platformClassTDX    = "tdx"
-)
-
-// protocolBoundClasses are the confidential-VM platform classes: a format
-// registered under one binds the recipient key by the protocol's binding
-// digest.
-var protocolBoundClasses = map[string]bool{
-	platformClassSEVSNP: true,
-	platformClassTDX:    true,
-}
-
-// protocolBound reports whether evidence in format binds the recipient key
-// by the protocol's binding digest, as its registration records.
-func (r *Registry) protocolBound(format EvidenceFormat) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.formats[format].protocolBound
+	class, ok := r.classes[format]
+	return class, ok
 }
