@@ -14,9 +14,7 @@
 package policy
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"slices"
 )
 
@@ -71,85 +69,83 @@ func (e *policyEntity) SetEntityID(id uint64) { e.ID = id }
 // plainPolicyEntity is policyEntity without its JSON methods.
 type plainPolicyEntity policyEntity
 
-// partialApprovals is the stored form of the approvals of a policy approved
-// in part: an object, where a policy approved in full or revoked stores an
-// array. A service built before branches could be approved in part reads
-// a nil entry as a revoked policy, and would report a revoke of it done
-// while its approved branches stay redeemable; it fails to decode the
-// object instead, so it refuses the policy.
-type partialApprovals struct {
-	Branches []*Approval `json:"branches"`
+// partialBranches holds, in the stored form of a policy approved in part,
+// every branch of the policy and the approvals index-aligned with them.
+type partialBranches struct {
+	Branches  []Branch    `json:"branches"`
+	Approvals []*Approval `json:"approvals"`
 }
 
-// partialPolicy is the stored form of a policy approved in part.
+// partialPolicy is the stored form of a policy approved in part. Its
+// branches and approvals are the approved branches alone, each with its
+// approval, so a service built before branches could be approved in part,
+// which reads a nil approval as a revoked policy, reads a policy approved in
+// full: its revoke moves the counter, and its re-sign cannot restore the
+// revoked branch, which it does not see. That service decodes the record,
+// so it never fails a listing of every scope on a shared store. Partial
+// holds the whole policy, which this service reads.
 type partialPolicy struct {
 	*Policy
-	Approvals partialApprovals `json:"approvals"`
+	Partial *partialBranches `json:"partial,omitempty"`
 }
 
-// MarshalJSON stores the approvals of a policy approved in part as a
-// partialApprovals object, and any other policy as it is.
+// MarshalJSON stores a policy approved in part as a partialPolicy, and any
+// other policy as it is.
 func (e *policyEntity) MarshalJSON() ([]byte, error) {
 	if !e.Policy.partial() {
 		return json.Marshal((*plainPolicyEntity)(e))
+	}
+	approved := e.Policy
+	approved.Branches, approved.Approvals = nil, nil
+	for i := range e.Policy.Branches {
+		if e.Policy.approvedAt(i) {
+			approved.Branches = append(approved.Branches, e.Policy.Branches[i])
+			approved.Approvals = append(approved.Approvals, e.Policy.Approvals[i])
+		}
 	}
 	return json.Marshal(struct {
 		*plainPolicyEntity
 		Policy partialPolicy `json:"policy"`
 	}{
 		plainPolicyEntity: (*plainPolicyEntity)(e),
-		Policy:            partialPolicy{Policy: &e.Policy, Approvals: partialApprovals{Branches: e.Policy.Approvals}},
+		Policy: partialPolicy{
+			Policy:  &approved,
+			Partial: &partialBranches{Branches: e.Policy.Branches, Approvals: e.Policy.Approvals},
+		},
 	})
 }
 
-// UnmarshalJSON reads either stored form of the policy's approvals.
+// UnmarshalJSON reads either stored form of the policy. A record never
+// fails to decode for the form of its approvals: one that would fails the
+// listing of every scope.
 func (e *policyEntity) UnmarshalJSON(data []byte) error {
 	wire := struct {
 		*plainPolicyEntity
-		Policy json.RawMessage `json:"policy"`
-	}{plainPolicyEntity: (*plainPolicyEntity)(e)}
+		Policy *partialPolicy `json:"policy"`
+	}{plainPolicyEntity: (*plainPolicyEntity)(e), Policy: &partialPolicy{Policy: &e.Policy}}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if len(wire.Policy) == 0 {
-		return nil
-	}
-	var form struct {
-		Approvals json.RawMessage `json:"approvals"`
-	}
-	if err := json.Unmarshal(wire.Policy, &form); err != nil {
-		return err
-	}
-	if !bytes.HasPrefix(bytes.TrimSpace(form.Approvals), []byte("{")) {
-		if err := json.Unmarshal(wire.Policy, &e.Policy); err != nil {
-			return err
-		}
-		// A service built before branches could be approved in part reads
-		// an array holding a nil entry as a revoked policy, and never
-		// re-signs it: it stays revoked here too, so an upgrade does not
-		// reactivate the approvals it holds.
-		if slices.Contains(e.Policy.Approvals, nil) {
+	if policy := wire.Policy; policy != nil && policy.Partial != nil {
+		e.Policy.Branches = policy.Partial.Branches
+		e.Policy.Approvals = policy.Partial.Approvals
+		// Only a policy approved in part is stored in this form. Any other
+		// content reads as revoked: it authorizes nothing, and its revoke
+		// still moves the scope's counter.
+		if !e.Policy.partial() {
 			e.Policy.revoke()
 		}
 		return nil
 	}
-	partial := partialPolicy{Policy: &e.Policy}
-	if err := json.Unmarshal(wire.Policy, &partial); err != nil {
-		return err
-	}
-	e.Policy.Approvals = partial.Approvals.Branches
-	// Only a policy approved in part is stored in this form. Any other
-	// content is refused, rather than read as a revoked policy whose revoke
-	// would report success without moving the scope's counter.
-	if !e.Policy.partial() {
-		return errMalformedPartialApproval
+	// A service built before branches could be approved in part reads an
+	// array holding a nil entry as a revoked policy, and never re-signs it:
+	// it stays revoked here too, so an upgrade does not reactivate the
+	// approvals it holds.
+	if slices.Contains(e.Policy.Approvals, nil) {
+		e.Policy.revoke()
 	}
 	return nil
 }
-
-// errMalformedPartialApproval refuses a stored policy whose approvals are an
-// object but which is not approved in part.
-var errMalformedPartialApproval = errors.New("tpmpolicy: a stored partial approval does not match its policy's branches")
 
 // assignmentEntity records the policy an object of a tenant uses. Key is
 // "<tenant>/<object ID>".

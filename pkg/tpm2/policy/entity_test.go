@@ -16,6 +16,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,39 +34,41 @@ func twoBranchPolicy(approvals ...*Approval) *Policy {
 }
 
 // legacyEntity is the policy record as a service built before branches
-// could be approved in part decodes it.
-type legacyEntity struct {
-	Policy struct {
-		Approvals []*Approval `json:"approvals"`
-	} `json:"policy"`
-}
+// could be approved in part decodes it: policyEntity without its JSON
+// methods, whose Policy reads a nil approval as a revoked policy.
+type legacyEntity = plainPolicyEntity
 
-// TestPolicyEntity_PartialApprovalRefusedByAnOlderService proves a policy
-// approved in part is stored so a service that reads a nil approval as a
-// revoked policy fails to decode it, rather than report a revoke of it done
-// while its approved branch stays redeemable; a policy approved in full or
-// revoked is stored as before, and every form reads back unchanged.
-func TestPolicyEntity_PartialApprovalRefusedByAnOlderService(t *testing.T) {
+// TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely proves a policy
+// approved in part is stored so a service built before branches could be
+// approved in part decodes it -- a record it cannot decode would fail its
+// listing of every scope on a shared store -- and reads a policy of the
+// approved branches alone, approved in full: its revoke moves the counter
+// and its re-sign never restores the revoked branch. A policy approved in
+// full or revoked is stored as before, and every form reads back unchanged.
+func TestPolicyEntity_OlderServiceReadsAPartialApprovalSafely(t *testing.T) {
 	approval := &Approval{Epoch: 3, AuthorityGeneration: 1, Signature: []byte{1, 2}}
 	for name, tc := range map[string]struct {
-		policy     *Policy
-		legacyRead bool
+		policy         *Policy
+		legacyBranches []string
+		legacyApproved bool
 	}{
-		"partial":  {policy: twoBranchPolicy(nil, approval), legacyRead: false},
-		"approved": {policy: twoBranchPolicy(approval, approval), legacyRead: true},
-		"revoked":  {policy: twoBranchPolicy(nil, nil), legacyRead: true},
+		"partial":  {policy: twoBranchPolicy(nil, approval), legacyBranches: []string{"recovery"}, legacyApproved: true},
+		"approved": {policy: twoBranchPolicy(approval, approval), legacyBranches: []string{"current", "recovery"}, legacyApproved: true},
+		"revoked":  {policy: twoBranchPolicy(nil, nil), legacyBranches: []string{"current", "recovery"}, legacyApproved: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *tc.policy})
 			require.NoError(t, err)
 
 			var legacy legacyEntity
-			err = json.Unmarshal(data, &legacy)
-			if tc.legacyRead {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err, "an older service refuses a policy approved in part")
+			require.NoError(t, json.Unmarshal(data, &legacy), "an older service decodes the record")
+			var legacyNames []string
+			for _, b := range legacy.Policy.Branches {
+				legacyNames = append(legacyNames, b.Name)
 			}
+			assert.Equal(t, tc.legacyBranches, legacyNames)
+			assert.Equal(t, tc.legacyApproved, !slices.Contains(legacy.Policy.Approvals, nil) &&
+				len(legacy.Policy.Approvals) == len(legacy.Policy.Branches))
 
 			var got policyEntity
 			require.NoError(t, json.Unmarshal(data, &got))
@@ -120,11 +123,12 @@ func TestPolicyEntity_LegacyArrayWithARevokedEntryStaysRevoked(t *testing.T) {
 	assert.Equal(t, []*Approval{nil, nil}, got.Policy.Approvals)
 }
 
-// TestPolicyEntity_MalformedPartialApprovalIsRefused proves an approvals
-// object that does not hold a policy approved in part is refused, rather
-// than read as a revoked policy whose revoke would report success without
-// moving the scope's counter.
-func TestPolicyEntity_MalformedPartialApprovalIsRefused(t *testing.T) {
+// TestPolicyEntity_MalformedPartialApprovalReadsRevoked proves a stored
+// partial form that does not hold a policy approved in part reads as
+// revoked, which authorizes nothing and whose revoke still moves the
+// counter, rather than failing to decode: a record that fails to decode
+// fails the listing of every scope.
+func TestPolicyEntity_MalformedPartialApprovalReadsRevoked(t *testing.T) {
 	approval := &Approval{Epoch: 3, Signature: []byte{1, 2}}
 	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *twoBranchPolicy(nil, approval)})
 	require.NoError(t, err)
@@ -132,24 +136,30 @@ func TestPolicyEntity_MalformedPartialApprovalIsRefused(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &raw))
 	var policy map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw["policy"], &policy))
+	var partial map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(policy["partial"], &partial))
 
 	for name, approvals := range map[string]string{
-		"no branches":   `{}`,
-		"null branches": `{"branches":null}`,
-		"short":         `{"branches":[{"epoch":3}]}`,
-		"long":          `{"branches":[null,{"epoch":3},{"epoch":3}]}`,
-		"all revoked":   `{"branches":[null,null]}`,
-		"all approved":  `{"branches":[{"epoch":3},{"epoch":3}]}`,
+		"null approvals": `null`,
+		"short":          `[{"epoch":3}]`,
+		"long":           `[null,{"epoch":3},{"epoch":3}]`,
+		"all revoked":    `[null,null]`,
+		"all approved":   `[{"epoch":3},{"epoch":3}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			policy["approvals"] = json.RawMessage(approvals)
-			stored, err := json.Marshal(policy)
+			partial["approvals"] = json.RawMessage(approvals)
+			stored, err := json.Marshal(partial)
 			require.NoError(t, err)
-			raw["policy"] = stored
+			policy["partial"] = stored
+			storedPolicy, err := json.Marshal(policy)
+			require.NoError(t, err)
+			raw["policy"] = storedPolicy
 			malformed, err := json.Marshal(raw)
 			require.NoError(t, err)
 			var got policyEntity
-			require.ErrorIs(t, json.Unmarshal(malformed, &got), errMalformedPartialApproval)
+			require.NoError(t, json.Unmarshal(malformed, &got))
+			assert.False(t, got.Policy.approved())
+			assert.Len(t, got.Policy.Approvals, len(got.Policy.Branches))
 		})
 	}
 }
