@@ -1092,6 +1092,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "CA", Err: err}
 	}
+	// The CA's TPM endorsement intermediate, once the CA is loaded, is the
+	// one the attestation appraiser classes EKs under as platform-rooted.
+	if err := s.setEndorsementIntermediate(attestationAppraiser); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
+	}
 
 	// Initialize hardware auth-factor registry (PIV, PKCS#11, FIDO2, mTLS)
 	if err := s.initializeFactorRegistry(); err != nil {
