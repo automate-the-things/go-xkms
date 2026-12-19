@@ -330,7 +330,8 @@ func WithCA(cfg *ca.MultiIdentityCAConfig) Option {
 // WithCAIssuanceLog gives the Certificate Authority enabled by WithCA its
 // transparency log: every certificate it issues has its cert-issued entry
 // written to log before it is stored or returned, and a failed append
-// refuses the issuance.
+// refuses the issuance. Without it, the CA issues with no log entry and
+// compose.BuildCA logs a warning saying so on the default logger.
 func WithCAIssuanceLog(log ca.IssuanceLog) Option {
 	return func(m *Module) {
 		m.caIssuanceLog = log

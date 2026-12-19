@@ -226,9 +226,9 @@ type Params struct {
 	// the CA issues with no log entry. It is internal: no configuration
 	// setting, file key, flag or environment variable reaches it. It exists
 	// for the node's CAs until the verifiable log is connected as their
-	// IssuanceLog, and for tests. Building a CA with it logs nothing: the
-	// node says so at start-up. The default (false) refuses to issue without a
-	// log. Exclusive with IssuanceLog. Optional.
+	// IssuanceLog, and for tests. Building a CA with it logs nothing: its
+	// builder warns (compose.BuildCA, the cluster bootstrap CA and the init
+	// ceremony do). The default (false) refuses to issue without a log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
 
@@ -711,9 +711,9 @@ type MultiIdentityParams struct {
 	// the CA issues with no log entry. It is internal: no configuration
 	// setting, file key, flag or environment variable reaches it. It exists
 	// for the node's CAs until the verifiable log is connected as their
-	// IssuanceLog, and for tests. Building a CA with it logs nothing: the
-	// node says so at start-up. The default (false) refuses to issue without a
-	// log. Exclusive with IssuanceLog. Optional.
+	// IssuanceLog, and for tests. Building a CA with it logs nothing: its
+	// builder warns (compose.BuildCA, the cluster bootstrap CA and the init
+	// ceremony do). The default (false) refuses to issue without a log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
 

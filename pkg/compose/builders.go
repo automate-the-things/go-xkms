@@ -324,9 +324,14 @@ type CAParams struct {
 	// UnloggedIssuance is the CA's internal opt-out from the transparency
 	// log (ca.MultiIdentityParams.UnloggedIssuance), chosen by the caller,
 	// never from configuration. With neither it nor IssuanceLog the CA
-	// refuses to issue. Optional.
+	// refuses to issue. Set, BuildCA warns on Logger that the CA issues
+	// without a log entry. Optional.
 	UnloggedIssuance bool
 }
+
+// unloggedIssuanceWarning is the line BuildCA logs for a CA built with
+// CAParams.UnloggedIssuance.
+const unloggedIssuanceWarning = "ca: certificates are issued without a transparency log entry until the verifiable log is connected"
 
 // BuildCA builds the Certificate Authority and brings it to a usable state:
 // it loads the persisted hierarchy, or initializes a new one when the store
@@ -388,6 +393,11 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}
+	}
+	// A CA that issues without a transparency log entry says so, on every
+	// path that builds one here: the node's and an embedding host's.
+	if p.UnloggedIssuance {
+		logger.Warn(unloggedIssuanceWarning, "spec_row", "transparency-log")
 	}
 
 	if p.AdoptCertStore != nil {

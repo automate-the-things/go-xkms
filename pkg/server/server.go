@@ -2634,7 +2634,7 @@ func (s *Server) initializeCA() error {
 		Logger:          s.logger,
 		// Internal opt-out, never set from configuration: no node has a
 		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and the start-up warning says so (#2661).
+		// transparency log entry and BuildCA warns so on s.logger (#2661).
 		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
 		// transparency-log) removes this opt-out.
 		UnloggedIssuance: true,
@@ -2644,8 +2644,6 @@ func (s *Server) initializeCA() error {
 	}
 
 	s.ca = trustedCA
-	s.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
-		"spec_row", "transparency-log")
 
 	// The node was built before the CA, whose stores live in it: bind the
 	// TrustedCA as go-qrdb's cluster CA (Key A) now.
