@@ -28,6 +28,7 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -514,6 +515,36 @@ func TestAppraise_WithdrawnHostEKAuthorityRefused(t *testing.T) {
 	w := newWorld(t)
 	appraisal.WithPlatformRoots(removedRoots{truststore.Fingerprint(w.manufacturer.Certificate)})(w.quotes)
 	w.refused(ErrHostEKRefused)
+}
+
+// readCountingRoots is a platform trust-root store whose list moves on
+// every read: read n reports the list at position n.
+type readCountingRoots struct{ reads atomic.Int64 }
+
+func (*readCountingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, nil
+}
+
+func (*readCountingRoots) RemovedFingerprints() ([]string, error) { return nil, nil }
+
+func (r *readCountingRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	n := r.reads.Add(1)
+	return nil, nil, []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: uint64(n)}}, nil
+}
+
+// The host checks and the VM quote of one vTPM appraisal are judged by one
+// read of the platform trust-root store: a list update between them cannot
+// withdraw the host's issuer while the guest is judged by the newer list.
+func TestAppraise_OneTrustRootSnapshotForHostAndVM(t *testing.T) {
+	w := newWorld(t)
+	roots := &readCountingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if got := roots.reads.Load(); got != 1 {
+		t.Fatalf("the vTPM appraisal read the platform trust-root store %d times, want once", got)
+	}
 }
 
 // A failing platform trust-root store refuses the appraisal: its
