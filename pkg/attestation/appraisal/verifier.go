@@ -1621,11 +1621,64 @@ func judgeComponents(manifest *refvalue.Manifest, bank crypto.Hash, replay *boot
 	if err := stageTableFault(manifest); err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error())
 	}
-	components, err := manifest.ComponentDigests(bank)
+	components, uncovered, err := bankComponents(manifest, bank)
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error())
 	}
-	return compareComponents(components, replay)
+	check := compareComponents(components, replay)
+	if len(uncovered) == 0 || check.Outcome == AppraisalForged {
+		return check
+	}
+	if check.Outcome == AppraisalAbsent {
+		uncovered = append([]string{check.Reason}, uncovered...)
+	}
+	return absentCheck(AppraisalCheckBaseline, joinStages(uncovered))
+}
+
+
+// bankComponents returns the components of manifest's stage table that
+// carry a digest of bank, and names each stage entry that carries none. An
+// uncovered stage cannot be judged in bank, but it never stops the covered
+// ones being compared: a proven mismatch outranks missing coverage.
+func bankComponents(manifest *refvalue.Manifest, bank crypto.Hash) ([]refvalue.Component, []string, error) {
+	var components []refvalue.Component
+	var uncovered []string
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Index == nil {
+			continue
+		}
+		if !coversBank(rv, bank) {
+			uncovered = append(uncovered, "stage "+strconv.Quote(rv.Environment.Model)+" has no "+bank.String()+" digest")
+			continue
+		}
+		entry := refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{rv}}
+		found, err := entry.ComponentDigests(bank)
+		if err != nil {
+			return nil, nil, err
+		}
+		components = append(components, found...)
+	}
+	return components, uncovered, nil
+}
+
+// coversBank reports whether every event measurement of rv carries a digest
+// of bank.
+func coversBank(rv refvalue.ReferenceValue, bank crypto.Hash) bool {
+	for _, meas := range rv.Measurements {
+		if meas.Key.Kind != refvalue.KeyKindUint {
+			continue
+		}
+		covered := false
+		for _, d := range meas.Digests {
+			if h, ok := d.Hash(); ok && h == bank {
+				covered = true
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeBaseline joins the component and the final-value checks of one
