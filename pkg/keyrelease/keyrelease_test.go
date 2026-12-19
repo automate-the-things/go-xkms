@@ -605,7 +605,6 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	requireJudged(t, r, rec, a, "")
 }
 
-
 // A condition stored with a repeated vTPM boundary before writes refused one
 // is still judged by the release: an eligible appraisal receives a release
 // its bound key opens, and the audit records it as released.
@@ -1115,7 +1114,6 @@ func TestRegistry(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
 }
-
 
 // A report-data format registered under the class of a confidential-VM
 // format carries that format's binding requirement: an appraisal of it that
