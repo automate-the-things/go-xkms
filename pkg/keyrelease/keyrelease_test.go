@@ -605,6 +605,34 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	requireJudged(t, r, rec, a, "")
 }
 
+
+// A condition stored with a repeated vTPM boundary before writes refused one
+// is still judged by the release: an eligible appraisal receives a release
+// its bound key opens, and the audit records it as released.
+func TestReleaseKey_StoredRepeatedBoundaryReleases(t *testing.T) {
+	sink := &recordingSink{}
+	r := newTestReleaser(t, sink)
+	rec := virtualRecord(claims.BoundaryHypervisor, claims.BoundaryHypervisor)
+	priv := workloadKey(t)
+	a := boundAppraisal(t, priv.PublicKey())
+	a.rootClass = string(claims.RootVirtual)
+	a.boundary = claims.BoundaryHypervisor
+	a.hostResult = affirmingHost()
+	material := keyMaterial(t)
+
+	rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: material, Appraisal: a})
+	require.NoError(t, err)
+	require.NotNil(t, rel)
+	opened, err := openRelease(t, priv, rel)
+	require.NoError(t, err)
+	assert.Equal(t, material, opened)
+
+	require.Len(t, sink.events, 1)
+	assert.True(t, sink.events[0].Released)
+	assert.Empty(t, sink.events[0].Reason)
+	assert.Equal(t, "payments-dek", sink.events[0].KeyID)
+}
+
 // affirmingHost is a verified, affirming host result rooted in a manufacturer's TPM.
 func affirmingHost() *HostAppraisal {
 	return &HostAppraisal{
@@ -1086,4 +1114,24 @@ func TestRegistry(t *testing.T) {
 	class, ok = reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+}
+
+
+// A report-data format registered under the class of a confidential-VM
+// format carries that format's binding requirement: an appraisal of it that
+// is not a ProtocolBinding releases nothing, while a format of another
+// class is still judged by the SHA-512 digest of its key.
+func TestJudge_FormatRegisteredUnderCVMClassNeedsProtocolBinding(t *testing.T) {
+	reg := testRegistry(t)
+	require.NoError(t, reg.Register("sev-snp-report", classCVM))
+	r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	a := boundAppraisal(t, workloadKey(t).PublicKey())
+	requireJudged(t, r, testRecord(), a, ReasonKeyBinding)
+
+	rec := testRecord()
+	rec.Policy.Release.PlatformClasses = []string{classTPM}
+	a.format = formatTPM
+	requireJudged(t, r, rec, a, "")
 }
