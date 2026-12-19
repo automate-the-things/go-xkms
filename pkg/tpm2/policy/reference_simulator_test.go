@@ -318,9 +318,8 @@ func TestService_PartialApprovalReportsTheTPMBranchIndex(t *testing.T) {
 
 	approvals, err := f.svc.Approvals("acme", "boot")
 	require.NoError(t, err)
-	require.Len(t, approvals, 2, "the approvals stay index-aligned with the branches")
-	assert.Nil(t, approvals[0])
-	assert.NotNil(t, approvals[1])
+	require.Len(t, approvals, 1, "only branch-2 is approved, and no entry is nil")
+	assert.Equal(t, 1, approvals[0].Position, "the approval names branch-2 by its position")
 
 	record := f.bindingRecord("acme", key)
 	for name, sign := range map[string]func() error{
