@@ -298,7 +298,9 @@ func TestAppraiseAttestationQuoteRequest_RoundTripKeepsEKCertificate(t *testing.
 		EKCertificatePEM: []byte("ek-pem"),
 		Quote:            []byte("quote"),
 	}
-	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(r)))
+	p, err := AppraiseAttestationQuoteRequestToProto(r)
+	require.NoError(t, err)
+	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(p))
 }
 
 // The root class an appraisal reads from the AK crosses gRPC, so a gRPC
