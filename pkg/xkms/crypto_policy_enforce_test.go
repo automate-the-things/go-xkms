@@ -698,6 +698,33 @@ func TestEnforce_GenerateKeyJudgesAzureECDSASchemes(t *testing.T) {
 	require.NoError(t, gen("p384-sha384"))
 }
 
+// gcpProvider is a key provider that reports itself as GCP KMS, which
+// creates an RSA or ECDSA key as a signing key whatever purpose it names.
+type gcpProvider struct{ types.KeyProvider }
+
+func (gcpProvider) Type() types.BackendType { return types.BackendTypeGCPKMS }
+
+type gcpBackend struct{ Backend }
+
+func (b gcpBackend) KeyProvider() types.KeyProvider {
+	return gcpProvider{b.Backend.KeyProvider()}
+}
+
+// TestEnforce_GenerateKeyPurposeDoesNotExemptGCPSigningKeys: a GCP KMS
+// RSA or ECDSA key is a signing key whatever purpose the request names, so
+// a policy allowing none of its schemes refuses it.
+func TestEnforce_GenerateKeyPurposeDoesNotExemptGCPSigningKeys(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = gcpBackend{e.svc.backends["software"]}
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	for _, alg := range []string{"rsa", "ecdsa"} {
+		_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+			Backend: "software", KeyID: "gcp-" + alg, KeyType: "encryption", Algorithm: alg,
+		})
+		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, alg)
+	}
+}
+
 // TestEnforce_GenerateKeyPurposeDoesNotExemptEd25519: an Ed25519 key is a
 // signing key whatever purpose the request names, so a policy allowing no
 // Ed25519 signature refuses it.
