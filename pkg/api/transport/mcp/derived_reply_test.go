@@ -157,3 +157,20 @@ func (c *replyConn) last() (string, proto.Message) {
 	defer c.mu.Unlock()
 	return c.rpc, c.req
 }
+
+
+// protoResult is a mock tool's answer carrying reply m in the protojson a
+// derived KeystoreService tool answers with.
+func protoResult(m proto.Message) jsonrpcResponse {
+	data, err := protojson.Marshal(m)
+	if err != nil {
+		return jsonrpcResponse{ErrorText: err.Error()}
+	}
+	return jsonrpcResponse{Result: data}
+}
+
+// protoParams decodes the protojson request a derived KeystoreService tool
+// receives into m.
+func protoParams(req jsonrpcRequest, m proto.Message) error {
+	return protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(req.Params, m)
+}
