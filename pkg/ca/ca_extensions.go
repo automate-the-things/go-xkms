@@ -34,6 +34,7 @@ import (
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -834,7 +835,8 @@ func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
 // and is kept, and so is a key that cannot be opened to read its public
 // key (a password-protected one, whose password the issued-key record does
 // not keep): cleanup never deletes a key it cannot show is the revoked
-// certificate's. A key already gone is not an error.
+// certificate's. A key already gone is not an error; any other failure to
+// read the key is returned, so the cleanup stays pending.
 func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes, stored *x509.Certificate) error {
 	if stored != nil && !bytes.Equal(stored.Raw, cert.Raw) {
 		slog.Info("ca: revoke delete-keys: a replacement certificate holds the name; keeping the key",
@@ -854,6 +856,11 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 	if err != nil {
 		if errors.Is(err, backendpkg.ErrKeyNotFound) {
 			return nil
+		}
+		if !errors.Is(err, pkcs8.ErrKeyDecodingFailed) && !errors.Is(err, pkcs8.ErrInvalidPassword) {
+			// The key service failed: the cleanup stays pending for a
+			// retry rather than finishing with the key still stored.
+			return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
 		}
 		slog.Info("ca: revoke delete-keys: the stored key cannot be opened to match it to the certificate; keeping it",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
