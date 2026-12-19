@@ -92,6 +92,10 @@ func (a appraisal) KeyBinding() []byte {
 // record afresh, as a server loads it, so the guarded write always holds.
 type records struct{}
 
+func (records) Load(context.Context, string, string, string) (*keypolicy.Record, bool, error) {
+	return nil, false, nil
+}
+
 func (records) CompareAndPut(context.Context, string, *keypolicy.Record, *keypolicy.Record) (bool, error) {
 	return true, nil
 }
