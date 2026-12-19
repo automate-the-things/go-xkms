@@ -163,6 +163,10 @@ type Result struct {
 	// Token is that result as a compact JWS.
 	ID    string `json:"jti"`
 	Token string `json:"token"`
+	// TrustRootLists is the positions of the trust-root lists the host
+	// checks and the VM quote were judged by, the positions the kept vm
+	// layer reports (docs/SPEC.md trust-root-list-sync).
+	TrustRootLists []truststore.RootListPosition `json:"trust-root-lists,omitempty"`
 }
 
 // Appraiser appraises vTPM evidence.
@@ -359,6 +363,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		AppraisalID:     appraisalID,
 		ID:              signed.ID,
 		Token:           token,
+		TrustRootLists:  positions,
 	}, nil
 }
 
