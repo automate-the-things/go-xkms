@@ -223,9 +223,12 @@ type Params struct {
 	IssuanceLog IssuanceLog
 
 	// UnloggedIssuance is the explicit opt-out from the transparency log:
-	// the CA issues with no log entry. It exists for a node that has no
-	// verifiable-log service and for tests; the default (false) refuses
-	// to issue without a log. Exclusive with IssuanceLog. Optional.
+	// the CA issues with no log entry. It is internal: no configuration
+	// setting, file key, flag or environment variable reaches it. It exists
+	// for the node's CAs until the verifiable log is connected as their
+	// IssuanceLog, and for tests. Building a CA with it logs one start-up
+	// warning per process. The default (false) refuses to issue without a
+	// log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
 
@@ -632,6 +635,9 @@ func New(params *Params) (TrustedCA, error) {
 		issuanceLog:      params.IssuanceLog,
 		unloggedIssuance: params.UnloggedIssuance,
 	}
+	if ca.unloggedIssuance {
+		warnUnloggedIssuance()
+	}
 
 	// Set up serial generator (use memory storage if not provided)
 	if params.SerialGen != nil {
@@ -705,9 +711,12 @@ type MultiIdentityParams struct {
 	IssuanceLog IssuanceLog
 
 	// UnloggedIssuance is the explicit opt-out from the transparency log:
-	// the CA issues with no log entry. It exists for a node that has no
-	// verifiable-log service and for tests; the default (false) refuses
-	// to issue without a log. Exclusive with IssuanceLog. Optional.
+	// the CA issues with no log entry. It is internal: no configuration
+	// setting, file key, flag or environment variable reaches it. It exists
+	// for the node's CAs until the verifiable log is connected as their
+	// IssuanceLog, and for tests. Building a CA with it logs one start-up
+	// warning per process. The default (false) refuses to issue without a
+	// log. Exclusive with IssuanceLog. Optional.
 	UnloggedIssuance bool
 }
 
@@ -875,6 +884,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		unloggedIssuance: mp.UnloggedIssuance,
 
 		identityKeystores: identityKeystores,
+	}
+	if instance.unloggedIssuance {
+		warnUnloggedIssuance()
 	}
 	if mp.SerialGen != nil {
 		instance.serialGen = mp.SerialGen
