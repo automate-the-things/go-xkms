@@ -343,7 +343,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	}
 
 	// 3. The nonce was issued to this caller for this key, is unused and
-	// unexpired; it is consumed now. Evidence age runs from its issue.
+	// unexpired; it is consumed now. Evidence age runs from its issue to
+	// the clock read once it is consumed, so a slow nonce store does not
+	// stretch the window.
 	issued, err := r.nonces.Consume(req.Tenant, req.Caller, rec.KeyID, req.Nonce)
 	if err != nil {
 		if errors.Is(err, ErrReleaseNonceInvalid) {
@@ -355,7 +357,7 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	if maxAge == 0 {
 		maxAge = r.maxAge
 	}
-	if now.Sub(issued) > maxAge {
+	if r.now().Sub(issued) > maxAge {
 		return decision{}, refuse(ErrEvidenceStale, "")
 	}
 
