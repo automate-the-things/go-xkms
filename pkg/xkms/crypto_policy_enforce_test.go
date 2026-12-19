@@ -443,6 +443,25 @@ func TestEnforce_SignOmittedHashTakesThePolicyChoice(t *testing.T) {
 	require.NoError(t, err, "the omitted hash was signed as SHA-384")
 }
 
+
+// TestEnforce_FailedStoreReplacementRefuses: a store that fails to open
+// after a working one replaces it; the key verbs refuse rather than run
+// under the previous store's policies, until a store is wired again.
+func TestEnforce_FailedStoreReplacementRefuses(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "signer", "ecdsa", 0)
+	sign(t, e.svc, "signer", []byte("d"))
+
+	e.svc.SetCryptoPolicyStoreFailed(errors.New("disk gone"))
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d")})
+	require.ErrorIs(t, err, ErrNotConfigured)
+	_, _, err = e.svc.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, ErrNotConfigured)
+
+	e.svc.SetCryptoPolicyStore(e.store)
+	sign(t, e.svc, "signer", []byte("d"))
+}
+
 // TestEnforce_SignUsesTheJudgedSigner: a governed Sign signs with the signer
 // the policy judged. A backend that resolves another key (here Ed25519, a
 // family the policy excludes) for a later Signer call signs nothing.
