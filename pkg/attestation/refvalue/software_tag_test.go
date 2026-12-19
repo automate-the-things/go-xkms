@@ -219,3 +219,52 @@ func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
 		})
 	}
 }
+
+
+// A CoSWID that carries evidence and no payload states no reference values:
+// it shares the reference's tag-id by design, so VerifySigned does not list
+// it beside the reference, and the reference stays the one candidate.
+func TestEvidenceOnlyCoSWIDIsNoSoftwareReference(t *testing.T) {
+	mode, err := cbor.CoreDetEncOptions().EncMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := mode.Marshal(map[int]any{
+		0:  "image",
+		12: 0,
+		1:  "tfw",
+		2:  map[int]any{31: "tfw", 33: 1},
+		3:  map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := payloadTag(t, map[int]any{17: []any{payloadFile("fw", 0x22), payloadFile("app", 0x33)}})
+	for name, bodies := range map[string][][]byte{
+		"evidence before the reference": {evidence, flat},
+		"evidence after the reference":  {flat, evidence},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var tags []any
+			for _, body := range bodies {
+				tags = append(tags, append([]byte{0xd9, 0x01, 0xf9}, body...))
+			}
+			corim, err := cbor.Marshal(map[int]any{0: "x", 1: tags})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := newKey(t, elliptic.P256())
+			signed, err := Sign(context.Background(), corim, key, cose.AlgorithmES256, testSignerName)
+			if err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			m, err := VerifySigned(signed, VerifyOptions{PublicKey: key.Public()})
+			if err != nil {
+				t.Fatalf("VerifySigned: %v", err)
+			}
+			if len(m.SoftwareTags) != 1 || len(m.SoftwareTags[0].Files) != 2 {
+				t.Fatalf("software tags = %+v, want the one reference with 2 files", m.SoftwareTags)
+			}
+		})
+	}
+}
