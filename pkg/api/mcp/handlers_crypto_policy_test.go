@@ -93,6 +93,10 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 		{"tenant writes operator", "acme", "crypto.policy.set", digestPolicySet(transport.CryptoPolicyScopeOperator, 1, "SHA-384"), sdkssh.JSONRPCCodeNotFound},
 		{"unknown scope", sys, "crypto.policy.get", transport.CryptoPolicyRequest{Scope: "bogus"}, ErrCodeInvalidParams},
 		{"malformed params", sys, "crypto.policy.set", "not an object", ErrCodeInvalidParams},
+		{"unknown policy field", sys, "crypto.policy.set", map[string]any{
+			"scope": transport.CryptoPolicyScopeOperator, "revision": 1,
+			"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "alowed": []string{"SHA-512"}}}},
+		}, ErrCodeInvalidParams},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -103,6 +107,30 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 			assert.Equal(t, tt.code, keyErr.Code)
 		})
 	}
+}
+
+
+// TestCryptoPolicyTools_UnknownFieldKeepsPolicy: a set whose policy carries
+// an unknown field is refused and the stored revision is unchanged.
+func TestCryptoPolicyTools_UnknownFieldKeepsPolicy(t *testing.T) {
+	s := newCryptoPolicyMCP(t)
+	sys := qrdbsdk.SystemTenantID
+	var out transport.CryptoPolicy
+	require.NoError(t, invokeOIDC(t, s, sys, "root", "crypto.policy.set", digestPolicySet(transport.CryptoPolicyScopeOperator, 0, "SHA-384"), &out))
+
+	var ignored map[string]any
+	err := invokeOIDC(t, s, sys, "root", "crypto.policy.set", map[string]any{
+		"scope": transport.CryptoPolicyScopeOperator, "revision": 1,
+		"policy": map[string]any{"uses": []any{map[string]any{"use": "measurement-log-digest", "alowed": []string{"SHA-512"}}}},
+	}, &ignored)
+	var keyErr *KeyOpError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, ErrCodeInvalidParams, keyErr.Code)
+
+	var got transport.CryptoPolicy
+	require.NoError(t, invokeOIDC(t, s, sys, "root", "crypto.policy.get", transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator}, &got))
+	assert.Equal(t, uint64(1), got.Revision)
+	assert.Equal(t, []string{"SHA-384"}, got.Policy.Uses[0].Allowed)
 }
 
 // TestCryptoPolicyTools_RefusedWithoutThePair refuses a caller that lacks the
