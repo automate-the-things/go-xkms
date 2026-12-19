@@ -414,7 +414,6 @@ func TestReleaseCondition_RepeatedBoundaryRefused(t *testing.T) {
 	}
 }
 
-
 // A condition stored with a repeated vTPM boundary before writes refused one
 // still validates, so the release still judges it, and a write that leaves
 // it as it was (a usage count) still lands.
