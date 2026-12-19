@@ -15,8 +15,10 @@ package policy
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"log/slog"
+	"math/big"
 	"sync"
 	"time"
 
@@ -351,6 +353,67 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 	return approvals, nil
 }
 
+// signedBranches selects the branches of p holding an approval that the
+// scope's authority of its generation signed, at its epoch. Only these are
+// re-signed, so a stored approval no authority signed never receives a
+// fresh signature.
+func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy) (func(i int) bool, error) {
+	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
+	if err != nil {
+		return nil, &TPMError{Scope: st.name, Op: "read counter name", Err: err}
+	}
+	return func(i int) bool {
+		return p.approvedAt(i) && approvalSigned(scope, counterName, p, i)
+	}, nil
+}
+
+// approvalSigned reports whether the approval of p's branch i carries a
+// signature of the scope's authority of its generation over that branch at
+// its epoch.
+func approvalSigned(scope *Scope, counterName tpm2.TPM2BName, p *Policy, i int) bool {
+	approval := p.Approvals[i]
+	authority, err := scope.authority(approval.AuthorityGeneration)
+	if err != nil {
+		return false
+	}
+	public := tpm2.BytesAs2B[tpm2.TPMTPublic](authority.Public)
+	pub, err := public.Contents()
+	if err != nil {
+		return false
+	}
+	key, err := tpm2.Pub(*pub)
+	if err != nil {
+		return false
+	}
+	ecKey, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return false
+	}
+	branch, err := tpmBranch(p.Branches[i])
+	if err != nil {
+		return false
+	}
+	approved, err := pkgtpm2.ApprovedPolicyDigest(policyHashAlg, branch, counterName, approval.Epoch)
+	if err != nil {
+		return false
+	}
+	aHash, err := pkgtpm2.ApprovalDigest(pub.NameAlg, approved, p.PolicyRef)
+	if err != nil {
+		return false
+	}
+	signature, err := tpm2.Unmarshal[tpm2.TPMTSignature](approval.Signature)
+	if err != nil || signature.SigAlg != tpm2.TPMAlgECDSA {
+		return false
+	}
+	ecc, err := signature.Signature.ECDSA()
+	if err != nil {
+		return false
+	}
+	r := new(big.Int).SetBytes(ecc.SignatureR.Buffer)
+	sv := new(big.Int).SetBytes(ecc.SignatureS.Buffer)
+	return ecdsa.Verify(ecKey, aHash, r, sv)
+}
+
 // resignAll re-signs, at epoch and with the scope's current authority, every
 // approved branch of every policy of the scope, stores them, and records
 // epoch on the scope; a revoked branch stays revoked. changed, when set,
@@ -370,12 +433,18 @@ func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, e
 	}
 	now := s.clock()
 	for _, p := range policies {
-		sign := p.approvedAt
 		if changed != nil && p.Name == changed.Name {
 			p = changed
-			sign = func(i int) bool { return changed.approvedAt(i) || restore(i) }
 		} else if !p.approved() {
 			continue
+		}
+		var signed func(i int) bool
+		if signed, err = s.signedBranches(st, scope, p); err != nil {
+			return nil, err
+		}
+		sign := signed
+		if p == changed {
+			sign = func(i int) bool { return signed(i) || restore(i) }
 		}
 		if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, epoch, sign); err != nil {
 			return nil, err
@@ -458,10 +527,12 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 		// The scope records the revoke first, so reopening it finishes the
 		// revoke without reading the scope's policies.
 		scope.revokeEpoch = counter + 1
+		scope.revokePolicy = p.Name
 		if err := s.registry.PutScope(ctx, scope); err != nil {
 			return nil, err
 		}
 		p.revoke()
+		p.indeterminate = false
 		p.revokeEpoch = counter + 1
 		p.UpdatedAt = s.clock()
 		if err := s.registry.UpdatePolicy(ctx, st.name, p); err != nil {
@@ -684,7 +755,11 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 			return err
 		}
 		if p.approved() {
-			if p.Approvals, err = s.approve(st, scope, p, next, scope.Epoch, p.approvedAt); err != nil {
+			var signed func(i int) bool
+			if signed, err = s.signedBranches(st, scope, p); err != nil {
+				return err
+			}
+			if p.Approvals, err = s.approve(st, scope, p, next, scope.Epoch, signed); err != nil {
 				return err
 			}
 		}

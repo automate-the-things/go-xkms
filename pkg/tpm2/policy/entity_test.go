@@ -293,3 +293,30 @@ func TestPolicyEntity_IncompletePartialApprovalReadsRevoked(t *testing.T) {
 		})
 	}
 }
+
+// TestPolicyEntity_IndeterminateSurvivesAWrite: a policy read as
+// indeterminate, written back by an edit that is not its revoke, still
+// reads as indeterminate, so its revoke still moves the counter.
+func TestPolicyEntity_IndeterminateSurvivesAWrite(t *testing.T) {
+	data, err := json.Marshal(&policyEntity{Key: "0/acme/boot", Tenant: "acme", Policy: *twoBranchPolicy(nil, &Approval{Epoch: 3, AuthorityGeneration: 1})})
+	require.NoError(t, err)
+	var read policyEntity
+	require.NoError(t, json.Unmarshal(data, &read))
+	require.True(t, read.Policy.indeterminate)
+
+	read.Policy.Description = "edited"
+	data, err = json.Marshal(&read)
+	require.NoError(t, err)
+	var got policyEntity
+	require.NoError(t, json.Unmarshal(data, &got))
+	assert.Equal(t, "edited", got.Policy.Description)
+	assert.False(t, got.Policy.approved())
+	assert.True(t, got.Policy.indeterminate, "its revoke still moves the counter")
+
+	got.Policy.indeterminate = false
+	data, err = json.Marshal(&got)
+	require.NoError(t, err)
+	var revoked policyEntity
+	require.NoError(t, json.Unmarshal(data, &revoked))
+	assert.False(t, revoked.Policy.indeterminate, "a revoke clears the mark")
+}
