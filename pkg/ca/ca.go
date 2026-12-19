@@ -2837,7 +2837,11 @@ func (ca *CA) issueSignedSpec(
 		defer unlock()
 	}
 	if keyRecord != nil {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, keyRecord); err != nil {
+		record := ca.recordIssuedKey
+		if opts.issuedKey == nil {
+			record = ca.recordBoundKey
+		}
+		if err := record(ctx, cert.SerialNumber, keyRecord); err != nil {
 			return nil, err
 		}
 	}
