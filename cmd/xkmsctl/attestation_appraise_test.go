@@ -116,6 +116,18 @@ func TestAttestationAppraiseCmd_SendsEvidence(t *testing.T) {
 	assert.Nil(t, mock.last.EventLog)
 }
 
+// The appraise verb's flags are the approved CLI contract of #3089: no
+// --ek-cert, which no approved row names, and no EK certificate is sent.
+func TestAttestationAppraiseCmd_NoEKCertificateFlag(t *testing.T) {
+	assert.Nil(t, attestationAppraiseCmd.Flags().Lookup("ek-cert"))
+	ev := writeAppraiseEvidence(t)
+	mock := &mockAppraiseClient{}
+	_, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	require.Equal(t, 1, mock.calls)
+	assert.Nil(t, mock.last.EKCertificatePEM)
+}
+
 func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	ev := writeAppraiseEvidence(t)
 	result := &client.AttestationAppraisalResult{

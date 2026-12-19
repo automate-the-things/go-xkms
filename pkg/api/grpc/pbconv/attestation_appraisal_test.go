@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -314,6 +315,27 @@ func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
 	assert.Equal(t, "0a1b2c", pbr.GetId())
 	assert.Len(t, pbr.GetLaunchEntries(), 2)
 	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
+// The EK certificate a quote is appraised with crosses gRPC, so a gRPC
+// caller's AK can be judged hardware-rooted or platform-rooted.
+func TestAppraiseAttestationQuoteRequest_RoundTripKeepsEKCertificate(t *testing.T) {
+	r := &transport.AppraiseAttestationQuoteRequest{
+		AKCertificatePEM: []byte("ak-pem"),
+		EKCertificatePEM: []byte("ek-pem"),
+		Quote:            []byte("quote"),
+	}
+	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(r)))
+}
+
+// The root class an appraisal reads from the AK crosses gRPC, so a gRPC
+// caller sees what the AK is rooted in.
+func TestAttestationResult_RoundTripKeepsRootClass(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:  true,
+		RootClass: claims.RootHardwareRooted,
+	}
+	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }
 
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each

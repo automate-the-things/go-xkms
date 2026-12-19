@@ -17,10 +17,11 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,9 @@ var updateResultGolden = flag.Bool("update", false,
 const resultGoldenPath = "testdata/wire-format/attestation-result-v1.json"
 
 // resultGolden is the fixture: the JSON payload of each layer's result and
-// the compact JWS that carries it, hardware first, signed by the fixed
+// the compact JWS that carries it, as IssueResults returns them for the
+// TPM appraisal (hardware, then boot) and then the Android appraisal
+// (hardware, with its boot state and a failed check's reason), signed by the fixed
 // Ed25519 key goldenResultKey (Ed25519 signatures are deterministic, so the
 // token bytes are fixed too). Each token is stored as its three parts, so
 // no line of the fixture holds a whole compact JWS; compact joins them.
@@ -80,32 +83,76 @@ func goldenResultKey() ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed)
 }
 
-// goldenResults issues the fixture's results: the TPM appraisal of
-// tpmAppraisal by a fixed issuer and clock, each result ID fixed.
+// goldenIDStream is the fixed stream the fixture's issuer draws result IDs
+// from: byte n is n+1, so result k's ID is bytes 16k+1 .. 16k+16.
+func goldenIDStream() []byte {
+	b := make([]byte, 16*8)
+	for n := range b {
+		b[n] = byte(n + 1)
+	}
+	return b
+}
+
+// goldenResultID is the ID the production encoding gives result k of the
+// fixture.
+func goldenResultID(k int) string {
+	return hex.EncodeToString(goldenIDStream()[16*k : 16*(k+1)])
+}
+
+// androidReason is the failed check's reason the Android fixture carries.
+const androidReason = "attestation chain does not end at a trusted root"
+
+// androidAppraisal is an Android key attestation whose chain is forged,
+// with the device's verified boot state.
+func androidAppraisal() *appraisal.AttestationResult {
+	return &appraisal.AttestationResult{
+		Checks: []appraisal.AppraisalCheck{{
+			Name: appraisal.AppraisalCheckAndroidKey, Outcome: appraisal.AppraisalForged, Reason: androidReason,
+		}},
+		TrustAnchor: "google-root",
+		BootState:   "Verified",
+		AppraisedAt: fixedAt,
+	}
+}
+
+// goldenIssuer is the fixture's issuer: the fixed key and clock, its
+// result IDs drawn from goldenIDStream.
+func goldenIssuer(t *testing.T) *Issuer {
+	t.Helper()
+	iss, err := NewIssuer("xkms-verifier", goldenResultKey(), eddsa, WithIssuerClock(func() time.Time { return fixedAt }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss.random = bytes.NewReader(goldenIDStream())
+	return iss
+}
+
+// tokenPayload decodes the JWS payload of a compact token.
+func tokenPayload(t *testing.T, token string) []byte {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(splitGoldenToken(t, token).Payload)
+	if err != nil {
+		t.Fatalf("decode token payload: %v", err)
+	}
+	return b
+}
+
+// goldenResults issues the fixture's results through IssueResults, the
+// path appraisal takes: the TPM appraisal's tokens, then the Android
+// appraisal's, each with the JSON payload it carries.
 func goldenResults(t *testing.T) resultGolden {
 	t.Helper()
-	key := goldenResultKey()
-	iss, err := NewIssuer("xkms-verifier", key, eddsa, WithIssuerClock(func() time.Time { return fixedAt }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rs, err := iss.Results("acme", tpmAppraisal())
-	if err != nil {
-		t.Fatal(err)
-	}
+	iss := goldenIssuer(t)
 	var g resultGolden
-	for n := range rs {
-		rs[n].ID = fmt.Sprintf("%032x", n+1)
-		payload, err := json.Marshal(rs[n])
+	for _, ar := range []*appraisal.AttestationResult{tpmAppraisal(), androidAppraisal()} {
+		tokens, err := iss.IssueResults("acme", ar)
 		if err != nil {
 			t.Fatal(err)
 		}
-		token, err := signToken(key, iss.alg, payload)
-		if err != nil {
-			t.Fatal(err)
+		for _, token := range tokens {
+			g.Payloads = append(g.Payloads, tokenPayload(t, token))
+			g.Tokens = append(g.Tokens, splitGoldenToken(t, token))
 		}
-		g.Payloads = append(g.Payloads, payload)
-		g.Tokens = append(g.Tokens, splitGoldenToken(t, token))
 	}
 	return g
 }
@@ -132,8 +179,8 @@ func compactJSON(t *testing.T, raw []byte) []byte {
 	return buf.Bytes()
 }
 
-// TestResultGolden_IssuerWritesTheGoldenResults pins the result payload and
-// the signed token of each layer.
+// TestResultGolden_IssuerWritesTheGoldenResults pins the tokens IssueResults
+// returns, and the payload each carries, byte for byte.
 func TestResultGolden_IssuerWritesTheGoldenResults(t *testing.T) {
 	got := goldenResults(t)
 	if *updateResultGolden {
@@ -151,9 +198,9 @@ func TestResultGolden_IssuerWritesTheGoldenResults(t *testing.T) {
 	want := readResultGolden(t)
 	if len(got.Payloads) != len(want.Payloads) || len(got.Tokens) != len(want.Tokens) {
 		t.Fatalf("issued %d results, the golden holds %d; "+
-			"before the release-candidate freeze regenerate with -update", len(got.Payloads), len(want.Payloads))
+			"before the release-candidate freeze regenerate with -update", len(got.Tokens), len(want.Tokens))
 	}
-	for n := range want.Payloads {
+	for n := range want.Tokens {
 		if g, w := compactJSON(t, got.Payloads[n]), compactJSON(t, want.Payloads[n]); !bytes.Equal(g, w) {
 			t.Errorf("result %d payload changed:\n got  %s\n want %s\n"+
 				"before the release-candidate freeze regenerate with -update", n, g, w)
@@ -162,6 +209,31 @@ func TestResultGolden_IssuerWritesTheGoldenResults(t *testing.T) {
 			t.Errorf("result %d token changed:\n got  %s\n want %s\n"+
 				"before the release-candidate freeze regenerate with -update", n, g, w)
 		}
+		// The stored payload is the one the stored token carries.
+		if g, w := compactJSON(t, tokenPayload(t, want.Tokens[n].compact())), compactJSON(t, want.Payloads[n]); !bytes.Equal(g, w) {
+			t.Errorf("golden result %d: payload is not the one its token carries", n)
+		}
+	}
+}
+
+// TestResultGolden_IDsComeFromTheIssuersSource shows the fixture's IDs are
+// the issuer's own encoding of its random source, so a change to that
+// encoding changes the golden tokens.
+func TestResultGolden_IDsComeFromTheIssuersSource(t *testing.T) {
+	rs, err := goldenIssuer(t).Results("acme", tpmAppraisal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One appraisal draws one identifier; each layer's result is
+	// <appraisal identifier>.<layer>.
+	want := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot"}
+	if len(rs) != len(want) {
+		t.Fatalf("issued %d results, want %d", len(rs), len(want))
+	}
+	for n, r := range rs {
+		if r.ID != want[n] {
+			t.Errorf("result %d ID = %q, want %q", n, r.ID, want[n])
+		}
 	}
 }
 
@@ -169,59 +241,100 @@ func TestResultGolden_IssuerWritesTheGoldenResults(t *testing.T) {
 // with the current code, by the key's kid, and checks each field.
 func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	g := readResultGolden(t)
-	if len(g.Tokens) != 2 {
-		t.Fatalf("golden holds %d tokens, want hardware and boot", len(g.Tokens))
+	if len(g.Tokens) != 3 {
+		t.Fatalf("golden holds %d tokens, want TPM hardware and boot, Android hardware", len(g.Tokens))
 	}
 	pub := goldenResultKey().Public()
-	wantLayers := []Layer{LayerHardware, LayerBoot}
+	wantLayers := []Layer{LayerHardware, LayerBoot, LayerHardware}
+	// The TPM appraisal draws the first identifier, the Android one the
+	// second; each result is <appraisal identifier>.<layer>.
+	wantIDs := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot", goldenResultID(1) + ".hardware"}
+	wantClasses := []string{ClassTPM2, ClassTPM2, ClassAndroidKeyAttestation}
+	wantStatus := []Tier{TierAffirming, TierAffirming, TierContraindicated}
 	wantVectors := []TrustVector{
 		{Hardware: ValueAffirming, InstanceIdentity: ValueAffirming},
 		{InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Configuration: ValueAffirming},
+		{Hardware: ValueContraindicated, InstanceIdentity: ValueContraindicated},
 	}
+	rs := make([]*Result, len(g.Tokens))
 	for n, parts := range g.Tokens {
 		r, err := VerifyWithKeys(parts.compact(), []crypto.PublicKey{pub}, eddsa, fixedAt)
 		if err != nil {
 			t.Fatalf("verify golden token %d: %v", n, err)
 		}
-		if r.ID != fmt.Sprintf("%032x", n+1) || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
+		rs[n] = r
+		if r.ID != wantIDs[n] || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
 			r.IssuedAt != fixedAt.Unix() || r.ExpiresAt != fixedAt.Add(DefaultLifetime).Unix() ||
 			!r.AppraisedAt.Equal(fixedAt) {
 			t.Errorf("token %d envelope = %+v", n, r)
 		}
-		if r.Layer != wantLayers[n] || r.Class != ClassTPM2 || r.Status != TierAffirming || r.TrustVector != wantVectors[n] {
+		if r.Layer != wantLayers[n] || r.Class != wantClasses[n] || r.Status != wantStatus[n] || r.TrustVector != wantVectors[n] {
 			t.Errorf("token %d = layer %s class %s status %s vector %+v", n, r.Layer, r.Class, r.Status, r.TrustVector)
 		}
 	}
-	boot, err := VerifyWithKeys(g.Tokens[1].compact(), []crypto.PublicKey{pub}, eddsa, fixedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := boot.Basis
+	b := rs[1].Basis
 	if b.ReferenceValues != "golden" || b.ManifestID != "manifest-1" || b.Signer != "rv-ca" ||
 		b.BaselineSource != appraisal.BaselineSourceSigned || len(b.Checks) != 2 {
 		t.Errorf("boot basis = %+v", b)
 	}
+	// The Android result carries the device's boot state and the failed
+	// check's reason: renaming either JSON field fails here.
+	a := rs[2].Basis
+	if a.BootState != "Verified" || a.TrustAnchor != "google-root" || len(a.Checks) != 1 {
+		t.Fatalf("android basis = %+v", a)
+	}
+	if c := a.Checks[0]; c.Name != appraisal.AppraisalCheckAndroidKey ||
+		c.Outcome != appraisal.AppraisalForged || c.Reason != androidReason {
+		t.Errorf("android check = %+v", c)
+	}
+}
+
+// alterTenant returns token with its payload's tenant claim changed to
+// tenant and re-encoded, keeping the original protected header and
+// signature.
+func alterTenant(t *testing.T, token, tenant string) string {
+	t.Helper()
+	var claims map[string]any
+	if err := json.Unmarshal(tokenPayload(t, token), &claims); err != nil {
+		t.Fatal(err)
+	}
+	claims["tenant"] = tenant
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := splitGoldenToken(t, token)
+	parts.Payload = base64.RawURLEncoding.EncodeToString(payload)
+	return parts.compact()
 }
 
 // TestResultGolden_RefusesAnAlteredGoldenToken shows the fixture check is
-// live: a golden token with one payload byte changed does not verify.
+// live: a golden token whose tenant claim is changed to another valid
+// value, under its original signature, does not verify. The same payload
+// signed afresh does verify, so the refusal is the signature's and not a
+// claim check's.
 func TestResultGolden_RefusesAnAlteredGoldenToken(t *testing.T) {
 	g := readResultGolden(t)
 	if len(g.Tokens) == 0 {
 		t.Fatal("golden holds no token")
 	}
-	tok := []byte(g.Tokens[0].compact())
-	dot := bytes.IndexByte(tok, '.')
-	if dot < 0 || dot+2 >= len(tok) {
-		t.Fatalf("golden token is not a compact JWS: %s", tok)
+	key := goldenResultKey()
+	keys := []crypto.PublicKey{key.Public()}
+	altered := alterTenant(t, g.Tokens[0].compact(), "globex")
+
+	resigned, err := signToken(key, "EdDSA", tokenPayload(t, altered))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if tok[dot+2] == 'A' {
-		tok[dot+2] = 'B'
-	} else {
-		tok[dot+2] = 'A'
+	r, err := VerifyWithKeys(resigned, keys, eddsa, fixedAt)
+	if err != nil {
+		t.Fatalf("altered payload signed afresh: %v, want it to pass every claim check", err)
 	}
-	_, err := VerifyWithKeys(string(tok), []crypto.PublicKey{goldenResultKey().Public()}, eddsa, fixedAt)
-	if !errors.Is(err, ErrInvalidResult) {
-		t.Fatalf("altered token: err = %v, want ErrInvalidResult", err)
+	if r.Tenant != "globex" {
+		t.Fatalf("altered payload tenant = %q", r.Tenant)
+	}
+
+	if _, err := VerifyWithKeys(altered, keys, eddsa, fixedAt); !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("altered token under the original signature: err = %v, want ErrInvalidResult", err)
 	}
 }

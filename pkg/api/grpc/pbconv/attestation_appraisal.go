@@ -24,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -222,6 +223,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
+		EkCertificatePem: r.EKCertificatePEM,
 		Quote:            r.Quote,
 		Signature:        r.Signature,
 		Nonce:            r.Nonce,
@@ -279,6 +281,7 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 	}
 	return &transport.AppraiseAttestationQuoteRequest{
 		AKCertificatePEM: r.GetAkCertificatePem(),
+		EKCertificatePEM: r.GetEkCertificatePem(),
 		Quote:            r.GetQuote(),
 		Signature:        r.GetSignature(),
 		Nonce:            r.GetNonce(),
@@ -310,6 +313,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		Id:                   r.ID,
 		FormatVersion:        int32(r.FormatVersion),
 		PlatformClass:        r.PlatformClass,
+		RootClass:            string(r.RootClass),
 	}
 	for _, e := range r.LaunchEntries {
 		out.LaunchEntries = append(out.LaunchEntries, &pb.AttestationLaunchEntry{
@@ -393,6 +397,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		ID:                   r.GetId(),
 		FormatVersion:        int(r.GetFormatVersion()),
 		PlatformClass:        r.GetPlatformClass(),
+		RootClass:            claims.RootClass(r.GetRootClass()),
 	}
 	for _, e := range r.GetLaunchEntries() {
 		out.LaunchEntries = append(out.LaunchEntries, appraisal.LaunchEntry{
