@@ -886,7 +886,8 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 // certifies, and is not revoked. Certificates of different subjects share a key when issued with
 // the same explicit KeyAttributes, so the certificate stored under one name
 // does not show every user of a key; the issued-key records, written for
-// every certificate whose key the CA holds, do. Keys are matched by their
+// every certificate whose key the CA holds, do, and the stored certificates
+// show a user issued without a record. Keys are matched by their
 // common name (keyLockKey), which never misses a user of the key.
 func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (bool, error) {
 	serial := cert.SerialNumber
@@ -900,11 +901,6 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 		if rec.CN != attrs.CN {
 			return nil
 		}
-		// A certificate of another generation of the key (rotated since)
-		// is no user of this one.
-		if rec.PublicKey != "" && rec.PublicKey != publicKey {
-			return nil
-		}
 		// One common name may name several keys (another partition,
 		// algorithm, key type or backend): only a record of this same key
 		// is a user of it.
@@ -913,6 +909,15 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 			return err
 		}
 		if !sameBackendKey(recAttrs, attrs) {
+			return nil
+		}
+		// A software key is one generation: a certificate of another
+		// public key certifies a key rotated since, no user of this one.
+		// Any other backend deletes the logical key with every version
+		// (GCP KMS destroys them all), so a certificate of any version of
+		// it is a user.
+		software := recAttrs.StoreType == types.StoreSoftware && attrs.StoreType == types.StoreSoftware
+		if software && rec.PublicKey != "" && rec.PublicKey != publicKey {
 			return nil
 		}
 		other, ok := new(big.Int).SetString(rec.Serial, 10)
@@ -929,6 +934,35 @@ func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttr
 	}
 	for _, other := range users {
 		revoked, err := ca.lookupRevocation(ctx, other)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
+		}
+		if revoked == nil {
+			return true, nil
+		}
+	}
+	return ca.storedCertificateUsesKey(ctx, cert)
+}
+
+// storedCertificateUsesKey reports whether the certificate store holds an
+// unrevoked certificate other than cert that certifies cert's public key.
+// A certificate issued without an issued-key record (a bound CSR signed
+// before those records were written, or a CSR whose public key is the
+// keystore key's) uses the key without any record naming it; the stored
+// certificates show it.
+func (ca *CA) storedCertificateUsesKey(ctx context.Context, cert *x509.Certificate) (bool, error) {
+	if ca.certStore == nil {
+		return false, nil
+	}
+	stored, err := ca.certStore.ListCertificates()
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "ca: certstore list certificates failed", Err: err}
+	}
+	for _, other := range stored {
+		if bytes.Equal(other.Raw, cert.Raw) || !bytes.Equal(other.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo) {
+			continue
+		}
+		revoked, err := ca.lookupRevocation(ctx, other.SerialNumber)
 		if err != nil {
 			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
 		}
