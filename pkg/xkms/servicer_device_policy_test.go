@@ -240,6 +240,34 @@ func TestDeviceSharePolicy_KeyIsReserved(t *testing.T) {
 	assert.NoError(t, refuseReservedDestination(nil))
 }
 
+
+// TestDeviceSharePolicy_EmbeddedAPIRefusesReservedKey holds that the
+// package-level key access and signing functions an embedded caller uses
+// refuse the policy key by name, as the service does.
+func TestDeviceSharePolicy_EmbeddedAPIRefusesReservedKey(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	require.NoError(t, err)
+
+	attrs := &types.KeyAttributes{CN: deviceSharePolicyKeyID, KeyAlgorithm: x509.Ed25519}
+	_, err = Signer(ctx, attrs)
+	assert.ErrorIs(t, err, errReservedKey, "Signer")
+	_, err = Key(ctx, attrs)
+	assert.ErrorIs(t, err, errReservedKey, "Key")
+	_, err = Decrypter(ctx, attrs)
+	assert.ErrorIs(t, err, errReservedKey, "Decrypter")
+	for _, kid := range []string{deviceSharePolicyKeyID, "software:signing:ed25519:" + deviceSharePolicyKeyID} {
+		_, err = Sign(ctx, kid, []byte("x"), nil)
+		assert.ErrorIs(t, err, errReservedKey, "Sign %s", kid)
+		_, err = SignerByID(ctx, kid)
+		assert.ErrorIs(t, err, errReservedKey, "SignerByID %s", kid)
+		_, err = KeyByID(ctx, kid)
+		assert.ErrorIs(t, err, errReservedKey, "KeyByID %s", kid)
+		_, err = DecrypterByID(ctx, kid)
+		assert.ErrorIs(t, err, errReservedKey, "DecrypterByID %s", kid)
+	}
+}
+
 // TestDeviceSharePolicy_ConcurrentWritersLeaveOne holds that writers at once
 // leave one policy and one serial: each write either wins or is refused as
 // lost, and the serial counts the winners.
