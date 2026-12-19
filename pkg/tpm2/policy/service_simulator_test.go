@@ -479,7 +479,6 @@ func TestService_ScopeOpensWithoutListingPolicies(t *testing.T) {
 	require.NoError(t, f.sign("acme", key), "the healthy scope opens")
 }
 
-
 // policyWritesDown is a memory store whose writes of policy records fail
 // while down is set.
 type policyWritesDown struct {
@@ -523,6 +522,22 @@ func TestService_RevokeReleasesTheScopeWhenItsWriteFails(t *testing.T) {
 	boot, err := f.svc.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	assert.False(t, boot.approved(), "the revoke stopped by the failed write is finished")
+}
+
+// TestService_CompletedRevokeClearsTheScopeRecord proves the scope forgets a
+// revoke once its re-sign completes, so a later reopen never revokes that
+// policy again after it was approved anew.
+func TestService_CompletedRevokeClearsTheScopeRecord(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	scope, err := f.registry.Scope(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Empty(t, scope.revokePolicy)
+	assert.Zero(t, scope.revokeEpoch)
 }
 
 // TestService_RotateAuthority proves a rotation moves every key to a new
@@ -778,7 +793,6 @@ func TestService_ReconcileFinishesRotation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, indexDigest, "the index names the new authority")
 }
-
 
 // TestService_ReconcileFinishesRotationPartWay proves a rotation resumed
 // after a crash keeps the approval of a policy the new authority already

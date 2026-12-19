@@ -476,6 +476,12 @@ func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, e
 		return nil, err
 	}
 	scope.Epoch = epoch
+	// A revoke the scope recorded is complete once the counter reached its
+	// epoch: forgetting it keeps a later reopen from revoking the policy
+	// again after it was approved anew.
+	if epoch >= scope.revokeEpoch {
+		scope.revokeEpoch, scope.revokePolicy = 0, ""
+	}
 	scope.UpdatedAt = now
 	if err := s.registry.PutScope(ctx, scope); err != nil {
 		return nil, err
