@@ -2485,7 +2485,16 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 			return nil, err
 		}
 	}
+	// The bound key's lock is held from this check through publication and
+	// the issued-key record, so a revocation cleanup of the key's other
+	// certificates either finishes first or sees this certificate as a user.
 	if opts != nil && opts.BoundKey != nil {
+		lockedCtx, unlock, err := ca.issueLocks.lock(ctx, keyLockKey(opts.BoundKey.CN))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		ctx = lockedCtx
 		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
 			return nil, err
 		}
@@ -2811,6 +2820,14 @@ func (ca *CA) issueSignedSpec(
 		unlock()
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+		}
+	}
+
+	// A certificate for a caller-bound keystore key is a user of that key:
+	// recorded, a revocation cleanup of another certificate keeps the key.
+	if opts != nil && opts.BoundKey != nil {
+		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, opts.BoundKey); err != nil {
+			return nil, err
 		}
 	}
 
