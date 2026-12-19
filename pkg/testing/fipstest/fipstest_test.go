@@ -110,8 +110,8 @@ func TestIsRefusal(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsRefusal(tt.err, tt.want); got != tt.is {
-				t.Fatalf("IsRefusal(%v, %v) = %v, want %v", tt.err, tt.want, got, tt.is)
+			if got := isRefusal(tt.err, tt.want); got != tt.is {
+				t.Fatalf("isRefusal(%v, %v) = %v, want %v", tt.err, tt.want, got, tt.is)
 			}
 		})
 	}

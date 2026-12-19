@@ -64,8 +64,28 @@ func runCheckJWE(enforced bool, alg, enc, jweString string, err error) (failed, 
 // TestCheckJWE_ErrorFailsUnlessFIPSRefusesTheCombination checks that an
 // encrypt error is accepted only under FIPS 140-only, only for a
 // combination FIPS 140-only refuses and only when it is that refusal
-// (fipstest.IsRefusal): every ECDH-ES A*GCM combination this
+// (isFIPSRefusal): every ECDH-ES A*GCM combination this
 // package supports there fails the test when its encryption fails.
+// TestIsFIPSRefusal checks that only the module's own FIPS 140-only refusal,
+// bare or wrapped, counts as the refusal; nil and unrelated errors do not.
+func TestIsFIPSRefusal(t *testing.T) {
+	refusal := errors.New("crypto/ecdh: use of X25519 is " + fipsModuleRefusal)
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"unrelated", errors.New("encryption failed"), false},
+		{"refusal", refusal, true},
+		{"wrapped refusal", fmt.Errorf("jwe: %w", refusal), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, isFIPSRefusal(tt.err))
+		})
+	}
+}
+
 func TestCheckJWE_ErrorFailsUnlessFIPSRefusesTheCombination(t *testing.T) {
 	encErr := errors.New("encryption failed")
 	for _, alg := range ecdhesAlgs {

@@ -23,7 +23,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,14 +106,14 @@ func fipsGCMCombinations(t *testing.T) {
 			require.True(t, fipsRefused(alg, enc), name)
 			e, err := NewEncrypter(alg, enc, recipientKeyFor(t, alg, enc, &rsaPriv.PublicKey, &ecPriv.PublicKey))
 			if err != nil {
-				require.True(t, fipstest.IsRefusal(err, nil), "%s: NewEncrypter failed with %v, not the FIPS 140-only refusal", name, err)
+				require.True(t, isFIPSRefusal(err), "%s: NewEncrypter failed with %v, not the FIPS 140-only refusal", name, err)
 				continue // refused when the encrypter is built
 			}
 			compact, err := e.Encrypt(plaintext)
-			require.True(t, fipstest.IsRefusal(err, nil), "%s: Encrypt must be refused by FIPS 140-only, got %v", name, err)
+			require.True(t, isFIPSRefusal(err), "%s: Encrypt must be refused by FIPS 140-only, got %v", name, err)
 			require.Empty(t, compact, name)
 			compact, err = e.EncryptWithHeader(plaintext, map[string]interface{}{"kid": "k-1"})
-			require.True(t, fipstest.IsRefusal(err, nil), "%s: EncryptWithHeader must be refused by FIPS 140-only, got %v", name, err)
+			require.True(t, isFIPSRefusal(err), "%s: EncryptWithHeader must be refused by FIPS 140-only, got %v", name, err)
 			require.Empty(t, compact, name)
 		}
 
