@@ -103,9 +103,12 @@ func TestKubernetesHarnessCleanupFailsWhenDockerCannotList(t *testing.T) {
 
 // TestDevcontainerCleanRemovesKubernetesHarnessAfterDown holds that
 // devcontainer-clean, which CI's teardown runs if: always() after
-// clean-test-containers, removes the run's harness containers once the
-// devcontainer is down: a cancelled job's go test runs on in the devcontainer
-// and can start them after clean-test-containers has run.
+// clean-test-containers, stops the stack, then removes the run's harness
+// containers, then takes the stack down with its volumes: a cancelled job's
+// go test runs on in the devcontainer and can start harness containers after
+// clean-test-containers has run, and a harness container holds the
+// devcontainer's named volumes (--volumes-from), which down -v cannot remove
+// while it exists.
 func TestDevcontainerCleanRemovesKubernetesHarnessAfterDown(t *testing.T) {
 	env, log := harnessFakeDocker(t)
 	out, err := runMakeReal(t, env, "devcontainer-clean", "IT_PROJECT="+harnessCleanupProject)
@@ -118,9 +121,14 @@ func TestDevcontainerCleanRemovesKubernetesHarnessAfterDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := string(b)
-	down := strings.Index(calls, " down -v ")
+	stop := strings.Index(calls, " --profile quicbaas stop\n")
 	ps := strings.Index(calls, "ps -aq --filter label=")
-	if down < 0 || ps < down {
-		t.Errorf("the harness containers were not looked up after the devcontainer went down:\n%s", calls)
+	rm := strings.Index(calls, "rm -f -v c0ffee\n")
+	down := strings.Index(calls, " down -v ")
+	if stop < 0 || ps < stop {
+		t.Errorf("the harness containers were not looked up after the devcontainer stack stopped:\n%s", calls)
+	}
+	if down < 0 || rm < 0 || down < rm {
+		t.Errorf("the devcontainer stack's volumes were removed before the harness containers that hold them:\n%s", calls)
 	}
 }
