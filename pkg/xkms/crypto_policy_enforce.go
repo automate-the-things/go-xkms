@@ -340,45 +340,73 @@ type signatureRequest struct {
 	variant bool
 }
 
+// judgedSigner is the signer a governed sign request was judged on and the
+// key version it holds. Sign signs with it, so the key that signs is the
+// key the policy judged; a rotation between the check and the signature
+// is refused (checkSignerVersion).
+type judgedSigner struct {
+	signer  crypto.Signer
+	version uint32
+}
+
 // permitSignature checks a sign (verify false) or verify request against
 // the signed-document policies before the key is used. A request that
 // names no scheme the policy can judge is checked as the empty name:
 // outside every policy that lists the use, so a governed call is refused
-// before admission rather than run unjudged.
-func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest, verify bool) error {
+// before admission rather than run unjudged. A permitted, governed sign
+// request returns the signer it judged (nil when no policy governs the
+// call, or for a key the signer's public key cannot name).
+func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest, verify bool) (judgedSigner, error) {
 	attrs := k.representative()
 	if attrs == nil {
-		return nil
+		return judgedSigner{}, nil
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
-		return err
+		return judgedSigner{}, err
 	}
 	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
-		return nil
+		return judgedSigner{}, nil
 	}
-	attrs, err = signerAttributes(ctx, k.backend, attrs)
+	var version uint32
+	if !verify {
+		// A signature is made by the current version: judge that one.
+		cur, err := k.current()
+		if err != nil {
+			return judgedSigner{}, err
+		}
+		attrs, version = cur.attrs, cur.number
+	}
+	attrs, signer, err := signerAttributes(ctx, k.backend, attrs)
 	if err != nil {
-		return err
+		return judgedSigner{}, err
 	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
 	if verify {
-		return s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
+		return judgedSigner{}, s.permitVerifyAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
 	}
-	return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, name)
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, name); err != nil {
+		return judgedSigner{}, err
+	}
+	if signer == nil {
+		return judgedSigner{}, nil
+	}
+	return judgedSigner{signer: signer, version: version}, nil
 }
 
 // signerAttributes returns the attributes of the key the backend's signer
-// actually holds: a classical signer whose family differs from the listed
-// one is refused, and an ECDSA signer's curve, which rates its scheme
-// (ecdsaRatedHash), is taken from its public key, not from the listing.
-func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*types.KeyAttributes, error) {
+// actually holds, and that signer: a classical signer whose family differs
+// from the listed one is refused, and an ECDSA signer's curve, which rates
+// its scheme (ecdsaRatedHash), is taken from its public key, not from the
+// listing. A quantum key is named by its listed parameter set and returns
+// no signer.
+func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*types.KeyAttributes, crypto.Signer, error) {
 	if attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "" {
-		return attrs, nil
+		return attrs, nil, nil
 	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
-		return nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
+		return nil, nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
 	}
 	var family x509.PublicKeyAlgorithm
 	resolved := *attrs
@@ -391,12 +419,12 @@ func signerAttributes(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	case *rsa.PublicKey:
 		family = x509.RSA
 	default:
-		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the signer holds a %T, which names no scheme the policy can judge", pub)}
+		return nil, nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the signer holds a %T, which names no scheme the policy can judge", pub)}
 	}
 	if family != attrs.KeyAlgorithm {
-		return nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key is listed as %s, its signer holds %s", attrs.KeyAlgorithm, family)}
+		return nil, nil, &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("the key is listed as %s, its signer holds %s", attrs.KeyAlgorithm, family)}
 	}
-	return &resolved, nil
+	return &resolved, signer, nil
 }
 
 // storedSecretName names the AEAD an encrypt or decrypt request runs: the
