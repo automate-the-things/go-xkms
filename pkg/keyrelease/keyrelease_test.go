@@ -843,6 +843,38 @@ func TestReleaseKey_EvidenceAgeAfterNonceConsumed(t *testing.T) {
 	require.ErrorIs(t, err, ErrEvidenceStale, "evidence older than the maximum once the nonce is consumed")
 }
 
+
+// unsetNonces consumes from the fixture's ChallengeStore and reports no
+// issue time, as a store that lost it does.
+type unsetNonces struct{ f *fixture }
+
+func (n unsetNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	_, err := n.f.nonces.Consume(tenant, caller, keyID, nonce)
+	return time.Time{}, err
+}
+
+// A nonce issued after the clock reads now, or with no issue time, cannot
+// bound the evidence's age: the release is refused as stale.
+func TestReleaseKey_EvidenceAgeNeedsAPastIssueTime(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	req.Nonce = f.issue(t, testKeyID, testNow.Add(time.Hour))
+	bind(t, req, a)
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, ErrEvidenceStale, "a nonce issued in the future")
+
+	f = newFixture(t)
+	r, err := NewReleaser(testRegistry(t), unsetNonces{f: f}, f.records, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	f.r = r
+	req, a = f.request(t)
+	bind(t, req, a)
+	rel, err = f.r.ReleaseKey(context.Background(), req)
+	assert.Nil(t, rel)
+	require.ErrorIs(t, err, ErrEvidenceStale, "a nonce with no issue time")
+}
+
 func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
 	assertRefused(t, ErrReleaseClassUnsupported, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.format = "test/unknown"
