@@ -304,12 +304,11 @@ func (v *Verifier) verifyChain(stmt *AttestationStatement, opts *VerifyOptions) 
 		now = time.Unix(*opts.CurrentTime, 0)
 	}
 
-	if err := verifyChainStructure(stmt.CertificateChain, now); err != nil {
-		return nil, err
-	}
-
 	anchors, err := v.anchors(opts)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyChainStructureOver(stmt, anchors, now); err != nil {
 		return nil, err
 	}
 	// A store-backed chain purpose whose last root was quarantined or
@@ -359,10 +358,22 @@ func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyO
 	if opts != nil && opts.CurrentTime != nil {
 		now = time.Unix(*opts.CurrentTime, 0)
 	}
-	if err := verifyChainStructure(stmt.CertificateChain, now); err != nil {
+	if err := verifyChainStructureOver(stmt, anchors, now); err != nil {
 		return err
 	}
 	_, err = verifyChainOver(stmt, anchors, now)
+	return err
+}
+
+// verifyChainStructureOver is verifyChainStructure, except that a DICE alias
+// supplied alone, with anchors configured, need not be self-signed: its
+// issuer may be a configured anchor, and the path validation verifyChainOver
+// runs next is what authenticates it.
+func verifyChainStructureOver(stmt *AttestationStatement, anchors []*x509.Certificate, now time.Time) error {
+	err := verifyChainStructure(stmt.CertificateChain, now)
+	if errors.Is(err, ErrInvalidSelfSignedCert) && len(stmt.CertificateChain) == 1 && len(anchors) > 0 && Normalize(stmt.Format) == FormatDICE {
+		return nil
+	}
 	return err
 }
 
