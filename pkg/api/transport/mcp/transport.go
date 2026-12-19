@@ -2092,6 +2092,30 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 	return t.rpcCall(ctx, "device.revoke", params, nil)
 }
 
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (device.share), gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	params := map[string]string{"id": deviceID, "subject": subject}
+	return t.rpcCall(ctx, "device.share", params, nil)
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (device.unshare), gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	params := map[string]string{"id": deviceID, "subject": subject}
+	return t.rpcCall(ctx, "device.unshare", params, nil)
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (device.sync), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	var result transport.SyncDevicesResponse
+	if err := t.rpcCall(ctx, "device.sync", struct{}{}, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	var result transport.UpdateTenantEntitlementsResponse

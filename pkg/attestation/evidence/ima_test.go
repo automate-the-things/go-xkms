@@ -1,0 +1,301 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package evidence
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// imaTestEntry describes one entry of a test measurement list.
+type imaTestEntry struct {
+	pcr       uint32
+	template  string
+	algo      string
+	digest    []byte
+	path      string
+	sig       []byte
+	violation bool
+}
+
+// imaField encodes one template field: its little-endian length and data.
+func imaField(data []byte) []byte {
+	out := binary.LittleEndian.AppendUint32(nil, uint32(len(data)))
+	return append(out, data...)
+}
+
+// imaTemplateData encodes the template data of e as the kernel writes it.
+func imaTemplateData(e imaTestEntry) []byte {
+	d := append([]byte(e.algo+":\x00"), e.digest...)
+	data := imaField(d)
+	data = append(data, imaField(append([]byte(e.path), 0))...)
+	if e.template == "ima-sig" {
+		data = append(data, imaField(e.sig)...)
+	}
+	return data
+}
+
+// encodeIMA encodes entries as the kernel's binary measurement list.
+func encodeIMA(entries ...imaTestEntry) []byte {
+	var out []byte
+	for _, e := range entries {
+		data := imaTemplateData(e)
+		out = binary.LittleEndian.AppendUint32(out, e.pcr)
+		if e.violation {
+			out = append(out, make([]byte, 20)...)
+		} else {
+			// The SHA-1 template digest is never used: any non-zero value.
+			out = append(out, bytes.Repeat([]byte{0x11}, 20)...)
+		}
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(e.template)))
+		out = append(out, e.template...)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
+		out = append(out, data...)
+	}
+	return out
+}
+
+// imaExtend computes the register value the entries extend from the reset
+// value in the bank of hash, the way the kernel extends it.
+func imaExtend(hash crypto.Hash, entries ...imaTestEntry) []byte {
+	value := make([]byte, hash.Size())
+	for _, e := range entries {
+		var digest []byte
+		if e.violation {
+			digest = bytes.Repeat([]byte{0xFF}, hash.Size())
+		} else {
+			h := hash.New()
+			h.Write(imaTemplateData(e))
+			digest = h.Sum(nil)
+		}
+		h := hash.New()
+		h.Write(value)
+		h.Write(digest)
+		value = h.Sum(nil)
+	}
+	return value
+}
+
+func imaFile(path string) imaTestEntry {
+	sum := sha256.Sum256([]byte(path))
+	return imaTestEntry{pcr: IMAPCR, template: "ima-ng", algo: "sha256", digest: sum[:], path: path}
+}
+
+func imaTestList() []imaTestEntry {
+	boot := imaFile("boot_aggregate")
+	sig := imaFile("/usr/bin/signed tool")
+	sig.template = "ima-sig"
+	sig.sig = []byte{0x03, 0x02, 0x04, 0x01}
+	return []imaTestEntry{boot, imaFile("/usr/lib/systemd/systemd"), sig, imaFile("/usr/bin/bash")}
+}
+
+func TestIMA_AlteredRemovedOrMovedEntryIsRefused(t *testing.T) {
+	list := imaTestList()
+	quoted := imaExtend(crypto.SHA256, list...)
+
+	altered := append([]imaTestEntry(nil), list...)
+	altered[2].path = "/usr/bin/other tool"
+	removed := append(append([]imaTestEntry(nil), list[:1]...), list[2:]...)
+	moved := []imaTestEntry{list[0], list[2], list[1], list[3]}
+	digest := append([]imaTestEntry(nil), list...)
+	digest[1].digest = bytes.Repeat([]byte{0x5A}, sha256.Size)
+
+	for name, entries := range map[string][]imaTestEntry{
+		"altered path": altered, "altered digest": digest, "removed": removed, "moved": moved,
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, err := ParseIMA(encodeIMA(entries...))
+			if err != nil {
+				t.Fatalf("ParseIMA: %v", err)
+			}
+			_, err = log.Replay(crypto.SHA256, IMAPCR, quoted)
+			if !errors.Is(err, ErrIMAReplay) {
+				t.Fatalf("Replay err = %v, want ErrIMAReplay", err)
+			}
+		})
+	}
+
+	log, err := ParseIMA(encodeIMA(list...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, quoted)
+	if err != nil {
+		t.Fatalf("Replay of the unaltered list: %v", err)
+	}
+	if r.Proven != len(list) || r.Unjudged != 0 || r.Unanchored {
+		t.Fatalf("replay = %+v", r)
+	}
+	if got := log.Entries[2]; got.Template != "ima-sig" || got.Path != "/usr/bin/signed tool" || !bytes.Equal(got.Signature, list[2].sig) ||
+		got.FileHash != crypto.SHA256 || !bytes.Equal(got.FileDigest, list[2].digest) {
+		t.Fatalf("entry 2 = %+v", got)
+	}
+}
+
+func TestIMA_LongerListIsProvenToTheQuote(t *testing.T) {
+	list := imaTestList()
+	log, err := ParseIMA(encodeIMA(list...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list[:2]...))
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if r.Proven != 2 || r.Unjudged != 2 || r.Unanchored {
+		t.Fatalf("replay = %+v, want 2 proven and 2 unjudged", r)
+	}
+
+	// A register at its reset value with a list present is unanchored: no
+	// entry is proven, and it is no error.
+	r, err = log.Replay(crypto.SHA256, IMAPCR, make([]byte, sha256.Size))
+	if err != nil {
+		t.Fatalf("Replay at the reset value: %v", err)
+	}
+	if !r.Unanchored || r.Proven != 0 || r.Unjudged != len(list) {
+		t.Fatalf("replay at the reset value = %+v", r)
+	}
+
+	// An entry of another register is not proven by this one.
+	other := imaFile("/opt/other-register")
+	other.pcr = 11
+	mixed := []imaTestEntry{list[0], other, list[1]}
+	log, err = ParseIMA(encodeIMA(mixed...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r, err = log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list[0], list[1]))
+	if err != nil {
+		t.Fatalf("Replay with another register: %v", err)
+	}
+	if r.Proven != 3 || r.OtherRegister != 1 {
+		t.Fatalf("replay with another register = %+v", r)
+	}
+}
+
+func TestIMA_Violation(t *testing.T) {
+	list := imaTestList()
+	v := imaFile("/var/log/open-for-write.log")
+	v.digest = make([]byte, sha256.Size)
+	v.violation = true
+	list = append(list[:2], append([]imaTestEntry{v}, list[2:]...)...)
+
+	log, err := ParseIMA(encodeIMA(list...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	if !log.Entries[2].Violation || log.Entries[1].Violation {
+		t.Fatal("violation entry not marked, or another entry marked")
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list...))
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if len(r.Violations) != 1 || r.Violations[0] != v.path {
+		t.Fatalf("violations = %q, want [%q]", r.Violations, v.path)
+	}
+
+	// A violation after the quote is not judged, so not reported.
+	r, err = log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list[:2]...))
+	if err != nil || len(r.Violations) != 0 {
+		t.Fatalf("replay before the violation = %+v, %v", r, err)
+	}
+}
+
+func TestIMA_SHA256AndSHA384Banks(t *testing.T) {
+	list := imaTestList()
+	log, err := ParseIMA(encodeIMA(list...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	for _, hash := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		r, err := log.Replay(hash, IMAPCR, imaExtend(hash, list...))
+		if err != nil {
+			t.Fatalf("Replay(%v): %v", hash, err)
+		}
+		if r.Proven != len(list) {
+			t.Fatalf("Replay(%v) proved %d of %d", hash, r.Proven, len(list))
+		}
+	}
+	// The SHA-256 value does not replay in the SHA-384 bank.
+	if _, err := log.Replay(crypto.SHA384, IMAPCR, imaExtend(crypto.SHA256, list...)); err == nil {
+		t.Fatal("a SHA-256 value was accepted in the SHA-384 bank")
+	}
+	if _, err := log.Replay(crypto.SHA1, IMAPCR, make([]byte, 20)); !errors.Is(err, ErrIMABank) {
+		t.Fatalf("SHA-1 bank err = %v, want ErrIMABank", err)
+	}
+}
+
+func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
+	for _, name := range []string{"ima", "ima-buf", "ima-modsig"} {
+		e := imaFile("/usr/bin/bash")
+		e.template = name
+		_, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), e))
+		if !errors.Is(err, ErrIMATemplate) || !strings.Contains(err.Error(), `"`+name+`"`) {
+			t.Fatalf("template %s: err = %v, want ErrIMATemplate naming it", name, err)
+		}
+	}
+}
+
+func TestIMA_Limits(t *testing.T) {
+	data := encodeIMA(imaTestList()...)
+	if _, err := parseIMA(data, len(data)-1, MaxIMAEntries); !errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the size limit: err = %v", err)
+	}
+	if _, err := parseIMA(data, MaxIMASize, 3); !errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the entry limit: err = %v", err)
+	}
+	if _, err := parseIMA(data, len(data), 4); err != nil {
+		t.Fatalf("at the limits: %v", err)
+	}
+	if _, err := ParseIMA(nil); !errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("empty list: err = %v", err)
+	}
+	for cut := 1; cut < len(data); cut += 7 {
+		if _, err := ParseIMA(data[:cut]); !errors.Is(err, ErrIMAMalformed) {
+			t.Fatalf("list cut at %d: err = %v", cut, err)
+		}
+	}
+}
+
+func FuzzParseIMA(f *testing.F) {
+	list := imaTestList()
+	f.Add(encodeIMA(list...))
+	v := imaFile("/tmp/v")
+	v.violation = true
+	f.Add(encodeIMA(list[0], v))
+	f.Add(encodeIMA(list[2]))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		log, err := ParseIMA(data)
+		if err != nil {
+			if !errors.Is(err, ErrIMAMalformed) && !errors.Is(err, ErrIMATemplate) {
+				t.Fatalf("unexpected error class: %v", err)
+			}
+			return
+		}
+		for _, e := range log.Entries {
+			if e.Template != "ima-ng" && e.Template != "ima-sig" {
+				t.Fatalf("template %q accepted", e.Template)
+			}
+		}
+		_, _ = log.Replay(crypto.SHA256, IMAPCR, make([]byte, sha256.Size))
+		_, _ = log.Replay(crypto.SHA384, IMAPCR, bytes.Repeat([]byte{1}, crypto.SHA384.Size()))
+	})
+}

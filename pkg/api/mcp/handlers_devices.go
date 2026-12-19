@@ -43,6 +43,32 @@ type DeviceResult struct {
 	ID string `json:"id"`
 }
 
+// ShareDeviceParams names the caller's tenant's device and the subject a
+// share grants, or an unshare withdraws, use of it.
+type ShareDeviceParams struct {
+	ID string `json:"id"`
+	// Subject is the identity granted use of the device: 1 to 256 bytes of
+	// UTF-8 with no control character.
+	Subject string `json:"subject"`
+}
+
+// ShareDeviceResult names the device and the subject a share granted or an
+// unshare withdrew.
+type ShareDeviceResult struct {
+	ID      string `json:"id"`
+	Subject string `json:"subject"`
+}
+
+// SyncDevicesParams is device.sync's empty parameter object: the tenant is
+// the caller's own.
+type SyncDevicesParams struct{}
+
+// SyncDevicesResult carries the caller's tenant's device records, active
+// and revoked, with their shares, ordered by ID.
+type SyncDevicesResult struct {
+	Devices []*devicereg.Device `json:"devices"`
+}
+
 // mapDeviceError converts a device verb's error into a *KeyOpError through
 // apierrors.DeviceClassOf.
 func mapDeviceError(err error, operation string) error {
@@ -74,5 +100,44 @@ func (s *Server) handleRevokeDevice(ctx context.Context, req *JSONRPCRequest) (i
 			return nil, err
 		}
 		return &DeviceResult{ID: p.ID}, nil
+	})
+}
+
+// handleShareDevice handles device.share, gated on device:share. The service
+// stamps when and by whom; a revoked device cannot be shared, and a subject
+// already shared keeps its first share.
+func (s *Server) handleShareDevice(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return servicerCall(s, ctx, req, "device share", mapDeviceError, func(ctx context.Context, p *ShareDeviceParams) (*ShareDeviceResult, error) {
+		if err := s.xkmsService.DeviceShare(ctx, p.ID, p.Subject); err != nil {
+			return nil, err
+		}
+		return &ShareDeviceResult{ID: p.ID, Subject: p.Subject}, nil
+	})
+}
+
+// handleUnshareDevice handles device.unshare, gated on device:share: the
+// permission that grants a share also withdraws it. A subject the device is
+// not shared with is a success.
+func (s *Server) handleUnshareDevice(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return servicerCall(s, ctx, req, "device unshare", mapDeviceError, func(ctx context.Context, p *ShareDeviceParams) (*ShareDeviceResult, error) {
+		if err := s.xkmsService.DeviceUnshare(ctx, p.ID, p.Subject); err != nil {
+			return nil, err
+		}
+		return &ShareDeviceResult{ID: p.ID, Subject: p.Subject}, nil
+	})
+}
+
+// handleSyncDevices handles device.sync, gated on device:sync: the caller's
+// tenant's device records with their shares, an empty list for none.
+func (s *Server) handleSyncDevices(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return servicerCall(s, ctx, req, "device sync", mapDeviceError, func(ctx context.Context, _ *SyncDevicesParams) (*SyncDevicesResult, error) {
+		devices, err := s.xkmsService.DeviceSync(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if devices == nil {
+			devices = []*devicereg.Device{}
+		}
+		return &SyncDevicesResult{Devices: devices}, nil
 	})
 }

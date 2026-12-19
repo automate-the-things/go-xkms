@@ -265,8 +265,8 @@ Invariants:
 - Every `XKMSService` signing-key verb authorizes
   `attestation_signing_keys:{bind,get,list,sign}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
-  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:161`,
-  `:288` and `:190`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
+  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:154`,
+  `:294` and `:220`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
 
 Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 

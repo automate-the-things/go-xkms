@@ -83,7 +83,8 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodPost, "/api/v1/ca/revoke", "certs", "revoke"},
 	{http.MethodPost, "/api/v1/ca/crl", "certs", "read"},
 	{http.MethodGet, "/api/v1/ca/revoked/01", "certs", "read"},
-	{http.MethodPost, "/api/v1/ca/tcg/ak", "certs", "issue"},
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// {http.MethodPost, "/api/v1/ca/tcg/ak", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/sign-csr", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/enroll", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/lak", "certs", "issue"},
@@ -109,9 +110,12 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodDelete, "/api/v1/password-vault/factors/f1", "passwords", "unlock"},
 	{http.MethodPost, "/api/v1/password-vault/recover", "passwords", "unlock"},
 
-	// Credentials — the MCP credentials.* methods.
+	// Credentials — the MCP credentials.* methods. GET /credentials reuses
+	// credentials:strategy (#2451): the grant covers both the strategy read
+	// and, for a platform caller, the list of stored credential names.
 	{http.MethodPost, "/api/v1/credentials/submit", "credentials", "submit"},
 	{http.MethodGet, "/api/v1/credentials/strategy", "credentials", "strategy"},
+	{http.MethodGet, "/api/v1/credentials", "credentials", "strategy"},
 
 	// TPM policies — service_tpm_policy.go.
 	{http.MethodPost, "/api/v1/tpm/policies", "tpm_policy", "create"},
@@ -171,7 +175,6 @@ var sessionOnlyRoutes = []string{
 	"GET /api/v1/auth/me",
 	"GET /api/v1/auth/validate",
 	"GET /api/v1/ca/crl",
-	"GET /api/v1/credentials",
 	"POST /api/v1/auth/logout",
 	// Adds a passkey to the caller's OWN account; the account comes from
 	// the session, never the request (go-xkms#1294).
@@ -319,8 +322,8 @@ func TestGatedRoutes_RequirePermission(t *testing.T) {
 
 // TestCATCGIssueEK_RouteRemoved proves a caller holding certs:issue cannot
 // obtain an EK certificate over REST (go-xkms#2876, owner ruling 1965): POST
-// /api/v1/ca/tcg/ek is not mounted and answers 404, while its sibling AK route
-// on the same grant still passes the gate.
+// /api/v1/ca/tcg/ek is not mounted and answers 404, while its sibling TCG CSR
+// route on the same grant still passes the gate.
 //
 // TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
 // issuer of an EK credential must satisfy itself that the EK is resident in
@@ -338,8 +341,8 @@ func TestCATCGIssueEK_RouteRemoved(t *testing.T) {
 	assert.Empty(t, rbac.gotResource, "no permission check runs for an unmounted route")
 
 	*rbac = routeAuthzRecordingClient{allowResource: "certs", allowAction: "issue"}
-	w = serveRoute(server, http.MethodPost, "/api/v1/ca/tcg/ak")
-	assert.NotEqual(t, http.StatusNotFound, w.Code, "control: the AK route stays mounted")
+	w = serveRoute(server, http.MethodPost, "/api/v1/ca/tcg/sign-csr")
+	assert.NotEqual(t, http.StatusNotFound, w.Code, "control: the TCG CSR route stays mounted")
 	assert.Equal(t, "certs", rbac.gotResource)
 }
 

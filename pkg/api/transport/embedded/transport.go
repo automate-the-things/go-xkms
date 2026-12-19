@@ -605,12 +605,13 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // TCG CA Operations
 
-// IssueAKCertificate issues an Attestation Key certificate.
-func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-	return t.service.IssueAKCertificate(ctx, req)
+// IssueAKCertificate is disabled by owner ruling 2026 (#3013): the standalone
+// AK certificate command issues without TPM-residency proof. It answers
+// transport.ErrMethodNotFound at this boundary, whatever servicer is attached,
+// so an injected XKMSServicer that still implements the method is never
+// reached (#3140).
+func (t *Transport) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	return nil, transport.ErrMethodNotFound
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID.
@@ -1344,6 +1345,33 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 		return ErrNotConnected
 	}
 	return t.service.RevokeDevice(ctx, deviceID)
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// through the in-process service, gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.ShareDevice(ctx, deviceID, subject)
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID through the in-process service, gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if !t.connected {
+		return ErrNotConnected
+	}
+	return t.service.UnshareDevice(ctx, deviceID, subject)
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// through the in-process service, gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.SyncDevices(ctx)
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

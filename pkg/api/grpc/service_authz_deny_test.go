@@ -330,6 +330,8 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 		name string
 		fn   func() error
 	}{
+		// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+		// The method is no longer implemented, so it answers Unimplemented (checked below).
 		{"IssueAKCertificate", func() error {
 			svc.SetCA(&mockCAIssueAK{})
 			_, err := svc.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{CommonName: "test", PublicKey: []byte("k")})
@@ -358,7 +360,11 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
-			assert.Equal(t, codes.PermissionDenied, st.Code())
+			want := codes.PermissionDenied
+			if tt.name == "IssueAKCertificate" {
+				want = codes.Unimplemented
+			}
+			assert.Equal(t, want, st.Code())
 		})
 	}
 }

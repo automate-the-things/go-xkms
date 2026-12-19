@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -586,10 +587,7 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
 	}
 	if rpcResp.Error != nil {
-		return &errs.Detail{
-			Err:    ErrRequestFailed,
-			Detail: fmt.Sprintf("[%d] %s", rpcResp.Error.Code, rpcResp.Error.Message),
-		}
+		return rpcError(rpcResp.Error)
 	}
 
 	if resp != nil {
@@ -599,6 +597,56 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	}
 
 	return nil
+}
+
+// vaultErrors maps each password-vault error code of a phone's answer to the
+// vault's own typed error: the one the vault service refuses with behind
+// every other transport, so a caller matches it with errors.Is whatever the
+// transport.
+var vaultErrors = map[int]error{
+	pairingproto.ErrorCodeVaultNotInitialized:       staticpw.ErrVaultNotInitialized,
+	pairingproto.ErrorCodeVaultCredentialRejected:   staticpw.ErrVaultCredentialRejected,
+	pairingproto.ErrorCodeVaultInvalidCredential:    staticpw.ErrVaultInvalidCredential,
+	pairingproto.ErrorCodeVaultFactorNotFound:       staticpw.ErrVaultFactorNotFound,
+	pairingproto.ErrorCodeVaultLastFactor:           staticpw.ErrVaultLastFactor,
+	pairingproto.ErrorCodeVaultRecoveryFactor:       staticpw.ErrVaultRecoveryFactor,
+	pairingproto.ErrorCodeVaultPasskeyExists:        staticpw.ErrVaultPasskeyExists,
+	pairingproto.ErrorCodeVaultKeyExists:            staticpw.ErrVaultKeyExists,
+	pairingproto.ErrorCodeVaultRelyingPartyMismatch: staticpw.ErrVaultRelyingPartyMismatch,
+	pairingproto.ErrorCodeVaultPasskeyUnavailable:   staticpw.ErrVaultPasskeyUnavailable,
+	pairingproto.ErrorCodeVaultLocked:               staticpw.ErrStoreLocked,
+}
+
+// VaultError is a phone's password-vault refusal. It matches ErrRequestFailed,
+// the pairingproto sentinel of its code and the vault's typed error.
+type VaultError struct {
+	// Code is the phone's JSON-RPC error code.
+	Code int
+	// Message is the phone's error message.
+	Message string
+}
+
+// Error implements the error interface.
+func (e *VaultError) Error() string {
+	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, vaultErrors[e.Code], e.Code, e.Message)
+}
+
+// Unwrap returns ErrRequestFailed, the pairingproto sentinel and the vault's
+// typed error.
+func (e *VaultError) Unwrap() []error {
+	return []error{ErrRequestFailed, pairingproto.MapRPCError(&pairingproto.RPCError{Code: e.Code}), vaultErrors[e.Code]}
+}
+
+// rpcError converts a phone's JSON-RPC error: a vault code to its VaultError,
+// any other code to a generic ErrRequestFailed carrying the code and message.
+func rpcError(rpcErr *pairingproto.RPCError) error {
+	if _, ok := vaultErrors[rpcErr.Code]; ok {
+		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
+	}
+	return &errs.Detail{
+		Err:    ErrRequestFailed,
+		Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+	}
 }
 
 // Config returns the transport configuration.
