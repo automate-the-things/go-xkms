@@ -190,11 +190,14 @@ type VerifyOptions struct {
 	// DICELayerReferences are, for FormatDICE, the references of the model
 	// (oemid, hwmodel) the caller registered the device as, which a
 	// trusted-firmware claims set (eat_profile
-	// dice.OIDEATProfileTrustedFirmware) is appraised against with
+	// dice.OIDEATProfileTrustedFirmware or dice.OIDEATProfileTrustedFirmware2)
+	// is appraised against with
 	// dice.AppraiseModelLayers. The caller selects them from its own record
 	// of the device, never from the device's claims. A trusted-firmware set
 	// is always appraised: with no reference, or none for its model and
-	// image, Verify fails with dice.ErrLayerReferenceNotFound. It is read by
+	// image, Verify fails with dice.ErrLayerReferenceNotFound, and, with
+	// references set, so does an anchored chain whose leaf carries no
+	// trusted-firmware set (no claims set, a version-1 or a version-2 set). It is read by
 	// dice.Verify, so it also requires ExpectedNonce, whatever
 	// CheckFreshness says, and refuses a software root of trust, and the
 	// statement's attested key must be the leaf's key (ErrKeyNotBound).

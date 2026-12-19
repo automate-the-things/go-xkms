@@ -624,23 +624,34 @@ func bytesEqual(a, b []byte) bool {
 // chooses: a version-2 set with dice.VerifyClaimsSetV2, a trusted-firmware
 // set with dice.Verify over the anchors paths end in, with opts.ExpectedNonce
 // and opts.DICELayerReferences. A leaf with no claims set, or with a
-// version-1 set, yields nil. The caller has verified the chain to a trust
+// version-1 set, yields nil. With opts.DICELayerReferences set, a leaf
+// carrying no trusted-firmware set (of either revision) is refused with
+// dice.ErrLayerReferenceNotFound. The caller has verified the chain to a trust
 // anchor.
 func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, opts *VerifyOptions) (*dice.ClaimsSetV2, *dice.ClaimsSetTrustedFirmware, error) {
 	chain := stmt.CertificateChain
+	// Layer references are a policy the caller set: a leaf that carries no
+	// trusted-firmware set cannot meet it, so it is refused, never passed
+	// unappraised.
+	noLayers := func() error {
+		if len(opts.DICELayerReferences) == 0 {
+			return nil
+		}
+		return &errs.Detail{Err: dice.ErrLayerReferenceNotFound, Detail: "layer references are given and the dice leaf carries no trusted-firmware claims set"}
+	}
 	if len(chain) == 0 || chain[0] == nil {
-		return nil, nil, nil
+		return nil, nil, noLayers()
 	}
 	leaf := chain[0]
 	claims, err := dice.UccsFromCertificate(leaf)
 	if errors.Is(err, dice.ErrUccsEvidenceNotFound) {
-		return nil, nil, nil
+		return nil, nil, noLayers()
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 	if !dice.IsClaimsSetV2(claims) {
-		return nil, nil, nil
+		return nil, nil, noLayers()
 	}
 	// The result reports what the leaf states, so the statement must be
 	// signed by the leaf's own key.
@@ -651,7 +662,10 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 	if err != nil {
 		return nil, nil, err
 	}
-	if profile != dice.ProfileTrustedFirmware {
+	if !isTrustedFirmwareProfile(profile) {
+		if err := noLayers(); err != nil {
+			return nil, nil, err
+		}
 		claimsV2, err := dice.VerifyClaimsSetV2(claims, nil)
 		return claimsV2, nil, err
 	}
@@ -702,9 +716,6 @@ func verifyDICELeafKey(statementKey crypto.PublicKey, leaf *x509.Certificate, de
 }
 
 // leafNamesTrustedFirmware reports whether the statement's leaf carries a
-// claims set naming the trusted-firmware profile. A leaf with no claims set,
-// or one that does not parse, names nothing.
-// leafNamesTrustedFirmware reports whether the statement's leaf carries a
 // claims set naming the trusted-firmware profile. A leaf with no claims set
 // names nothing. A claims set that does not parse, or whose profile does not
 // read, is returned as its error: what it names is unknown, so it is never
@@ -727,7 +738,13 @@ func leafNamesTrustedFirmware(stmt *AttestationStatement) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return profile == dice.ProfileTrustedFirmware, nil
+	return isTrustedFirmwareProfile(profile), nil
+}
+
+// isTrustedFirmwareProfile reports whether profile is a revision of the
+// trusted-firmware EAT profile; every revision is read by its rules.
+func isTrustedFirmwareProfile(profile dice.ProfileVersion) bool {
+	return profile == dice.ProfileTrustedFirmware || profile == dice.ProfileTrustedFirmware2
 }
 
 // Hash returns a SHA-256 hash of the attested public key.
