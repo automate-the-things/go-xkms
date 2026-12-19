@@ -328,7 +328,6 @@ func TestHTTP01TokenFile_RemoveSkipsInPlaceReplacement(t *testing.T) {
 	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err, "removal must not unlink a replacement at the token name")
 	assert.Equal(t, "keep", string(got))
-	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
 
 // TestCleanupHTTP01TokenFile_InPlaceReplacement is the same replacement
@@ -348,7 +347,6 @@ func TestCleanupHTTP01TokenFile_InPlaceReplacement(t *testing.T) {
 	got, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err, "cleanup must not unlink a replacement at the token name")
 	assert.Equal(t, "keep", string(got))
-	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
 
 // TestCleanupHTTP01TokenFile_NotCreatedLeftInPlace: cleanup of a token no
@@ -451,18 +449,6 @@ func TestHTTP01TokenFile_HoldsFileOpenUntilRemoval(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrClosed, "removal must release the token file handle")
 }
 
-// assertNoAsideEntries fails if a cleanup left an entry in the staging
-// directory of the challenge directory dir.
-func assertNoAsideEntries(t *testing.T, dir string) {
-	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(dir, http01StagingDir))
-	if os.IsNotExist(err) {
-		return
-	}
-	require.NoError(t, err)
-	assert.Empty(t, entries, "cleanup left an entry in the staging directory")
-}
-
 // testHTTP01Key is the registry key of webroot and token.
 func testHTTP01Key(webroot, token string) http01TokenKey {
 	key, _ := newHTTP01TokenKey(webroot, token)
@@ -534,7 +520,6 @@ func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
 				_, rerr := os.Lstat(tokenPath)
 				assert.True(t, os.IsNotExist(rerr), "rollback must remove the file setup created")
 			}
-			assertNoAsideEntries(t, filepath.Dir(tokenPath))
 			createdHTTP01TokenFiles.Lock()
 			_, reserved := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
 			createdHTTP01TokenFiles.Unlock()
@@ -543,10 +528,10 @@ func TestCreateHTTP01TokenFile_RollbackOwnership(t *testing.T) {
 	}
 }
 
-// TestHTTP01TokenFile_DirectoryReplacementRestored replaces the token file
-// with a directory: removal finds it is not the file created and leaves it at
-// the token's name without moving it.
-func TestHTTP01TokenFile_DirectoryReplacementRestored(t *testing.T) {
+// TestHTTP01TokenFile_DirectoryReplacementLeftInPlace replaces the token
+// file with a directory: removal finds it is not the file created and leaves
+// it at the token's name.
+func TestHTTP01TokenFile_DirectoryReplacementLeftInPlace(t *testing.T) {
 	webroot := t.TempDir()
 	const token = "dir-token"
 	tf, err := writeHTTP01TokenFile(webroot, token, "ka", true, testLogger())
@@ -559,7 +544,6 @@ func TestHTTP01TokenFile_DirectoryReplacementRestored(t *testing.T) {
 	st, err := os.Lstat(tokenPath)
 	require.NoError(t, err, "the replacement directory must be back at the token name")
 	assert.True(t, st.IsDir())
-	assertNoAsideEntries(t, filepath.Dir(tokenPath))
 }
 
 // TestComputeDNS01Response verifies the DNS-01 response computation matches
