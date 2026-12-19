@@ -214,7 +214,6 @@ func decodeLaunchMeasurement(raw json.RawMessage) (digest []byte, old bool, err 
 	return d, false, nil
 }
 
-
 // legacyLaunchFault returns why the old {name, digest} launch measurements
 // c was read with were refused when names were kept: an entry with no name,
 // or a name repeated. It returns "" when c was not read in the old form or
