@@ -1436,7 +1436,6 @@ func TestReleaseKeyAuditFailureGivesBackAChangedRecordsUse(t *testing.T) {
 	require.NoError(t, got.CheckMetered(testCaller, keypolicy.OpReleaseKey, false, 0, testNow), "the one permitted use is left")
 }
 
-
 // A usage limit set while a release awaits its audit takes its base from
 // the count that holds the release's use; a failed audit gives back the
 // use and lowers the base with it, so the limit's whole allowance is left.
