@@ -321,6 +321,10 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		return nil, err
 	}
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := v.ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := v.ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
