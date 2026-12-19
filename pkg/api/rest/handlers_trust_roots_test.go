@@ -63,7 +63,7 @@ func serveTrustRoots(t *testing.T, svc *xkms.XKMSService, tenant, method, path, 
 // store.
 func newTrustRootRESTService(t *testing.T) *xkms.XKMSService {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetTrustRootStore(store)

@@ -87,7 +87,7 @@ func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 	return Deps{
 		Service:            svc,
 		Storage:            memoryStorage(t),
-		DAOs:               testutil.NewMemoryDAOFactory(),
+		DAOs:               testutil.NewGuardedMemoryDAOFactory(t),
 		BarrierRegistry:    hostdeps.NewBarrierRegistry(t),
 		TenantStores:       testutil.NewTenantStores(),
 		PIN:                hostdeps.NewPINBackend(t, "so-pin-123456", "user-pin-654321"),
@@ -472,7 +472,7 @@ func TestBuildKeyPolicyStore(t *testing.T) {
 }
 
 func TestBuildTrustRootStore(t *testing.T) {
-	store, err := BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := BuildTrustRootStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	require.NotNil(t, store)
 

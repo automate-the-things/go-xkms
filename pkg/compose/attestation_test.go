@@ -112,7 +112,7 @@ func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Verified, "the composed appraiser does not verify a current root: %+v", result.Checks)
 
-	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	replacement, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = replacement.Close() })
 	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
@@ -139,7 +139,7 @@ func TestBuild_WiredAppraiserNeverFallsBackToTheComposedStore(t *testing.T) {
 func TestBuild_UnwiredAppraiserReadsTheComposedStoreNotThePrevious(t *testing.T) {
 	ctx := context.Background()
 	svc := hostdeps.NewService(t)
-	previous, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	previous, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = previous.Close() })
 	svc.SetTrustRootStore(previous)
@@ -178,7 +178,7 @@ func TestStores_WireSecondServiceKeepsTheFirstAppraiser(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Verified, "the second service does not verify a root its store holds: %+v", result.Checks)
 
-	replacement, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	replacement, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = replacement.Close() })
 	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))

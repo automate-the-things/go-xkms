@@ -57,7 +57,7 @@ func TestAttestedCallerGate_ReadsTheLiveTrustRootStore(t *testing.T) {
 	_, err = source(t.Context())
 	require.Error(t, err, "until the store opens the gate stays undecided")
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	idevid := newPeerGateAnchorRoot(t, "idevid issuer")
