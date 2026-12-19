@@ -25,12 +25,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRevokeCert_PendingCleanupResumesOnlyForItsCertificate: a pending
-// cleanup is resumed only by a retry for the certificate it was recorded
-// for. Another certificate with the same serial (from another issuer) is
-// refused as already revoked, and neither it nor the pending state is
-// touched; the retry for the original certificate then finishes.
-func TestRevokeCert_PendingCleanupResumesOnlyForItsCertificate(t *testing.T) {
+// TestRevokeCert_RepeatedRevocationDeletesNothing: a revocation whose
+// cleanup stopped on a certificate store fault is recorded; a repeated
+// revocation, of that certificate or of another issuer's certificate with
+// the same serial, is refused as already revoked and deletes nothing.
+func TestRevokeCert_RepeatedRevocationDeletesNothing(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	certA, _ := issueServerKeyedCert(t, ca, "resume-target-a.example.com")
@@ -60,7 +59,7 @@ func TestRevokeCert_PendingCleanupResumesOnlyForItsCertificate(t *testing.T) {
 	_, err = ca.certStore.GetCertificate(certB.Subject.CommonName)
 	require.NoError(t, err, "the other issuer's certificate is kept")
 
-	require.NoError(t, ca.RevokeCert(ctx, certA, opts), "the original certificate's cleanup is still pending")
+	require.ErrorIs(t, ca.RevokeCert(ctx, certA, opts), ErrAlreadyRevoked, "a repeated revocation is refused")
 	_, err = ca.certStore.GetCertificate(certA.Subject.CommonName)
-	require.Error(t, err, "the original certificate's cleanup finishes")
+	require.NoError(t, err, "a repeated revocation deletes nothing")
 }

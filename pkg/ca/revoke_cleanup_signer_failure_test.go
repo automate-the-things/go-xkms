@@ -43,11 +43,11 @@ func (f *cleanupSignerKeyStore) Signer(ctx context.Context, attrs *types.KeyAttr
 	return f.Backend.Signer(ctx, attrs)
 }
 
-// TestRevokeCert_SignerFailureLeavesCleanupPending: when the stored key
-// cannot be looked up for a reason other than its absence or its password,
-// the cleanup returns that error and stays pending, so a retry once the key
-// service is back deletes the key.
-func TestRevokeCert_SignerFailureLeavesCleanupPending(t *testing.T) {
+// TestRevokeCert_SignerFailureKeepsKey: when the stored key cannot be
+// looked up for a reason other than its absence or its password, the
+// cleanup returns that error and keeps the key; a repeated revocation is
+// refused as already revoked and deletes nothing.
+func TestRevokeCert_SignerFailureKeepsKey(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
 	cert, attrs := issueServerKeyedCert(t, ca, "signer-failure.example.com")
@@ -61,9 +61,9 @@ func TestRevokeCert_SignerFailureLeavesCleanupPending(t *testing.T) {
 	keys.fail.Store(false)
 	_, err := ca.keyStore.Signer(ctx, attrs)
 	require.NoError(t, err, "the key is kept while it cannot be looked up")
-	require.NoError(t, ca.RevokeCert(ctx, cert, opts), "the retry finishes the pending cleanup")
+	require.ErrorIs(t, ca.RevokeCert(ctx, cert, opts), ErrAlreadyRevoked, "a repeated revocation is refused")
 	_, err = ca.keyStore.Signer(ctx, attrs)
-	require.Error(t, err, "the retry deletes the key")
+	require.NoError(t, err, "a repeated revocation deletes nothing")
 }
 
 // destroyedKeyStore reports every key confirmed destroyed, as the GCP KMS
@@ -78,8 +78,7 @@ func (f *destroyedKeyStore) Signer(context.Context, *types.KeyAttributes) (crypt
 }
 
 // TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup: a key its backend
-// confirms destroyed is cleaned up, so a retry after the key was destroyed
-// but its record was not removed finishes rather than staying pending.
+// confirms destroyed is cleaned up: its record is removed.
 func TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup(t *testing.T) {
 	ca := setupTestCA(t)
 	ctx := context.Background()
@@ -90,7 +89,4 @@ func TestRevokeCert_ConfirmedDestroyedKeyFinishesCleanup(t *testing.T) {
 	rec, err := ca.readIssuedKeyRecord(ctx, cert.SerialNumber)
 	require.NoError(t, err)
 	require.Nil(t, rec, "the record of the destroyed key is removed")
-	revocation, err := ca.readRevocationRecord(ctx, cert.SerialNumber)
-	require.NoError(t, err)
-	require.False(t, revocation.CleanupPending, "the cleanup is finished")
 }
