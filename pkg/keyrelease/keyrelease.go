@@ -156,8 +156,11 @@ type AuditSink interface {
 // expected, as one guarded write, and reports swapped false when another
 // writer changed it first. A release is counted through it, so the usage
 // limit it checked and the use it counts are one step across every server
-// sharing the store, not only within one Releaser.
+// sharing the store, not only within one Releaser. Load reads the stored
+// record, so a release whose audit fails gives its use back to a record
+// another writer changed meanwhile.
 type Records interface {
+	Load(ctx context.Context, tenant, backend, keyID string) (rec *keypolicy.Record, found bool, err error)
 	CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (swapped bool, err error)
 }
 
@@ -384,7 +387,7 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		// A release that cannot be audited releases nothing, so it gives
 		// back the use it stored.
 		aerr := &AuditError{Err: err}
-		if _, rerr := r.records.CompareAndPut(ctx, req.Tenant, next, req.Record); rerr != nil {
+		if rerr := r.giveBack(ctx, req, next); rerr != nil {
 			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", req.Record.KeyID, rerr))
 		}
 		return nil, aerr
@@ -392,6 +395,38 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	// The caller's record is now the one stored.
 	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	return rel, nil
+}
+
+
+// giveBackAttempts bounds the guarded writes giveBack makes.
+const giveBackAttempts = 8
+
+// giveBack takes back the release use stored as counted. While the stored
+// record is still counted it restores req.Record, the record read before;
+// once another writer has changed it, it takes one release use off the
+// record stored now, retrying while writers race it. A record deleted, or
+// no longer counting a release, has no use to give back.
+func (r *Releaser) giveBack(ctx context.Context, req Request, counted *keypolicy.Record) error {
+	expected, restored := counted, req.Record
+	for range giveBackAttempts {
+		swapped, err := r.records.CompareAndPut(ctx, req.Tenant, expected, restored)
+		if err != nil || swapped {
+			return err
+		}
+		cur, found, err := r.records.Load(ctx, req.Tenant, req.Record.Backend, req.Record.KeyID)
+		if err != nil {
+			return err
+		}
+		if !found || cur.Usage.Uses == 0 || cur.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+			return nil
+		}
+		expected, restored = cur, cur.Clone()
+		restored.Usage.Uses--
+		if restored.OperationCounts[keypolicy.OpReleaseKey]--; restored.OperationCounts[keypolicy.OpReleaseKey] == 0 {
+			delete(restored.OperationCounts, keypolicy.OpReleaseKey)
+		}
+	}
+	return fmt.Errorf("key policy record changed on each of %d attempts", giveBackAttempts)
 }
 
 // decision is what a passed judgement seals with.
