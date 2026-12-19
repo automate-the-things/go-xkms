@@ -165,6 +165,28 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 	assert.NotNil(t, st.SSH, "SSH records persist through DAOs, not storage")
 }
 
+
+// TestWire_CryptoPolicyBuildFailureRefuses: a crypto-policy store that was
+// configured but failed to build leaves the service refusing policy reads
+// (and so every governed key verb) with ErrNotConfigured, while a feature
+// left off for a missing dependency limits nothing.
+func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
+	failed := hostdeps.NewService(t)
+	st := &Stores{Disabled: []error{&FeatureBuildError{Feature: FeatureCryptoPolicies, Err: errStorageDown}}}
+	st.Wire(failed)
+	_, _, err := failed.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorIs(t, err, errStorageDown)
+
+	storeless := hostdeps.NewService(t)
+	st = &Stores{Disabled: []error{&FeatureDisabledError{Feature: FeatureCryptoPolicies, Missing: "DAO factory"}}}
+	st.Wire(storeless)
+	op, tn, err := storeless.CryptoPolicies(context.Background())
+	require.NoError(t, err)
+	assert.Nil(t, op)
+	assert.Nil(t, tn)
+}
+
 // TestBuildCA_ReloadsPersistedRoot proves a second CA over the same DAO
 // factory and storage loads the persisted root instead of minting a new one
 // (go-xkms#793).
