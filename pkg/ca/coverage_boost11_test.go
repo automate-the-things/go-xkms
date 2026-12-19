@@ -271,7 +271,7 @@ func TestCACertificate_NoCert_B11(t *testing.T) {
 // error branch in getSigner.
 func TestGetSigner_GetCAKeyAttributesError_B11(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	ca.initialized.Store(true)
 
 	signer, err := ca.getSigner(context.Background())
@@ -332,13 +332,14 @@ func TestGetOrGenerateCAKey_RSA_B11(t *testing.T) {
 	}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	assert.NotNil(t, ca.rootCert)
@@ -457,7 +458,7 @@ func TestParams_Validate_NilKeyAttributes_B11(t *testing.T) {
 // TestSigner_NotInitialized_B11 exercises ErrNotInitialized in Signer.
 func TestSigner_NotInitialized_B11(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Signer(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

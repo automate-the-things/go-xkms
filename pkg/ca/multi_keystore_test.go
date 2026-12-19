@@ -201,6 +201,7 @@ func TestResolveKeyBackend_WithMap(t *testing.T) {
 	sw := newInMemoryBackend(t)
 	tpm := newInMemoryBackend(t)
 	ca := &CA{
+		unloggedIssuance: true,
 		keystoreMap: map[types.StoreType]xkms.Backend{
 			types.StoreSoftware: sw,
 			types.StoreTPM2:     tpm,
@@ -220,6 +221,7 @@ func TestResolveKeyBackend_WithMap(t *testing.T) {
 // a single shared backend.
 func TestResolveKeyBackend_MissingStoreType(t *testing.T) {
 	ca := &CA{
+		unloggedIssuance: true,
 		keystoreMap: map[types.StoreType]xkms.Backend{
 			types.StoreSoftware: newInMemoryBackend(t),
 		},
@@ -388,7 +390,7 @@ func TestInitSecondaryKeys_AllGenerated(t *testing.T) {
 // TestInitSecondaryKeys_NoSecondaryNoop confirms a single-key identity makes
 // initSecondaryKeys a no-op (no extra generations beyond the primary).
 func TestInitSecondaryKeys_NoSecondaryNoop(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	// nil identity and inputIdentity => immediate no-op, no panic.
 	require.NoError(t, ca.initSecondaryKeys(context.Background(), nil))
 
