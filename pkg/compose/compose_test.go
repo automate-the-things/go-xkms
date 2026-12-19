@@ -94,6 +94,7 @@ func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 		PlatformSealer:     &PlatformSealer{Strategy: "passphrase", Sealer: hostdeps.NewSealer(t)},
 		CredentialStrategy: "barrier",
 		CA:                 hostdeps.NewCAConfig("Compose Test Root"),
+		CAUnloggedIssuance: true,
 		Leases:             leases,
 	}
 }
@@ -174,6 +175,8 @@ func TestBuildCA_ReloadsPersistedRoot(t *testing.T) {
 		DAOs:            testutil.NewMemoryDAOFactory(),
 		Storage:         memoryStorage(t),
 		BackendForStore: backendForStore(svc),
+
+		UnloggedIssuance: true,
 	}
 	first, err := BuildCA(context.Background(), params)
 	require.NoError(t, err)
@@ -197,6 +200,8 @@ func TestBuildCA_StoresCertificatesInTheCADatabase(t *testing.T) {
 		DAOs:            daos,
 		Storage:         memoryStorage(t),
 		BackendForStore: backendForStore(hostdeps.NewService(t)),
+
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	root, err := trustedCA.CACertificate()

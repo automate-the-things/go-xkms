@@ -182,11 +182,17 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	}
 
 	deps := compose.Deps{
-		Service:             x,
-		PIN:                 m.pinBackend,
-		PlatformSealer:      m.platformSealer,
-		CredentialStrategy:  m.credentialStrategy,
-		CA:                  m.caConfig,
+		Service:            x,
+		PIN:                m.pinBackend,
+		PlatformSealer:     m.platformSealer,
+		CredentialStrategy: m.credentialStrategy,
+		CA:                 m.caConfig,
+		// Internal opt-out, never set from configuration: the embedding
+		// host has no verifiable-log appender to give its CA yet, so the
+		// CA issues without a transparency log entry and the start-up
+		// warning says so (#2661). The slice that connects go-qrdb
+		// pkg/vlog as the CA log (SPEC row transparency-log) removes it.
+		CAUnloggedIssuance:  true,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),
