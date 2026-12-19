@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -152,23 +153,63 @@ func TestCopyKeyRefusesSubFloorRSASourceListedAtDefault(t *testing.T) {
 	assert.Empty(t, dstKP.importedKeys)
 }
 
-// TestCopyKeyAcceptsFloorRSASourceWithUnknownSize proves a source at the RSA
-// floor whose stored size is 0 is copied, and the destination is told the
-// measured size rather than the 0 the listing carried.
-func TestCopyKeyAcceptsFloorRSASourceWithUnknownSize(t *testing.T) {
-	svc, dstKP := copyRSASourceWithUnknownSize(t, types.RSAKeySize2048)
+// TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends proves a source at
+// the RSA floor is really copied: between two independent software backends,
+// under a wrapping algorithm that can carry an RSA private key, the
+// destination holds the source's modulus and is told its measured size.
+func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	newSoftware := func() Backend {
+		provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+		require.NoError(t, err)
+		b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+		require.NoError(t, err)
+		return b
+	}
+	srcB, dstB := newSoftware(), newSoftware()
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends:       map[string]Backend{"pkcs11": srcB, "software": dstB},
+		DefaultBackend: "software",
+	}))
+	svc, err := Get()
+	require.NoError(t, err)
+	ctx := context.Background()
 
-	resp, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+	srcPriv, err := srcB.GenerateRSA(ctx, &types.KeyAttributes{
+		CN:            "rsa-key",
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreSoftware,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize2048},
+		Exportable:    true,
+	})
+	require.NoError(t, err)
+
+	req := copyRSAKeyRequest()
+	req.Algorithm = copyWrapAlgorithm
+	resp, err := svc.CopyKey(ctx, req)
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 
-	_, imported := dstKP.importedKeys["rsa-key-copy"]
-	assert.True(t, imported, "the destination must receive the copy")
-	dstAttrs := dstKP.keyAttrs["rsa-key-copy"]
-	require.NotNil(t, dstAttrs)
+	dstKeys, err := dstB.ListKeys(ctx)
+	require.NoError(t, err)
+	var dstAttrs *types.KeyAttributes
+	for _, a := range dstKeys {
+		if a != nil && a.CN == "rsa-key-copy" {
+			dstAttrs = a
+		}
+	}
+	require.NotNil(t, dstAttrs, "the destination must hold the copy")
 	require.NotNil(t, dstAttrs.RSAAttributes)
 	assert.Equal(t, types.RSAKeySize2048, dstAttrs.RSAAttributes.KeySize,
 		"the destination attributes must carry the measured size")
+	dstPriv, err := dstB.GetKey(ctx, dstAttrs)
+	require.NoError(t, err)
+	assert.Equal(t, rsaPublicOf(t, srcPriv).N, rsaPublicOf(t, dstPriv).N,
+		"the destination must hold the source's key material")
 }
 
 // TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey proves a source listed
