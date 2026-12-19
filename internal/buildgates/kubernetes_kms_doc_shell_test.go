@@ -80,6 +80,7 @@ func TestKubernetesKMSDocMigrationKeepsOtherResources(t *testing.T) {
 		"Keep every other entry of the configuration's `resources` list",
 		"# ...every other entry of the current resources list, unchanged",
 		"add the `secrets` entry before it",
+		"take `secrets` out of that entry into an entry of its own before it, and leave the other resources in the original entry with their providers unchanged",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the migration section does not say %q", want)
