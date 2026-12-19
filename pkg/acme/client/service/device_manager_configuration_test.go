@@ -72,7 +72,7 @@ func TestDeviceManager_Enroll_DownloadsTheDeviceConfiguration(t *testing.T) {
 	template := []byte("hostname: device-under-test\n")
 	server := newDeviceConfigTestServer(t, deviceConfigTestMAC, template)
 	// Another spelling of the same MAC.
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19811", "02-00-5E-10-00-01"))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec(freeLocalPort(t), "02-00-5E-10-00-01"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -93,7 +93,7 @@ func TestDeviceManager_Enroll_DownloadsTheDeviceConfiguration(t *testing.T) {
 // recorded as enrolled.
 func TestDeviceManager_Enroll_NoDeviceConfigurationIssuesNothing(t *testing.T) {
 	server := newDeviceConfigTestServer(t, deviceConfigTestMACOther, []byte("other device"))
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19812", deviceConfigTestMAC))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec(freeLocalPort(t), deviceConfigTestMAC))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -128,7 +128,7 @@ func TestDeviceManager_Enroll_DownloadFailureKeepsTheCertificates(t *testing.T) 
 		}
 		return [][]byte{iakDER, idevid}, nil
 	})
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19813", deviceConfigTestMAC))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec(freeLocalPort(t), deviceConfigTestMAC))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
