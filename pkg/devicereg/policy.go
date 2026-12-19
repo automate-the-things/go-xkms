@@ -29,6 +29,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -208,16 +209,25 @@ type SignedPolicy struct {
 
 // VerifyPolicy checks signed with the tenant's pinned policy key pub and
 // returns its statement. It refuses a signature that does not verify, an
-// algorithm other than PolicyAlgorithmEd25519 or a key that is not an
-// Ed25519 key, a statement of another tenant, and a serial lower than
-// minSerial, the highest serial the host has accepted (ErrPolicyRollback).
-func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, minSerial uint64) (*Statement, error) {
+// algorithm outside allowed, the verifier's allowed set for signed documents
+// (cryptoagility.UseSignedDocument; nil is the default set, Ed25519 alone),
+// even when the signature would verify, an algorithm other than
+// PolicyAlgorithmEd25519 or a key that is not an Ed25519 key, a statement of
+// another tenant, and a serial lower than minSerial, the highest serial the
+// host has accepted (ErrPolicyRollback).
+func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, minSerial uint64, allowed cryptoagility.Set) (*Statement, error) {
 	if signed == nil || len(signed.Statement) == 0 || len(signed.Signature) == 0 {
 		return nil, fmt.Errorf("%w: no signed statement", ErrPolicySignature)
 	}
 	st, err := DecodeStatement(signed.Statement)
 	if err != nil {
 		return nil, err
+	}
+	if allowed == nil {
+		allowed = cryptoagility.NewSet(cryptoagility.Name(PolicyAlgorithmEd25519))
+	}
+	if _, ok := allowed[cryptoagility.Name(st.Algorithm)]; !ok {
+		return nil, fmt.Errorf("%w: algorithm %q is outside the verifier's allowed set", ErrPolicySignature, st.Algorithm)
 	}
 	if st.Algorithm != PolicyAlgorithmEd25519 {
 		return nil, fmt.Errorf("%w: algorithm %q", ErrPolicySignature, st.Algorithm)
@@ -443,7 +453,7 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 	if st.Tenant != tenant || st.Serial <= prev {
 		return nil, fmt.Errorf("%w: statement of tenant %q serial %d does not follow serial %d of %q", ErrInvalidPolicy, st.Tenant, st.Serial, prev, tenant)
 	}
-	if _, err := VerifyPolicy(pub, signed, tenant, prev+1); err != nil {
+	if _, err := VerifyPolicy(pub, signed, tenant, prev+1, nil); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPolicyKeyMismatch, err)
 	}
 	next := &policyEntity{
