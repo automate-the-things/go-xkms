@@ -239,21 +239,24 @@ func stageLines(layer string, stages client.AttestationStageList) []string {
 		case s.Register != nil:
 			place = fmt.Sprintf("PCR %d", *s.Register)
 		}
+		// Names come from the signed document: a control character in one
+		// must not break the line or change what the terminal shows.
+		stage, class, report := escapeControl(s.Stage), escapeControl(s.Class), escapeControl(s.Report)
 		var line string
 		switch {
 		case s.Stage == "" && s.Register != nil && s.Position == nil:
-			line = fmt.Sprintf("%s events at %s: %s", layer, place, s.Class)
+			line = fmt.Sprintf("%s events at %s: %s", layer, place, class)
 		case s.Stage == "":
-			line = fmt.Sprintf("%s event at %s: %s", layer, place, s.Class)
+			line = fmt.Sprintf("%s event at %s: %s", layer, place, class)
 		case s.Report != "":
-			line = fmt.Sprintf("%s stage %s: %s by %s", layer, s.Stage, s.Class, s.Report)
+			line = fmt.Sprintf("%s stage %s: %s by %s", layer, stage, class, report)
 		case place != "":
-			line = fmt.Sprintf("%s stage %s: %s at %s", layer, s.Stage, s.Class, place)
+			line = fmt.Sprintf("%s stage %s: %s at %s", layer, stage, class, place)
 		default:
-			line = fmt.Sprintf("%s stage %s: %s", layer, s.Stage, s.Class)
+			line = fmt.Sprintf("%s stage %s: %s", layer, stage, class)
 		}
 		if len(s.Digest) > 0 {
-			line += fmt.Sprintf(" (%s %x)", s.Algorithm, s.Digest)
+			line += fmt.Sprintf(" (%s %x)", escapeControl(s.Algorithm), s.Digest)
 		}
 		lines = append(lines, line)
 	}

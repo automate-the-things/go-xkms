@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -198,6 +199,27 @@ func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Len(t, got.FirmwareStages, 4)
 	assert.Len(t, got.BootStages, 1)
+}
+
+// A stage name with a control character prints escaped, on one line, and
+// travels unchanged in JSON.
+func TestAttestationAppraiseCmd_StageNameControlCharacters(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	name := "loader\nFirmware stage forged: measured\x1b[2K"
+	result := client.AttestationAppraisalResult{Verified: true, ReferenceValues: "rv1", FirmwareStages: client.AttestationStageList{{Stage: name, Class: "absent"}}}
+
+	out, _, code := runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage "+strconv.Quote(name)+": absent")
+	assert.NotContains(t, out, "\nFirmware stage forged")
+	assert.NotContains(t, out, "\x1b")
+
+	out, _, code = runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	require.Len(t, got.FirmwareStages, 1)
+	assert.Equal(t, name, got.FirmwareStages[0].Stage)
 }
 
 func TestAttestationAppraiseCmd_NotVerified(t *testing.T) {
