@@ -2014,9 +2014,11 @@ clean-run-images:
 # this run's, and only this run's, by that label: a go test timeout or a
 # cancelled job skips the harness's own cleanup, and the stale-stack reaper
 # takes a container only hours later. One line, so it splices into a
-# recipe's shell chain; it fails when docker cannot remove one it found.
+# recipe's shell chain; it fails when docker cannot list the run's containers
+# (an unreachable daemon would otherwise pass for a clean run) or cannot
+# remove one it found.
 KUBERNETES_HARNESS_RUN_LABEL := xkms-kubernetes-harness.run
-clean_kubernetes_harness = ids=$$(docker ps -aq --filter "label=$(KUBERNETES_HARNESS_RUN_LABEL)=$(COMPOSE_NS)" 2>/dev/null) || ids=; if [ -n "$$ids" ]; then echo "→ Removing this run's Kubernetes harness containers"; docker rm -f -v $$ids >/dev/null || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) not removed"; exit 1; }; fi
+clean_kubernetes_harness = ids=$$(docker ps -aq --filter "label=$(KUBERNETES_HARNESS_RUN_LABEL)=$(COMPOSE_NS)") || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) could not be listed"; exit 1; }; if [ -n "$$ids" ]; then echo "→ Removing this run's Kubernetes harness containers"; docker rm -f -v $$ids >/dev/null || { echo "✗ Kubernetes harness containers of $(COMPOSE_NS) not removed"; exit 1; }; fi
 
 .PHONY: clean-test-containers
 ## clean-test-containers: Clean up Docker containers from previous test runs
@@ -2958,8 +2960,13 @@ devcontainer-down:
 # (they hold the go module and build caches a developer wants across restarts),
 # but in CI the project name is unique per run, so those volumes are never
 # reused -- keeping them just leaks a fresh set onto the runner host every run.
+# A cancelled job stops only the docker compose exec client: the go test it
+# started in the devcontainer runs on and can start Kubernetes harness
+# containers after clean-test-containers has removed the run's. They are
+# removed here, once the devcontainer is down and nothing can start another.
 devcontainer-clean:
 	$(DOCKER_COMPOSE) --profile quicbaas down -v --remove-orphans
+	@$(clean_kubernetes_harness)
 
 .PHONY: devcontainer-shell
 ## devcontainer-shell: Open an interactive shell in go-xkms's devcontainer
@@ -5419,8 +5426,9 @@ integration-test-initceremony:
 # named and labelled with COMPOSE_NS (KUBERNETES_HARNESS_RUN_LABEL). The test's
 # own cleanup does not run when go test's -timeout panics, so the recipe
 # removes the run's harness containers after go test, whatever its exit code;
-# a job cancelled before that leaves them to clean-test-containers, which CI's
-# teardown runs if: always().
+# a job cancelled before that leaves them to clean-test-containers and, for
+# those its still-running go test starts later, devcontainer-clean, both of
+# which CI's teardown runs if: always().
 integration-test-kubernetes:
 	@echo "$(CYAN)$(BOLD)→ Running Kubernetes API server integration tests...$(RESET)"
 	$(call run_in_devcontainer,XKMS_K8S_RUN=$(COMPOSE_NS) $(GO) test -v -tags='$(call go_tags,integration kubernetes $(CORE_TAGS))' ./test/integration/kubernetes/... -timeout 20m,integration-test-kubernetes); rc=$$?; $(clean_kubernetes_harness); exit $$rc
