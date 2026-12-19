@@ -654,6 +654,15 @@ var aesKeyBits = map[types.SymmetricAlgorithm]int{
 // a wrap under a 128-bit key. It runs before the target is exported or a
 // use counted. A key whose size is not known is refused.
 func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
+	if types.WrapAESGCM.Equals(algorithm) {
+		// AES_GCM runs the wrapping key's own symmetric encrypter: a key
+		// whose cipher is not AES-GCM would wrap under another AEAD while
+		// the result names AES_GCM.
+		if attrs != nil && attrs.IsSymmetric() && aesKeyBits[attrs.SymmetricAlgorithm] != 0 {
+			return nil
+		}
+		return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s needs an AES-GCM wrapping key", algorithm)}
+	}
 	want, named := wrapNamedAESBits[types.KeyWrapAlgorithm(algorithm)]
 	if !named {
 		return nil
@@ -676,7 +685,7 @@ func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
 // resolve is left to the lookup that follows the export, which reports it
 // in its usual order; the check runs again on the version that wraps.
 func (s *XKMSService) precheckWrapKeySize(ctx context.Context, req *transport.WrapKeyByIDRequest) error {
-	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named {
+	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named && !types.WrapAESGCM.Equals(req.Algorithm) {
 		return nil
 	}
 	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))

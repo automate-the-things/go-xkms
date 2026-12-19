@@ -525,6 +525,23 @@ func peWrap(svc *XKMSService, algorithm types.KeyWrapAlgorithm) (*transport.Wrap
 	})
 }
 
+
+// TestEnforce_WrapAESGCMNeedsAnAESGCMKey: an AES_GCM wrap runs the
+// wrapping key's own cipher, so a ChaCha20-Poly1305 key is refused rather
+// than wrapping under ChaCha20 and naming AES_GCM.
+func TestEnforce_WrapAESGCMNeedsAnAESGCMKey(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "kek", "chacha20-poly1305", 0)
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true,
+	})
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, []string{string(types.WrapAESGCM)})
+
+	_, err = peWrap(e.svc, types.WrapAESGCM)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
 func peUnwrap(svc *XKMSService, algorithm types.KeyWrapAlgorithm, wrapped []byte) (*transport.UnwrapKeyByIDResponse, error) {
 	return svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapped,
