@@ -26,10 +26,10 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // verbCase is one transport verb under test: the MCP method it must call,

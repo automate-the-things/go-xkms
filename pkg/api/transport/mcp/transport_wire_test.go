@@ -14,8 +14,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
-	"google.golang.org/protobuf/encoding/protojson"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
