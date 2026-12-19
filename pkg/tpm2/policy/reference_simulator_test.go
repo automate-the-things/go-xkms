@@ -341,10 +341,6 @@ func TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy(t *testing.T
 	require.ErrorIs(t, err, ErrPCRConditionNeedsReference)
 }
 
-// TestService_PartialApprovalAuthorizesALaterBranch proves a policy whose
-// earlier branch stays revoked authorizes through its restored later branch,
-// through the registry and through the key's offline record, which stays at
-// the binding record version every deployed reader takes.
 // TestService_RetriedRevokeMovesTheCounter proves a revoke interrupted after
 // it was stored, before the counter moved, is finished by its retry: the
 // retry moves the counter, so the restored branch's approval, held offline
@@ -406,6 +402,10 @@ func storeApprovals(t *testing.T, f *fixture, approvals ...*Approval) {
 	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
 }
 
+// TestService_RevokeOfAnUntrustedPartialApprovalMovesTheCounter proves a
+// revoke of a policy whose stored partial approval no authority signed
+// still moves the counter, so an approval exported before it stops
+// authorizing.
 func TestService_RevokeOfAnUntrustedPartialApprovalMovesTheCounter(t *testing.T) {
 	f, key, record := restoreSecondBranch(t)
 	storeApprovals(t, f, nil, &Approval{Epoch: 1, AuthorityGeneration: 1})
@@ -416,6 +416,9 @@ func TestService_RevokeOfAnUntrustedPartialApprovalMovesTheCounter(t *testing.T)
 	require.Error(t, f.signOffline("acme", key, record), "the revoke moved the counter")
 }
 
+// TestService_IncompletePartialApprovalIsNeverResigned proves a stored
+// partial approval with no signature is not re-signed when another policy's
+// revoke re-signs the scope.
 func TestService_IncompletePartialApprovalIsNeverResigned(t *testing.T) {
 	f, _, _ := restoreSecondBranch(t)
 	f.createPolicy("acme", "other")
@@ -427,6 +430,10 @@ func TestService_IncompletePartialApprovalIsNeverResigned(t *testing.T) {
 	require.ErrorIs(t, err, ErrPolicyRevoked, "the incomplete approval was not re-signed")
 }
 
+// TestService_PartialApprovalAuthorizesALaterBranch proves a policy whose
+// earlier branch stays revoked authorizes through its restored later branch,
+// through the registry and through the key's offline record, which stays at
+// the binding record version every deployed reader takes.
 func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {
 	signer := newSigner(t)
 	f := referenceFixture(t, signer)

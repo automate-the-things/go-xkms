@@ -274,6 +274,10 @@ func TestPolicyEntity_MalformedPartialApprovalReadsRevoked(t *testing.T) {
 	}
 }
 
+// TestPolicyEntity_IncompletePartialApprovalReadsRevoked proves a stored
+// partial approval with no signature, an unreadable one or no authority
+// generation reads as not approved and indeterminate, so it is never
+// re-signed and its revoke moves the counter.
 func TestPolicyEntity_IncompletePartialApprovalReadsRevoked(t *testing.T) {
 	noAuthority := signedApproval()
 	noAuthority.AuthorityGeneration = 0

@@ -264,8 +264,6 @@ func readScopeCounter(t *testing.T, f *fixture, tenant string) uint64 {
 // TestService_RetriedCompletedRevokeLeavesTheCounter proves a retry of a
 // completed revoke leaves the counter alone, so an approval of another
 // policy exported after the revoke stays current.
-// TestService_RetriedRevokeMovesTheCounter proves a retry of an
-// interrupted revoke still moves it.
 func TestService_RetriedCompletedRevokeLeavesTheCounter(t *testing.T) {
 	f := newSimFixture(t)
 	f.createPolicy("acme", "boot")
