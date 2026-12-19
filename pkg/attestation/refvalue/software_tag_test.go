@@ -129,9 +129,11 @@ func TestNestedFilesInACoSWIDPayloadAreNoSoftwareReference(t *testing.T) {
 }
 
 // A CoSWID that is no layer reference still holds its tag-id: a reference
-// sharing it is ambiguous, so VerifySigned keeps no reference under that
-// tag-id rather than let the image's lookup find the reference alone. The
-// rest of the signed CoRIM, another reference included, still verifies.
+// sharing it is ambiguous, so VerifySigned lists every CoSWID under that
+// tag-id, a non-reference one with no files, and the image's lookup finds
+// more than one candidate, here or beside another manifest's one copy,
+// rather than the reference alone. The rest of the signed CoRIM, another
+// reference included, still verifies.
 func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
 	retag := func(body []byte, id string) []byte {
 		t.Helper()
@@ -173,11 +175,11 @@ func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
 		tags  int
 		err   error
 	}{
-		"a nested tag with the reference's tag-id":    {wrap(flat, nested), 0, nil},
-		"a nested tag after the reference":            {wrap(nested, flat), 0, nil},
-		"a file-less tag with the reference's tag-id": {wrap(flat, fileless), 0, nil},
-		"two references with one tag-id":              {wrap(flat, flat), 0, nil},
-		"a shared tag-id beside another reference":    {wrap(flat, retag(flat, "other"), fileless), 1, nil},
+		"a nested tag with the reference's tag-id":    {wrap(flat, nested), 2, nil},
+		"a nested tag after the reference":            {wrap(nested, flat), 2, nil},
+		"a file-less tag with the reference's tag-id": {wrap(flat, fileless), 2, nil},
+		"two references with one tag-id":              {wrap(flat, flat), 2, nil},
+		"a shared tag-id beside another reference":    {wrap(flat, retag(flat, "other"), fileless), 3, nil},
 		"a nested tag with its own tag-id":            {wrap(flat, retag(nested, "other")), 1, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
