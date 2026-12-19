@@ -333,7 +333,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
-	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, false)
+	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
 	if err != nil {
 		return nil, err
 	}
@@ -825,9 +825,6 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}, true); err != nil {
-		return nil, err
-	}
 	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
 		return nil, err
 	}
@@ -837,8 +834,17 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	}
 
 	var first *transport.VerifyResponse
+	judged := signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}
 	for _, v := range versions {
-		result, err := verifyWith(ctx, k.backend, v.attrs, req)
+		// Each version is judged by the public key it verifies with.
+		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.permitVerifyKey(ctx, v.attrs, pubKey, judged); err != nil {
+			return nil, err
+		}
+		result, err := verifyWith(k.backend, v.attrs, pubKey, req)
 		if err != nil {
 			return nil, err
 		}
@@ -853,21 +859,22 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	return first, nil
 }
 
-// verifyWith verifies req's signature with the key attrs describes in b. See
-// Verify.
-func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	// Get the key and extract public key
+// verificationKey returns the public key of the key attrs describes in b.
+func verificationKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
 	privKey, err := b.GetKey(ctx, attrs)
 	if err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "failed to get key", Err: err}
 	}
-
 	keySigner, ok := privKey.(crypto.Signer)
 	if !ok {
 		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "key does not implement crypto.Signer"}
 	}
-	pubKey := keySigner.Public()
+	return keySigner.Public(), nil
+}
 
+// verifyWith verifies req's signature with pubKey, the public key of the key
+// attrs describes in b. See Verify.
+func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
 		return nil, err
