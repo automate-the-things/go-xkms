@@ -330,6 +330,28 @@ func resultKeyIssuer(t *testing.T) (*xkms.XKMSService, appraisal.ResultIssuer) {
 	return svc, iss
 }
 
+// TestServer_ResultKeyResolverNeedsNoCaller (#2664): the server builds the
+// results issuer from a context with no identity (attestation_appraiser.go),
+// so the resolver and every result signature must work without a caller: the
+// system key is resolved by tenant, never through an identity-gated verb.
+func TestServer_ResultKeyResolverNeedsNoCaller(t *testing.T) {
+	svc, _ := resultKeyIssuer(t)
+	att := &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	iss, err := att.ResultIssuer(resultKeyResolver(context.Background(), svc))
+	require.NoError(t, err)
+	tokens, err := issueOneResult(iss)
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+
+	signer, err := resultKeyResolver(context.Background(), svc)("software", "verifier-results")
+	require.NoError(t, err)
+	_, err = results.Verify(tokens[0], signer.Public(), cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+	require.NoError(t, err, "the result is signed by the system results key")
+}
+
 // issueOneResult signs one attestation result through iss.
 func issueOneResult(iss appraisal.ResultIssuer) ([]string, error) {
 	return iss.IssueResults("tenant-a", &appraisal.AttestationResult{Checks: []appraisal.AppraisalCheck{
