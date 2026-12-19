@@ -645,12 +645,15 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return ErrNotInitialized
 	}
 
-	if err := ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys); err != nil {
-		return err
-	}
-
 	if !opts.DeleteKeys {
-		return nil
+		return ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, false)
+	}
+	// A revocation with DeleteKeys marks its cleanup pending before the
+	// revocation is recorded and clears the mark once the cleanup is done,
+	// so a retry after an unfinished cleanup finishes it rather than
+	// reporting ErrAlreadyRevoked.
+	if err := ca.beginRevocationCleanup(ctx, cert.SerialNumber, opts.Reason); err != nil {
+		return err
 	}
 
 	// The certificate is already revoked at this point: recordRevocation
@@ -728,7 +731,7 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	if len(cleanupErrs) > 0 {
 		return errors.Join(cleanupErrs...)
 	}
-	return nil
+	return ca.finishRevocationCleanup(ctx, cert.SerialNumber)
 }
 
 // lockRevokedCertificate takes the issuance locks of the certificate-store
@@ -1305,6 +1308,55 @@ func (ca *CA) deleteIssuedKeyRecord(ctx context.Context, serial *big.Int) error 
 			return nil
 		}
 		return &errs.Wrapped{Msg: "ca: delete issued key record", Err: err}
+	}
+	return nil
+}
+
+// revocationCleanupPrefix is the object-store key prefix of the mark a
+// revocation with DeleteKeys leaves while its cleanup is unfinished, a
+// sibling of revocationKeyPrefix and issuedKeyPrefix in ca.revocationStore:
+// "revocation-cleanup/<serial-decimal>.json".
+const revocationCleanupPrefix = "revocation-cleanup/"
+
+// revocationCleanupKey returns the object-store key of serial's pending
+// cleanup mark.
+func revocationCleanupKey(serial *big.Int) string {
+	return revocationCleanupPrefix + serial.Text(10) + ".json"
+}
+
+// beginRevocationCleanup records the revocation of serial with reason and
+// marks its cleanup pending. When serial is already revoked and an earlier
+// revocation's cleanup is still marked pending, it returns nil without
+// touching the record, so the caller finishes that cleanup and the recorded
+// reason and time stay. A revocation already recorded with no cleanup
+// pending is reported as recordRevocation reports it, ErrAlreadyRevoked.
+func (ca *CA) beginRevocationCleanup(ctx context.Context, serial *big.Int, reason int) error {
+	if serial == nil {
+		return ErrInvalidCertificate
+	}
+	mark := []byte(`{"serial":"` + serial.Text(10) + `"}`)
+	created, err := ca.revocationStore.PutIfAbsent(ctx, revocationCleanupKey(serial), mark)
+	if err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation cleanup", Cause: err}
+	}
+	err = ca.recordRevocation(ctx, serial, reason, true)
+	if err == nil || (!created && errors.Is(err, ErrAlreadyRevoked)) {
+		return nil
+	}
+	if created {
+		// This call's mark stands for no revocation of its own.
+		if clearErr := ca.finishRevocationCleanup(ctx, serial); clearErr != nil {
+			return errors.Join(err, clearErr)
+		}
+	}
+	return err
+}
+
+// finishRevocationCleanup clears serial's pending cleanup mark. A mark that
+// is already absent is not an error.
+func (ca *CA) finishRevocationCleanup(ctx context.Context, serial *big.Int) error {
+	if err := ca.revocationStore.Delete(ctx, revocationCleanupKey(serial)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "clear revocation cleanup", Cause: err}
 	}
 	return nil
 }
