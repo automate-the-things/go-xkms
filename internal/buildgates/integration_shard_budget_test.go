@@ -96,7 +96,10 @@ func shardBudgetProblems(mk string, groups []shardGroup, seconds map[string]int,
 		if depth > 8 {
 			return false
 		}
-		recipe, _ := makeRecipe(mk, s)
+		// makeRuleRecipe skips target-specific variable assignments, which
+		// makeRecipe would return in place of the rule.
+		_, lines, _ := makeRuleRecipe(mk, s)
+		recipe := strings.Join(lines, "\n")
 		if strings.Contains(recipe, moduleBuildTrigger) {
 			return true
 		}
@@ -202,6 +205,8 @@ func TestShardBudgetProblems_CanFail(t *testing.T) {
 	const mk = "integration-test-pkcs11-module-all: integration-test-m\n" +
 		"integration-test-m:\n\t$(call run_with_server,go test ./m/...,integration-test-m)\n" +
 		"integration-test-l:\n\t$(call run_with_server,go test ./l/...,integration-test-l)\n" +
+		"integration-test-v: XKMS_V := 1\n" +
+		"integration-test-v:\n\t$(call run_with_server,go test ./v/...,integration-test-v)\n" +
 		"integration-test-a:\nintegration-test-b:\nintegration-test-c:\nintegration-test-d:\n"
 	seconds := map[string]int{"integration-test-a": 200, "integration-test-b": 200, "integration-test-m": 100}
 	together := []struct {
@@ -248,6 +253,12 @@ func TestShardBudgetProblems_CanFail(t *testing.T) {
 			{"1", []string{"integration-test-a", "integration-test-l"}},
 			{"2", []string{"integration-test-c", "integration-test-d"}},
 		}, "group 1: estimated 640 s", map[string]int{"integration-test-a": 200, "integration-test-l": 100}},
+		// A suite whose first declaration is a target-specific variable
+		// assignment still pays the build: 150+200+100+190 = 640.
+		"module build counted past a target-specific variable": {[]shardGroup{
+			{"1", []string{"integration-test-a", "integration-test-v"}},
+			{"2", []string{"integration-test-c", "integration-test-d"}},
+		}, "group 1: estimated 640 s", map[string]int{"integration-test-a": 200, "integration-test-v": 100}},
 		"measured span in no group": {[]shardGroup{
 			{"1", []string{"integration-test-a", "integration-test-b"}},
 			{"2", []string{"integration-test-m"}},
