@@ -605,11 +605,12 @@ func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
 	requireJudged(t, r, rec, a, "")
 }
 
-// affirmingHost is a verified host result rooted in a manufacturer's TPM.
+// affirmingHost is a verified, affirming host result rooted in a manufacturer's TPM.
 func affirmingHost() *HostAppraisal {
 	return &HostAppraisal{
 		ResultID:  "ar-host-0001",
 		Verified:  true,
+		Affirming: true,
 		HostClass: claims.HostClassNone,
 		RootClass: string(claims.RootHardwareRooted),
 	}
@@ -626,6 +627,8 @@ func TestJudge_HostResultJudged(t *testing.T) {
 	}{
 		{"no result id", func(h *HostAppraisal) { h.ResultID = "" }, ReasonNotVerified, false},
 		{"not verified", func(h *HostAppraisal) { h.Verified = false }, ReasonNotVerified, false},
+		{"verified, not affirming", func(h *HostAppraisal) { h.Affirming = false }, ReasonNotVerified, false},
+		{"affirming, not verified", func(h *HostAppraisal) { h.Verified = false; h.Affirming = true }, ReasonNotVerified, false},
 		{"no host class", func(h *HostAppraisal) { h.HostClass = "" }, ReasonNotVerified, false},
 		{"unknown host class", func(h *HostAppraisal) { h.HostClass = "sgx" }, ReasonNotVerified, false},
 		{"no root class", func(h *HostAppraisal) { h.RootClass = "" }, ReasonRootClassMissing, true},
@@ -915,7 +918,8 @@ func rebind(t *testing.T, a *protocolAppraisal, params Params) *protocolAppraisa
 // A binding hash this build does not compute is refused as no allowed
 // algorithm, never as a key-binding mismatch, and so is a bound offer that
 // does not name the suite the release is wrapped with: the release never
-// uses a suite the caller did not offer.
+// uses a suite the caller did not offer. An absent offer is the default
+// suite (contract §6), the one the release is wrapped with, and releases.
 func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -924,7 +928,6 @@ func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 	}{
 		{"unsupported binding hash", Params{BindingHash: "SHA3-512", Suites: []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}}},
 		{"suite not offered", Params{BindingHash: DefaultBindingHash, Suites: []Suite{"DHKEM-X25519/HKDF-SHA-256/CHACHA20-POLY1305"}}},
-		{"no suite offered", Params{BindingHash: DefaultBindingHash}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -941,6 +944,13 @@ func TestReleaseKey_ProtocolBindingAlgorithms(t *testing.T) {
 			assert.Equal(t, ReasonNoAllowedAlgorithm, sink.events[0].Reason)
 		})
 	}
+
+	priv := workloadKey(t)
+	a := rebind(t, protocolBound(t, priv.PublicKey()), Params{BindingHash: DefaultBindingHash})
+	rel, err := newTestReleaser(t, &recordingSink{}).ReleaseKey(ctx, Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: a})
+	require.NoError(t, err, "an absent offer is the default suite")
+	_, err = openRelease(t, priv, rel)
+	require.NoError(t, err)
 }
 
 // Confidential-VM evidence must bind the key by the protocol's binding
@@ -970,6 +980,38 @@ func TestReleaseKey_ConfidentialVMNeedsProtocolBinding(t *testing.T) {
 			p.format = format
 			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: testRecord(), Material: keyMaterial(t), Appraisal: p})
 			require.NoError(t, err, "the same format bound by the protocol digest releases")
+		})
+	}
+}
+
+// A confidential VM with a bound vTPM (contract §2): the report data binds
+// the vTPM's attestation key and the vTPM certifies the recipient key as for
+// a TPM, so an appraisal naming the vTPM's boundary is judged by the SHA-512
+// digest of the key, not refused for lacking the protocol binding.
+func TestReleaseKey_ConfidentialVMWithBoundVTPM(t *testing.T) {
+	for _, format := range []EvidenceFormat{"sev-snp-report", "tdx-quote"} {
+		t.Run(string(format), func(t *testing.T) {
+			reg := testRegistry(t)
+			require.NoError(t, reg.Register(format, classCVM))
+			r, err := NewReleaser(reg, &recordingSink{}, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			priv := workloadKey(t)
+			rec := virtualRecord(claims.BoundaryInGuestSVSM)
+			a := boundAppraisal(t, priv.PublicKey())
+			a.format = format
+			a.rootClass = string(claims.RootVirtual)
+			a.boundary = claims.BoundaryInGuestSVSM
+			rel, err := r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			require.NoError(t, err)
+			_, err = openRelease(t, priv, rel)
+			require.NoError(t, err)
+
+			a.boundKey = workloadKey(t).PublicKey().Bytes()
+			_, err = r.ReleaseKey(context.Background(), Request{Nonce: testNonce, NonceIssuedAt: testIssuedAt, Record: rec, Material: keyMaterial(t), Appraisal: a})
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, ReasonKeyBinding, refusal.Reason, "the vTPM path still judges the key binding")
 		})
 	}
 }
