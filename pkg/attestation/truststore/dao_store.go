@@ -24,7 +24,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
@@ -58,7 +57,7 @@ type DAOStore struct {
 	// batches, and guardKey the raw key of the guard record: every guarded
 	// write commits only while that record is still its holder's
 	// (saveGuarded).
-	batch    kvstore.MultiGuardedBatchKVStore
+	batch    qrdbsdk.MultiGuardedBatchKVStore
 	guardKey string
 	// revisionID names the store revision record every guarded batch of
 	// root records rewrites (saveGuarded, storeRevision).
@@ -115,7 +114,7 @@ func NewDAOStore(factory *qrdbsdk.DAOFactory) (*DAOStore, error) {
 	if err != nil {
 		return nil, ErrDAOCreation{Cause: err}
 	}
-	batch, _ := factory.KVStoreForPartition(DatabaseName, 0).(kvstore.MultiGuardedBatchKVStore)
+	batch, _ := factory.KVStoreForPartition(DatabaseName, 0).(qrdbsdk.MultiGuardedBatchKVStore)
 
 	return &DAOStore{
 		dao:        trustDAO,
@@ -214,7 +213,7 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
 		existing, err := s.dao.Get(ctx, entity.EntityID())
 		write := entity
-		var judged kvstore.Guard
+		var judged qrdbsdk.KVGuard
 		switch {
 		case qrdbsdk.IsDAONotFound(err):
 			judged, err = expectAbsent(s.dao, entity)
@@ -236,7 +235,7 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		if err != nil {
 			return err
 		}
-		applied, err := saveGuarded(ctx, s, s.dao, []kvstore.Guard{judged}, write)
+		applied, err := saveGuarded(ctx, s, s.dao, []qrdbsdk.KVGuard{judged}, write)
 		if err != nil || applied {
 			return err
 		}
@@ -312,7 +311,7 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 			carried[root.Fingerprint] = struct{}{}
 		}
 		var writes []*TrustCertEntity
-		var judged []kvstore.Guard
+		var judged []qrdbsdk.KVGuard
 		seen := make(map[string]struct{}, len(roots))
 		for _, root := range roots {
 			fingerprint := Fingerprint(root.Cert)
@@ -346,7 +345,7 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 // (ErrCertificateExists). A root already marked, or a removed config root
 // whose tombstone refuses the seed, returns no record and
 // ErrCertificateExists. It writes nothing: SeedConfig commits the records.
-func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, kvstore.Guard, error) {
+func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, qrdbsdk.KVGuard, error) {
 	entity := newTrustCertEntity(cert, purpose, SourceConfig)
 	entity.ConfigSeeded = true
 	entity.SetEntityID(s.computeID(entity.Fingerprint))
@@ -356,19 +355,19 @@ func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, p
 	case qrdbsdk.IsDAONotFound(err):
 		judged, err := expectAbsent(s.dao, entity)
 		if err != nil {
-			return nil, kvstore.Guard{}, err
+			return nil, qrdbsdk.KVGuard{}, err
 		}
 		return entity, judged, nil
 	case err != nil:
-		return nil, kvstore.Guard{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", entity.Fingerprint, err)}
+		return nil, qrdbsdk.KVGuard{}, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust root %s: %w", entity.Fingerprint, err)}
 	case isTombstone(existing) || existing.ConfigSeeded:
-		return nil, kvstore.Guard{}, ErrCertificateExists
+		return nil, qrdbsdk.KVGuard{}, ErrCertificateExists
 	}
 	// A live root keeps its record; it is recorded as a config root, so
 	// removing it leaves a tombstone.
 	judged, err := expectStored(s.dao, existing)
 	if err != nil {
-		return nil, kvstore.Guard{}, err
+		return nil, qrdbsdk.KVGuard{}, err
 	}
 	marked := *existing
 	marked.ConfigSeeded = true
@@ -520,7 +519,7 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 			return nil, err
 		}
 		replacement := next(entity)
-		applied, err := saveGuarded(ctx, s, s.dao, []kvstore.Guard{judged}, replacement)
+		applied, err := saveGuarded(ctx, s, s.dao, []qrdbsdk.KVGuard{judged}, replacement)
 		if err != nil {
 			return nil, err
 		}

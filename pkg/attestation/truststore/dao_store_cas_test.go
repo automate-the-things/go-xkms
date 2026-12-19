@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,11 +52,11 @@ func TestDAOStore_SeedConfig_ValidatesBeforeWriting(t *testing.T) {
 // raceBatch runs race once, right before the first guarded batch commits:
 // the record a writer judged changes between its read and its write.
 type raceBatch struct {
-	kvstore.MultiGuardedBatchKVStore
+	qrdbsdk.MultiGuardedBatchKVStore
 	race func()
 }
 
-func (r *raceBatch) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+func (r *raceBatch) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	if race := r.race; race != nil {
 		r.race = nil
 		race()
