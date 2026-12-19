@@ -69,3 +69,52 @@ func TestRegisterKeystoreServiceServer_RefusesNilEmbeddedUnimplemented(t *testin
 		t.Fatal("KeystoreService registered for a refused server")
 	}
 }
+
+// TestRegisterKeystoreServiceServer_StaysAssignable pins that the helper is an
+// exported function-valued variable SDK consumers can wrap: assigning a
+// wrapper to it compiles, and the wrapper is what a later call runs.
+func TestRegisterKeystoreServiceServer_StaysAssignable(t *testing.T) {
+	orig := RegisterKeystoreServiceServer
+	t.Cleanup(func() { RegisterKeystoreServiceServer = orig })
+
+	var wrapped bool
+	RegisterKeystoreServiceServer = func(s grpc.ServiceRegistrar, srv xkmsv1.KeystoreServiceServer) {
+		wrapped = true
+		orig(s, srv)
+	}
+	ptr := &RegisterKeystoreServiceServer
+	server := grpc.NewServer()
+	(*ptr)(server, &stubKeystoreServiceServer{})
+	if !wrapped {
+		t.Fatal("the assigned wrapper did not run")
+	}
+	if _, ok := server.GetServiceInfo()["xkms.v1.KeystoreService"]; !ok {
+		t.Fatal("KeystoreService not registered through the wrapper")
+	}
+}
+
+// TestKeystoreServiceDesc_DoesNotShareTheGeneratedMethodTable pins that the
+// filtered descriptor gets its own method table: writing to it leaves the
+// generated KeystoreService table as it was.
+func TestKeystoreServiceDesc_DoesNotShareTheGeneratedMethodTable(t *testing.T) {
+	generated := xkmsv1.KeystoreService_ServiceDesc.Methods
+	snapshot := make([]string, len(generated))
+	for i, md := range generated {
+		snapshot[i] = md.MethodName
+	}
+
+	desc := keystoreServiceDesc(&xkmsv1.KeystoreService_ServiceDesc)
+	if len(desc.Methods) != len(generated)-1 {
+		t.Fatalf("filtered methods = %d, want %d", len(desc.Methods), len(generated)-1)
+	}
+	for i := range desc.Methods {
+		desc.Methods[i].MethodName = "Overwritten"
+	}
+	desc.Methods = append(desc.Methods, grpc.MethodDesc{MethodName: "Appended"})
+
+	for i, md := range xkmsv1.KeystoreService_ServiceDesc.Methods {
+		if md.MethodName != snapshot[i] {
+			t.Fatalf("generated method %d = %q after writing the filtered descriptor, want %q", i, md.MethodName, snapshot[i])
+		}
+	}
+}

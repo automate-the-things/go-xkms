@@ -19,9 +19,12 @@ import (
 )
 
 // This package imports only gRPC and the generated protobuf package, so a
-// program that registers the KeystoreService through it, directly or through
-// the sdk/go helpers, pulls in nothing else: no metrics collectors are
-// registered in the host's default Prometheus registry (#3453).
+// program that imports it directly and registers the KeystoreService through
+// it pulls in nothing else: no metrics collectors are registered in the
+// host's default Prometheus registry (#3453). The sdk/go helpers
+// (ProtoRegister, ProtoRegisterKeystoreServiceServer) call it, but importing
+// sdk/go also imports pkg/metrics, whose collectors register in the default
+// registry: a host that manages its own default registry imports this package.
 
 // disabledKeystoreMethods names the KeystoreService RPCs the xkms.v1 contract
 // still declares but no server registers (#3140).
@@ -58,7 +61,11 @@ func (r disabledMethodsRegistrar) RegisterService(desc *grpc.ServiceDesc, impl a
 // IssueAKCertificate RPC is left out, so it is answered Unimplemented as an
 // unknown RPC is. It goes through the generated
 // RegisterKeystoreServiceServer, so srv meets the generated registration
-// checks (a nil-embedded Unimplemented type is refused).
-func RegisterKeystoreServiceServer(s grpc.ServiceRegistrar, srv xkmspb.KeystoreServiceServer) {
+// checks (a nil-embedded Unimplemented type is refused). It stays an
+// assignable function-valued variable, as the generated helper it replaces
+// for SDK consumers was.
+var RegisterKeystoreServiceServer = registerKeystoreServiceServer
+
+func registerKeystoreServiceServer(s grpc.ServiceRegistrar, srv xkmspb.KeystoreServiceServer) {
 	xkmspb.RegisterKeystoreServiceServer(disabledMethodsRegistrar{s}, srv)
 }
