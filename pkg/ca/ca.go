@@ -2812,25 +2812,44 @@ func (ca *CA) issueSignedSpec(
 	// profile issues such a certificate — an X.509-SVID needs no subject —
 	// and it stays revocable: RevokeCert takes the certificate itself, and
 	// its tenant is recorded below by serial.
-	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
+	//
+	// The record of the keystore key the certificate certifies is written
+	// before the certificate becomes visible under its name, and both under
+	// the issuance lock of that name: a revocation of the new certificate,
+	// which takes the same lock, always reads the record. A certificate for
+	// a caller-bound keystore key is recorded as a user of that key, so a
+	// revocation cleanup of another certificate keeps the key.
+	var keyRecord *types.KeyAttributes
+	if opts != nil {
+		keyRecord = opts.issuedKey
+		if keyRecord == nil {
+			keyRecord = opts.BoundKey
+		}
+	}
+	publish := cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)
+	if publish {
 		// Publication under the name waits for a revocation cleanup of the
 		// same name; an issuance that already holds the name lock goes on.
 		_, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
 		if err != nil {
 			return nil, err
 		}
-		err = ca.certStore.StoreCertificate(cert)
-		unlock()
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+		defer unlock()
+	}
+	if keyRecord != nil {
+		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, keyRecord); err != nil {
+			return nil, err
 		}
 	}
-
-	// A certificate for a caller-bound keystore key is a user of that key:
-	// recorded, a revocation cleanup of another certificate keeps the key.
-	if opts != nil && opts.BoundKey != nil {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, opts.BoundKey); err != nil {
-			return nil, err
+	if publish {
+		if err := ca.certStore.StoreCertificate(cert); err != nil {
+			storeErr := &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+			if keyRecord != nil {
+				if delErr := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); delErr != nil {
+					return nil, errors.Join(storeErr, delErr)
+				}
+			}
+			return nil, storeErr
 		}
 	}
 
@@ -2931,6 +2950,20 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		SPIFFEName:        request.SPIFFEName,
 		ExtraExtensions:   request.ExtraExtensions,
 	}
+	// Record the exact KeyAttributes the CA generated or resolved for this
+	// certificate's key, keyed by its serial number, so a later
+	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
+	// this key instead of reconstructing incomplete attributes from the
+	// certificate alone (go-xkms#751). The publication step writes the
+	// record before the certificate becomes visible. Skipped when the caller
+	// supplied an external Signer: CreateCSR never touched ca.keyStore for
+	// that request, so there is no CA-held key to record.
+	if request.Signer == nil {
+		if request.KeyAttributes == nil {
+			return nil, ErrInvalidKeyAttributes
+		}
+		opts.issuedKey = request.KeyAttributes
+	}
 
 	// Sign the CSR, forwarding the originating request so the profile sees the
 	// caller's full issuance context.
@@ -2939,18 +2972,6 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
-	// Record the exact KeyAttributes the CA generated or resolved for this
-	// certificate's key, keyed by its serial number, so a later
-	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
-	// this key instead of reconstructing incomplete attributes from the
-	// certificate alone (go-xkms#751). Skipped when the caller supplied an
-	// external Signer: CreateCSR never touched ca.keyStore for that request,
-	// so there is no CA-held key to record.
-	if request.Signer == nil {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, request.KeyAttributes); err != nil {
-			return nil, err
-		}
-	}
 
 	// Build response
 	certPEM := pem.EncodeToMemory(&pem.Block{

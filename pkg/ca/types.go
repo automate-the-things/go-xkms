@@ -645,4 +645,10 @@ type SignOptions struct {
 	// key's algorithm, passes it to Linter, and signs with the issuing key
 	// only when Linter returns nil.
 	Linter Linter
+
+	// issuedKey names the keystore key the CA generated or resolved for
+	// this issuance (IssueCertificateWithProfile). The publication step
+	// records it, with authority to delete the key on revocation, before
+	// the certificate becomes visible under its name.
+	issuedKey *types.KeyAttributes
 }
