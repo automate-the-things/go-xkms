@@ -15,6 +15,10 @@ package xkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -24,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // The CryptoPolicy* methods serve the cryptographic agility policies of
@@ -112,6 +117,9 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, err
 		}
+		if err := s.refuseCryptoPolicyLockout(policy); err != nil {
+			return nil, err
+		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
@@ -138,6 +146,63 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		return cryptoPolicyToTransport(req.Scope, tenant, rec), nil
 	}
 	return nil, unknownCryptoPolicyScope(req.Scope)
+}
+
+
+// sealingAEAD is the AEAD a backend's Seal runs (AES-256-GCM under a key
+// derived from the sealing key), which the stored-secret use names.
+const sealingAEAD = types.SymmetricAES256GCM
+
+// refuseCryptoPolicyLockout refuses an operator policy that would stop a
+// key the service itself depends on: one that lets none of the CA key's
+// signatures into signed-document use, or that forbids the sealing AEAD
+// for stored-secret while the default backend seals. The refusal names the
+// key, and nothing is written. A CA whose certificate cannot be read is
+// refused too: the guard cannot tell what it depends on.
+func (s *XKMSService) refuseCryptoPolicyLockout(policy *cryptoagility.Policy) error {
+	if ca := s.CA(); ca != nil {
+		cert, err := ca.CACertificate()
+		if err != nil || cert == nil {
+			return &ErrValidation{Sentinel: ErrInvalidCryptoPolicy, Detail: fmt.Sprintf("the CA certificate cannot be read to check the policy against the CA key: %v", err)}
+		}
+		if attrs, known := caKeyAttributes(cert); known {
+			if use, names, ok := keyCreationNames(attrs); ok {
+				if err := cryptoagility.PermitAny(use, names, policy, nil); err != nil {
+					return &ErrValidation{Sentinel: ErrInvalidCryptoPolicy, Detail: fmt.Sprintf("the CA key (%s, subject %q) depends on a name the policy forbids: %v", attrs.KeyAlgorithm, cert.Subject.CommonName, err)}
+				}
+			}
+		}
+	}
+	if s.CanSealDirect() && cryptoagility.ListsUse(cryptoagility.UseStoredSecret, policy, nil) {
+		name, ok := aeadName(sealingAEAD)
+		if !ok {
+			return &ErrValidation{Sentinel: ErrInvalidCryptoPolicy, Detail: "the sealing AEAD has no policy name"}
+		}
+		if err := cryptoagility.Permit(cryptoagility.UseStoredSecret, name, policy, nil); err != nil {
+			return &ErrValidation{Sentinel: ErrInvalidCryptoPolicy, Detail: fmt.Sprintf("the sealing key (%s) depends on a name the policy forbids: %v", sealingKeyCNPrefix, err)}
+		}
+	}
+	return nil
+}
+
+// caKeyAttributes describes the CA's key, a signing key, by its
+// certificate's public key. known is false for a key the signed-document
+// names do not cover.
+func caKeyAttributes(cert *x509.Certificate) (*types.KeyAttributes, bool) {
+	attrs := &types.KeyAttributes{KeyType: types.KeyTypeSigning}
+	switch pub := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &types.ECCAttributes{Curve: pub.Curve}
+	case *rsa.PublicKey:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: pub.N.BitLen()}
+	case ed25519.PublicKey:
+		attrs.KeyAlgorithm = x509.Ed25519
+	default:
+		return nil, false
+	}
+	return attrs, true
 }
 
 // CryptoPolicies returns the operator policy and the caller's tenant's

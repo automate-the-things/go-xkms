@@ -69,6 +69,18 @@ func (e *policyEnforcer) tenant(t *testing.T, ctx context.Context, use cryptoagi
 func (e *policyEnforcer) put(t *testing.T, ctx context.Context, scope string, use cryptoagility.Use, allowed []string, retired []transport.CryptoPolicyRetirement) {
 	t.Helper()
 	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(use), Allowed: allowed, Retired: retired}}}
+	if scope == transport.CryptoPolicyScopeOperator {
+		// The operator policy is written to the store itself: these tests
+		// retire names the service's own sealing key depends on, which
+		// CryptoPolicySet's lockout guard (tested on its own) refuses.
+		policy, err := cryptoPolicyFromTransport(doc)
+		require.NoError(t, err)
+		rec, err := e.store.PutOperator(ctx, e.revisions[scope], policy)
+		require.NoError(t, err)
+		e.svc.cryptoPolicyCache.clear()
+		e.revisions[scope] = rec.Revision
+		return
+	}
 	rec, err := setCryptoPolicy(ctx, e.svc, scope, e.revisions[scope], doc)
 	require.NoError(t, err)
 	e.revisions[scope] = rec.Revision
