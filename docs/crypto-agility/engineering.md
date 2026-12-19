@@ -33,7 +33,7 @@ What a build supports is what the discovery verb reports (`Algorithms`, `XKMSSer
 | post-quantum | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | `ML-KEM-768`, `ML-KEM-1024` suites (`ML-KEM-512` outside FIPS mode only) |
 | hybrid | a classical signature and an `ML-DSA-*` signature over the same bytes, both required | a suite whose KEM is a `+` pair, both shared secrets feeding the KDF |
 
-Post-quantum and hybrid are offered for every use in section 3. The hybrid signature form is two signatures over the same bytes, one classical and one ML-DSA, with the signed payload naming both. Certificates of the internal PKI are pure ML-DSA, and a certificate in the ITU-T alternative-signature form is verified only (`pq-x509`); the CA issues none, and issuance in the IETF LAMPS composite form is separate work that starts once that specification is published. The hybrid key-establishment form is an HPKE suite whose KEM combines ML-KEM with an elliptic-curve DH (`DHKEM-X25519+ML-KEM-768`; in a FIPS build `DHKEM-P-256+ML-KEM-768`), and the TLS group `X25519MLKEM768` (`SecP256r1MLKEM768` in a FIPS build). A class with no implementation for a use is reported absent by the discovery verb until its row ships.
+Post-quantum and hybrid are offered for every use in section 3 whose format can carry them; a format with one signature (COSE_Sign1) carries a post-quantum one and no hybrid pair, and a format an outside standard fixes (Kubernetes service-account tokens) carries what that standard allows. The hybrid signature form is two signatures over the same bytes, one classical and one ML-DSA, with the signed payload naming both. Certificates of the internal PKI are pure ML-DSA, and a certificate in the ITU-T alternative-signature form is verified only (`pq-x509`); the CA issues none, and issuance in the IETF LAMPS composite form is separate work that starts once that specification is published. The hybrid key-establishment form is an HPKE suite whose KEM combines ML-KEM with an elliptic-curve DH (`DHKEM-X25519+ML-KEM-768`; in a FIPS build `DHKEM-P-256+ML-KEM-768`), and the TLS group `X25519MLKEM768` (`SecP256r1MLKEM768` in a FIPS build). A class with no implementation for a use is reported absent by the discovery verb until its row ships.
 
 ## 3. Uses and defaults
 
@@ -47,13 +47,15 @@ A default is what is used when neither side states a preference and policy allow
 | Image layer key wrap (`image-key-wrap`) | key wrap, or a key-encapsulation suite | the ocicrypt key-provider annotation | `AES_256_KWP` under the tenant image key |
 | OpenTofu state and plan data key (`state-key-provider`) | data key algorithm | the key provider's metadata (`data_key`) | `AES-256-GCM`, wrapped under the tenant state key |
 | Image layer cipher | AEAD or the ocicrypt layer cipher | the layer's ocicrypt annotation | the ocicrypt default cipher, with an AEAD of the registry where the format allows one |
-| Signed documents: descriptors, policy documents, seeds, capability and usage records, reference values, release statements | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | the hybrid pair `ECDSA-SHA384+ML-DSA-65` (`P-384`) |
+| Signed documents in DSSE: descriptors, policy documents, capability and usage records, release statements | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | the hybrid pair `ECDSA-SHA384+ML-DSA-65` (`P-384`), two signatures in one DSSE envelope |
+| Seeds (`seed-signing`) | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | `ECDSA-SHA384` in a DSSE envelope, as the `seed-signing` row states; the hybrid pair `ECDSA-SHA384+ML-DSA-65` is offered, and becomes the default only when that row names it |
+| Reference values (signed CoRIM) | signature algorithm | the COSE_Sign1 protected header (`alg`) | `ML-DSA-65`; COSE_Sign1 carries one signature, so a reference value is never a hybrid pair, and `ECDSA-SHA384` on `P-384` is offered for a verifier without ML-DSA |
 | Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | an `ECDSA` `P-256` certificate for the TLS handshake and an `ML-DSA-65` certificate for the session proof (`pq-tls-auth`) |
 | Kubernetes service-account tokens | signature algorithm | the token header's `alg`, mapped from the registry | `ECDSA-SHA256` on `P-256`; upstream verifiers fix the JOSE algorithms |
 | Transparency-log heads | signature algorithm, more than one allowed | the signed note | the log key's algorithm, co-signed with `ML-DSA-65` |
 | LUKS2 volumes (`luks-key-release`) | cipher, key size, key-derivation function, integrity mode | the LUKS2 header | `aes-xts-plain64`; integrity mode none unless go-luks2 `integrity` is used |
 | Stored secrets and sealed blobs | AEAD | the blob's header | `AES-256-GCM` |
-| Wrapping between keys in the key service | key wrap | the wrapped-key record | `AES_256_KWP`; an `ML-KEM-768` encapsulation to an ML-KEM key; `RSAES_OAEP_SHA_256` to an RSA key |
+| Wrapping between keys in the key service | key wrap | the wrapped-key record | `AES_256_KWP`; to an ML-KEM key, the HPKE suite with KEM `ML-KEM-768`, KDF `HKDF-SHA-256` and AEAD `AES-256-GCM` (`pq-kem-wrap`), the suite named in the wrapped-key record and bound into the HPKE `info` input (section 5); `RSAES_OAEP_SHA_256` to an RSA key |
 | TLS and QUIC channels | key-exchange group | the handshake | `X25519MLKEM768` first (`SecP256r1MLKEM768` in a FIPS build); a policy may require a hybrid group |
 
 A row or contract that uses one of these says "algorithms are negotiated per the cryptographic agility contract; default: X" and nothing more about algorithms.
@@ -65,6 +67,7 @@ A row or contract that uses one of these says "algorithms are negotiated per the
 - **Tenant policy** (**new**, a tenant document): the same shape. It can only narrow the operator's set; a tenant policy naming something the operator's does not allow is refused at write.
 - **Allowed set** for a call: supported, filtered by operator policy, filtered by the caller's tenant policy, filtered by the key's own algorithm.
 - **FIPS mode**: go-xkms keeps no approved list of its own. In a FIPS build the Go Cryptographic Module refuses non-approved algorithms, so they are absent from the supported set; a primitive implemented outside that module refuses in FIPS mode itself (`ML-KEM-512`), and no algorithm outside the approved set is ever a default.
+- **Classical-only is explicit**: with no operator policy, the allowed set of every use holds that use's post-quantum and hybrid names wherever the build supports them. A use whose allowed set holds no post-quantum or hybrid name is classical-only, and only an operator policy that declares it so for that use makes it; an operator or tenant policy whose allow-list would leave a use classical-only without that declaration is refused at write. The attestation manifest states every classical-only use, and every use whose outside format fixes a classical algorithm (Kubernetes service-account tokens). Accepting a classical-only peer is not a classical-only deployment; a policy that requires a class refuses such a peer (section 5).
 - A default outside the allowed set is replaced by the strongest allowed name for that use; if none is allowed the call fails with `ErrNoAllowedAlgorithm` (**new**), never with a weaker choice.
 
 ## 5. Negotiation and downgrade protection
@@ -80,8 +83,8 @@ Envelopes are formats, not algorithms. go-xkms supports these, each for its own 
 
 | Envelope | Used for | Algorithms it carries today |
 |---|---|---|
-| DSSE over an in-toto statement (`pkg/image`) | image signatures and attestations; the default envelope for every signed document of the stack | `RSA`, `ECDSA`, `Ed25519` keys |
-| COSE_Sign1 (`pkg/attestation/refvalue`) | signed CoRIM reference values, as the format requires | the COSE algorithms of the signer's key |
+| DSSE over an in-toto statement (`pkg/image`) | image signatures and attestations; the default envelope for every signed document of the stack | `RSA`, `ECDSA`, `Ed25519` keys; `ML-DSA-*` keys and hybrid pairs (one signature each in the envelope's list) with `pq-envelopes` |
+| COSE_Sign1 (`pkg/attestation/refvalue`) | signed CoRIM reference values, as the format requires | the COSE algorithm of the signer's key, `ML-DSA-*` included with `pq-envelopes`; one signature, never a hybrid pair |
 | JWS | ACME requests; service-account tokens through the external signer | the JOSE algorithm of the key |
 | C2SP signed note (`pkg/ca/checkpoint`) | transparency-log heads | classical keys and `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` |
 | X.509 | certificates | the profile's key policy; pure `ML-DSA-*` certificates; alternative-signature certificates are verified only |
