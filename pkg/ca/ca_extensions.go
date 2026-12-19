@@ -1583,6 +1583,16 @@ func (ca *CA) recordCertTenant(ctx context.Context, serial *big.Int, tenantID st
 	return nil
 }
 
+// deleteCertTenant removes the issuing-tenant record of serial, written by
+// an issuance whose publication then failed. A record already absent is not
+// an error.
+func (ca *CA) deleteCertTenant(ctx context.Context, serial *big.Int) error {
+	if err := ca.revocationStore.Delete(ctx, certTenantStorageKey(serial)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "ca: delete cert tenant", Err: err}
+	}
+	return nil
+}
+
 // CertificateTenant returns the tenant recorded at issuance for the
 // certificate identified by serial, or the system/platform scope ("") when
 // no record exists -- either because the certificate was issued through a
