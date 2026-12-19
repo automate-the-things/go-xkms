@@ -543,15 +543,17 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 		// revoke without reading the scope's policies.
 		scope.revokeEpoch = counter + 1
 		scope.revokePolicy = p.Name
+		// A failed write releases the scope, so its next use reloads the
+		// stored scope and finishes any revoke it recorded.
 		if err := s.registry.PutScope(ctx, scope); err != nil {
-			return nil, err
+			return nil, errors.Join(err, s.release(st))
 		}
 		p.revoke()
 		p.indeterminate = false
 		p.revokeEpoch = counter + 1
 		p.UpdatedAt = s.clock()
 		if err := s.registry.UpdatePolicy(ctx, st.name, p); err != nil {
-			return nil, err
+			return nil, errors.Join(err, s.release(st))
 		}
 	case counter >= p.revokeEpoch:
 		// The counter moved for this revoke. When the scope has not

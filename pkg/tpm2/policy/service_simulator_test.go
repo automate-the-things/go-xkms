@@ -479,6 +479,52 @@ func TestService_ScopeOpensWithoutListingPolicies(t *testing.T) {
 	require.NoError(t, f.sign("acme", key), "the healthy scope opens")
 }
 
+
+// policyWritesDown is a memory store whose writes of policy records fail
+// while down is set.
+type policyWritesDown struct {
+	*qrdbsdk.MemoryKVStore
+	down *atomic.Bool
+}
+
+func (s policyWritesDown) Put(ctx context.Context, key string, value []byte) error {
+	if s.down.Load() && strings.HasPrefix(key, "tpm_policies") {
+		return errStoreDown
+	}
+	return s.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (s policyWritesDown) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if s.down.Load() && strings.HasPrefix(key, "tpm_policies") {
+		return false, errStoreDown
+	}
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestService_RevokeReleasesTheScopeWhenItsWriteFails proves a revoke whose
+// policy write fails after the scope recorded it releases the scope, so the
+// scope's next use finishes that revoke rather than overwriting it.
+func TestService_RevokeReleasesTheScopeWhenItsWriteFails(t *testing.T) {
+	down := &atomic.Bool{}
+	registry, err := NewRegistry(dao.NewStoreFactory(policyWritesDown{qrdbsdk.NewMemoryKVStore(), down}), 0)
+	require.NoError(t, err)
+	f := newSimFixture(t, func(c *Config) { c.Registry = registry })
+	f.registry = registry
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+
+	down.Store(true)
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.ErrorIs(t, err, errStoreDown)
+	down.Store(false)
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	boot, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.False(t, boot.approved(), "the revoke stopped by the failed write is finished")
+}
+
 // TestService_RotateAuthority proves a rotation moves every key to a new
 // authority without re-keying, deletes the old authority, and leaves its
 // approvals unable to authorize anything.
@@ -731,6 +777,44 @@ func TestService_ReconcileFinishesRotation(t *testing.T) {
 	want, err := pkgtpm2.AuthorizeDigest(tpm2.TPMAlgSHA256, tpm2.TPM2BName{Buffer: next.Name}, p.PolicyRef)
 	require.NoError(t, err)
 	assert.Equal(t, want, indexDigest, "the index names the new authority")
+}
+
+
+// TestService_ReconcileFinishesRotationPartWay proves a rotation resumed
+// after a crash keeps the approval of a policy the new authority already
+// re-signed, and re-signs the others by it.
+func TestService_ReconcileFinishesRotationPartWay(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	key := f.createKey("acme", "signer", "boot", nil)
+
+	st, unlock, err := f.svc.lockScope("acme")
+	require.NoError(t, err)
+	scope, err := f.svc.loadActive(f.ctx, st, nil)
+	require.NoError(t, err)
+	next, err := f.svc.createAuthority(st, 2)
+	require.NoError(t, err)
+	scope.Rotating = next
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
+	// The crash came after boot was re-signed by the new authority.
+	boot, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	boot.Approvals, err = f.svc.approve(st, scope, boot, next, scope.Epoch, allBranches)
+	require.NoError(t, err)
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", boot))
+	unlock()
+
+	f.restart()
+	require.NoError(t, f.sign("acme", key))
+	for _, name := range []string{"boot", "other"} {
+		got, err := f.svc.Policy(f.ctx, "acme", name)
+		require.NoError(t, err)
+		require.True(t, got.approved(), "%s stays approved", name)
+		for _, a := range got.Approvals {
+			assert.Equal(t, uint64(2), a.AuthorityGeneration, "%s is approved by the new authority", name)
+		}
+	}
 }
 
 // TestService_VerifyPolicy proves verification reports the PCRs that moved
