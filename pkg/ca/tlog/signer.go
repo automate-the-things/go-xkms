@@ -15,6 +15,20 @@
 // go-qrdb's verifiable-log type (pkg/vlog). It holds no log, tree or proof
 // code: go-qrdb keeps the log; this package supplies what only the CA has,
 // starting with the key that signs the log's heads.
+//
+// The key is the issuing CA identity's: the server passes ca.TrustedCA, whose
+// Signer returns the key of the identity the CA config's SelectedCA names
+// (MultiIdentityCAConfig.IssuingIdentity), and whose CACertificate returns
+// that identity's certificate, the intermediate when the hierarchy has one
+// and the root only for a single-tier CA. The provider checks the two match.
+//
+// The CA key also signs certificates, CRLs and OCSP responses, so a
+// HeadSigner signs nothing but a checkpoint body as go-qrdb produces it
+// (vlog.CheckpointBody, the c2sp.org/tlog-checkpoint text): UTF-8 lines for
+// the origin, the decimal tree size and the base64 SHA-256 root, each ending
+// in a newline, with no other control character. Any DER structure, a
+// TBSCertificate or a TBSCertList included, carries tag or length bytes
+// below 0x20 or not valid as UTF-8, so it is refused before the key is used.
 package tlog
 
 import (
@@ -29,8 +43,12 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/base64"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -97,6 +115,63 @@ func (e *KeyRefMismatchError) Error() string {
 // signs is signed by the CA's crypto.Signer. CreateKey makes no key; it
 // records the CA's public key, referenced by its SPKI hash, as the log's key
 // at the requested version, so the log key's versions follow the CA key's.
+// malformedCheckpointError is returned when a HeadSigner is asked to sign a
+// message that is not a checkpoint body: the CA key signs nothing else.
+type malformedCheckpointError struct {
+	reason string
+}
+
+func (e *malformedCheckpointError) Error() string {
+	return "tlog: refusing to sign a message that is not a log checkpoint body with the CA key: " + e.reason
+}
+
+// invalidKeyNameError is returned for a log whose names could map to
+// another log's key name.
+type invalidKeyNameError struct {
+	field string
+	name  string
+}
+
+func (e *invalidKeyNameError) Error() string {
+	return fmt.Sprintf("tlog: log %s name %q cannot name a head key: it is empty or contains '/'", e.field, e.name)
+}
+
+// checkCheckpointBody refuses msg unless it is a checkpoint body as
+// vlog.CheckpointBody produces it: valid UTF-8 with no control character
+// but the newline ending each of three lines, a non-empty origin, the tree
+// size in canonical decimal and the root as the canonical base64 of a
+// SHA-256 hash.
+func checkCheckpointBody(msg []byte) error {
+	bad := func(format string, args ...any) error {
+		return &malformedCheckpointError{reason: fmt.Sprintf(format, args...)}
+	}
+	if !utf8.Valid(msg) {
+		return bad("not valid UTF-8")
+	}
+	if bytes.ContainsFunc(msg, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+		return bad("contains a control character")
+	}
+	if len(msg) == 0 || msg[len(msg)-1] != '\n' {
+		return bad("does not end in a newline")
+	}
+	lines := strings.Split(string(msg[:len(msg)-1]), "\n")
+	if len(lines) != 3 {
+		return bad("%d lines, want the origin, the tree size and the root hash", len(lines))
+	}
+	origin, size, root := lines[0], lines[1], lines[2]
+	if origin == "" {
+		return bad("empty origin")
+	}
+	if n, err := strconv.ParseUint(size, 10, 64); err != nil || strconv.FormatUint(n, 10) != size {
+		return bad("tree size %q is not a decimal number", size)
+	}
+	hash, err := base64.StdEncoding.Strict().DecodeString(root)
+	if err != nil || len(hash) != sha256.Size || base64.StdEncoding.EncodeToString(hash) != root {
+		return bad("root %q is not a base64 SHA-256 hash", root)
+	}
+	return nil
+}
+
 type HeadSignerProvider struct {
 	resolve CAResolver
 }
@@ -145,11 +220,19 @@ func (p *HeadSignerProvider) HeadSigner(ctx context.Context, req qrdbsdk.HeadSig
 	if err != nil {
 		return nil, err
 	}
-	name := keyName(req)
+	name, err := keyName(req)
+	if err != nil {
+		return nil, err
+	}
 	hash, err := qrdbsdk.HeadKeyHash(name, signer.Public())
 	if err != nil {
 		return nil, fmt.Errorf("tlog: key hash of CA %q: %w", cert.Subject.CommonName, err)
 	}
+	// The version is go-qrdb's, reported back as is: the request carries no
+	// recorded version to check it against, and none is needed, because
+	// req.KeyRef, checked above, pins the one CA key every version this
+	// provider records refers to, so a head signed under any version verifies
+	// only with the CA key the ref names.
 	return &HeadSigner{name: name, hash: hash, version: req.KeyVersion, typ: typ, signer: signer}, nil
 }
 
@@ -211,8 +294,12 @@ func (s *HeadSigner) SignatureType() qrdbsdk.HeadSignatureType { return s.typ }
 func (s *HeadSigner) Public() crypto.PublicKey { return s.signer.Public() }
 
 // Sign signs the checkpoint body msg with the CA key: Ed25519 over msg, or
-// ASN.1 DER ECDSA over its SHA-256 digest.
+// ASN.1 DER ECDSA over its SHA-256 digest. It refuses, with
+// *malformedCheckpointError, any msg that is not a checkpoint body.
 func (s *HeadSigner) Sign(_ context.Context, msg []byte) ([]byte, error) {
+	if err := checkCheckpointBody(msg); err != nil {
+		return nil, err
+	}
 	var (
 		sig []byte
 		err error
@@ -279,16 +366,24 @@ func keyRef(pub crypto.PublicKey) (string, error) {
 }
 
 // keyName is the signed-note key name of a log's head key: the log's
-// tenant, database and log names, which go-qrdb restricts to characters a
-// key name allows.
-func keyName(req qrdbsdk.HeadSignerRequest) string {
-	parts := make([]string, 0, 3)
-	for _, s := range []string{req.TenantID, req.Database, req.Log} {
-		if s != "" {
-			parts = append(parts, s)
+// tenant, database and log names joined by '/', which go-qrdb restricts to
+// characters a key name allows. Every log shares the CA key, so the name
+// must tell logs apart: it refuses a part containing '/' and an empty
+// database or log name, as go-qrdb's LogID.Validate does. The tenant may be
+// empty, as go-qrdb allows; its name then has two parts where every other
+// log's has three, so no two logs share a name.
+func keyName(req qrdbsdk.HeadSignerRequest) (string, error) {
+	for _, part := range []struct{ field, name string }{
+		{"tenant", req.TenantID}, {"database", req.Database}, {"log", req.Log},
+	} {
+		if strings.Contains(part.name, "/") || (part.name == "" && part.field != "tenant") {
+			return "", &invalidKeyNameError{field: part.field, name: part.name}
 		}
 	}
-	return strings.Join(parts, "/")
+	if req.TenantID == "" {
+		return req.Database + "/" + req.Log, nil
+	}
+	return req.TenantID + "/" + req.Database + "/" + req.Log, nil
 }
 
 // publicKeysEqual compares two public keys by their PKIX encoding.
