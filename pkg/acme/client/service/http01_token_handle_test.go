@@ -10,16 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestWriteHTTP01TokenFile_HoldsNoHandleOnWindows: on Windows the token file
-// is not held open after setup, since a held write handle refuses a web
-// server's read-sharing open and the removal.
+// TestWriteHTTP01TokenFile_HoldsNoHandleOnWindows: on Windows the token
+// file's write handle is not held after setup, since a held write handle
+// refuses a web server's read-sharing open; a read-only handle is held
+// instead.
 func TestWriteHTTP01TokenFile_HoldsNoHandleOnWindows(t *testing.T) {
 	assert.Equal(t, runtime.GOOS != "windows", http01HoldTokenFile)
 }
 
-// TestWriteHTTP01TokenFile_ClosedHandleCleanup: with the token file closed
-// once written (as on Windows), the challenge is served from the file and
-// cleanup still removes exactly the file created.
+// TestWriteHTTP01TokenFile_ClosedHandleCleanup: with the write handle closed
+// once written (as on Windows), a read-only handle on the file created is
+// held until cleanup, the challenge is served from the file, and cleanup
+// removes exactly the file created and closes the handle.
 func TestWriteHTTP01TokenFile_ClosedHandleCleanup(t *testing.T) {
 	prev := http01HoldTokenFile
 	http01HoldTokenFile = false
@@ -34,7 +36,13 @@ func TestWriteHTTP01TokenFile_ClosedHandleCleanup(t *testing.T) {
 	tf := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
 	createdHTTP01TokenFiles.Unlock()
 	require.NotNil(t, tf)
-	assert.Nil(t, tf.file, "no handle is held on the token file")
+	require.NotNil(t, tf.file, "a handle is held on the token file")
+	held, err := tf.file.Stat()
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(tf.info, held), "the handle held is the file created")
+	_, err = tf.file.WriteString("x")
+	assert.Error(t, err, "the handle held is read-only")
+	heldFile := tf.file
 
 	b, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 	require.NoError(t, err)
@@ -43,15 +51,18 @@ func TestWriteHTTP01TokenFile_ClosedHandleCleanup(t *testing.T) {
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	_, err = os.Lstat(tokenPath)
 	assert.True(t, os.IsNotExist(err), "cleanup removes the file created")
+	assert.Error(t, heldFile.Close(), "cleanup closes the handle held")
 	createdHTTP01TokenFiles.Lock()
 	_, ok := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
 	createdHTTP01TokenFiles.Unlock()
 	assert.False(t, ok)
 }
 
-// TestWriteHTTP01TokenFile_ClosedHandleKeepsReplacement: with the token file
-// closed once written (as on Windows), cleanup leaves a replacement at the
-// token's name in place.
+// TestWriteHTTP01TokenFile_ClosedHandleKeepsReplacement: with the write
+// handle closed once written (as on Windows), the read-only handle held
+// keeps the original's identity pinned after it is removed, so cleanup
+// leaves a replacement at the token's name in place. On Windows the held
+// handle refuses the removal itself.
 func TestWriteHTTP01TokenFile_ClosedHandleKeepsReplacement(t *testing.T) {
 	prev := http01HoldTokenFile
 	http01HoldTokenFile = false
@@ -61,9 +72,21 @@ func TestWriteHTTP01TokenFile_ClosedHandleKeepsReplacement(t *testing.T) {
 	const token = "closed-replaced"
 	tokenPath := filepath.Join(webroot, ".well-known", "acme-challenge", token)
 	require.NoError(t, WriteHTTP01TokenFile(webroot, token, "ka", testLogger()))
-	// The original is moved aside, not removed, so its file ID stays in use.
-	require.NoError(t, os.Rename(tokenPath, tokenPath+".old"))
+	if err := os.Remove(tokenPath); err != nil {
+		require.Equal(t, "windows", runtime.GOOS, "only Windows refuses the removal: %v", err)
+		CleanupHTTP01TokenFile(webroot, token, testLogger())
+		_, err = os.Lstat(tokenPath)
+		assert.True(t, os.IsNotExist(err), "cleanup removes the file created")
+		return
+	}
 	require.NoError(t, os.WriteFile(tokenPath, []byte("keep"), 0o600))
+	fresh, err := os.Lstat(tokenPath)
+	require.NoError(t, err)
+	createdHTTP01TokenFiles.Lock()
+	tf := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	require.NotNil(t, tf)
+	require.False(t, os.SameFile(tf.info, fresh), "the held original's identity is not reused")
 
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	b, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir

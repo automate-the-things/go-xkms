@@ -233,7 +233,7 @@ func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 			}
 			own := tf
 			cleanup()
-			retryPendingHTTP01TokenFiles(own, cm.logger)
+			retryPendingHTTP01TokenFiles(own.key.webroot, own, cm.logger)
 		}
 		return
 	}

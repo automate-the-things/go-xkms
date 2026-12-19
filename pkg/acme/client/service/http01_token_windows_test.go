@@ -16,8 +16,9 @@ import (
 
 // TestWriteHTTP01TokenFile_ReadableWhilePresentedOnWindows: while the
 // challenge is presented, a web server that opens the token file for reading
-// with read sharing only (no write sharing) can read it, and cleanup removes
-// it afterwards.
+// with read sharing only (no write sharing) can read it, the file's identity
+// stays pinned by a held handle (its name cannot be removed meanwhile), and
+// cleanup removes it afterwards.
 func TestWriteHTTP01TokenFile_ReadableWhilePresentedOnWindows(t *testing.T) {
 	webroot := t.TempDir()
 	const token = "windows-read"
@@ -34,6 +35,16 @@ func TestWriteHTTP01TokenFile_ReadableWhilePresentedOnWindows(t *testing.T) {
 	require.NoError(t, f.Close())
 	require.NoError(t, err)
 	assert.Equal(t, "ka", string(b))
+
+	createdHTTP01TokenFiles.Lock()
+	tf := createdHTTP01TokenFiles.files[testHTTP01Key(webroot, token)]
+	createdHTTP01TokenFiles.Unlock()
+	require.NotNil(t, tf)
+	require.NotNil(t, tf.file, "a handle on the token file is held until cleanup")
+	held, err := tf.file.Stat()
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(tf.info, held))
+	assert.Error(t, os.Remove(tokenPath), "the held handle pins the file at its name")
 
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 	_, err = os.Lstat(tokenPath)
