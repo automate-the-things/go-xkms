@@ -2962,11 +2962,17 @@ devcontainer-down:
 # reused -- keeping them just leaks a fresh set onto the runner host every run.
 # A cancelled job stops only the docker compose exec client: the go test it
 # started in the devcontainer runs on and can start Kubernetes harness
-# containers after clean-test-containers has removed the run's. They are
-# removed here, once the devcontainer is down and nothing can start another.
+# containers after clean-test-containers has removed the run's. So the stack
+# is stopped first, and nothing can start another; then the run's harness
+# containers are removed; then the stack goes down with its volumes. The
+# order matters: a harness container joins the devcontainer's mounts
+# (--volumes-from), and compose cannot remove a named volume a container
+# still holds, so a down -v before the harness is gone leaves those volumes
+# on the runner.
 devcontainer-clean:
-	$(DOCKER_COMPOSE) --profile quicbaas down -v --remove-orphans
+	$(DOCKER_COMPOSE) --profile quicbaas stop
 	@$(clean_kubernetes_harness)
+	$(DOCKER_COMPOSE) --profile quicbaas down -v --remove-orphans
 
 .PHONY: devcontainer-shell
 ## devcontainer-shell: Open an interactive shell in go-xkms's devcontainer
