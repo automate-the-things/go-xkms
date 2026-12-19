@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"reflect"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -848,6 +849,28 @@ func TestAppraise_AppraisalIDRetrievesVMLayer(t *testing.T) {
 	}
 	if _, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerHardware)); err != nil || found {
 		t.Fatalf("hardware layer of a vm appraisal: found %v, %v; want none", found, err)
+	}
+}
+
+
+// The kept vm layer reports the trust-root list positions the host checks
+// and the VM quote were judged by: a caller reading the layer back sees
+// the position behind the VM verdict.
+func TestAppraise_VMLayerReportsTheTrustRootListPositions(t *testing.T) {
+	w := newWorld(t)
+	roots := &readCountingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	kept, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerVM))
+	if err != nil || !found {
+		t.Fatalf("vm layer of appraisal %q: found %v, %v", r.AppraisalID, found, err)
+	}
+	want := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1}}
+	if !reflect.DeepEqual(kept.TrustRootLists, want) {
+		t.Fatalf("vm layer reports list positions %+v, want %+v", kept.TrustRootLists, want)
 	}
 }
 
