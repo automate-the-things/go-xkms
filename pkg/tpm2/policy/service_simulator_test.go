@@ -19,9 +19,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -292,6 +296,8 @@ func interruptRevoke(t *testing.T, f *fixture, tenant, name string, moved bool) 
 	defer unlock()
 	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
 	require.NoError(t, err)
+	scope.revokeEpoch = counter + 1
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
 	p.revoke()
 	p.revokeEpoch = counter + 1
 	require.NoError(t, f.registry.UpdatePolicy(f.ctx, st.name, p))
@@ -339,6 +345,64 @@ func TestService_ReopenFinishesRevokeStoppedBeforeTheCounter(t *testing.T) {
 
 	f.restart()
 	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "a finished revoke is not repeated")
+}
+
+// TestService_FailedRevokeIncrementReleasesTheScope: a revoke whose counter
+// increment fails releases the scope, so its next ordinary use finishes the
+// revoke.
+func TestService_FailedRevokeIncrementReleasesTheScope(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("acme", "other")
+	otherKey := f.createKey("acme", "other-key", "other", nil)
+	before := readScopeCounter(t, f, "acme")
+
+	f.svc.states["acme"].secrets.NVWriteAuth = []byte("not the counter's auth")
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.Error(t, err)
+
+	require.NoError(t, f.sign("acme", otherKey), "the other policy was re-signed at the new epoch")
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the next use finished the revoke")
+}
+
+// policyPagesDown is a store whose policy records cannot be listed once
+// down is set, as when a page of another tenant's policies is unreadable.
+type policyPagesDown struct {
+	*qrdbsdk.MemoryKVStore
+	down *atomic.Bool
+}
+
+func (s policyPagesDown) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if s.down.Load() && strings.HasPrefix(prefix, "tpm_policies") {
+		return errStoreDown
+	}
+	return s.MemoryKVStore.Scan(ctx, prefix, fn)
+}
+
+func (s policyPagesDown) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.down.Load() && strings.HasPrefix(prefix, "tpm_policies") {
+		return nil, errStoreDown
+	}
+	return s.MemoryKVStore.List(ctx, prefix)
+}
+
+// TestService_ScopeOpensWithoutListingPolicies proves opening a scope with
+// no revoke pending reads no policy records: policy pages that cannot be
+// read, as another tenant's malformed records, do not stop a healthy scope
+// from opening.
+func TestService_ScopeOpensWithoutListingPolicies(t *testing.T) {
+	down := &atomic.Bool{}
+	registry, err := NewRegistry(dao.NewStoreFactory(policyPagesDown{qrdbsdk.NewMemoryKVStore(), down}), 0)
+	require.NoError(t, err)
+	f := newSimFixture(t, func(c *Config) { c.Registry = registry })
+	f.registry = registry
+	f.createPolicy("acme", "boot")
+	key := f.createKey("acme", "boot-key", "boot", nil)
+	f.createPolicy("globex", "boot")
+
+	f.restart()
+	down.Store(true)
+	require.NoError(t, f.sign("acme", key), "the healthy scope opens")
 }
 
 // TestService_RotateAuthority proves a rotation moves every key to a new

@@ -454,7 +454,13 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 		return nil, &TPMError{Scope: st.name, Op: "read counter", Err: err}
 	}
 	switch {
-	case p.approved():
+	case p.approved() || p.indeterminate:
+		// The scope records the revoke first, so reopening it finishes the
+		// revoke without reading the scope's policies.
+		scope.revokeEpoch = counter + 1
+		if err := s.registry.PutScope(ctx, scope); err != nil {
+			return nil, err
+		}
 		p.revoke()
 		p.revokeEpoch = counter + 1
 		p.UpdatedAt = s.clock()
@@ -474,7 +480,9 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 	}
 	epoch, err := s.incrementCounter(st, scope)
 	if err != nil {
-		return nil, err
+		// The scope is released, so its next use reconciles: it finishes
+		// the revoke, or re-signs at a counter that moved.
+		return nil, errors.Join(err, s.release(st))
 	}
 	if _, err := s.resignAll(ctx, st, scope, epoch, nil, nil); err != nil {
 		return nil, err

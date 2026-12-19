@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // referenceImages are the digests of the image a platform boots into the
@@ -375,6 +376,55 @@ func TestService_RetriedRevokeMovesTheCounter(t *testing.T) {
 	assert.False(t, revoked.approved())
 	require.Error(t, f.signOffline("acme", key, record), "the retried revoke moved the counter")
 	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
+}
+
+// restoreSecondBranch creates a two-branch policy, revokes it, restores its
+// second branch alone and returns a key bound to it with its binding record,
+// which authorizes offline.
+func restoreSecondBranch(t *testing.T) (*fixture, *types.KeyAttributes, []byte) {
+	t.Helper()
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", pcrBranch(), pcrBranch())
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-2", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	record := f.bindingRecord("acme", key)
+	require.NoError(t, f.signOffline("acme", key, record), "the restored branch authorizes offline")
+	return f, key, record
+}
+
+// storeApprovals replaces the stored approvals of the policy boot.
+func storeApprovals(t *testing.T, f *fixture, approvals ...*Approval) {
+	t.Helper()
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Approvals = approvals
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+}
+
+func TestService_RevokeOfAnUntrustedPartialApprovalMovesTheCounter(t *testing.T) {
+	f, key, record := restoreSecondBranch(t)
+	storeApprovals(t, f, nil, &Approval{Epoch: 1, AuthorityGeneration: 1})
+	require.NoError(t, f.signOffline("acme", key, record), "the exported approval is still redeemable")
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.Error(t, f.signOffline("acme", key, record), "the revoke moved the counter")
+}
+
+func TestService_IncompletePartialApprovalIsNeverResigned(t *testing.T) {
+	f, _, _ := restoreSecondBranch(t)
+	f.createPolicy("acme", "other")
+	storeApprovals(t, f, &Approval{Epoch: 1, AuthorityGeneration: 1}, nil)
+
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "other")
+	require.NoError(t, err)
+	_, err = f.svc.Approvals("acme", "boot")
+	require.ErrorIs(t, err, ErrPolicyRevoked, "the incomplete approval was not re-signed")
 }
 
 func TestService_PartialApprovalAuthorizesALaterBranch(t *testing.T) {

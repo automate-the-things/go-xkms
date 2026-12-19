@@ -16,6 +16,8 @@ package policy
 import (
 	"encoding/json"
 	"slices"
+
+	"github.com/google/go-tpm/tpm2"
 )
 
 // DatabaseName is the go-qrdb database the registry's DAOs live in. The
@@ -42,6 +44,9 @@ type scopeEntity struct {
 	Node   uint64 `json:"node"`
 	Tenant string `json:"tenant"`
 	Scope  Scope  `json:"scope"`
+
+	// RevokeEpoch stores Scope's revokeEpoch.
+	RevokeEpoch uint64 `json:"revoke_epoch,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -137,15 +142,16 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 		// policy alone: it reads as revoked.
 		var partial partialBranches
 		if err := json.Unmarshal(policy.Partial, &partial); err != nil {
-			e.Policy.revoke()
+			e.Policy.revokeIndeterminate()
 			return nil
 		}
 		e.Policy.Approvals = partial.Approvals
-		// Only a policy approved in part is stored in this form. Any other
-		// content reads as revoked: it authorizes nothing, and its revoke
-		// still moves the scope's counter.
-		if !e.Policy.partial() {
-			e.Policy.revoke()
+		// Only a policy approved in part, every approval of it complete, is
+		// stored in this form. Any other content reads as revoked: it
+		// authorizes nothing and is never re-signed, and its revoke still
+		// moves the scope's counter.
+		if !e.Policy.partial() || slices.ContainsFunc(e.Policy.Approvals, incomplete) {
+			e.Policy.revokeIndeterminate()
 		}
 		return nil
 	}
@@ -154,9 +160,34 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 	// it stays revoked here too, so an upgrade does not reactivate the
 	// approvals it holds.
 	if slices.Contains(e.Policy.Approvals, nil) {
-		e.Policy.revoke()
+		if slices.ContainsFunc(e.Policy.Approvals, func(a *Approval) bool { return a != nil }) {
+			e.Policy.revokeIndeterminate()
+		} else {
+			e.Policy.revoke()
+		}
 	}
 	return nil
+}
+
+// revokeIndeterminate reads p as revoked when its stored approvals cannot be
+// trusted: approvals of it may have been exported, so its revoke moves the
+// scope's counter.
+func (p *Policy) revokeIndeterminate() {
+	p.revoke()
+	p.indeterminate = true
+}
+
+// incomplete reports whether a is an approval lacking what a signed one
+// holds: its authority generation, or a signature the TPM reads.
+func incomplete(a *Approval) bool {
+	if a == nil {
+		return false
+	}
+	if a.AuthorityGeneration == 0 {
+		return true
+	}
+	_, err := tpm2.Unmarshal[tpm2.TPMTSignature](a.Signature)
+	return err != nil
 }
 
 // assignmentEntity records the policy an object of a tenant uses. Key is
