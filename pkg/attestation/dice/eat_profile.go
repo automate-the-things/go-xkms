@@ -69,10 +69,6 @@ var (
 )
 
 const (
-	// cborTagOID is RFC 9090's tag for an OID. A device never sends it, and
-	// the Verifier reads the same content bytes under it (§1).
-	cborTagOID = 111
-
 	// tfwNonceLen is the profile's eat_nonce length, the Verifier's 32-byte
 	// challenge.
 	tfwNonceLen = 32
@@ -102,9 +98,9 @@ var tfwLayerNames = []string{"boot", "fw", "app", "s", "m7", "ta"}
 // record.
 var tfwRequiredClaims = []int64{ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements}
 
-// profileDecMode reads a tagged eat_profile. It is uccsDecMode with tags
-// allowed, used only to read the tag number before the content is decoded
-// under uccsDecMode.
+// profileDecMode is uccsDecMode with tags allowed: it reads a claims set
+// whole so that checkClaimTags, not the decoder, refuses a tagged claim and
+// names it.
 var profileDecMode = mustUccsDecMode(cbor.DecOptions{
 	DupMapKey:       cbor.DupMapKeyEnforcedAPF,
 	IndefLength:     cbor.IndefLengthForbidden,
@@ -849,8 +845,8 @@ func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, opts *Verify
 
 // deterministicClaim refuses data that is not one CBOR item in core
 // deterministic encoding (RFC 8949 §4.2.1), the only encoding the profile
-// accepts (§5, §6.3.4). Tags are read so the tagged eat_profile re-encodes as
-// sent.
+// accepts (§5, §6.3.4). Tags are read here so the check sees the claim
+// as sent; checkClaimTags refuses them.
 func deterministicClaim(data []byte, what string) error {
 	var decoded any
 	if err := profileDecMode.Unmarshal(data, &decoded); err != nil {

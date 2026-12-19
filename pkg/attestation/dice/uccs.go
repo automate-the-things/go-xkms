@@ -462,34 +462,22 @@ func checkClaimKeys(uccs []byte) error {
 	return nil
 }
 
-// checkClaimTags refuses a CBOR tag anywhere in a claim but one: RFC 9090's
-// tag 111, in its two-byte head, at the head of eat_profile (265), whose
-// content then carries no tag (§1). The map is read with tags allowed only so
-// that one tag reaches ClaimsSetProfile; the claim is then read from its
-// encoding by cborItem, which sees the self-described tag the decoder drops.
+// checkClaimTags refuses a CBOR tag anywhere in a claim, RFC 9090's tag 111
+// on eat_profile (265) included: the profile's OID has one encoding, untagged
+// (§1). The claim is read from its encoding by cborItem, which sees the
+// self-described tag the decoder drops.
 func checkClaimTags(key int64, value cbor.RawMessage) error {
-	content := []byte(value)
 	if key == ClaimEatProfile && len(value) > 0 && value[0]>>cborMajorTypeShift == cborMajorTypeTag {
-		var tag cbor.RawTag
-		if err := profileDecMode.Unmarshal(value, &tag); err != nil {
-			return claimsSetDecodeError(err)
-		}
-		if tag.Number != cborTagOID {
-			return &errs.Detail{
-				Err:    ErrMalformedClaimsSet,
-				Detail: "eat_profile carries CBOR tag " + strconv.FormatUint(tag.Number, 10) + ", and only tag 111 is read",
-			}
-		}
-		if !bytes.HasPrefix(value, cborHeadTagOID) {
-			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "eat_profile carries tag 111 in another head than 0xD8 0x6F"}
-		}
-		content = value[len(cborHeadTagOID):]
+		// One encoding per OID: RFC 9711 §7.2.1 sends it without RFC 9090's
+		// tag 111, as ClaimsSetProfile reads it, so the codec neither reads
+		// nor emits the tagged form.
+		return &errs.Detail{Err: ErrMalformedEatProfile, Detail: "eat_profile is tagged, and an OID is sent untagged"}
 	}
 	var check cbor.RawMessage
-	if err := uccsDecMode.Unmarshal(content, &check); err != nil {
+	if err := uccsDecMode.Unmarshal(value, &check); err != nil {
 		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag", Cause: err}
 	}
-	_, tagged, err := cborItem(content, 1)
+	_, tagged, err := cborItem(value, 1)
 	if err != nil {
 		return err
 	}
@@ -501,9 +489,6 @@ func checkClaimTags(key int64, value cbor.RawMessage) error {
 
 // cborTagSelfDescribed is the self-described CBOR tag (RFC 8949 §3.4.6).
 const cborTagSelfDescribed = 55799
-
-// cborHeadTagOID is tag 111's head in core deterministic encoding.
-var cborHeadTagOID = []byte{0xD8, cborTagOID}
 
 // errCBORTruncated is an item whose head promises more bytes than follow.
 var errCBORTruncated = &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a CBOR item is truncated"}
