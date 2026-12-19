@@ -42,7 +42,11 @@ type (
 	FileStoreConfig = truststore.FileStoreConfig
 	ImportResult    = truststore.ImportResult
 	OSCertStore     = truststore.OSCertStore
-	TrustStore      = truststore.TrustStore
+	// RootListPosition is the position of the signed trust-root list a
+	// purpose holds: the type a platform store's PlatformRootSnapshot
+	// returns, and an appraisal reports.
+	RootListPosition = truststore.RootListPosition
+	TrustStore       = truststore.TrustStore
 )
 
 var (
