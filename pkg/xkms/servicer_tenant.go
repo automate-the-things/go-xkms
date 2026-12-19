@@ -80,7 +80,8 @@ func (s *XKMSService) CreateTenant(ctx context.Context, req *transport.CreateTen
 // record with the given issuance settings (nil for none), returning both.
 // Creating a tenant is a platform operation: only a system-tenant caller may
 // create one, and a tenant-scoped caller is refused with a
-// *TenantBindingError that reads as not-found. An empty request ID is
+// *TenantBindingError that reads as not-found; a caller with no identity is
+// refused with auth.ErrUnauthenticated (#2664). An empty request ID is
 // generated.
 //
 // The tenant and its record are created together: when the record cannot be
@@ -312,7 +313,8 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 // management is a platform operation: only a system-tenant caller may change
 // any tenant's entitlements, and a tenant-scoped caller is refused with a
 // *TenantBindingError that reads as not-found even for its own tenant
-// (qrdbsdk.IdentityIsSystemTenant).
+// (auth.IsPlatformScoped). A caller with no identity is refused with
+// auth.ErrUnauthenticated (#2664).
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
@@ -339,7 +341,8 @@ func (s *XKMSService) UpdateTenantEntitlements(ctx context.Context, req *transpo
 // UpdateTenantQuotas updates a tenant's resource quotas. Like entitlements,
 // quotas are plan management: only a system-tenant caller may change them,
 // and a tenant-scoped caller is refused with a *TenantBindingError that reads
-// as not-found even for its own tenant (qrdbsdk.IdentityIsSystemTenant).
+// as not-found even for its own tenant (auth.IsPlatformScoped). A caller with
+// no identity is refused with auth.ErrUnauthenticated (#2664).
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
