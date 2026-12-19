@@ -1783,7 +1783,6 @@ func TestReleaseKeyConcurrentAuditFailuresUnderALimitSetMeanwhile(t *testing.T) 
 	}
 }
 
-
 // firstHeldSink holds the audit of the first release until release is
 // closed, then fails it with err; every later audit records at once.
 type firstHeldSink struct {
