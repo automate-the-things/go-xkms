@@ -220,7 +220,6 @@ func TestSoftwareReferenceTagIDSharedWithANonReferenceIsRefused(t *testing.T) {
 	}
 }
 
-
 // A CoSWID that carries evidence and no payload states no reference values:
 // it shares the reference's tag-id by design, so VerifySigned does not list
 // it beside the reference, and the reference stays the one candidate.
