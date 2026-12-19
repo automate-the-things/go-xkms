@@ -34,14 +34,11 @@ import (
 // epoch and re-signs every approved branch of the scope at it, the named
 // branch included; the policy's other branches keep their values, and a
 // branch revoked with the policy stays revoked until an update names it.
-//
-// With no corim, the named branch must hold no pcr condition: it is
-// re-approved alone with its values unchanged, so the recovery branch of a
-// revoked policy can be restored while its pcr branches wait for signed
-// reference values. A pcr branch named without a corim is refused with
-// ErrPCRConditionNeedsReference in an InvalidBranchError.
+// Every update needs a signed CoRIM: no branch, and so no branch revoked
+// with its policy, is re-approved without one, and a branch with no pcr
+// condition is refused with ErrNoPCRCondition.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
-	if len(corim) != 0 && s.referenceSigner == nil {
+	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
 	}
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
@@ -55,16 +52,7 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	}
 	b := &p.Branches[idx]
 	c := branchPCRCondition(b)
-	switch {
-	case len(corim) == 0 && c != nil:
-		return nil, &InvalidBranchError{Branch: branch, Err: ErrPCRConditionNeedsReference}
-	case len(corim) == 0:
-		epoch, err := s.incrementCounter(st, scope)
-		if err != nil {
-			return nil, err
-		}
-		return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return i == idx })
-	case c == nil:
+	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
 	}
 	opts := *s.referenceSigner
