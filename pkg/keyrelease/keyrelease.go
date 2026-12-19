@@ -36,7 +36,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
@@ -172,7 +174,13 @@ type Release struct {
 	Ciphertext []byte
 }
 
-// Releaser decides releases.
+// releaseLockStripes is the number of locks the release decisions of a
+// Releaser are spread over by tenant and key.
+const releaseLockStripes = 64
+
+// Releaser decides releases. It is safe for concurrent use: the decisions
+// of one tenant's key are taken one at a time, so a key's usage limit is
+// checked and its use counted as one step.
 type Releaser struct {
 	registry *Registry
 	nonces   Nonces
@@ -181,6 +189,21 @@ type Releaser struct {
 	maxAge   time.Duration
 	suites   cryptoagility.Set
 	hashes   cryptoagility.Set
+
+	seed  maphash.Seed
+	locks [releaseLockStripes]sync.Mutex
+}
+
+// lock takes the lock of tenant's key keyID and returns its unlock.
+func (r *Releaser) lock(tenant, keyID string) (unlock func()) {
+	var h maphash.Hash
+	h.SetSeed(r.seed)
+	_, _ = h.WriteString(tenant)
+	_ = h.WriteByte(0)
+	_, _ = h.WriteString(keyID)
+	mu := &r.locks[h.Sum64()%releaseLockStripes]
+	mu.Lock()
+	return mu.Unlock
 }
 
 // Option configures a Releaser.
@@ -241,6 +264,7 @@ func NewReleaser(registry *Registry, nonces Nonces, audit AuditSink, opts ...Opt
 		maxAge:   DefaultMaxEvidenceAge,
 		suites:   cryptoagility.NewSet(cryptoagility.UseKeyReleaseWrap.Defaults()...),
 		hashes:   cryptoagility.NewSet(cryptoagility.UseEvidenceBindingDigest.Defaults()...),
+		seed:     maphash.MakeSeed(),
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -265,6 +289,10 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	case len(req.Material) == 0:
 		return nil, ErrNoMaterial
 	}
+	// The usage limit checked at step 1 and the use counted below are one
+	// step: no other release of this key runs in between.
+	defer r.lock(req.Tenant, req.Record.KeyID)()
+
 	now := r.now()
 	a := req.Appraisal
 	ev := AuditEvent{

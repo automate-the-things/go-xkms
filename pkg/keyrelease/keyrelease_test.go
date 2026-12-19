@@ -524,10 +524,10 @@ func assertRefused(t *testing.T, want error, change func(t *testing.T, f *fixtur
 	require.ErrorIs(t, err, want)
 	assert.Equal(t, testKeyID, refusal.KeyID)
 	assert.Equal(t, resultName, refusal.ResultID)
-	assert.Contains(t, refusal.Error(), ErrorName(want))
+	assert.Contains(t, refusal.Error(), verdictName(t, want))
 	assert.NotContains(t, refusal.Error(), string(req.Material))
 	require.Len(t, f.sink.events, 1)
-	assert.Equal(t, ErrorName(want), f.sink.events[0].Verdict)
+	assert.Equal(t, verdictName(t, want), f.sink.events[0].Verdict)
 	assert.Equal(t, resultName, f.sink.events[0].ResultID)
 }
 
@@ -579,6 +579,69 @@ func TestReleaseKey_ReleasesUseUpMaxUsageCount(t *testing.T) {
 	assert.Nil(t, rel)
 	assert.ErrorIs(t, err, ErrReleaseNotPermitted, "the release past the limit is refused")
 	assert.Equal(t, uint64(2), rec.Usage.Uses)
+}
+
+// barrierNonces holds each Consume until n calls have arrived, or wait has
+// passed, so concurrent releases meet between the usage check and the use.
+type barrierNonces struct {
+	f       *fixture
+	arrived chan struct{}
+	n       int
+	wait    time.Duration
+}
+
+func (b *barrierNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	b.arrived <- struct{}{}
+	deadline := time.After(b.wait)
+	for len(b.arrived) < b.n {
+		select {
+		case <-deadline:
+			return b.f.nonces.Consume(tenant, caller, keyID, nonce)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return b.f.nonces.Consume(tenant, caller, keyID, nonce)
+}
+
+// Concurrent releases of one key with one use left release it once: the
+// usage limit is checked and the use counted with no other release of the
+// key in between.
+func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
+	const n = 4
+	f := newFixture(t)
+	now := func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
+	nonces := &barrierNonces{f: f, arrived: make(chan struct{}, n), n: n, wait: 200 * time.Millisecond}
+	r, err := NewReleaser(testRegistry(t), nonces, f.sink, WithClock(now))
+	require.NoError(t, err)
+	f.r = r
+
+	first, _ := f.request(t)
+	rec := first.Record
+	rec.Policy.MaxUsageCount = 1
+	reqs := []Request{first}
+	for len(reqs) < n {
+		next, _ := f.request(t)
+		next.Record = rec
+		reqs = append(reqs, next)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i, req := range reqs {
+		wg.Go(func() { _, errs[i] = f.r.ReleaseKey(context.Background(), req) })
+	}
+	wg.Wait()
+
+	released := 0
+	for _, err := range errs {
+		if err == nil {
+			released++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted)
+	}
+	assert.Equal(t, 1, released, "one use left releases the key once")
+	assert.Equal(t, uint64(1), rec.Usage.Uses)
 }
 
 // A release whose decision passes but whose wrapping fails (here the
@@ -788,7 +851,7 @@ func requireDecision(t *testing.T, change func(rec *keypolicy.Record, a *fakeApp
 	ev := f.sink.events[0]
 	verdict := VerdictReleased
 	if want != nil {
-		verdict = ErrorName(want)
+		verdict = verdictName(t, want)
 	}
 	assert.Equal(t, verdict, ev.Verdict, "audit verdict")
 	assert.Equal(t, a.resultID, ev.ResultID, "audit result ID")
@@ -1026,12 +1089,42 @@ func TestJudge_RootClassAtStep7(t *testing.T) {
 	}, ErrLaunchMeasurementAbsent)
 }
 
-// Every section 10 error has its name; an error outside the set has none.
+// wantVerdicts are the section 10 names, written out here and not taken
+// from the package's own table, so a refusal audited or named under the
+// wrong name fails.
+var wantVerdicts = map[error]string{
+	ErrReleaseNotPermitted:     "ErrReleaseNotPermitted",
+	ErrNoReleasePolicy:         "ErrNoReleasePolicy",
+	ErrReleaseNonceInvalid:     "ErrReleaseNonceInvalid",
+	ErrEvidenceStale:           "ErrEvidenceStale",
+	ErrReleaseClassUnsupported: "ErrReleaseClassUnsupported",
+	ErrCollateralUnavailable:   "ErrCollateralUnavailable",
+	ErrEvidenceRefused:         "ErrEvidenceRefused",
+	ErrNoAllowedAlgorithm:      "ErrNoAllowedAlgorithm",
+	ErrEvidenceNotBound:        "ErrEvidenceNotBound",
+	ErrReleaseClassRefused:     "ErrReleaseClassRefused",
+	ErrLaunchMeasurementAbsent: "ErrLaunchMeasurementAbsent",
+	ErrPolicyExceptionPresent:  "ErrPolicyExceptionPresent",
+}
+
+// verdictName is the section 10 name a refusal unwrapping to want is
+// audited under.
+func verdictName(t *testing.T, want error) string {
+	t.Helper()
+	name, ok := wantVerdicts[want]
+	require.True(t, ok, "%v is not a section 10 refusal", want)
+	return name
+}
+
+// Every section 10 error has its name, and no other; an error outside the
+// set has none.
 func TestErrorName(t *testing.T) {
-	for _, n := range refusalNames {
-		assert.Equal(t, n.name, ErrorName(fmt.Errorf("wrapped: %w", n.err)))
+	for err, name := range wantVerdicts {
+		assert.Equal(t, name, ErrorName(fmt.Errorf("wrapped: %w", err)))
 	}
+	assert.Len(t, refusalNames, len(wantVerdicts), "every named refusal is a section 10 refusal")
 	assert.Empty(t, ErrorName(errors.New("other")))
+	assert.Empty(t, ErrorName(ErrNilRecord), "a malformed request is not a refusal")
 }
 
 // A nonce store failure that is not a refusal is returned as is, not as a
