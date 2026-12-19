@@ -19,6 +19,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/trustrootlist"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
@@ -142,7 +143,9 @@ var TrustRootSentinelClasses = []SentinelClass{
 	{truststore.ErrInvalidFingerprint, ClassInvalidArgument},
 	{truststore.ErrInvalidPurpose, ClassInvalidArgument},
 	{truststore.ErrStoreClosed, ClassUnavailable},
-	// A change to a root a signed trust-root list manages has no public class.
+	// A change to a root a signed trust-root list manages waits on a newer
+	// list.
+	{trustrootlist.ErrManaged, ClassFailedPrecondition},
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel.
