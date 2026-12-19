@@ -131,9 +131,8 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 		}
 		// Keep the phone's refusal (a PIN, session or rate-limit answer)
 		// beside ErrSigningFailed, so the caller can act on it. Only the
-		// verify-user, vault and phone-only codes (ErrorCodeVerifyUserNotEnrolled
-		// down to ErrorCodePINLocked) carry it: a refusal with any other code
-		// stays ErrSigningFailed alone, as it always was.
+		// phone-only codes and the six the phone reuses carry it: a refusal
+		// with any other code stays ErrSigningFailed alone, as it always was.
 		if keepsSigningCause(resp.Error.Code) {
 			return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: refusal}
 		}
@@ -156,9 +155,18 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 }
 
 // keepsSigningCause reports whether a signing refusal with code keeps the
-// phone's cause beside ErrSigningFailed: the codes of the verify-user, vault
-// and phone-only blocks, ErrorCodeVerifyUserNotEnrolled down to
-// ErrorCodePINLocked.
+// phone's cause beside ErrSigningFailed: the phone-only codes
+// (ErrorCodeKeyGenerationFailed down to ErrorCodePINLocked) and the six codes
+// the phone reuses (-32041 to -32045 and -32054).
 func keepsSigningCause(code int) bool {
-	return code <= pairingproto.ErrorCodeVerifyUserNotEnrolled && code >= pairingproto.ErrorCodePINLocked
+	switch code {
+	case pairingproto.ErrorCodeVerifyUserNotEnrolled,
+		pairingproto.ErrorCodeVerifyUserLockout,
+		pairingproto.ErrorCodeNotPaired,
+		pairingproto.ErrorCodeVaultNotInitialized,
+		pairingproto.ErrorCodeVaultCredentialRejected,
+		pairingproto.ErrorCodeVaultLocked:
+		return true
+	}
+	return code <= pairingproto.ErrorCodeKeyGenerationFailed && code >= pairingproto.ErrorCodePINLocked
 }
