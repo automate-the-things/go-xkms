@@ -38,7 +38,7 @@ func (r *rotateAfterCheck) GetKey(ctx context.Context, name, version string, opt
 	resp, err := r.MockKeyVaultClient.GetKey(ctx, name, version, options)
 	if err == nil && r.armed && version == "" {
 		r.armed = false
-		rot, rerr := r.MockKeyVaultClient.RotateKey(ctx, name, nil)
+		rot, rerr := r.RotateKey(ctx, name, nil)
 		if rerr != nil {
 			return resp, rerr
 		}
@@ -46,7 +46,7 @@ func (r *rotateAfterCheck) GetKey(ctx context.Context, name, version string, opt
 		if perr != nil {
 			return resp, perr
 		}
-		if _, uerr := r.MockKeyVaultClient.UpdateKey(ctx, name, v, azkeys.UpdateKeyParameters{Tags: withOwnerTags(nil, "tenant-b")}, nil); uerr != nil {
+		if _, uerr := r.UpdateKey(ctx, name, v, azkeys.UpdateKeyParameters{Tags: withOwnerTags(nil, "tenant-b")}, nil); uerr != nil {
 			return resp, uerr
 		}
 	}
