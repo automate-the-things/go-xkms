@@ -95,14 +95,17 @@ var strengthTable = map[Kind]map[Name]int{
 		Name(types.WrapAES256KWP):      256,
 		Name(types.WrapAESGCM):         128,
 	},
-	// A LUKS2 cipher is rated at the smallest key go-luks2 formats it
-	// with: AES-XTS splits a 256-bit key into two AES-128 halves. A key
-	// size is rated as an XTS key, the smaller reading of the two
-	// ciphers. A keyslot KDF does not bound the volume key (the
+	// A LUKS2 cipher is rated at the largest key go-luks2 formats it
+	// with: AES-XTS splits a 512-bit key into two AES-256 halves (a
+	// 256-bit key into two AES-128 halves). A key size is rated as an XTS
+	// key, the smaller reading of the two ciphers, so a volume is as
+	// strong as the weaker of its cipher and key size ratings, and
+	// discovery pairs the cipher default with a key size that reaches
+	// the cipher's minimum. A keyslot KDF does not bound the volume key (the
 	// passphrase does; SP 800-57 Table 3 rates KDFs at 256 or more), and
 	// integrity "none" protects nothing.
 	KindLUKS2Cipher: {
-		"aes-xts-plain64":      128,
+		"aes-xts-plain64":      256,
 		"aes-cbc-essiv:sha256": 256,
 	},
 	KindLUKS2KeySize: {

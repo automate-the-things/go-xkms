@@ -445,17 +445,21 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 		}
 	}
 
-	// A minimum rates the LUKS2 names: AES-XTS with a 256-bit key is
-	// AES-128, so a 192-bit minimum leaves only AES-CBC-ESSIV and a
-	// 512-bit key; a retired KDF is out of new use.
+	// A minimum rates the LUKS2 names: AES-XTS is rated with the 512-bit
+	// key (AES-256 halves) go-luks2 also formats it with, so a 192-bit
+	// cipher minimum keeps it and its format default, while the key size
+	// rating leaves only a 512-bit key; a retired KDF is out of new use.
 	supported := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
 	pol := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinStrength: 192}}}
 	if got, err := Allowed(UseLUKS2Cipher, supported, pol, nil, nil); err != nil ||
-		!got.Contains("aes-cbc-essiv:sha256") || got.Contains("aes-xts-plain64") {
+		!got.Contains("aes-cbc-essiv:sha256") || !got.Contains("aes-xts-plain64") {
 		t.Errorf("cipher under 192: %v, %v", got, err)
 	}
-	if got, err := Choose(UseLUKS2Cipher, supported, pol, nil, nil); err != nil || got != "aes-cbc-essiv:sha256" {
-		t.Errorf("Choose cipher under 192 = %q, %v", got, err)
+	if bits, err := Strength(KindLUKS2Cipher, "aes-xts-plain64"); err != nil || bits != 256 {
+		t.Errorf("Strength(aes-xts-plain64) = %d, %v, want 256", bits, err)
+	}
+	if _, err := Choose(UseLUKS2Cipher, supported, pol, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose cipher under 192: err = %v, want ErrFormatDefault", err)
 	}
 	pol = &Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, MinStrength: 192}}}
 	// 512 bits (AES-256 in XTS) meets it and is go-luks2's default.

@@ -326,11 +326,46 @@ var luks2CipherKeySizes = map[string][]string{
 	"aes-cbc-essiv:sha256": {"256"},
 }
 
+// luks2PairStrength rates a LUKS2 cipher formatted with a volume key
+// size: AES-XTS splits the key into two halves, so it is the weaker of the
+// cipher's rating and the key size's (an XTS reading: a 512-bit key gives
+// 256 bits, a 256-bit key 128); a cipher that takes a single key size is
+// rated by its own entry.
+func luks2PairStrength(cipher, size string) int {
+	c, err := cryptoagility.Strength(cryptoagility.KindLUKS2Cipher, cryptoagility.Name(cipher))
+	if err != nil || len(luks2CipherKeySizes[cipher]) < 2 {
+		return c
+	}
+	k, err := cryptoagility.Strength(cryptoagility.KindLUKS2KeySize, cryptoagility.Name(size))
+	if err != nil {
+		return 0
+	}
+	return min(c, k)
+}
+
+// luks2CipherMinimum is the larger LUKS2 cipher minimum strength of the
+// two policies, zero when neither sets one.
+func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
+	minimum := 0
+	for _, p := range policies {
+		if p == nil {
+			continue
+		}
+		for _, up := range p.Uses {
+			if up.Use == cryptoagility.UseLUKS2Cipher {
+				minimum = max(minimum, up.MinStrength)
+			}
+		}
+	}
+	return minimum
+}
+
 // compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
-// of out together, so the advertised pair can be formatted: a key size
-// default the cipher default does not take is replaced by the choice
-// among the allowed key sizes the cipher takes, and with none such
-// neither default is reported.
+// of out together, so the advertised pair can be formatted and meets the
+// cipher's minimum strength as configured (luks2PairStrength): a key size
+// default that does not fit the cipher default is replaced by the choice
+// among the allowed key sizes that do, and with none such neither default
+// is reported.
 func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var cipher, size *types.AllowedUse
 	for i := range out.Uses {
@@ -344,19 +379,22 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 	if cipher == nil || size == nil || cipher.Default == "" || size.Default == "" {
 		return
 	}
-	takes := luks2CipherKeySizes[cipher.Default]
-	if slices.Contains(takes, size.Default) {
+	takes, minimum := luks2CipherKeySizes[cipher.Default], luks2CipherMinimum(operator, tenantPolicy)
+	fits := func(n string) bool {
+		return slices.Contains(takes, n) && luks2PairStrength(cipher.Default, n) >= minimum
+	}
+	if fits(size.Default) {
 		return
 	}
 	compatible := make(cryptoagility.Set)
 	for _, n := range size.Allowed {
-		if slices.Contains(takes, n) {
+		if fits(n) {
 			compatible[cryptoagility.Name(n)] = struct{}{}
 		}
 	}
 	chosen, err := cryptoagility.Choose(cryptoagility.UseLUKS2KeySize, compatible, operator, tenantPolicy, nil)
 	switch {
-	case errors.Is(err, cryptoagility.ErrFormatDefault) && slices.Contains(takes, cryptoagility.UseLUKS2KeySize.FormatDefault()):
+	case errors.Is(err, cryptoagility.ErrFormatDefault) && fits(cryptoagility.UseLUKS2KeySize.FormatDefault()):
 		size.Default = cryptoagility.UseLUKS2KeySize.FormatDefault()
 	case err == nil:
 		size.Default = string(chosen)
