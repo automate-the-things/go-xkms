@@ -2486,4 +2486,10 @@ type (
 
 	// AlgorithmsResponse groups the supported algorithms by purpose.
 	AlgorithmsResponse = types.AlgorithmsResponse
+
+	// AllowedAlgorithms is an authenticated caller's tenant's allowed set.
+	AllowedAlgorithms = types.AllowedAlgorithms
+
+	// AllowedUse is the allowed set of one use.
+	AllowedUse = types.AllowedUse
 )
