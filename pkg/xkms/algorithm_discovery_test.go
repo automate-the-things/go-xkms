@@ -254,6 +254,59 @@ func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
 
+// symCapsBackend is a backend that declares the given capabilities and
+// nothing else: discovery reads only KeyProvider().Capabilities().
+type symCapsBackend struct {
+	Backend
+	caps types.Capabilities
+}
+
+func (b symCapsBackend) KeyProvider() types.KeyProvider { return symCapsProvider{caps: b.caps} }
+
+type symCapsProvider struct {
+	types.KeyProvider
+	caps types.Capabilities
+}
+
+func (p symCapsProvider) Capabilities() types.Capabilities { return p.caps }
+
+// TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP: on an AWS
+// KMS-only deployment, whose AES key never releases its raw material,
+// discovery offers the AES-GCM wrap WrapKeyByID runs through the backend's
+// encrypter but not AES_256_KWP or AES_KWP, which it runs with the raw
+// key; a software backend's AES-256 key brings them back (finding 5 of
+// #3319 round 13).
+func TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP(t *testing.T) {
+	aes := types.Capabilities{KeyAlgorithms: types.KeyAlgorithms{Symmetric: []types.SymmetricAlgorithm{types.SymmetricAES256GCM}}}
+	resp := &types.AlgorithmsResponse{
+		Signing:  []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
+		KeyWraps: []string{string(types.WrapAES256KWP), string(types.WrapAESKWP), string(types.WrapAESGCM)},
+	}
+	wrapUse := func(backends map[string]Backend) types.AllowedUse {
+		t.Helper()
+		svc := &XKMSService{backends: backends}
+		got, err := allowedAlgorithmsUnder(resp, append(declaredKeys(resp), svc.declaredSymmetricKeys()...), "tenant-a", nil, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseKeyServiceWrap) {
+				return u
+			}
+		}
+		t.Fatal("no key-service-wrap use")
+		return types.AllowedUse{}
+	}
+	u := wrapUse(map[string]Backend{string(types.BackendTypeAWSKMS): symCapsBackend{caps: aes}})
+	assert.Equal(t, []string{string(types.WrapAESGCM)}, u.Allowed)
+	assert.Equal(t, string(types.WrapAESGCM), u.Default)
+
+	u = wrapUse(map[string]Backend{
+		string(types.BackendTypeAWSKMS):   symCapsBackend{caps: aes},
+		string(types.BackendTypeSoftware): symCapsBackend{caps: aes},
+	})
+	assert.Equal(t, []string{string(types.WrapAES256KWP), string(types.WrapAESGCM), string(types.WrapAESKWP)}, u.Allowed)
+	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
+}
+
 // TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
 // transparency-log default comes from the names the log head signer
 // (pkg/ca/tlog) produces: ECDSA with SHA-256 under a P-256 key, none
