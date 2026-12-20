@@ -199,12 +199,17 @@ func (e *TenantDAOInitError) Unwrap() error {
 // support and could not deliver it, which is a real, actionable failure.
 // Construction is refused with a *TenantDAOInitError wrapping the cause,
 // rather than logging and continuing in the degraded mode above.
+//
+// kmsService is the KMS that holds the tenant CA keys and certificates,
+// the one ACME finalization signs with (client.WithKMSService); nil leaves
+// a tenant with its own CA without a resolvable issuer.
 func NewTenantAwareAdminService(
 	certificateAuthority ca.TCGCA,
 	storageFactory storage.Factory,
 	qrdbService QRDBClient,
 	logger *slog.Logger,
 	version string,
+	kmsService kms.KMSService,
 ) (*TenantAwareAdminService, error) {
 	// Get TenantDAO from the storage factory if it supports tenant-aware operations
 	var tenantDAO qrdbsdk.GenericDAO[*entities.Tenant]
@@ -222,6 +227,7 @@ func NewTenantAwareAdminService(
 		tenantDAO:    tenantDAO,
 		logger:       logger,
 		tenantCAs:    make(map[string]*tenantCAEntry),
+		kmsService:   kmsService,
 	}, nil
 }
 

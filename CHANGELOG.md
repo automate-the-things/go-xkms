@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `admin.NewTenantAwareAdminService` takes the tenant KMS as its last argument (#3319).** The service resolves a tenant CA's issuer from the KMS ACME finalization signs with; `client.New` passes the one `WithKMSService` configures. A caller with no tenant KMS passes nil, which leaves a tenant with its own CA without a resolvable issuer, as before.
 - **A TPM quote appraised without an EK certificate signs `hardware: warning` (#3089).** The `hardware` layer result affirms its `hardware` claim only when the appraisal set a root class, which needs an EK certificate the AK certificate names (`AppraiseQuoteRequest.EKCertificatePEM`, gRPC `ek_certificate_pem`). A caller that sends no EK certificate, `xkmsctl attestation appraise` among them, now gets a `hardware` layer whose status is `warning`, so a relying party or release condition that requires an affirming `hardware` layer refuses it after the upgrade. Send the EK certificate with the quote to keep the layer affirming.
 - **An attestation result's `jti` is `<appraisal identifier>.<layer>` (#3089).** It names the appraisal layer, not the token, so signing one stored appraisal again gives tokens with the same `jti`. A replay or one-time-use cache keys on the compact JWS, not on `jti`.
 

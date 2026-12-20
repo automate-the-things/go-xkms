@@ -66,7 +66,7 @@ func mustTenantAwareAdminService(
 	version string,
 ) *TenantAwareAdminService {
 	t.Helper()
-	svc, err := NewTenantAwareAdminService(certificateAuthority, storageFactory, qrdbService, logger, version)
+	svc, err := NewTenantAwareAdminService(certificateAuthority, storageFactory, qrdbService, logger, version, nil)
 	require.NoError(t, err)
 	return svc
 }
