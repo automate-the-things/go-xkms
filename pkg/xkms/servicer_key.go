@@ -1086,6 +1086,9 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if req == nil {
 		return nil, ErrNilConfig
 	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "wrap"); err != nil {
+		return nil, err
+	}
 	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
 		return nil, err
 	}
@@ -1155,6 +1158,9 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 
 	if req == nil {
 		return nil, ErrNilConfig
+	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "unwrap"); err != nil {
+		return nil, err
 	}
 	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
 		return nil, err
@@ -1262,6 +1268,9 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	}
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
+	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "wrap"); err != nil {
+		return nil, err
 	}
 	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
 		return nil, err
@@ -1559,6 +1568,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	}
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")
+	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "unwrap"); err != nil {
+		return nil, err
 	}
 	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
 		return nil, err

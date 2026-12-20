@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -726,6 +727,51 @@ func TestEnforce_SizeNamedWrapNeedsThatKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.NotEmpty(t, resp.WrappedKey)
+}
+
+// TestEnforce_WrapNameCaseVariantRefusedFirst: a case variant of a canonical
+// wrap name is refused as unsupported by every wrap verb before the policy
+// or the size check reads it, so no check judges one spelling while the
+// mechanism table resolves another.
+func TestEnforce_WrapNameCaseVariantRefusedFirst(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	genKey(t, e.svc, "", "kek", "aes-128-gcm", 0)
+	_, err := e.svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true,
+	})
+	require.NoError(t, err)
+	wrapped, err := peWrap(e.svc, types.WrapAESKWP)
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseKeyServiceWrap, []string{string(types.WrapAES256KWP)})
+
+	for _, variant := range []types.KeyWrapAlgorithm{"aes_256_kwp", "Aes_Gcm", types.KeyWrapAlgorithm(strings.ToLower(string(types.WrapRSAOAEPSHA256)))} {
+		t.Run(string(variant), func(t *testing.T) {
+			refused := func(verb string, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, ErrOperationNotSupported, verb)
+				assert.NotErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, verb+": the policy or size check ran first")
+			}
+			_, err := peWrap(e.svc, variant)
+			refused("WrapKeyByID", err)
+			_, err = peUnwrap(e.svc, variant, wrapped.WrappedKey)
+			refused("UnwrapKeyByID", err)
+			_, err = e.svc.WrapKey(context.Background(), &transport.WrapKeyRequest{Backend: "software", Algorithm: string(variant)})
+			refused("WrapKey", err)
+			_, err = e.svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{Backend: "software", Algorithm: string(variant)})
+			refused("UnwrapKey", err)
+		})
+	}
+}
+
+func TestRefuseNonCanonicalWrapName(t *testing.T) {
+	for name := range wrapMechanisms {
+		require.NoError(t, refuseNonCanonicalWrapName(string(name), "wrap"), name)
+	}
+	require.NoError(t, refuseNonCanonicalWrapName("RSA_OAEP_3072_SHA256_AES_256", "wrap"), "a backend's own name is the backend's to decide")
+	err := refuseNonCanonicalWrapName("aes_gcm", "unwrap")
+	require.ErrorIs(t, err, ErrOperationNotSupported)
+	assert.Contains(t, err.Error(), "unsupported unwrap algorithm: aes_gcm")
+	assert.Contains(t, err.Error(), string(types.WrapAESGCM))
 }
 
 // --- key creation ---

@@ -847,6 +847,29 @@ func (s *XKMSService) permitSomeDecryptVersion(ctx context.Context, k *versioned
 	return err
 }
 
+// refuseNonCanonicalWrapName refuses a wrap algorithm spelled as a case
+// variant of a canonical name ("aes_256_kwp" for AES_256_KWP). The wrap
+// verbs run it before the policy and size checks, so the name the policy
+// judges, the name the size check reads and the name the mechanism table
+// resolves are one string: a variant would otherwise pass a case-blind
+// check under one name and run, or be refused, under another. A name that
+// is no variant of a canonical one is left to the verb, whose backend or
+// mechanism table decides it.
+func refuseNonCanonicalWrapName(algorithm, operation string) error {
+	if _, canonical := wrapMechanisms[types.KeyWrapAlgorithm(algorithm)]; canonical {
+		return nil
+	}
+	for name := range wrapMechanisms {
+		if name.Equals(algorithm) {
+			return &ErrValidation{
+				Sentinel: ErrOperationNotSupported,
+				Detail:   fmt.Sprintf("unsupported %s algorithm: %s (the name is %s)", operation, algorithm, name),
+			}
+		}
+	}
+	return nil
+}
+
 // wrapNamedAESBits is the AES key size a size-named key wrap names.
 var wrapNamedAESBits = map[types.KeyWrapAlgorithm]int{
 	types.WrapAES128KWP: 128,
@@ -867,7 +890,7 @@ var aesKeyBits = map[types.SymmetricAlgorithm]int{
 // a wrap under a 128-bit key. It runs before the target is exported or a
 // use counted. A key whose size is not known is refused.
 func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
-	if types.WrapAESGCM.Equals(algorithm) {
+	if types.KeyWrapAlgorithm(algorithm) == types.WrapAESGCM {
 		// AES_GCM runs the wrapping key's own symmetric encrypter: a key
 		// whose cipher is not AES-GCM would wrap under another AEAD while
 		// the result names AES_GCM.
@@ -898,7 +921,7 @@ func checkWrapKeySize(algorithm string, attrs *types.KeyAttributes) error {
 // resolve is left to the lookup that follows the export, which reports it
 // in its usual order; the check runs again on the version that wraps.
 func (s *XKMSService) precheckWrapKeySize(ctx context.Context, req *transport.WrapKeyByIDRequest) error {
-	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named && !types.WrapAESGCM.Equals(req.Algorithm) {
+	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named && types.KeyWrapAlgorithm(req.Algorithm) != types.WrapAESGCM {
 		return nil
 	}
 	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
