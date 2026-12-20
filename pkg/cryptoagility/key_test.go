@@ -159,6 +159,35 @@ func TestAllowed_AEADMatchesTheKey(t *testing.T) {
 	}
 }
 
+
+// TestAllowed_SizedKeyWrapMatchesTheKeySize: AES_256_KWP is made only with
+// a 256-bit AES key, while the generic AES_KWP keeps the other sizes.
+func TestAllowed_SizedKeyWrapMatchesTheKeySize(t *testing.T) {
+	supported := NewSet(Name(types.WrapAESKWP), Name(types.WrapAES256KWP))
+	for _, c := range []struct {
+		bits int
+		want []Name
+	}{
+		{128, []Name{Name(types.WrapAESKWP)}},
+		{192, []Name{Name(types.WrapAESKWP)}},
+		{256, []Name{Name(types.WrapAESKWP), Name(types.WrapAES256KWP)}},
+	} {
+		got, err := Allowed(UseKeyServiceWrap, supported, nil, nil, &Key{Algorithm: Name(types.AlgorithmAES), Bits: c.bits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("AES-%d: allowed %v, want %v", c.bits, got, c.want)
+			continue
+		}
+		for _, n := range c.want {
+			if !got.Contains(n) {
+				t.Errorf("AES-%d: allowed %v, want %v", c.bits, got, c.want)
+			}
+		}
+	}
+}
+
 // TestAllowed_CertificateKeyAndCurveMatchTheKey: a certificate key
 // algorithm or curve policy evaluated with a key admits only the key's own
 // algorithm and curve, never an unrelated one.

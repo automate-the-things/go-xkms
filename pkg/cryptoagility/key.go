@@ -144,6 +144,15 @@ var aeadAESKeyBits = map[Name]int{
 	ocicryptDefaultCipher:     256,
 }
 
+
+// wrapAESKeyBits is the AES key size a size-named key wrap requires: an
+// AES_256_KWP wrap is made only with a 256-bit key, while AES_KWP keeps
+// every supported size.
+var wrapAESKeyBits = map[Name]int{
+	Name(types.WrapAES128KWP): 128,
+	Name(types.WrapAES256KWP): 256,
+}
+
 func usesRSA(kind Kind, name Name) bool {
 	if kind == KindSignature && strings.Contains(string(name), hybridSeparator) {
 		h, err := ParseHybrid(string(name))
@@ -188,6 +197,9 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	case KindSignature, KindKeyWrap, KindSuite:
 		alg, curve, ok := keyAlgorithmOf(kind, name)
 		if !ok || alg != k.Algorithm {
+			return false
+		}
+		if bits, sized := wrapAESKeyBits[name]; sized && kind == KindKeyWrap && k.Bits != bits {
 			return false
 		}
 		return curve == "" || curve == k.Curve
