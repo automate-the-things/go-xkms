@@ -293,7 +293,6 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 	return out, nil
 }
 
-
 // declaredIssuerSignatures narrows the allowed certificate-issuer names to
 // those the issuer signs with under a key shape a backend declares, each
 // admitted by both policies under that key. pkg/ca generates and holds the
