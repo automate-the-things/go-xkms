@@ -296,3 +296,48 @@ func TestRevokedKey_NoPathLeavesRevoked(t *testing.T) {
 	require.NoError(t, err)
 	revoked("cancel after schedule")
 }
+
+// A key revoked while pending deletion stays pending deletion: the purge
+// still destroys it once the window has passed.
+func TestPendingDeletionKey_RevokeKeepsDeletion(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
+	require.NoError(t, err)
+	_, err = svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "compromised"})
+	require.NoError(t, err)
+
+	rec, found, err := svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, keypolicy.StatusPendingDeletion, rec.EffectiveStatus())
+	assert.Equal(t, keypolicy.StatusRevoked, rec.PriorStatus)
+	assert.Equal(t, "compromised", rec.RevokeReason)
+
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"signer"}, purged)
+	_, err = svc.GetKey(ctx, "software", "signer")
+	assert.True(t, errors.Is(err, ErrKeyNotFound), "purged key: err = %v", err)
+}
+
+// Cancelling the deletion of a key revoked while pending deletion leaves it
+// revoked.
+func TestPendingDeletionKey_RevokeThenCancelLeavesRevoked(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
+	require.NoError(t, err)
+	_, err = svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "compromised"})
+	require.NoError(t, err)
+	_, err = svc.CancelKeyDeletionFor(ctx, "software", "signer")
+	require.NoError(t, err)
+
+	rec, found, err := svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, keypolicy.StatusRevoked, rec.EffectiveStatus())
+	assert.Zero(t, rec.DeletionDate)
+}
