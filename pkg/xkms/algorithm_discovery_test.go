@@ -920,7 +920,6 @@ func TestAlgorithms_CertificateKeyDefaultIsASubjectKey(t *testing.T) {
 	assert.Empty(t, out.Uses[1].Default)
 }
 
-
 // TestAlgorithms_CertificateKeyAllowedListsOnlySubjectKeys: an ML-KEM key a
 // backend declares cannot sign a CSR or be certified by the unit
 // certificate profile, so it is no unit-certificate-key a client may pick,
