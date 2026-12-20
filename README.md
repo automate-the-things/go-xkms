@@ -46,7 +46,7 @@ A secure cryptographic key and certificate management solution for on-prem, hybr
 - **Symmetric Keys**: AES-GCM (128/192/256-bit) with authenticated encryption
 - **Storage**: Secure storage with optional password encryption
 - **Operations**: Sign, verify, encrypt, decrypt (both asymmetric and symmetric)
-- **Rotation**: Safe key rotation with old key deletion
+- **Rotation**: Rotation adds a new current key version and keeps every older version enabled, so existing signatures and ciphertext still verify and decrypt; an older version is disabled or retired (its key deleted) only on request
 - **Multiple Backends**: PKCS#8, AES, PKCS#11 (HSM), TPM2, AWS/GCP/Azure KMS, Vault
 
 ### Certificate Management

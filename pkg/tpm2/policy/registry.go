@@ -325,22 +325,8 @@ func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, er
 	if !found {
 		return nil, ErrPolicyNotFound
 	}
-	nameLegacyBranches(&entity.Policy)
+	entity.Policy.nameBranches()
 	return &entity.Policy, nil
-}
-
-// nameLegacyBranches gives every unnamed branch of p the name creation gives
-// it, branch-N with N its position counted from 1. Records written before
-// branches were named carry no names, and a branch is updated by name, so
-// without this a legacy PCR policy would have no update path. The name is
-// stable: positions never change after creation, and the next write of the
-// record stores it.
-func nameLegacyBranches(p *Policy) {
-	for i := range p.Branches {
-		if p.Branches[i].Name == "" {
-			p.Branches[i].Name = "branch-" + strconv.Itoa(i+1)
-		}
-	}
 }
 
 // ListPolicies returns tenant's named policies, sorted by name.
@@ -355,7 +341,7 @@ func (r *Registry) ListPolicies(ctx context.Context, tenant string) ([]*Policy, 
 	}
 	out := make([]*Policy, 0, len(entities))
 	for _, entity := range entities {
-		nameLegacyBranches(&entity.Policy)
+		entity.Policy.nameBranches()
 		out = append(out, &entity.Policy)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

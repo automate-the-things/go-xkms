@@ -13,7 +13,8 @@
 
 // Package cryptoagility re-exports go-xkms's cryptographic agility names
 // for SDK consumers: the identifier and class tables, suite and hybrid
-// names, negotiation, and the registry mapping table. The implementation
+// names, negotiation, the uses with their defaults, policies, the allowed
+// set, the strength table, and the registry mapping table. The implementation
 // is pkg/cryptoagility.
 package cryptoagility
 
@@ -39,6 +40,14 @@ type (
 	Registry = pkgca.Registry
 	// RegistryEntry maps one name to one registry value.
 	RegistryEntry = pkgca.RegistryEntry
+	// Use is one cryptographic parameter of the stack, with defaults.
+	Use = pkgca.Use
+	// Policy is an operator or tenant algorithm policy.
+	Policy = pkgca.Policy
+	// UsePolicy limits one use.
+	UsePolicy = pkgca.UsePolicy
+	// Retirement retires a name from new use.
+	Retirement = pkgca.Retirement
 )
 
 // Constants.
@@ -62,6 +71,21 @@ const (
 	RegistryTLS   = pkgca.RegistryTLS
 	RegistryTPM   = pkgca.RegistryTPM
 	RegistryLUKS2 = pkgca.RegistryLUKS2
+
+	UseKeyReleaseWrap        = pkgca.UseKeyReleaseWrap
+	UseEvidenceBindingDigest = pkgca.UseEvidenceBindingDigest
+	UseMeasurementLogDigest  = pkgca.UseMeasurementLogDigest
+	UseImageLayerKeyWrap     = pkgca.UseImageLayerKeyWrap
+	UseSignedDocument        = pkgca.UseSignedDocument
+	UseUnitCertificateKey    = pkgca.UseUnitCertificateKey
+	UseUnitCertificateCurve  = pkgca.UseUnitCertificateCurve
+	UseServiceAccountToken   = pkgca.UseServiceAccountToken
+	UseStateDataKey          = pkgca.UseStateDataKey
+	UseStoredSecret          = pkgca.UseStoredSecret
+	UseKeyServiceWrap        = pkgca.UseKeyServiceWrap
+
+	// MaxPolicyBits is the largest minimum a policy may set, in bits.
+	MaxPolicyBits = pkgca.MaxPolicyBits
 )
 
 // Functions.
@@ -74,6 +98,8 @@ var (
 	ParseName = pkgca.ParseName
 	// ClassOf returns the class of a name of a kind.
 	ClassOf = pkgca.ClassOf
+	// ParseClass returns the class a String form names; "" is ClassNone.
+	ParseClass = pkgca.ParseClass
 	// ParseSuite parses a key-encapsulation suite name.
 	ParseSuite = pkgca.ParseSuite
 	// ParseHybrid parses a hybrid signature name.
@@ -88,6 +114,21 @@ var (
 	ToRegistry = pkgca.ToRegistry
 	// FromRegistry returns the name of a registry value.
 	FromRegistry = pkgca.FromRegistry
+	// Uses returns every use.
+	Uses = pkgca.Uses
+	// ParseUse returns the use of a name.
+	ParseUse = pkgca.ParseUse
+	// Allowed returns the allowed set of a call for a use.
+	Allowed = pkgca.Allowed
+	// Choose returns the default or the strongest allowed name of a use.
+	Choose = pkgca.Choose
+	// Strength returns a name's security strength in bits.
+	Strength = pkgca.Strength
+	// HashOutput returns the output in bits of the hash a name names.
+	HashOutput = pkgca.HashOutput
+	// RSAModulusPermitted reports whether an RSA modulus meets a use's
+	// minimum under the operator and tenant policies.
+	RSAModulusPermitted = pkgca.RSAModulusPermitted
 )
 
 // Errors.
@@ -97,4 +138,6 @@ var (
 	ErrUnknownAlgorithm   = pkgca.ErrUnknownAlgorithm
 	ErrMalformedName      = pkgca.ErrMalformedName
 	ErrNoRegistryMapping  = pkgca.ErrNoRegistryMapping
+	ErrUnknownUse         = pkgca.ErrUnknownUse
+	ErrInvalidPolicy      = pkgca.ErrInvalidPolicy
 )

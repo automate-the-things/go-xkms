@@ -52,6 +52,7 @@ import (
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/internal/adminfields"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -475,7 +476,7 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 	if req == nil {
 		req = struct{}{}
 	}
-	req, err = transport.AdminRPCRequest(rpc, req)
+	req, err = adminfields.Request(rpc, req)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "failed to encode request")
 	}
@@ -498,13 +499,13 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 		return nil, errors.Wrap(err, errors.CodeInternal, "grpc.Transport",
 			"failed to parse gRPC response")
 	}
-	transport.RenameAdminResponse(rpc, data)
+	adminfields.RenameResponse(rpc, data)
 	return data, nil
 }
 
 // adminRPCs is the set of methods AdminService defines. Some admin operations
-// map to RPC names it lacks (the tenant CA operations and the tenant status
-// update are served by the REST API alone); restOnlyAdminRPCs lists those.
+// map to RPC names it lacks (the tenant CA operations are served by the REST
+// API alone); restOnlyAdminRPCs lists those.
 var adminRPCs = func() map[string]bool {
 	served := make(map[string]bool, len(adminv1.AdminService_ServiceDesc.Methods))
 	for _, m := range adminv1.AdminService_ServiceDesc.Methods {
@@ -514,15 +515,16 @@ var adminRPCs = func() map[string]bool {
 }()
 
 // restOnlyAdminOps are the SDK admin operations xkmsd serves over its REST
-// API alone: the tenant CA operations and the tenant status update.
+// API alone: the tenant CA operations. The tenant status update is served
+// by AdminService as UpdateTenantStatus and is sent over gRPC.
 var restOnlyAdminOps = []struct{ service, method string }{
 	{"admin.tenant.ca", "createRootCA"},
 	{"admin.tenant.ca", "getRootCA"},
 	{"admin.tenant.ca", "createIntermediateCA"},
 	{"admin.tenant.ca", "listIntermediateCAs"},
+	{"admin.tenant.ca", "getIntermediateCA"},
 	{"admin.tenant.ca", "caStatus"},
 	{"admin.tenant.ca", "updateIntermediateCAStatus"},
-	{"admin.tenant", "updateStatus"},
 }
 
 // restOnlyAdminRPCs is the set of RPC names restOnlyAdminOps resolve to that
