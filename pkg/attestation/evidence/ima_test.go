@@ -19,6 +19,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -391,6 +394,37 @@ func TestIMA_Limits(t *testing.T) {
 	}
 }
 
+// imaFIPSOnlyList names the file of a precomputed list that the child
+// process of TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic parses.
+const imaFIPSOnlyList = "XKMS_TEST_IMA_FIPS_ONLY_LIST"
+
+// Under GODEBUG=fips140=only SHA-1 panics at Sum; a list whose quoted bank
+// and file digests are all SHA-256 is then reported as not evaluated, and
+// the process lives. The setting is read once at start, so the test runs
+// itself again with it, on a list precomputed in this process.
+func TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic(t *testing.T) {
+	if path := os.Getenv(imaFIPSOnlyList); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := ParseIMA(data)
+		if !errors.Is(err, ErrIMAUnavailable) || log != nil {
+			t.Fatalf("ParseIMA under fips140=only: log = %v, err = %v, want ErrIMAUnavailable", log, err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "ima.bin")
+	if err := os.WriteFile(path, encodeIMA(imaTestList()...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", imaFIPSOnlyList+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child under fips140=only: %v\n%s", err, out)
+	}
+}
+
 func FuzzParseIMA(f *testing.F) {
 	list := imaTestList()
 	f.Add(encodeIMA(list...))
@@ -402,7 +436,7 @@ func FuzzParseIMA(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		log, err := ParseIMA(data)
 		if err != nil {
-			if !errors.Is(err, ErrIMAMalformed) && !errors.Is(err, ErrIMATemplate) {
+			if !errors.Is(err, ErrIMAMalformed) && !errors.Is(err, ErrIMATemplate) && !errors.Is(err, ErrIMAUnavailable) {
 				t.Fatalf("unexpected error class: %v", err)
 			}
 			return

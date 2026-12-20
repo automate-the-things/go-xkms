@@ -211,8 +211,9 @@ func replayIMA(list []byte, quote *evidence.Quote, proven map[int][]byte) *imaAp
 		prefix.measurements.Unjudged += read - len(log.Entries)
 		prefix.unsupported = "unsupported: " + err.Error() + "; the entries before it reach the quoted value and are judged, the rest of the list was not read"
 		return prefix
-	case errors.Is(err, evidence.ErrIMALimit):
-		// The Verifier's own bound says nothing about the list: it is not
+	case errors.Is(err, evidence.ErrIMALimit), errors.Is(err, evidence.ErrIMAUnavailable):
+		// The Verifier's own bound, or a hash this process refuses
+		// (GODEBUG=fips140=only), says nothing about the list: it is not
 		// judged, never forged.
 		check := absentCheck(AppraisalCheckIMALog, "not evaluated: "+err.Error())
 		a.failed = &check

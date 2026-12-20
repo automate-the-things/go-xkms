@@ -23,6 +23,8 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -320,6 +322,37 @@ func TestAppraise_ResetRegister10WithOtherRegistersIsUnanchored(t *testing.T) {
 // Entries of another register inside the proven part of the list are not
 // proven by register 10: an unknown file among them is never judged, so the
 // list does not pass.
+// imaFIPSOnlyList names the file of a precomputed list that the child
+// process of TestReplayIMA_FIPSOnlyIsNotEvaluated replays.
+const imaFIPSOnlyList = "XKMS_TEST_APPRAISAL_IMA_FIPS_ONLY_LIST"
+
+// Under GODEBUG=fips140=only a list the parser cannot check, because SHA-1
+// is refused, is not evaluated: never forged, and never a panic. The
+// setting is read once at start, so the test runs itself again with it.
+func TestReplayIMA_FIPSOnlyIsNotEvaluated(t *testing.T) {
+	if path := os.Getenv(imaFIPSOnlyList); path != "" {
+		list, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := replayIMA(list, nil, nil)
+		if a.failed == nil || a.failed.Outcome != AppraisalAbsent || !strings.Contains(a.failed.Reason, "not evaluated") {
+			t.Fatalf("replay under fips140=only: failed = %+v, want an absent check that is not evaluated", a.failed)
+		}
+		return
+	}
+	list, _ := appraisaltest.IMAList(appraisaltest.IMAFile("/usr/bin/bash", imaTestFiles["/usr/bin/bash"]))
+	path := filepath.Join(t.TempDir(), "ima.bin")
+	if err := os.WriteFile(path, list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestReplayIMA_FIPSOnlyIsNotEvaluated$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", imaFIPSOnlyList+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child under fips140=only: %v\n%s", err, out)
+	}
+}
+
 func TestAppraise_OtherRegisterEntriesAreNotProven(t *testing.T) {
 	nonce := []byte("ima-nonce")
 	w := newIMAWorld(t, imaBoot())

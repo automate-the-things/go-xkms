@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -82,6 +83,11 @@ var (
 	// ErrIMAReplay reports a list in which no point reaches the quoted
 	// register value: an entry was altered, removed or moved.
 	ErrIMAReplay = errors.New("evidence: no point in the IMA measurement list reaches the quoted register")
+
+	// ErrIMAUnavailable reports a list this process cannot check: the
+	// SHA-1 its template digests need is refused (GODEBUG=fips140=only).
+	// It says nothing about whether the list is genuine.
+	ErrIMAUnavailable = errors.New("evidence: IMA measurement list cannot be checked in this process")
 
 	// ErrIMABank reports a bank the replay does not compute, or a quoted
 	// value of the wrong length for its bank.
@@ -174,6 +180,8 @@ type IMAReplay struct {
 // template but ima-ng and ima-sig. On an entry of another template the
 // error is an *IMATemplateError and, when entries precede it, the log of
 // those entries is returned with it; on any other error the log is nil.
+// A process that refuses SHA-1 (GODEBUG=fips140=only) cannot check the
+// template digests: the error is then ErrIMAUnavailable, never a panic.
 func ParseIMA(data []byte) (*IMALog, error) {
 	return parseIMA(data, MaxIMASize, MaxIMAEntries)
 }
@@ -295,7 +303,14 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err := e.parseFields(data, fields, start, n); err != nil {
 		return nil, err
 	}
-	if !e.Violation && !bytes.Equal(digest, imaTemplateDigest(data)) {
+	if e.Violation {
+		return e, nil
+	}
+	sum, err := imaTemplateDigest(data)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrIMAUnavailable, Detail: "entry " + strconv.Itoa(n) + " at byte " + strconv.Itoa(start) + ": " + err.Error()}
+	}
+	if !bytes.Equal(digest, sum) {
 		// The kernel writes the SHA-1 of the template data: a recorded
 		// digest that differs from it was altered, even when the replay
 		// in the quoted bank, which never reads it, still passes (#3471).
@@ -306,11 +321,20 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 
 // imaTemplateDigest is the SHA-1 of template data, the digest the kernel
 // records for an entry that is not a violation. crypto/x509, which this
-// package imports, registers SHA-1.
-func imaTemplateDigest(data []byte) []byte {
+// package imports, registers SHA-1. It returns an error, never a panic,
+// when this process refuses SHA-1.
+func imaTemplateDigest(data []byte) (sum []byte, err error) {
+	// Under GODEBUG=fips140=only the SHA-1 digest panics at Sum
+	// (docs/fips/README.md): the refusal is returned here, so an ordinary
+	// list is reported as not evaluated instead of ending the process.
+	defer func() {
+		if r := recover(); r != nil {
+			sum, err = nil, fmt.Errorf("the SHA-1 template digest is unavailable in this process: %v", r)
+		}
+	}()
 	h := crypto.SHA1.New()
 	h.Write(data)
-	return h.Sum(nil)
+	return h.Sum(nil), nil
 }
 
 // parseFields reads the d-ng, n-ng and, for ima-sig, sig fields of data.
