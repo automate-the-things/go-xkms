@@ -333,7 +333,6 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 	return out, nil
 }
 
-
 // declaredKeyOnly reports whether a name of the kind runs for the use only
 // under a key a backend declares, so discovery drops it when no declared
 // key can be used with it: a service-account token signature (the token

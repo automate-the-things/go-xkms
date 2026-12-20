@@ -222,7 +222,6 @@ func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
 	assert.Equal(t, string(types.SigECDSAWithSHA256), byUse[string(cryptoagility.UseTransparencyLogSignature)])
 }
 
-
 // TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey: on an ECDSA-only
 // deployment no key-service wrap is offered, though a keyless rating
 // would admit RSA-OAEP under a hypothetical RSA-4096 key; a backend's
@@ -230,7 +229,7 @@ func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
 // round 11).
 func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 	resp := &types.AlgorithmsResponse{
-		Signing: []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
+		Signing:  []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
 		KeyWraps: []string{string(types.WrapRSAOAEPSHA256), string(types.WrapAES256KWP)},
 	}
 	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceWrap, MinStrength: 128}}}

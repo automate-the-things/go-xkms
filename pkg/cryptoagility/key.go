@@ -212,7 +212,6 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	return true
 }
 
-
 // luks2CipherKeyBits are the volume key sizes go-luks2 formats each LUKS2
 // cipher with: AES-XTS with a 256- or 512-bit key, split into two halves,
 // aes-cbc-essiv:sha256 with a 256-bit key. A keyed LUKS2 cipher check

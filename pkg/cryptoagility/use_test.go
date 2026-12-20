@@ -575,7 +575,6 @@ func TestChoose_LUKS2FormatDefaultRetiredOrUnsupported(t *testing.T) {
 	}
 }
 
-
 // A keyed LUKS2 cipher check rates AES-XTS by the volume key size's XTS
 // reading and admits a cipher only under a key size it is formatted with,
 // as discovery pairs them (finding 5 of #3319 round 11): under a 256-bit

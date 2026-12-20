@@ -95,7 +95,6 @@ func TestEndorsementIntermediates_SplitByStatus(t *testing.T) {
 	assert.Nil(t, r)
 }
 
-
 // The issuer discovery reads is the CA ACME finalization selects from the
 // persisted tenant record (finding 2 of #3319 round 11): the default
 // intermediate, else the root, else the global CA.

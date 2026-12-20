@@ -451,7 +451,6 @@ func TestFetchKeys_RSAVersionNotPublishedWhenRS256Denied(t *testing.T) {
 	}
 }
 
-
 // A rotated RSA version listed as PS256 is published while RS256 is
 // allowed, but not once a policy retires PS256 with its grace period over:
 // the recorded scheme's retirement is checked beside RS256 (finding 3 of

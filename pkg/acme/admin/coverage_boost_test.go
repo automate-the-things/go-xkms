@@ -386,7 +386,6 @@ func TestCoverageBoost_GetTenantSigningCA_FallbackFirstAvailableIntCA(t *testing
 	assert.Equal(t, cert, retCert)
 }
 
-
 // GetTenantSigningCA selects the tenant's CA under the read lock, so a
 // concurrent CA update under the write lock does not race with it
 // (finding 1 of #3319 round 11; caught by -race, and by the runtime's

@@ -373,7 +373,6 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
 	}
 }
 
-
 // TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature: retiring the
 // one signature a P-256 CA issues certificates with for the
 // certificate-issuer use is refused, though signed documents stay
