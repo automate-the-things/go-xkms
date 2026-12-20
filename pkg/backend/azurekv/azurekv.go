@@ -410,11 +410,11 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 	// For public key extensions, retrieve from Azure Key Vault
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
 		// Another tenant's public key is refused (go-xkms#3322).
-		name, err := b.checkTenant(ctx, attrs)
+		name, version, err := b.checkTenantVersion(ctx, attrs)
 		if err != nil {
 			return nil, err
 		}
-		pubKey, err := b.client.GetPublicKey(ctx, name, "")
+		pubKey, err := b.client.GetPublicKey(ctx, name, version)
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
 		}
@@ -724,7 +724,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	}
 
 	// Only the owner's tenant signs with a key (go-xkms#3322).
-	name, err := b.checkTenant(ctx, attrs)
+	name, version, err := b.checkTenantVersion(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +746,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	}
 
 	// Perform signing
-	resp, err := b.client.Sign(ctx, name, "", params, nil)
+	resp, err := b.client.Sign(ctx, name, version, params, nil)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "Azure Key Vault sign operation failed", Err: err}
 	}
@@ -803,7 +803,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	// Only the owner's tenant verifies with a key (go-xkms#3292).
-	name, err := b.checkTenant(ctx, attrs)
+	name, version, err := b.checkTenantVersion(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -816,7 +816,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	// Perform verification
-	resp, err := b.client.Verify(ctx, name, "", params, nil)
+	resp, err := b.client.Verify(ctx, name, version, params, nil)
 	if err != nil {
 		return &errs.Wrapped{Msg: "Azure Key Vault verify operation failed", Err: err}
 	}
@@ -1387,14 +1387,34 @@ func (b *Backend) reserveName(ctx context.Context, attrs *types.KeyAttributes) (
 // owner tags (ownedKey); a missing key is ErrKeyNotFound. Every use of a key
 // calls it before it touches the key or its record.
 func (b *Backend) checkTenant(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
-	name, found, err := b.ownedKey(ctx, attrs)
+	name, _, err := b.checkTenantVersion(ctx, attrs)
+	return name, err
+}
+
+// checkTenantVersion is checkTenant that also returns the version whose
+// owner tags it checked. Key Vault tags belong to a version, so an
+// operation that uses the key passes this version to Key Vault: a rotation
+// between the check and the use never lets it use a version whose owner it
+// did not check (go-xkms#3292).
+func (b *Backend) checkTenantVersion(ctx context.Context, attrs *types.KeyAttributes) (name, version string, err error) {
+	name, resp, found, err := b.findKey(ctx, attrs)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !found {
-		return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return "", "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
-	return name, nil
+	if err := checkOwnerTags("key", name, resp.Tags, attrs); err != nil {
+		return "", "", err
+	}
+	if resp.Key == nil || resp.Key.KID == nil {
+		return "", "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("key %q has no version", name)}
+	}
+	version, err = parseKeyVersion(*resp.Key.KID)
+	if err != nil {
+		return "", "", err
+	}
+	return name, version, nil
 }
 
 // vaultKeyFound reports, from the answer to a GetKey of name, whether the
@@ -1505,33 +1525,6 @@ type azurekvDecrypter struct {
 	version   string
 }
 
-// resolveKeyVersion returns the current version identifier of the named
-// key, parsed from the key identifier (KID) Azure Key Vault reports for its
-// latest version. Callers that must stay pinned to a specific version
-// regardless of later rotations (Signer and Decrypter) resolve it once at
-// construction and pass it explicitly on every subsequent operation instead
-// of the empty string, which Azure would otherwise resolve to whatever is
-// latest at call time.
-//
-// As with GetKey, only an HTTP 404 -- Key Vault's signal that the key
-// genuinely does not exist -- is reported as ErrKeyNotFound. Any other
-// failure (throttling, a transport fault, an RBAC/authorization denial)
-// becomes ErrKeyRetrievalFailed so it is never conflated with "no key yet".
-func (b *Backend) resolveKeyVersion(ctx context.Context, name string) (string, error) {
-	resp, err := b.client.GetKey(ctx, name, "", nil)
-	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-			return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
-		}
-		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
-	}
-	if resp.Key == nil || resp.Key.KID == nil {
-		return "", &errs.Detail{Err: ErrKeyNotFound, Detail: name}
-	}
-	return parseKeyVersion(*resp.Key.KID)
-}
-
 // parseKeyVersion extracts the version segment from an Azure Key Vault key
 // identifier, which has the form
 // "https://{vault}.vault.azure.net/keys/{name}/{version}".
@@ -1564,16 +1557,11 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	// Only the owner's tenant signs with a key (go-xkms#3322).
-	name, err := b.checkTenant(ctx, attrs)
-	if err != nil {
-		return nil, err
-	}
-
-	// Resolve the current key version and pin the signer to it, so Public()
-	// always matches the exact version Sign() uses even if the key is
-	// rotated later.
-	version, err := b.resolveKeyVersion(ctx, name)
+	// Only the owner's tenant signs with a key (go-xkms#3322). The
+	// returned object is pinned to the version whose owner tags were
+	// checked, so Public() and every later call use that exact version even
+	// if the key is rotated later (go-xkms#3292).
+	name, version, err := b.checkTenantVersion(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1614,16 +1602,11 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, err
 	}
 
-	// Only the owner's tenant decrypts with a key (go-xkms#3322).
-	name, err := b.checkTenant(ctx, attrs)
-	if err != nil {
-		return nil, err
-	}
-
-	// Resolve the current key version and pin the decrypter to it, so
-	// Public() always matches the exact version Decrypt() uses even if the
-	// key is rotated later.
-	version, err := b.resolveKeyVersion(ctx, name)
+	// Only the owner's tenant decrypts with a key (go-xkms#3322). The
+	// returned object is pinned to the version whose owner tags were
+	// checked, so Public() and every later call use that exact version even
+	// if the key is rotated later (go-xkms#3292).
+	name, version, err := b.checkTenantVersion(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}

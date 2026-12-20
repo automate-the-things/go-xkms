@@ -31,7 +31,7 @@ import (
 
 // TestBackend_Signer_ResolveKeyVersion_NotFound verifies that an HTTP 404
 // ResponseError encountered while resolving a key's current version (the
-// GetKey call resolveKeyVersion makes on behalf of Signer/Decrypter) is
+// GetKey call checkTenantVersion makes on behalf of Signer/Decrypter) is
 // classified as backend.ErrKeyNotFound, matching GetKey's own contract
 // (go-xkms#808).
 func TestBackend_Signer_ResolveKeyVersion_NotFound(t *testing.T) {
