@@ -49,6 +49,8 @@ func rotateRSAAttrs(cn string) *types.KeyAttributes {
 func TestCompositeRotateKey_DelegatesToRotatingBackend(t *testing.T) {
 	ctx := context.Background()
 	provider := backmocks.NewMockBackend()
+	// Only the Azure and GCP providers rotate in place (go-xkms#3292).
+	provider.TypeFunc = func() types.BackendType { return types.BackendTypeAzureKV }
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storagemocks.NewMockCertStorage()})
 	require.NoError(t, err)
 
