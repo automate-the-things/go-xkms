@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -220,4 +221,81 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 	check("no tenant records")
 	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": caCert, "tenant-b": caCert}})
 	check("matching issuer")
+}
+
+
+// TestCAIssuance_FailedPolicyStoreRefusesBothVerbs: a policy store that
+// could not be opened (SetCryptoPolicyStoreFailed) is no empty policy:
+// both verbs refuse with the store's fault, while a deployment with no
+// store at all issues as before (finding 1 of #3319 round 15).
+func TestCAIssuance_FailedPolicyStoreRefusesBothVerbs(t *testing.T) {
+	svc, _ := newIssuanceService(t)
+	ctx := tenantCtx("tenant-a")
+	cause := errors.New("policy store unreadable")
+	svc.SetCryptoPolicyStoreFailed(cause)
+	for name, issue := range issuanceVerbs(svc) {
+		err := issue(ctx)
+		require.ErrorIs(t, err, cause, name)
+	}
+
+	svc.SetCryptoPolicyStore(nil)
+	for name, issue := range issuanceVerbs(svc) {
+		assert.NoError(t, issue(ctx), name+": no store wired")
+	}
+}
+
+// TestCAIssuance_IssuerMatchedByCertificateNotKey: a tenant whose issuer
+// is another CA certificate over the service CA's own key (another
+// subject, so other constraints and chain) gets no certificate from the
+// service CA; the very certificate is accepted (finding 4 of #3319 round
+// 15).
+func TestCAIssuance_IssuerMatchedByCertificateNotKey(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	own := selfSignedCA(t, "Service Root", key)
+	other := selfSignedCA(t, "Constrained Intermediate", key)
+	svc := setupServiceWithCA(t, &mockCA{
+		signCSRCert:  createSelfSignedCert(t),
+		cert:         own,
+		bundlePEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: own.Raw}),
+		issueCertPEM: []byte("cert"),
+		issueSerial:  "01",
+		initialized:  true,
+	})
+	ctx := tenantCtx("tenant-a")
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": other}})
+	for name, issue := range issuanceVerbs(svc) {
+		err := issue(ctx)
+		require.ErrorIs(t, err, ErrNotConfigured, name)
+		assert.Contains(t, err.Error(), "Constrained Intermediate", name)
+	}
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": own}})
+	for name, issue := range issuanceVerbs(svc) {
+		assert.NoError(t, issue(ctx), name)
+	}
+}
+
+// TestCAIssuance_IssuerPolicyAppliesOnlyToUnitCertificates: a tenant that
+// retires its issuer's signature for the certificate-issuer use, which
+// governs unit and node certificates, loses its server certificates but
+// keeps code-signing certificates under the same CA (finding 5 of #3319
+// round 15).
+func TestCAIssuance_IssuerPolicyAppliesOnlyToUnitCertificates(t *testing.T) {
+	svc, _ := newIssuanceService(t)
+	ctx := tenantCtx("tenant-a")
+	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+	for name, issue := range issuanceVerbs(svc) {
+		require.ErrorIs(t, issue(ctx), ErrNotConfigured, name+": unit certificate")
+	}
+	_, err = svc.SignCSR(ctx, &transport.SignCSRRequest{
+		CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
+		Profile:      "code-signing",
+		ValidityDays: 365,
+	})
+	assert.NoError(t, err, "SignCSR code-signing")
+	_, err = svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
+		CommonName: "signer.example", Profile: "code-signing", ValidityDays: 30,
+	})
+	assert.NoError(t, err, "IssueCertificate code-signing")
 }

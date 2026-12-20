@@ -15,7 +15,6 @@ package xkms
 
 import (
 	"context"
-	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -188,7 +187,7 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseOtherIssuer(ctx, ca, "sign csr"); err != nil {
+	if err := s.refuseOtherIssuer(ctx, ca, "sign csr", req.Profile); err != nil {
 		return nil, err
 	}
 
@@ -233,33 +232,38 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	}, nil
 }
 
-// refuseOtherIssuer refuses a CSR of the caller's tenant unless ca, the
-// one CA SignCSR signs with, holds the key of the tenant's issuer as
-// tenantIssuer resolves it, the issuer algorithm discovery reports
-// (tenantIssuerKey): a tenant whose certificates another CA issues, or
-// whose issuer cannot be resolved, gets no certificate from a CA discovery
-// does not name.
 // refuseOtherIssuer refuses to issue a certificate of the caller's tenant
-// (op names the verb: SignCSR and IssueCertificate both call it) unless
-// ca, the one CA either verb signs with, is the tenant's issuer and its
-// signature is one the policies still allow. The issuer is the one
-// tenantIssuer resolves, whose algorithm discovery reports
-// (tenantIssuerKey): a tenant whose certificates another CA issues, or
-// whose issuer cannot be resolved, gets no certificate from a CA discovery
-// does not name. Its key is then rated under the operator policy and the
-// tenant's for the certificate-issuer use, so a signature either retires
-// is out of new use even when the issuer is the service-wide CA. Without
-// tenant records, and with no policy restricting that use, there is
-// nothing to check: tenantIssuer is ca.
-func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op string) error {
+// under profile (op names the verb: SignCSR and IssueCertificate both call
+// it) unless ca, the one CA either verb signs with, is the tenant's issuer
+// and, for a unit or node certificate, its signature is one the policies
+// still allow. The issuer is the certificate tenantIssuer resolves, whose
+// algorithm discovery reports (tenantIssuerKey): a tenant whose
+// certificates another CA certificate issues, even one over the same key
+// (another subject, name constraints or chain), or whose issuer cannot be
+// resolved, gets no certificate from a CA discovery does not name. For a
+// unit or node certificate (issuerPolicyProfile) the issuer's key is then
+// rated under the operator policy and the tenant's for the
+// certificate-issuer use, so a signature either retires is out of new use
+// even when the issuer is the service-wide CA; other profiles are not
+// that use's (docs/crypto-agility/engineering.md §3). A policy store that
+// could not be opened refuses: only a deployment with no store at all has
+// no policy. Without tenant records, and with no policy restricting that
+// use, there is nothing to check: tenantIssuer is ca.
+func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op, profile string) error {
 	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
-	operator, tenantPolicy, err := s.CryptoPolicies(ctx)
-	switch {
-	case errors.Is(err, ErrNotConfigured):
-		// No policy store: no policy retires anything.
-		operator, tenantPolicy = nil, nil
-	case err != nil:
-		return &ErrCAOperation{Operation: "read the crypto policies", Err: err}
+	var operator, tenantPolicy *cryptoagility.Policy
+	if issuerPolicyProfile(profile) {
+		var err error
+		operator, tenantPolicy, err = s.CryptoPolicies(ctx)
+		switch {
+		case err == nil:
+		case s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil && errors.Is(err, ErrNotConfigured):
+			// No policy store is wired: no policy retires anything.
+			operator, tenantPolicy = nil, nil
+		default:
+			// A recorded store fault, or a failed read, is no empty policy.
+			return &ErrCAOperation{Operation: "read the crypto policies", Err: err}
+		}
 	}
 	restricted := restrictsIssuerSignature(operator) || restrictsIssuerSignature(tenantPolicy)
 	if !records && !restricted {
@@ -282,7 +286,7 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op 
 		if issuer == nil {
 			return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: ErrCertNotFound}
 		}
-		if pub, ok := issuer.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(own.PublicKey) {
+		if !issuer.Equal(own) {
 			return fmt.Errorf("%w: %s: the certificates of tenant %q are issued by CA %q, not by this service's CA %q",
 				ErrNotConfigured, op, tenant, issuer.Subject.CommonName, own.Subject.CommonName)
 		}
@@ -303,6 +307,28 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op 
 			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
 	}
 	return nil
+}
+
+// unitCertificateProfiles are the CA profiles of unit and node
+// certificates, the TLS certificates a unit or node presents in a
+// handshake, whose issuer signature the certificate-issuer use governs
+// (docs/crypto-agility/engineering.md §3): the server, client and
+// tls-peer leaves and the ACME leaf. The empty profile selects the CA's
+// default TLS leaf.
+var unitCertificateProfiles = []string{"", "server", "client", "tls-peer", "acme-leaf"}
+
+// issuerPolicyProfile reports whether a certificate under profile is a
+// unit or node certificate, the only one the certificate-issuer policy
+// applies to. Profile names match case-insensitively, as the CA's profile
+// registry matches them.
+func issuerPolicyProfile(profile string) bool {
+	profile = strings.TrimSpace(profile)
+	for _, unit := range unitCertificateProfiles {
+		if strings.EqualFold(profile, unit) {
+			return true
+		}
+	}
+	return false
 }
 
 // loginProfiles are the CA profiles of TLS client (login) certificates: the
@@ -528,7 +554,7 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseOtherIssuer(ctx, ca, "issue certificate"); err != nil {
+	if err := s.refuseOtherIssuer(ctx, ca, "issue certificate", req.Profile); err != nil {
 		return nil, err
 	}
 
