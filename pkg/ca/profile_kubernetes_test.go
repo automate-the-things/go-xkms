@@ -213,6 +213,46 @@ func TestKubernetesClient_IssuerSubjectAuthenticates(t *testing.T) {
 	}
 }
 
+
+// TestKubernetesClient_RevokeDeleteKeysLeavesStoredNamesake revokes a
+// kubernetes-client certificate with DeleteKeys while the certificate store
+// holds another certificate under the same common name: the Kubernetes
+// certificate was never stored by name, so the revocation succeeds and the
+// namesake stays.
+func TestKubernetesClient_RevokeDeleteKeysLeavesStoredNamesake(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	namesake := kubeIssuerCert(t, c, &x509.Certificate{Subject: pkix.Name{CommonName: "alice"}}, "")
+	if err := c.certStore.StoreCertificate(namesake.cert); err != nil {
+		t.Fatalf("store namesake: %v", err)
+	}
+	cert, err := c.SignCSR(context.Background(), kubeCSR(t, newECKey(t, elliptic.P256()), pkix.Name{}, nil, nil, nil), &SignOptions{
+		TenantID: testTenant, Signer: k.key, IssuerCert: k.cert,
+		Profile:    ProfileNameKubernetesClient,
+		RawSubject: kubeClientSubject(t, "alice", []string{"dev"}),
+	})
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	if err := c.RevokeCert(context.Background(), cert, RevokeOptions{DeleteKeys: true}); err != nil {
+		t.Fatalf("revoke with DeleteKeys: %v", err)
+	}
+	stored, err := c.certStore.GetCertificate("alice")
+	if err != nil || !stored.Equal(namesake.cert) {
+		t.Fatalf("namesake after revoke = %v, %v; want it kept", stored, err)
+	}
+	if revoked, err := c.IsRevoked(cert.SerialNumber); err != nil || !revoked {
+		t.Fatalf("IsRevoked = %v, %v; want revoked", revoked, err)
+	}
+	// Revoking the namesake itself still deletes it by name.
+	if err := c.RevokeCert(context.Background(), namesake.cert, RevokeOptions{DeleteKeys: true}); err != nil {
+		t.Fatalf("revoke namesake: %v", err)
+	}
+	if _, err := c.certStore.GetCertificate("alice"); err == nil {
+		t.Fatal("namesake still stored after its own revocation with DeleteKeys")
+	}
+}
+
 func TestKubernetesClient_CSRNamingItsOwnGroupsIsRefused(t *testing.T) {
 	c := setupTestCA(t)
 	k := kubeCluster(t, c, testTenant)
