@@ -16,6 +16,7 @@ package ca
 import (
 	"crypto/x509"
 	"encoding/asn1"
+	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -70,20 +71,23 @@ func (p *tlsPeerProfile) Apply(template *x509.Certificate, request *CertificateR
 }
 
 // ValidateCSR implements CSRValidator: a CSR whose basic constraints assert
-// cA or carry a path length is refused.
+// cA or carry a path length, of any value, is refused.
 func (p *tlsPeerProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 	for _, ext := range csr.Extensions {
 		if !ext.Id.Equal(oidBasicConstraintsExt) {
 			continue
 		}
+		// The path length is decoded as a pointer so its presence is known
+		// whatever value it encodes: a negative integer is invalid and still
+		// a path length, so no sentinel value can stand for "absent".
 		var constraints struct {
-			IsCA       bool `asn1:"optional"`
-			MaxPathLen int  `asn1:"optional,default:-1"`
+			IsCA       bool     `asn1:"optional"`
+			MaxPathLen *big.Int `asn1:"optional"`
 		}
 		if rest, err := asn1.Unmarshal(ext.Value, &constraints); err != nil || len(rest) > 0 {
 			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the requested basic constraints do not decode"}
 		}
-		if constraints.IsCA || constraints.MaxPathLen >= 0 {
+		if constraints.IsCA || constraints.MaxPathLen != nil {
 			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the CSR requests a CA certificate"}
 		}
 	}

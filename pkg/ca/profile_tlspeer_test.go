@@ -68,6 +68,10 @@ func TestTLSPeer_RefusesACARequest(t *testing.T) {
 		"cA true":        requestedExtension(t, oidBasicConstraintsExt, basicConstraints{IsCA: true, MaxPathLen: -1}),
 		"path length":    requestedExtension(t, oidBasicConstraintsExt, basicConstraints{MaxPathLen: 0}),
 		"does not parse": {Id: oidBasicConstraintsExt, Value: []byte{0x01}},
+		// SEQUENCE { INTEGER -1 }: an explicitly encoded negative path
+		// length is invalid and still a path length.
+		"negative path length": {Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x03, 0x02, 0x01, 0xff}},
+		"cA false, negative path length": {Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x06, 0x01, 0x01, 0x00, 0x02, 0x01, 0xff}},
 	}
 	for name, ext := range csrs {
 		t.Run("csr/"+name, func(t *testing.T) {
