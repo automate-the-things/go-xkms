@@ -30,7 +30,7 @@ func CommandFamilies() []CommandCategory {
 		CategoryOIDC, CategoryPassword, CategoryPIN, CategoryPIV,
 		CategoryPlatform, CategoryServer, CategoryAlgorithms,
 		CategoryCluster, CategoryRebalance, CategoryBootstrap, CategoryACME,
-		CategorySSH, CategoryPKCS11, CategoryAttestation,
+		CategorySSH, CategoryPKCS11, CategoryAttestation, CategoryCryptoPolicy,
 	}
 }
 

@@ -242,6 +242,7 @@ func AllCommands() []CommandDefinition {
 		SSHCommands(),
 		PKCS11Commands(),
 		AttestationCommands(),
+		CryptoPolicyCommands(),
 		ServerCommands(),
 		AlgorithmsCommands(),
 		PlatformCommands(),
