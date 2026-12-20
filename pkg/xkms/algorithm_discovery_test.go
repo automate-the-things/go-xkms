@@ -15,6 +15,8 @@ package xkms
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -112,6 +114,48 @@ func TestAlgorithms_AnonymousGetsNoTenantSet(t *testing.T) {
 	stored := byUse[string(cryptoagility.UseStoredSecret)]
 	assert.Contains(t, stored.Allowed, string(types.AEADAES256GCM), "a use without policy allows every supported name")
 	assert.Equal(t, string(types.AEADAES256GCM), stored.Default)
+}
+
+// TestAlgorithms_DefaultIsWhatTheUseSelects: discovery reports the
+// default a call would really select: the format's own value where the
+// policies permit it, and for a use whose default is the CA key's
+// algorithm, the name chosen under that key; with no CA, no default.
+func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
+	defaults := func(svc *XKMSService) map[string]string {
+		got, err := svc.Algorithms(tenantCtx("tenant-a"))
+		require.NoError(t, err)
+		require.NotNil(t, got.Allowed)
+		out := make(map[string]string)
+		for _, u := range got.Allowed.Uses {
+			out[u.Use] = u.Default
+		}
+		return out
+	}
+	svc := newCryptoPolicyService(t)
+	d := defaults(svc)
+	assert.Equal(t, cryptoagility.UseImageLayerCipher.FormatDefault(), d[string(cryptoagility.UseImageLayerCipher)])
+	assert.Equal(t, cryptoagility.UseLUKS2Cipher.FormatDefault(), d[string(cryptoagility.UseLUKS2Cipher)])
+	assert.Empty(t, d[string(cryptoagility.UseCertificateIssuerSignature)], "no CA key, no key-derived default")
+
+	// The CA key the service reads is the one the defaults are chosen under.
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Discovery Root", edKey)})
+	signer := svc.signerKey()
+	require.NotNil(t, signer)
+	assert.Equal(t, cryptoagility.Name(types.AlgorithmEd25519), signer.Algorithm)
+
+	resp := &types.AlgorithmsResponse{Signatures: []string{
+		string(types.SigEd25519), string(types.SigECDSAWithSHA384), string(types.QuantumAlgorithmMLDSA87)}}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer)
+	require.NoError(t, err)
+	byUse := make(map[string]string)
+	for _, u := range got.Uses {
+		byUse[u.Use] = u.Default
+	}
+	for _, u := range []cryptoagility.Use{cryptoagility.UseCertificateIssuerSignature, cryptoagility.UseTransparencyLogSignature} {
+		assert.Equal(t, string(types.SigEd25519), byUse[string(u)], "%s takes the CA key's algorithm, not the strongest name", u)
+	}
 }
 
 // TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery

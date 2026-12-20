@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
@@ -133,5 +134,25 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	return allowedAlgorithms(resp, tenant, operator, tenantPolicy)
+	return allowedAlgorithms(resp, tenant, operator, tenantPolicy, s.signerKey())
+}
+
+// signerKey is the CA key that signs certificates and transparency-log
+// heads, as the policies rate it, for the defaults of the uses that take
+// that key's algorithm; nil when no CA is initialized or its key cannot be
+// read or rated.
+func (s *XKMSService) signerKey() *cryptoagility.Key {
+	ca := s.ca.load()
+	if ca == nil || !ca.IsInitialized() {
+		return nil
+	}
+	cert, err := ca.CACertificate()
+	if err != nil || cert == nil {
+		return nil
+	}
+	key, err := cryptoagility.KeyFromPublic(cert.PublicKey)
+	if err != nil {
+		return nil
+	}
+	return key
 }

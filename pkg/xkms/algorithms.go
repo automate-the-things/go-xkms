@@ -16,6 +16,7 @@ package xkms
 import (
 	"cmp"
 	"crypto/fips140"
+	"errors"
 	"slices"
 	"sort"
 
@@ -164,9 +165,13 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 }
 
 // allowedAlgorithms returns, per use, the supported names of resp that the
-// operator and tenant policies allow, and the name each use would choose.
-// A nil policy limits nothing.
-func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy) (*types.AllowedAlgorithms, error) {
+// operator and tenant policies allow, and the default each use would really
+// select: the format's own value of a use whose default it is, when the
+// policies permit it (cryptoagility.ErrFormatDefault), and for a use whose
+// default is the signing key's algorithm the name chosen under signer, the
+// CA key that signs certificates and transparency-log heads. With no signer
+// such a use reports no default. A nil policy limits nothing.
+func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
 	supported := supportedSet(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
@@ -180,12 +185,35 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		}
 		slices.Sort(names)
 		au := types.AllowedUse{Use: string(use), Allowed: names}
-		if chosen, err := cryptoagility.Choose(use, allowed, operator, tenantPolicy, nil); err == nil {
-			au.Default = string(chosen)
-		}
+		au.Default = useDefault(use, supported, allowed, operator, tenantPolicy, signer)
 		out.Uses = append(out.Uses, au)
 	}
 	return out, nil
+}
+
+// useDefault is the default a call of the use would select, "" when it
+// would select none: the format's own value when Choose defers to it, and
+// for a key-derived use the choice under signer (no default without one).
+func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) string {
+	var key *cryptoagility.Key
+	if use.DefaultSource() == cryptoagility.DefaultFromKey {
+		if signer == nil {
+			return ""
+		}
+		keyed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, signer)
+		if err != nil {
+			return ""
+		}
+		allowed, key = keyed, signer
+	}
+	chosen, err := cryptoagility.Choose(use, allowed, operator, tenantPolicy, key)
+	switch {
+	case errors.Is(err, cryptoagility.ErrFormatDefault):
+		return use.FormatDefault()
+	case err != nil:
+		return ""
+	}
+	return string(chosen)
 }
 
 // mergeAlgorithm adds the backend name, curves and key sizes to an existing
