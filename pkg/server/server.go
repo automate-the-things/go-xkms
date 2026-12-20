@@ -2681,6 +2681,10 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA database", Err: err}
 	}
+	issuanceLog, err := s.caIssuanceLog()
+	if err != nil {
+		return &ErrCAInit{Operation: "open CA issuance log", Err: err}
+	}
 	trustedCA, err := compose.BuildCA(s.ctx, compose.CAParams{
 		Config:          s.config.CA,
 		DAOs:            daos,
@@ -2689,12 +2693,9 @@ func (s *Server) initializeCA() error {
 		AuditLogger:     s.auditLogger,
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
-		// Internal opt-out, never set from configuration: no node has a
-		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and BuildCA warns so on s.logger (#2661).
-		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes this opt-out.
-		UnloggedIssuance: true,
+		// Every certificate the node's CA issues has its cert-issued
+		// entry in the CA database's verifiable log (#2661).
+		IssuanceLog: issuanceLog,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}

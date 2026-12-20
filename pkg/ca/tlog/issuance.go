@@ -33,6 +33,15 @@ import (
 // client IssuanceLog is given.
 const IssuanceLogName = "ca-issuance"
 
+// IssuanceLogOriginPrefix begins the origin line of a tenant's issuance
+// log checkpoints (C2SP tlog-checkpoint): the prefix and the tenant ID.
+const IssuanceLogOriginPrefix = "go-xkms/" + IssuanceLogName + "/"
+
+// IssuanceLogOrigin is the checkpoint origin of tenantID's issuance log.
+func IssuanceLogOrigin(tenantID string) string {
+	return IssuanceLogOriginPrefix + tenantID
+}
+
 var (
 	// ErrNoVlogClient refuses an IssuanceLog built without a verifiable-log
 	// client.
@@ -165,7 +174,7 @@ func (l *IssuanceLog) ensureLog(ctx context.Context, tenant string) error {
 		return err
 	}
 	if !exists {
-		if _, cerr := l.vlog.VlogCreate(ctx, &vlogwire.CreateRequest{Log: IssuanceLogName}); cerr != nil {
+		if _, cerr := l.vlog.VlogCreate(ctx, &vlogwire.CreateRequest{Log: IssuanceLogName, Origin: IssuanceLogOrigin(tenant)}); cerr != nil {
 			// Another node may have created it in between.
 			if exists, err = l.logExists(ctx); err != nil || !exists {
 				return fmt.Errorf("tlog: create %s: %w", IssuanceLogName, cerr)
