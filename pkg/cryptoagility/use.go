@@ -132,6 +132,11 @@ type useInfo struct {
 	// DefaultFromFormat; empty when §3 leaves it to the format's
 	// implementation (pkg/luks).
 	formatDefault string
+	// formatStrength, formatHashOutput and formatClass rate the format's
+	// default for the policy of a use that has kinds, as Strength,
+	// HashOutput and ClassOf rate a name; zero for a use with none.
+	formatStrength, formatHashOutput int
+	formatClass                      Class
 }
 
 // ocicryptDefaultCipher is the ocicrypt default layer cipher.
@@ -146,14 +151,22 @@ func fromFormat(u Use, kinds []Kind, value string) useInfo {
 	return useInfo{use: u, kinds: kinds, source: DefaultFromFormat, formatDefault: value}
 }
 
+// fromRatedFormat builds the row of a format default that a policy
+// limits: its strength, hash output and class (see useInfo).
+func fromRatedFormat(u Use, kinds []Kind, value string, strength, hashOutput int, class Class) useInfo {
+	info := fromFormat(u, kinds, value)
+	info.formatStrength, info.formatHashOutput, info.formatClass = strength, hashOutput, class
+	return info
+}
+
 func fromKey(u Use, kinds []Kind) useInfo {
 	return useInfo{use: u, kinds: kinds, source: DefaultFromKey}
 }
 
 // useTable is contract §3, in its order. The LUKS2 uses carry LUKS2
 // header values, which the identifier table does not name: they have no
-// kind, so a policy lists them for their minimums only and pkg/luks
-// enforces the values.
+// kind, so a policy sets no name, minimum or class for them (Validate
+// refuses one) and pkg/luks sets the values.
 var useTable = []useInfo{
 	fromName(UseKeyReleaseWrap, []Kind{KindSuite},
 		Name(dhkemPrefix+string(types.CurveP256)+suiteSeparator+
@@ -162,7 +175,8 @@ var useTable = []useInfo{
 	fromName(UseMeasurementLogDigest, []Kind{KindHash}, Name(types.HashSHA384)),
 	fromName(UseImageLayerKeyWrap, []Kind{KindKeyWrap, KindSuite}, Name(types.WrapAES256KWP)),
 	fromName(UseStateDataKey, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
-	fromFormat(UseImageLayerCipher, []Kind{KindAEAD}, ocicryptDefaultCipher),
+	// AES-256-CTR with HMAC-SHA256: 256-bit AES, a 256-bit HMAC output.
+	fromRatedFormat(UseImageLayerCipher, []Kind{KindAEAD}, ocicryptDefaultCipher, 256, 256, ClassClassical),
 	fromName(UseSignedDocument, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
 	fromName(UseUnitCertificateKey, []Kind{KindKeyAlgorithm}, Name(types.AlgorithmECDSA)),
 	fromName(UseUnitCertificateCurve, []Kind{KindCurve}, Name(types.CurveP256)),

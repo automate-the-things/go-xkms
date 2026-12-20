@@ -34,8 +34,11 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 		if err != nil || parsed != u {
 			t.Errorf("ParseUse(%q) = %q, %v", u, parsed, err)
 		}
-		if err := (&Policy{Uses: []UsePolicy{{Use: u, MinStrength: 128}}}).Validate(); err != nil {
+		if err := (&Policy{Uses: []UsePolicy{{Use: u}}}).Validate(); err != nil {
 			t.Errorf("%s: a policy naming the use: %v", u, err)
+		}
+		if err := (&Policy{Uses: []UsePolicy{{Use: u, MinStrength: 128}}}).Validate(); (err == nil) != (len(u.Kinds()) > 0) {
+			t.Errorf("%s: a minimum on the use: %v", u, err)
 		}
 		defaults := u.Defaults()
 		switch u.DefaultSource() {
@@ -43,7 +46,7 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 			if len(defaults) != 0 {
 				t.Errorf("%s: format default with names %v", u, defaults)
 			}
-			if _, err := Choose(u, NewSet()); !errors.Is(err, ErrFormatDefault) {
+			if _, err := Choose(u, NewSet(), nil, nil); !errors.Is(err, ErrFormatDefault) {
 				t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 			}
 			continue
@@ -80,7 +83,7 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 			t.Errorf("%s: Allowed: %v", u, err)
 			continue
 		}
-		got, err := Choose(u, allowed)
+		got, err := Choose(u, allowed, nil, nil)
 		if err != nil || got != defaults[0] {
 			t.Errorf("%s: Choose = %q, %v; want the default %q", u, got, err, defaults[0])
 		}
@@ -233,8 +236,115 @@ func TestKeyDerivedDefault(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Allowed: %v", u, err)
 		}
-		if got, err := Choose(u, allowed); err != nil || got != Name(types.SigEd25519) {
+		if got, err := Choose(u, allowed, nil, nil); err != nil || got != Name(types.SigEd25519) {
 			t.Errorf("%s: Choose = %q, %v; want the key's %q", u, got, err, types.SigEd25519)
+		}
+	}
+}
+
+// TestKeyDerivedAllowed_FilteredByKeyAlgorithm: with a key that names no
+// set of names, a use whose default is the key's algorithm allows only
+// the names that sign with that algorithm.
+func TestKeyDerivedAllowed_FilteredByKeyAlgorithm(t *testing.T) {
+	supported := NewSet()
+	for _, id := range Identifiers() {
+		supported[id.Name] = struct{}{}
+	}
+	for _, tc := range []struct {
+		key  *Key
+		want Set
+	}{
+		{&Key{Algorithm: Name(types.AlgorithmEd25519)}, NewSet(Name(types.SigEd25519))},
+		{&Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)},
+			NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512))},
+		{&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, NewSet(Name(types.QuantumAlgorithmMLDSA65))},
+		{&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}, NewSet(
+			Name(types.SigSHA256WithRSAPSS), Name(types.SigSHA384WithRSAPSS), Name(types.SigSHA512WithRSAPSS),
+			Name(types.SigSHA256WithRSA), Name(types.SigSHA384WithRSA), Name(types.SigSHA512WithRSA))},
+	} {
+		for _, u := range []Use{UseTransparencyLogSignature, UseCertificateIssuerSignature} {
+			allowed, err := Allowed(u, supported, nil, nil, tc.key)
+			if err != nil {
+				t.Fatalf("%s under %s: Allowed: %v", u, tc.key.Algorithm, err)
+			}
+			if len(allowed) != len(tc.want) {
+				t.Errorf("%s under %s: allowed %v, want %v", u, tc.key.Algorithm, allowed, tc.want)
+				continue
+			}
+			for n := range tc.want {
+				if !allowed.Contains(n) {
+					t.Errorf("%s under %s: allowed %v, want %v", u, tc.key.Algorithm, allowed, tc.want)
+				}
+			}
+		}
+	}
+}
+
+// TestChoose_FormatDefaultUnderPolicy: the format's own default of the
+// image layer cipher is taken only when the policies permit it; one that
+// leaves it out gets the strongest allowed name, or nothing.
+func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
+	supported := NewSet()
+	for _, id := range Identifiers() {
+		supported[id.Name] = struct{}{}
+	}
+	u := UseImageLayerCipher
+	for _, tc := range []struct {
+		desc     string
+		operator *Policy
+		tenant   *Policy
+		want     Name
+		err      error
+	}{
+		{"no policy", nil, nil, "", ErrFormatDefault},
+		{"minimum the default meets", &Policy{Uses: []UsePolicy{{Use: u, MinStrength: 256}}}, nil, "", ErrFormatDefault},
+		{"operator allowed list", &Policy{Uses: []UsePolicy{{Use: u, Allowed: []Name{Name(types.AEADAES128GCM)}}}}, nil,
+			Name(types.AEADAES128GCM), nil},
+		{"tenant hash minimum", nil, &Policy{Uses: []UsePolicy{{Use: u, MinHashOutput: 384}}}, Name(types.AEADAES256GCM), nil},
+		{"class the default lacks", &Policy{Uses: []UsePolicy{{Use: u, RequiredClass: ClassPostQuantum}}}, nil,
+			"", ErrNoAllowedAlgorithm},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			allowed, err := Allowed(u, supported, tc.operator, tc.tenant, nil)
+			if err != nil {
+				t.Fatalf("Allowed: %v", err)
+			}
+			got, err := Choose(u, allowed, tc.operator, tc.tenant)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("Choose = %q, %v; want %v", got, err, tc.err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("Choose = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	bad := &Policy{Uses: []UsePolicy{{Use: u}, {Use: u}}}
+	if _, err := Choose(u, NewSet(), bad, nil); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("invalid operator policy: err = %v, want ErrInvalidPolicy", err)
+	}
+}
+
+// TestPolicyValidate_LUKS2TakesNoMinimum: a LUKS2 header value is no name,
+// so a policy that sets a minimum or a class for one is refused, and one
+// that only lists it is valid.
+func TestPolicyValidate_LUKS2TakesNoMinimum(t *testing.T) {
+	for _, u := range []Use{UseLUKS2Cipher, UseLUKS2KeySize, UseLUKS2KDF, UseLUKS2Integrity} {
+		if err := (&Policy{Uses: []UsePolicy{{Use: u}}}).Validate(); err != nil {
+			t.Errorf("%s listed: %v", u, err)
+		}
+		for _, up := range []UsePolicy{
+			{Use: u, MinStrength: 128}, {Use: u, MinRSAModulus: 3072},
+			{Use: u, MinHashOutput: 256}, {Use: u, RequiredClass: ClassClassical},
+		} {
+			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrInvalidPolicy) {
+				t.Errorf("%+v: err = %v, want ErrInvalidPolicy", up, err)
+			}
+		}
+		if _, err := Choose(u, NewSet(), &Policy{Uses: []UsePolicy{{Use: u}}}, nil); !errors.Is(err, ErrFormatDefault) {
+			t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 		}
 	}
 }

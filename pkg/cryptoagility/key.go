@@ -118,3 +118,40 @@ func usesRSA(kind Kind, name Name) bool {
 	}
 	return false
 }
+
+// canUse reports whether the key can be used with a name of the kind for
+// the use: the name is in Names (nil filters none), a name that uses an
+// RSA key has an RSA key, and for a use whose default is the key's
+// algorithm (DefaultFromKey) the name signs with the key's algorithm.
+func (k *Key) canUse(use Use, kind Kind, name Name) bool {
+	if k.Names != nil && !k.Names.Contains(name) {
+		return false
+	}
+	if usesRSA(kind, name) && k.Algorithm != Name(types.AlgorithmRSA) {
+		return false
+	}
+	if use.DefaultSource() == DefaultFromKey {
+		alg, ok := signatureKeyAlgorithm(name)
+		return ok && alg == k.Algorithm
+	}
+	return true
+}
+
+// signatureKeyAlgorithm returns the key algorithm a signature name signs
+// with: RSA for an RSA signature, ECDSA for an ECDSA one, the name itself
+// for Ed25519 and ML-DSA. A hybrid pair signs with two keys, which no
+// single key algorithm names, and returns false, as does any other name.
+func signatureKeyAlgorithm(name Name) (Name, bool) {
+	switch name {
+	case Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512):
+		return Name(types.AlgorithmECDSA), true
+	case Name(types.SigEd25519):
+		return Name(types.AlgorithmEd25519), true
+	case Name(types.QuantumAlgorithmMLDSA44), Name(types.QuantumAlgorithmMLDSA65), Name(types.QuantumAlgorithmMLDSA87):
+		return name, true
+	}
+	if rsaNames[name] && name != Name(types.AlgorithmRSA) {
+		return Name(types.AlgorithmRSA), true
+	}
+	return "", false
+}

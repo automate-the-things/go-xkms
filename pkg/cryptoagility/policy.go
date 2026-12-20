@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -99,6 +100,12 @@ func (p *Policy) Validate() error {
 		if up.RequiredClass < ClassNone || up.RequiredClass > ClassHybrid {
 			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.RequiredClass)
 		}
+		if len(up.Use.Kinds()) == 0 && (up.MinStrength != 0 || up.MinRSAModulus != 0 ||
+			up.MinHashOutput != 0 || up.RequiredClass != ClassNone) {
+			// A LUKS2 header value is no name of the identifier table:
+			// nothing here could rate it against a minimum or a class.
+			return fmt.Errorf("%w: use %s takes no name, so no minimum or class", ErrInvalidPolicy, up.Use)
+		}
 		for _, n := range up.Allowed {
 			if _, err := up.Use.KindOf(n); err != nil {
 				return err
@@ -147,6 +154,9 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 		bits, err := Strength(kind, name)
 		if key != nil {
 			bits = min(bits, keyBits)
+			if key.Algorithm == Name(types.AlgorithmRSA) {
+				bits, err = rsaKeyedStrength(kind, name, keyBits)
+			}
 		}
 		if err != nil || bits < up.MinStrength {
 			return false
@@ -154,7 +164,7 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	}
 	if up.MinRSAModulus > 0 && usesRSA(kind, name) {
 		modulus := minRSAModulus
-		if key != nil && key.Algorithm == Name(types.AlgorithmRSA) {
+		if key != nil {
 			modulus = key.Bits
 		}
 		if modulus < up.MinRSAModulus {
@@ -173,6 +183,46 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 		}
 	}
 	return true
+}
+
+// permitsFormat reports whether the use policy lets the format's own
+// default of the use into new use. That default is no name of the
+// identifier table, so an Allowed list, which names only such names,
+// leaves it out; the minimums and the class apply to its rating
+// (useInfo). A nil use policy permits it.
+func (up *UsePolicy) permitsFormat(u Use) bool {
+	if up == nil {
+		return true
+	}
+	info := useIndex[u]
+	if len(up.Allowed) > 0 {
+		return false
+	}
+	if up.MinStrength > 0 && info.formatStrength < up.MinStrength {
+		return false
+	}
+	if up.MinHashOutput > 0 && info.formatHashOutput > 0 && info.formatHashOutput < up.MinHashOutput {
+		return false
+	}
+	return up.RequiredClass == ClassNone || up.RequiredClass == info.formatClass
+}
+
+// rsaKeyedStrength rates a name of the kind under an RSA key of keyBits
+// strength. A name that uses the RSA key is rated by the key and not at
+// the smallest modulus (an RSA signature by the weaker of the key and its
+// digest's collision resistance); a name that does not is bounded by it.
+func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
+	if !usesRSA(kind, name) || strings.Contains(string(name), hybridSeparator) {
+		bits, err := Strength(kind, name)
+		return min(bits, keyBits), err
+	}
+	if _, err := Strength(kind, name); err != nil {
+		return 0, err
+	}
+	if out, ok := HashOutput(kind, name); ok && kind == KindSignature {
+		return min(keyBits, out/2), nil
+	}
+	return keyBits, nil
 }
 
 // RSAModulusPermitted reports whether an RSA key of modulus bits may be
@@ -196,7 +246,10 @@ func RSAModulusPermitted(use Use, bits int, operator, tenant *Policy) (bool, err
 // operator policy, then by the tenant policy, then by the key's own
 // algorithm. supported is what the build and its backends report. key is
 // the call's key, or nil for a call that names no key: a name outside its
-// Names is not allowed, and the policies' minimums apply to the key's own
+// Names is not allowed, nor a name that uses an RSA key under another
+// key, nor, for a use whose default is the key's algorithm
+// (DefaultFromKey), a name that signs with another algorithm than the
+// key's; the policies' minimums apply to the key's own
 // parameters (Key.Strength, its RSA modulus), not only to the name. A key
 // that cannot be rated is an error wrapping ErrInvalidKey or
 // ErrUnknownAlgorithm. A nil policy limits nothing. Both policies are
@@ -231,7 +284,7 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 		if !op.permits(kind, name, key, keyBits) || !tn.permits(kind, name, key, keyBits) {
 			continue
 		}
-		if key != nil && key.Names != nil && !key.Names.Contains(name) {
+		if key != nil && !key.canUse(use, kind, name) {
 			continue
 		}
 		out[name] = struct{}{}
@@ -244,15 +297,26 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 // strongest allowed name, ties broken by the lower name. With nothing
 // allowed it returns ErrNoAllowedAlgorithm, never a weaker choice outside
 // the set. A use whose default is the format's own value
-// (DefaultFromFormat) returns ErrFormatDefault: the caller takes
-// Use.FormatDefault. A use whose default is the key's algorithm
-// (DefaultFromKey) takes the strongest name of an allowed set computed
-// under that key.
-func Choose(use Use, allowed Set) (Name, error) {
+// (DefaultFromFormat) returns ErrFormatDefault when the operator and
+// tenant policies, the ones allowed was computed under, permit that value:
+// the caller takes Use.FormatDefault. When one of them leaves it out (an
+// Allowed list, which cannot name it, a minimum or a class it misses), the
+// use takes the strongest allowed name as any other does. A use whose
+// default is the key's algorithm (DefaultFromKey) takes the strongest
+// name of an allowed set computed under that key. An invalid policy is an
+// error, as in Allowed.
+func Choose(use Use, allowed Set, operator, tenant *Policy) (Name, error) {
 	if _, err := ParseUse(string(use)); err != nil {
 		return "", err
 	}
-	if use.DefaultSource() == DefaultFromFormat {
+	if err := operator.Validate(); err != nil {
+		return "", fmt.Errorf("operator policy: %w", err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return "", fmt.Errorf("tenant policy: %w", err)
+	}
+	if use.DefaultSource() == DefaultFromFormat &&
+		operator.forUse(use).permitsFormat(use) && tenant.forUse(use).permitsFormat(use) {
 		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
 	}
 	for _, d := range use.Defaults() {

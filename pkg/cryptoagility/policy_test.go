@@ -366,6 +366,46 @@ func TestAllowed_KeyParameters(t *testing.T) {
 	}
 }
 
+// TestAllowed_RSAKeyRatedByModulus: an RSA name under an RSA key is rated
+// by the key, so a 3072-bit key meets a 128-bit minimum with a SHA-256 or
+// stronger digest, and a 2048-bit key does not.
+func TestAllowed_RSAKeyRatedByModulus(t *testing.T) {
+	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 128}}}
+	pss := Name(types.SigSHA256WithRSAPSS)
+	for _, tc := range []struct {
+		bits int
+		want bool
+	}{{2048, false}, {3072, true}, {7680, true}} {
+		key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: tc.bits}
+		allowed := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key)
+		if allowed.Contains(pss) != tc.want {
+			t.Errorf("RSA %d: %s allowed = %v, want %v", tc.bits, pss, allowed.Contains(pss), tc.want)
+		}
+	}
+	// SHA-256 bounds the signature at 128 bits whatever the modulus.
+	op.Uses[0].MinStrength = 192
+	key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 7680}
+	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key)
+	if allowed.Contains(pss) || !allowed.Contains(Name(types.SigSHA384WithRSAPSS)) {
+		t.Errorf("RSA 7680 at 192 bits: allowed %v", sortedNames(allowed))
+	}
+}
+
+// TestAllowed_RSANameNeedsRSAKey: a name that uses an RSA key is not
+// allowed under a key of another algorithm.
+func TestAllowed_RSANameNeedsRSAKey(t *testing.T) {
+	key := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
+	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), nil, nil, key)
+	for n := range allowed {
+		if usesRSA(KindSignature, n) {
+			t.Errorf("%s allowed under an ECDSA key", n)
+		}
+	}
+	if !allowed.Contains(Name(types.SigECDSAWithSHA384)) {
+		t.Errorf("ECDSA-SHA384 not allowed under an ECDSA key: %v", sortedNames(allowed))
+	}
+}
+
 // TestAllowed_KeyUnrated: a key whose parameters cannot be rated is an
 // error, never a set that ignores the key.
 func TestAllowed_KeyUnrated(t *testing.T) {
@@ -387,7 +427,7 @@ func TestAllowed_KeyUnrated(t *testing.T) {
 }
 
 func TestChoose_DefaultWhenAllowed(t *testing.T) {
-	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil))
+	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil), nil, nil)
 	if err != nil || got != suiteP256 {
 		t.Fatalf("Choose = %q, %v; want the default %q", got, err, suiteP256)
 	}
@@ -412,7 +452,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 			NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA512)), Name(types.WrapRSAOAEPSHA256)},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
-			got, err := Choose(tc.use, tc.allowed)
+			got, err := Choose(tc.use, tc.allowed, nil, nil)
 			if err != nil {
 				t.Fatalf("Choose: %v", err)
 			}
@@ -425,7 +465,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 
 func TestChoose_NothingAllowed(t *testing.T) {
 	for _, allowed := range []Set{nil, NewSet(), NewSet(Name(types.HashSHA256))} {
-		got, err := Choose(UseKeyReleaseWrap, allowed)
+		got, err := Choose(UseKeyReleaseWrap, allowed, nil, nil)
 		if !errors.Is(err, ErrNoAllowedAlgorithm) || got != "" {
 			t.Fatalf("Choose(%v) = %q, %v; want ErrNoAllowedAlgorithm", allowed, got, err)
 		}
@@ -433,10 +473,10 @@ func TestChoose_NothingAllowed(t *testing.T) {
 	operator := &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, Allowed: []Name{suiteP384}}}}
 	tenant := &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, Allowed: []Name{suiteP256}}}}
 	allowed := mustAllowed(t, UseKeyReleaseWrap, supportedAll(), operator, tenant, nil)
-	if _, err := Choose(UseKeyReleaseWrap, allowed); !errors.Is(err, ErrNoAllowedAlgorithm) {
+	if _, err := Choose(UseKeyReleaseWrap, allowed, operator, tenant); !errors.Is(err, ErrNoAllowedAlgorithm) {
 		t.Fatalf("disjoint operator and tenant: err = %v, want ErrNoAllowedAlgorithm", err)
 	}
-	if _, err := Choose(Use("no-such-use"), supportedAll()); !errors.Is(err, ErrUnknownUse) {
+	if _, err := Choose(Use("no-such-use"), supportedAll(), nil, nil); !errors.Is(err, ErrUnknownUse) {
 		t.Fatalf("unknown use: err = %v, want ErrUnknownUse", err)
 	}
 }
