@@ -235,7 +235,10 @@ func TestSDK_CryptoAgilityKeyAPI(t *testing.T) {
 	if len(LUKS2Identifiers()) == 0 {
 		t.Error("no LUKS2 identifiers")
 	}
-	for _, k := range []Kind{KindLUKS2Cipher, KindLUKS2KeySize, KindLUKS2KDF, KindLUKS2Integrity} {
+	if len(FormatIdentifiers()) <= len(LUKS2Identifiers()) {
+		t.Error("no ocicrypt identifier among the format identifiers")
+	}
+	for _, k := range []Kind{KindLUKS2Cipher, KindLUKS2KeySize, KindLUKS2KDF, KindLUKS2Integrity, KindOCICryptCipher} {
 		if k.String() == "" {
 			t.Errorf("kind %d has no name", int(k))
 		}

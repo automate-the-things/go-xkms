@@ -183,32 +183,6 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	return true
 }
 
-// permitsFormat reports whether the use policy lets the format's own
-// default of the use into new use. That default is no name of the
-// identifier table, so an Allowed list, which names only such names,
-// leaves it out; the minimums and the class apply to its rating
-// (useInfo). A nil use policy permits it.
-func (up *UsePolicy) permitsFormat(u Use) bool {
-	if up == nil {
-		return true
-	}
-	info := useIndex[u]
-	if len(up.Allowed) > 0 {
-		return false
-	}
-	if up.MinStrength > 0 && info.formatStrength < up.MinStrength {
-		return false
-	}
-	if up.MinHashOutput > 0 && info.formatHashOutput > 0 && info.formatHashOutput < up.MinHashOutput {
-		return false
-	}
-	return up.RequiredClass == ClassNone || up.RequiredClass == info.formatClass
-}
-
-// rsaKeyedStrength rates a name of the kind under an RSA key of keyBits
-// strength. A name that uses the RSA key is rated by the key and not at
-// the smallest modulus (an RSA signature by the weaker of the key and its
-// digest's collision resistance); a name that does not is bounded by it.
 // effectiveStrength rates a name of the kind under the key, nil for a call
 // that names no key: the name's Strength, bounded by the key's (keyBits),
 // and for an RSA key rated by its modulus and the name's digest
@@ -227,13 +201,11 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 
 // formatPermitted reports whether the format's own default of a
 // DefaultFromFormat use is in the set of the call, so Choose may report
-// it (ErrFormatDefault). A default that is a name of the use's kinds (a
-// LUKS2 header value) is judged as any name is: it must be in allowed,
-// the set Allowed computed from what is supported, and admitted under
-// both policies (Allowed lists, retirements, minimums, class) and the
-// key. A default that is no such name (the ocicrypt cipher) is judged by
-// permitsFormat and, under a key, by the key's Names and its strength
-// (keyBits) against each policy's minimum. A default the format leaves to
+// it (ErrFormatDefault). Every concrete default is a name of the use's
+// kinds (a LUKS2 header value, the ocicrypt cipher: FormatIdentifiers),
+// judged as any name is: it must be in allowed, the set Allowed computed
+// from what is supported, and admitted under both policies (Allowed
+// lists, retirements, minimums, class) and the key. A default the format leaves to
 // its implementation (empty) is reported only when neither policy limits
 // the use and the key filters no name, since nothing tells what it is.
 func formatPermitted(use Use, allowed Set, op, tn *UsePolicy, key *Key, keyBits int) bool {
@@ -244,29 +216,11 @@ func formatPermitted(use Use, allowed Set, op, tn *UsePolicy, key *Key, keyBits 
 	if fd == "" {
 		return op.limitsNothing() && tn.limitsNothing() && (key == nil || key.Names == nil)
 	}
-	if _, err := use.KindOf(fd); err == nil {
-		if !allowed.Contains(fd) {
-			return false
-		}
-		_, ok := admits(use, fd, op, tn, key, keyBits)
-		return ok
-	}
-	if !op.permitsFormat(use) || !tn.permitsFormat(use) {
+	if !allowed.Contains(fd) {
 		return false
 	}
-	if key == nil {
-		return true
-	}
-	if key.Names != nil && !key.Names.Contains(fd) {
-		return false
-	}
-	bits := min(useIndex[use].formatStrength, keyBits)
-	for _, up := range []*UsePolicy{op, tn} {
-		if up != nil && up.MinStrength > 0 && bits < up.MinStrength {
-			return false
-		}
-	}
-	return true
+	_, ok := admits(use, fd, op, tn, key, keyBits)
+	return ok
 }
 
 // limitsNothing reports whether the use policy lets every name into new
@@ -313,6 +267,10 @@ func validatedCall(use Use, operator, tenant *Policy, key *Key) (op, tn *UsePoli
 	return operator.forUse(use), tenant.forUse(use), keyBits, nil
 }
 
+// rsaKeyedStrength rates a name of the kind under an RSA key of keyBits
+// strength. A name that uses the RSA key is rated by the key and not at
+// the smallest modulus (an RSA signature by the weaker of the key and its
+// digest's collision resistance); a name that does not is bounded by it.
 func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
 	if !usesRSA(kind, name) || strings.Contains(string(name), hybridSeparator) {
 		bits, err := Strength(kind, name)

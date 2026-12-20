@@ -68,6 +68,7 @@ const (
 	KindLUKS2KeySize   = pkgca.KindLUKS2KeySize
 	KindLUKS2KDF       = pkgca.KindLUKS2KDF
 	KindLUKS2Integrity = pkgca.KindLUKS2Integrity
+	KindOCICryptCipher = pkgca.KindOCICryptCipher
 
 	DefaultFromName   = pkgca.DefaultFromName
 	DefaultFromFormat = pkgca.DefaultFromFormat
@@ -154,6 +155,9 @@ var (
 	KeyFromPublic = pkgca.KeyFromPublic
 	// LUKS2Identifiers returns the LUKS2 header values pkg/luks implements.
 	LUKS2Identifiers = pkgca.LUKS2Identifiers
+	// FormatIdentifiers returns the format values go-xkms implements: the
+	// LUKS2 header values and the ocicrypt layer ciphers.
+	FormatIdentifiers = pkgca.FormatIdentifiers
 )
 
 // Errors.

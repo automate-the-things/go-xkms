@@ -26,6 +26,7 @@ package cryptoagility
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,9 @@ const (
 	KindLUKS2KDF
 	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment.
 	KindLUKS2Integrity
+	// KindOCICryptCipher: the layer ciphers of the ocicrypt image format
+	// ("AES_256_CTR_HMAC_SHA256", its default).
+	KindOCICryptCipher
 )
 
 var kindNames = map[Kind]string{
@@ -100,6 +104,7 @@ var kindNames = map[Kind]string{
 	KindLUKS2KeySize:   "luks2-key-size",
 	KindLUKS2KDF:       "luks2-kdf",
 	KindLUKS2Integrity: "luks2-integrity",
+	KindOCICryptCipher: "ocicrypt-cipher",
 }
 
 // String returns the kind's name.
@@ -231,9 +236,20 @@ var luks2Identifiers = func() []Identifier {
 	return t
 }()
 
+// ocicryptDefaultCipher is the ocicrypt default layer cipher.
+const ocicryptDefaultCipher = "AES_256_CTR_HMAC_SHA256"
+
+// ocicryptIdentifiers are the ocicrypt layer ciphers, as names of
+// KindOCICryptCipher, so a policy can allow, retire and rate the format's
+// default by name. Like the LUKS2 values they are not entries of contract
+// §1, so Identifiers does not list them.
+var ocicryptIdentifiers = []Identifier{
+	{Kind: KindOCICryptCipher, Name: ocicryptDefaultCipher, Class: ClassClassical},
+}
+
 var identifierIndex = func() map[Kind]map[Name]Identifier {
 	idx := make(map[Kind]map[Name]Identifier)
-	for _, id := range append(append([]Identifier(nil), identifierTable...), luks2Identifiers...) {
+	for _, id := range slices.Concat(identifierTable, luks2Identifiers, ocicryptIdentifiers) {
 		if idx[id.Kind] == nil {
 			idx[id.Kind] = make(map[Name]Identifier)
 		}
@@ -254,6 +270,16 @@ func Identifiers() []Identifier {
 // OutsideFIPSModule set is refused in FIPS 140-3 mode.
 func LUKS2Identifiers() []Identifier {
 	return append([]Identifier(nil), luks2Identifiers...)
+}
+
+// FormatIdentifiers returns the format values go-xkms implements as names
+// of their format kinds: the LUKS2 header values (LUKS2Identifiers) and
+// the ocicrypt layer ciphers. Discovery lists them as supported (contract
+// §4), so a format's default is judged against the supported and allowed
+// sets as any name is. An entry with OutsideFIPSModule set is refused in
+// FIPS 140-3 mode.
+func FormatIdentifiers() []Identifier {
+	return slices.Concat(luks2Identifiers, ocicryptIdentifiers)
 }
 
 // Lookup returns the identifier table entry for a single name of a kind,

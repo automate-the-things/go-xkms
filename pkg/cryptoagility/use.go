@@ -132,15 +132,7 @@ type useInfo struct {
 	// DefaultFromFormat; empty when §3 leaves it to the format's
 	// implementation (pkg/luks).
 	formatDefault string
-	// formatStrength, formatHashOutput and formatClass rate the format's
-	// default for the policy of a use that has kinds, as Strength,
-	// HashOutput and ClassOf rate a name; zero for a use with none.
-	formatStrength, formatHashOutput int
-	formatClass                      Class
 }
-
-// ocicryptDefaultCipher is the ocicrypt default layer cipher.
-const ocicryptDefaultCipher = "AES_256_CTR_HMAC_SHA256"
 
 // fromName, fromFormat and fromKey build the rows of useTable.
 func fromName(u Use, kinds []Kind, defaults ...Name) useInfo {
@@ -149,14 +141,6 @@ func fromName(u Use, kinds []Kind, defaults ...Name) useInfo {
 
 func fromFormat(u Use, kinds []Kind, value string) useInfo {
 	return useInfo{use: u, kinds: kinds, source: DefaultFromFormat, formatDefault: value}
-}
-
-// fromRatedFormat builds the row of a format default that a policy
-// limits: its strength, hash output and class (see useInfo).
-func fromRatedFormat(u Use, kinds []Kind, value string, strength, hashOutput int, class Class) useInfo {
-	info := fromFormat(u, kinds, value)
-	info.formatStrength, info.formatHashOutput, info.formatClass = strength, hashOutput, class
-	return info
 }
 
 func fromKey(u Use, kinds []Kind) useInfo {
@@ -175,8 +159,9 @@ var useTable = []useInfo{
 	fromName(UseMeasurementLogDigest, []Kind{KindHash}, Name(types.HashSHA384)),
 	fromName(UseImageLayerKeyWrap, []Kind{KindKeyWrap, KindSuite}, Name(types.WrapAES256KWP)),
 	fromName(UseStateDataKey, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
-	// AES-256-CTR with HMAC-SHA256: 256-bit AES, a 256-bit HMAC output.
-	fromRatedFormat(UseImageLayerCipher, []Kind{KindAEAD}, ocicryptDefaultCipher, 256, 256, ClassClassical),
+	// The ocicrypt default is a name of its own kind (names.go), rated
+	// as AES-256-CTR with HMAC-SHA256 (strength.go).
+	fromFormat(UseImageLayerCipher, []Kind{KindAEAD, KindOCICryptCipher}, ocicryptDefaultCipher),
 	fromName(UseSignedDocument, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
 	fromName(UseUnitCertificateKey, []Kind{KindKeyAlgorithm}, Name(types.AlgorithmECDSA)),
 	fromName(UseUnitCertificateCurve, []Kind{KindCurve}, Name(types.CurveP256)),
@@ -184,7 +169,7 @@ var useTable = []useInfo{
 	fromName(UseServiceAccountToken, []Kind{KindSignature}, Name(types.SigECDSAWithSHA256)),
 	fromKey(UseTransparencyLogSignature, []Kind{KindSignature}),
 	// The LUKS2 format defaults are rated as their names are (strength.go).
-	fromRatedFormat(UseLUKS2Cipher, []Kind{KindLUKS2Cipher}, "aes-xts-plain64", 128, 0, ClassNone),
+	fromFormat(UseLUKS2Cipher, []Kind{KindLUKS2Cipher}, "aes-xts-plain64"),
 	fromFormat(UseLUKS2KeySize, []Kind{KindLUKS2KeySize}, ""),
 	fromFormat(UseLUKS2KDF, []Kind{KindLUKS2KDF}, ""),
 	fromFormat(UseLUKS2Integrity, []Kind{KindLUKS2Integrity}, "none"),

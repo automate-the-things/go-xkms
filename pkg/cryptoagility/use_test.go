@@ -282,13 +282,16 @@ func TestKeyDerivedAllowed_FilteredByKeyAlgorithm(t *testing.T) {
 
 // TestChoose_FormatDefaultUnderPolicy: the format's own default of the
 // image layer cipher is taken only when the policies permit it; one that
-// leaves it out gets the strongest allowed name, or nothing.
+// leaves it out gets the strongest allowed name, or nothing. The default
+// is a name of its own kind, so an operator allows or retires it by name,
+// and one the build does not support is never the default.
 func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 	supported := NewSet()
-	for _, id := range Identifiers() {
+	for _, id := range slices.Concat(Identifiers(), FormatIdentifiers()) {
 		supported[id.Name] = struct{}{}
 	}
 	u := UseImageLayerCipher
+	ocicrypt := Name(u.FormatDefault())
 	for _, tc := range []struct {
 		desc     string
 		operator *Policy
@@ -303,6 +306,10 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 		{"tenant hash minimum", nil, &Policy{Uses: []UsePolicy{{Use: u, MinHashOutput: 384}}}, Name(types.AEADAES256GCM), nil},
 		{"class the default lacks", &Policy{Uses: []UsePolicy{{Use: u, RequiredClass: ClassPostQuantum}}}, nil,
 			"", ErrNoAllowedAlgorithm},
+		{"operator allows it by name", &Policy{Uses: []UsePolicy{{Use: u, Allowed: []Name{ocicrypt}}}}, nil,
+			"", ErrFormatDefault},
+		{"tenant retires it by name", nil, &Policy{Uses: []UsePolicy{{Use: u, Retired: []Retirement{{Name: ocicrypt}}}}},
+			Name(types.AEADAES256GCM), nil},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			allowed, err := Allowed(u, supported, tc.operator, tc.tenant, nil)
@@ -324,6 +331,33 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 	bad := &Policy{Uses: []UsePolicy{{Use: u}, {Use: u}}}
 	if _, err := Choose(u, NewSet(), bad, nil, nil); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("invalid operator policy: err = %v, want ErrInvalidPolicy", err)
+	}
+}
+
+// TestFormatDefaultsAreRegisteredNames: every concrete format default is
+// a name of one of its use's kinds and an entry of FormatIdentifiers, so
+// a policy addresses it by name and discovery lists it as supported.
+func TestFormatDefaultsAreRegisteredNames(t *testing.T) {
+	registered := NewSet()
+	for _, id := range FormatIdentifiers() {
+		registered[id.Name] = struct{}{}
+	}
+	for _, u := range Uses() {
+		fd := Name(u.FormatDefault())
+		if u.DefaultSource() != DefaultFromFormat || fd == "" {
+			continue
+		}
+		kind, err := u.KindOf(fd)
+		if err != nil {
+			t.Errorf("%s: format default %q is no name of the use: %v", u, fd, err)
+			continue
+		}
+		if !registered.Contains(fd) {
+			t.Errorf("%s: format default %q is not a format identifier", u, fd)
+		}
+		if _, err := Strength(kind, fd); err != nil {
+			t.Errorf("%s: format default %q is not rated: %v", u, fd, err)
+		}
 	}
 }
 

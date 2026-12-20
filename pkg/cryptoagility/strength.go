@@ -117,6 +117,11 @@ var strengthTable = map[Kind]map[Name]int{
 	KindLUKS2Integrity: {
 		"none": 0,
 	},
+	// The ocicrypt default is AES-256-CTR with HMAC-SHA256: a 256-bit
+	// AES key and a 256-bit HMAC output.
+	KindOCICryptCipher: {
+		ocicryptDefaultCipher: 256,
+	},
 }
 
 // Strength returns the security strength in bits of a name of a kind.
@@ -188,6 +193,10 @@ var hashOutputTable = map[Kind]map[Name]int{
 		Name(types.WrapRSAOAEPSHA384):  384,
 		Name(types.WrapRSAOAEPSHA512):  512,
 		Name(types.WrapRSAAESKWSHA256): 256,
+	},
+	// The ocicrypt default authenticates with HMAC-SHA256.
+	KindOCICryptCipher: {
+		ocicryptDefaultCipher: 256,
 	},
 }
 

@@ -135,12 +135,13 @@ var rsaNames = map[Name]bool{
 
 // usesRSA reports whether a name of the kind uses an RSA key: the RSA key
 // algorithm, an RSA signature (or a hybrid pair with one) or an RSA wrap.
-// aeadAESKeyBits are the AEAD names that run with an AES key, and the
-// key size each needs.
+// aeadAESKeyBits are the AEAD and ocicrypt cipher names that run with an
+// AES key, and the key size each needs.
 var aeadAESKeyBits = map[Name]int{
 	Name(types.AEADAES128GCM): 128,
 	Name(types.AEADAES192GCM): 192,
 	Name(types.AEADAES256GCM): 256,
+	ocicryptDefaultCipher:     256,
 }
 
 func usesRSA(kind Kind, name Name) bool {
@@ -162,7 +163,8 @@ func usesRSA(kind Kind, name Name) bool {
 // is the key's algorithm. A name that needs two keys (a hybrid pair or a
 // hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
 // under a single key. An AEAD runs with a symmetric key of its own size:
-// an AES-n-GCM name needs an n-bit AES key, and ChaCha20-Poly1305, which
+// an AES-n-GCM name needs an n-bit AES key (the ocicrypt default cipher a
+// 256-bit one), and ChaCha20-Poly1305, which
 // no key algorithm names, is not usable under a Key. A key algorithm
 // name is usable only under a key of that algorithm, and a curve only
 // under a key on it (an ECDSA key's Curve, Ed25519 for an Ed25519 key),
@@ -180,7 +182,7 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 			return name == Name(types.CurveEd25519)
 		}
 		return k.Curve != "" && name == k.Curve
-	case KindAEAD:
+	case KindAEAD, KindOCICryptCipher:
 		bits, ok := aeadAESKeyBits[name]
 		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits
 	case KindSignature, KindKeyWrap, KindSuite:

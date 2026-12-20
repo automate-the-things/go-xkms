@@ -34,7 +34,7 @@ const (
 // build that supports them all would report.
 func supportedAll() Set {
 	s := NewSet(suiteP256, suiteP384, suiteX25519, suiteHybrid, suiteAES128)
-	for _, id := range Identifiers() {
+	for _, id := range slices.Concat(Identifiers(), FormatIdentifiers()) {
 		s[id.Name] = struct{}{}
 	}
 	return s

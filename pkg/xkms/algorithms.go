@@ -142,9 +142,10 @@ func implementedSuites() []string {
 }
 
 // supportedSet returns every name a discovery response lists, and the
-// LUKS2 header values pkg/luks implements (less a KDF outside the Go
-// Cryptographic Module in FIPS mode, which go-luks2 refuses): the supported
-// set of contract §4.
+// format values go-xkms implements, the LUKS2 header values of pkg/luks
+// and the ocicrypt layer cipher (cryptoagility.FormatIdentifiers, less a
+// KDF outside the Go Cryptographic Module in FIPS mode, which go-luks2
+// refuses): the supported set of contract §4.
 func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	set := make(cryptoagility.Set)
 	add := func(names ...string) {
@@ -163,7 +164,7 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	add(resp.AEADs...)
 	add(resp.KeyWraps...)
 	add(resp.Suites...)
-	for _, id := range cryptoagility.LUKS2Identifiers() {
+	for _, id := range cryptoagility.FormatIdentifiers() {
 		if !id.OutsideFIPSModule || !fips140.Enabled() {
 			add(string(id.Name))
 		}
