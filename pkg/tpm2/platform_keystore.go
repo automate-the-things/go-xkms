@@ -14,6 +14,7 @@
 package tpm2
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -693,6 +694,12 @@ func (pks *PlatformKeyStore) VerifyAuth(userPIN string) error {
 		// auth being in a known-good state. Recording it here means a PIN
 		// backend built later in the process reports the credential as
 		// known rather than regressing to "unset" and refusing to check it.
+		// The value is also the SRK's parent authorization for its children
+		// (sessions present srkAttrs.Password), which a rebind cleared with
+		// the rest of the old SRK's credentials.
+		if err := pks.installSRKPassword(userPIN); err != nil {
+			return err
+		}
 		pks.authReady.Store(true)
 		return nil
 	}
@@ -744,9 +751,46 @@ func (pks *PlatformKeyStore) ChangeAuth(currentPIN, newPIN string) error {
 	// which is how the backend that made the change tells it apart from a
 	// change made through another one.
 	pks.credGen.Add(1)
+	if err := pks.installSRKPassword(newPIN); err != nil {
+		return err
+	}
 	pks.authReady.Store(true)
 	return nil
 }
+
+// installSRKPassword records pin, which the SRK at the handle has just
+// accepted, as the SRK's auth value in the cached attributes, the parent
+// authorization its child loads and seals present. A password already equal
+// to pin is kept, so a holder of it is not left with a cleared one.
+func (pks *PlatformKeyStore) installSRKPassword(pin string) error {
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	old := pks.srkAttrs.Password
+	if old != nil {
+		same := old.WithBytes(func(b []byte) error {
+			if subtle.ConstantTimeCompare(b, []byte(pin)) == 1 {
+				return nil
+			}
+			return errSRKPasswordDiffers
+		}) == nil
+		if same {
+			return nil
+		}
+	}
+	pw, err := store.NewPassword([]byte(pin))
+	if err != nil {
+		return err
+	}
+	pks.srkAttrs.Password = pw
+	if old != nil {
+		old.Clear()
+	}
+	return nil
+}
+
+// errSRKPasswordDiffers ends installSRKPassword's comparison of the cached
+// password with the accepted PIN.
+var errSRKPasswordDiffers = errors.New("tpm2: cached SRK password differs")
 
 // CredentialGeneration implements pintpm2.PlatformAuthProvider: it advances
 // on every auth change and every rebind onto a replacement transport.

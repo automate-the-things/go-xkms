@@ -17,7 +17,9 @@
 package tpm2
 
 import (
+	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -184,6 +186,46 @@ func TestReopen_VoidsEveryVerifierOverTheStore(t *testing.T) {
 	require.False(t, selected.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
 		"a verifier accepts a PIN changed through another backend over the same store")
 	require.True(t, own.VerifyFIDO2Hash(fido2PINHash("replacement-pin")))
+}
+
+// TestReopen_ReverifyRestoresTheSRKParentAuth: a rebind clears the enrolled
+// SRK's password with the rest of its credentials, and the PIN verified again
+// against the SRK is its parent authorization once more: a child of the SRK
+// is created after the reconnect, and the cached password is the PIN
+// (#3348 finding 6). A PIN change installs the new value the same way.
+func TestReopen_ReverifyRestoresTheSRKParentAuth(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := enrolledStore(t, h, "operator-pin")
+
+	reconnect(h)
+	require.NoError(t, pks.VerifyAuth("operator-pin"))
+	requireSRKPassword(t, pks, "operator-pin")
+
+	child := &types.KeyAttributes{
+		CN:                 "child-after-reconnect",
+		Hash:               crypto.SHA256,
+		KeyAlgorithm:       x509.RSA,
+		KeyType:            types.KeyTypeAttestation,
+		Parent:             pks.SRKAttributes(),
+		StoreType:          types.StoreTPM2,
+		SignatureAlgorithm: x509.SHA256WithRSA,
+		RSAAttributes:      &types.RSAAttributes{KeySize: 2048},
+		TPMAttributes:      &types.TPMAttributes{Hierarchy: tpm2.TPMRHOwner},
+	}
+	_, err := h.TPM.CreateRSA(child, nil, false)
+	require.NoError(t, err, "a child of the SRK cannot be created after the PIN was verified again")
+
+	require.NoError(t, pks.ChangeAuth("operator-pin", "replacement-pin"))
+	requireSRKPassword(t, pks, "replacement-pin")
+}
+
+// requireSRKPassword asserts the store's cached SRK password is want.
+func requireSRKPassword(t *testing.T, pks *PlatformKeyStore, want string) {
+	t.Helper()
+	pw := pks.SRKAttributes().Password
+	require.NotNil(t, pw, "the SRK carries no password")
+	got := pw.Bytes()
+	require.Equal(t, want, string(got), "the SRK's cached password is not the verified PIN")
 }
 
 // TestReopen_RebuildsTheSRKAttributes: the store's SRK attributes after a
