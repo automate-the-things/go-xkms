@@ -140,7 +140,7 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 	svc := newCryptoPolicyService(t)
 	d := defaults(svc)
-	assert.Equal(t, cryptoagility.UseImageLayerCipher.FormatDefault(), d[string(cryptoagility.UseImageLayerCipher)])
+	assert.Empty(t, d[string(cryptoagility.UseImageLayerCipher)], "no image-layer encryption implementation, no default (finding 9 of #3319 round 15)")
 	assert.Equal(t, cryptoagility.UseLUKS2Cipher.FormatDefault(), d[string(cryptoagility.UseLUKS2Cipher)])
 	assert.Empty(t, d[string(cryptoagility.UseCertificateIssuerSignature)], "no CA key, no key-derived default")
 
@@ -604,7 +604,7 @@ func formatResponse() *types.AlgorithmsResponse {
 		LUKS2KeySizes:   formatNames(cryptoagility.KindLUKS2KeySize),
 		LUKS2KDFs:       formatNames(cryptoagility.KindLUKS2KDF),
 		LUKS2Integrity:  formatNames(cryptoagility.KindLUKS2Integrity),
-		OCICryptCiphers: formatNames(cryptoagility.KindOCICryptCipher),
+		OCICryptCiphers: implementedOCICryptCiphers(),
 	}
 }
 
@@ -615,7 +615,7 @@ func assertFormatKinds(t *testing.T, resp *types.AlgorithmsResponse) {
 	assert.Equal(t, []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"}, resp.LUKS2Ciphers)
 	assert.Equal(t, []string{"256", "512"}, resp.LUKS2KeySizes)
 	assert.Equal(t, []string{"none"}, resp.LUKS2Integrity)
-	assert.Equal(t, []string{"AES_256_CTR_HMAC_SHA256"}, resp.OCICryptCiphers)
+	assert.Empty(t, resp.OCICryptCiphers, "no image-layer encryption implementation publishes an ocicrypt cipher")
 	kdfs := []string{"argon2i", "argon2id", "pbkdf2"}
 	if fips140.Enabled() {
 		kdfs = []string{"pbkdf2"}
@@ -649,6 +649,27 @@ func TestAlgorithms_DiscoveryFormatKindsFIPSDropsArgon2(t *testing.T) {
 	resp := BuildAlgorithmsResponse(nil, stubCapabilities(nil))
 	assertFormatKinds(t, resp)
 	assert.Equal(t, []string{"pbkdf2"}, resp.LUKS2KDFs)
+}
+
+// TestAlgorithms_NoImageLayerCipherWithoutAnImplementation: the build has
+// no ocicrypt layer-encryption path, so discovery publishes no ocicrypt
+// cipher and the image-layer use neither allows a name nor reports a
+// default, while the identifier stays parseable for a policy (finding 9
+// of #3319 round 15).
+func TestAlgorithms_NoImageLayerCipherWithoutAnImplementation(t *testing.T) {
+	resp := BuildAlgorithmsResponse(nil, stubCapabilities(nil))
+	assert.Empty(t, resp.OCICryptCiphers)
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
+	require.NoError(t, err)
+	for _, u := range got.Uses {
+		if u.Use == string(cryptoagility.UseImageLayerCipher) {
+			assert.Empty(t, u.Allowed)
+			assert.Empty(t, u.Default)
+		}
+	}
+	name, err := cryptoagility.ParseName(cryptoagility.KindOCICryptCipher, "AES_256_CTR_HMAC_SHA256")
+	require.NoError(t, err, "the identifier still parses")
+	assert.Equal(t, cryptoagility.Name("AES_256_CTR_HMAC_SHA256"), name)
 }
 
 func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {

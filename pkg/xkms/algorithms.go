@@ -119,7 +119,7 @@ func BuildAlgorithmsResponse(
 		LUKS2KeySizes:    formatNames(cryptoagility.KindLUKS2KeySize),
 		LUKS2KDFs:        formatNames(cryptoagility.KindLUKS2KDF),
 		LUKS2Integrity:   formatNames(cryptoagility.KindLUKS2Integrity),
-		OCICryptCiphers:  formatNames(cryptoagility.KindOCICryptCipher),
+		OCICryptCiphers:  implementedOCICryptCiphers(),
 	}
 }
 
@@ -152,6 +152,17 @@ func formatNames(kind cryptoagility.Kind) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// implementedOCICryptCiphers lists the ocicrypt layer ciphers go-xkms can
+// encrypt an image layer with: none, as the build has no image-layer
+// encryption path. The identifier table keeps the ocicrypt cipher names
+// (cryptoagility.FormatIdentifiers) so a policy naming one still parses,
+// but discovery publishes none as supported, nor a default for the
+// image-layer use, until an implementation provides it (docs/SPEC.md
+// crypto-agility row).
+func implementedOCICryptCiphers() []string {
+	return nil
 }
 
 // implementedSuites returns the key-encapsulation suites go-xkms
