@@ -496,6 +496,33 @@ func TestComponentDigests(t *testing.T) {
 	}
 }
 
+// A measurement that names no register is no event a policy update can
+// replace: ComponentDigests skips it whatever its key, as it did before stage
+// tables, so a CoRIM mixing such entries with events still predicts. The
+// rules a stage table must meet are the appraiser's, not this function's.
+func TestComponentDigests_SkipsWhatNamesNoRegister(t *testing.T) {
+	digest := []Digest{{Algorithm: swid.Sha256, Value: pcr7SHA256[:]}}
+	ordinal := uint64(2)
+	pcr7 := MeasurementKey{Kind: KeyKindUint, Uint: 7, String: "7"}
+	m := &Manifest{ReferenceValues: []ReferenceValue{{
+		Environment: Environment{Index: &ordinal},
+		Measurements: []Measurement{
+			{Key: MeasurementKey{Kind: KeyKindOID, String: "1.2.3.4"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindUUID, String: "31fb5abf-023e-4992-aa4e-95f9c1503bfa"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindPath, String: "/boot/vmlinuz"}, Digests: digest},
+			{Key: MeasurementKey{Kind: KeyKindNone}, Digests: digest},
+			{Key: pcr7, Digests: digest},
+		},
+	}}}
+	components, err := m.ComponentDigests(crypto.SHA256)
+	if err != nil {
+		t.Fatalf("ComponentDigests: %v", err)
+	}
+	if len(components) != 1 || components[0].PCR != 7 || components[0].Ordinal != 2 {
+		t.Fatalf("ComponentDigests = %+v, want the PCR 7 event alone", components)
+	}
+}
+
 func TestComponentDigests_Errors(t *testing.T) {
 	good := Digest{Algorithm: swid.Sha256, Value: pcr7SHA256[:]}
 	tests := []struct {

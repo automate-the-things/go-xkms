@@ -197,6 +197,21 @@ type SignRequest struct {
 	// again under the same name as a different kind of store never signs for
 	// a caller that checked the old one. Empty skips the check.
 	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion, when set, names the version the caller checked, as
+	// ListKeyVersions reported it. The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless it is the key's current version,
+	// so a rotation between the caller's check and the signature never signs
+	// with a version the caller did not check. Zero signs with the current
+	// version.
+	KeyVersion uint32 `json:"key_version,omitempty"`
+	// SignatureAlgorithm, when set, names the signing scheme the caller
+	// checked, as a cryptographic agility signature name
+	// (types.SignatureAlgorithmName: "ECDSA-SHA256", "SHA256-RSA",
+	// "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless the scheme the request selects
+	// on the current version (its Padding and Hash), and the scheme that
+	// version records when it fixes one, is that one. Empty skips the check.
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResponse contains the signature.
@@ -2471,4 +2486,10 @@ type (
 
 	// AlgorithmsResponse groups the supported algorithms by purpose.
 	AlgorithmsResponse = types.AlgorithmsResponse
+
+	// AllowedAlgorithms is an authenticated caller's tenant's allowed set.
+	AllowedAlgorithms = types.AllowedAlgorithms
+
+	// AllowedUse is the allowed set of one use.
+	AllowedUse = types.AllowedUse
 )

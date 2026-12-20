@@ -60,6 +60,19 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// WithAttestationEndorsementIntermediate sets the endorsement intermediate:
+// an EK certificate under it makes the result root.class platform-rooted.
+var WithAttestationEndorsementIntermediate = appraisal.WithEndorsementIntermediate
+
+// AttestationTenantEndorsementIntermediates finds the endorsement
+// intermediates of a tenant's own CA: an EK certificate under one is
+// platform-rooted, never hardware-rooted.
+type AttestationTenantEndorsementIntermediates = appraisal.TenantEndorsementIntermediates
+
+// WithAttestationTenantEndorsementIntermediates sets the source of the
+// tenant endorsement intermediates.
+var WithAttestationTenantEndorsementIntermediates = appraisal.WithTenantEndorsementIntermediates
+
 // AttestationResultIssuer signs the per-layer attestation results of an
 // appraisal.
 type AttestationResultIssuer = appraisal.ResultIssuer
@@ -193,6 +206,10 @@ type (
 	AttestationAppraisalResult = appraisal.AttestationResult
 	// AttestationAppraisalCheck is one check's outcome in a result.
 	AttestationAppraisalCheck = appraisal.AppraisalCheck
+	// AttestationStageList is a layer's boot stages in a result.
+	AttestationStageList = appraisal.StageList
+	// AttestationStageClaim is one boot stage in a result.
+	AttestationStageClaim = appraisal.StageClaim
 	// AttestationAppraisalOutcome is a check's outcome.
 	AttestationAppraisalOutcome = appraisal.AppraisalOutcome
 	// AttestationHostEvidence is a host's quote, PCRs and AK certificate.
@@ -216,6 +233,18 @@ const (
 	AttestationAppraisalAbsent = appraisal.AppraisalAbsent
 	// AttestationAppraisalSkipped reports optional evidence not sent.
 	AttestationAppraisalSkipped = appraisal.AppraisalSkipped
+)
+
+// Classes an AttestationStageClaim carries.
+const (
+	// AttestationStageMeasured reports a stage found in the event log.
+	AttestationStageMeasured = appraisal.StageMeasured
+	// AttestationStageEndorsed reports a stage covered by the hardware root.
+	AttestationStageEndorsed = appraisal.StageEndorsed
+	// AttestationStageAbsent reports a listed stage not found.
+	AttestationStageAbsent = appraisal.StageAbsent
+	// AttestationStageUnlisted reports an event no stage names.
+	AttestationStageUnlisted = appraisal.StageUnlisted
 )
 
 // Check names an AttestationAppraisalCheck carries.
@@ -357,6 +386,10 @@ var (
 	AttestationSubject     = appraisal.AttestationSubject
 
 	NewAttestationDAOResultStore = appraisal.NewDAOResultStore
+
+	// AttestationLayerResultID is the result identifier of one layer's
+	// stored result under an appraisal identifier.
+	AttestationLayerResultID = appraisal.LayerResultID
 )
 
 // Measurement log and results sentinel errors.
