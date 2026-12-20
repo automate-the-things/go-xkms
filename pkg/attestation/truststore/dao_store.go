@@ -78,6 +78,9 @@ type DAOStore struct {
 	// certificatesRead runs after CertificatesByPurpose has read the
 	// quarantined certificates and before it reads the withdrawals.
 	certificatesRead func()
+	// anchorsRead runs after GetByPurpose has read the roots of the
+	// purpose and before it reads the quarantine.
+	anchorsRead func()
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -668,9 +671,64 @@ func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x5
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
 	}
+	// The purpose's roots and the quarantine are read apart, so the read
+	// is made again until neither the lists it is judged by nor any root
+	// record changed across it, as the appraisal snapshot is
+	// (platformWithdrawals): a list grant read before a newer list dropped
+	// the root and its quarantine record was removed is never returned
+	// (docs/SPEC.md trust-root-list-sync).
+	for attempt := 0; attempt < maxSnapshotReads; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		revision, err := s.storeRevision(ctx)
+		if err != nil {
+			return nil, err
+		}
+		lists, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		certs, err := s.getByPurposeOnce(ctx, purpose)
+		if err != nil {
+			return nil, err
+		}
+		after, err := s.allRootLists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		revisionAfter, err := s.storeRevision(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if revisionAfter == revision && sameLists(anchorLists(lists, purpose), anchorLists(after, purpose)) {
+			return certs, nil
+		}
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
+}
+
+// anchorLists returns the lists the roots of purpose are judged by: the
+// purpose's own list and the quarantine list.
+func anchorLists(lists []*TrustRootListEntity, purpose CertPurpose) []*TrustRootListEntity {
+	judged := make([]*TrustRootListEntity, 0, 2)
+	for _, list := range lists {
+		if p := CertPurpose(list.Purpose); p == purpose || p == PurposeSynced {
+			judged = append(judged, list)
+		}
+	}
+	return judged
+}
+
+// getByPurposeOnce reads the roots of purpose and withdraws those held in
+// quarantine, once; GetByPurpose checks that nothing changed across it.
+func (s *DAOStore) getByPurposeOnce(ctx context.Context, purpose CertPurpose) ([]*x509.Certificate, error) {
 	certs, fromList, err := s.purposeRoots(ctx, purpose)
 	if err != nil || purpose == PurposeSynced || len(certs) == 0 {
 		return certs, err
+	}
+	if s.anchorsRead != nil {
+		s.anchorsRead()
 	}
 	// A quarantine withdraws a root from every purpose: a root a held list
 	// of the purpose carries anchors nothing while it is quarantined. A

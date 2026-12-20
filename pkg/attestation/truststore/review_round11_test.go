@@ -42,3 +42,30 @@ func TestImport_ListHeldRootIsNotQuarantinedByAnImport(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, fingerprints(quarantined), Fingerprint(root))
 }
+
+// An anchor read never returns a root from a list grant read before a newer
+// list dropped the root and its quarantine record was removed: the root was
+// quarantined before the update and absent after it, so no state of the
+// store ever anchored it.
+func TestGetByPurpose_OldListGrantWithLaterQuarantineRemovalIsNotReturned(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Quarantined Listed Root")
+	successor := generateTestCert(t, "Successor Root")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root))
+	require.NoError(t, err)
+	_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
+	require.NoError(t, err)
+
+	store.anchorsRead = func() {
+		store.anchorsRead = nil
+		_, err := other.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 2, successor))
+		require.NoError(t, err)
+		require.NoError(t, other.Delete(ctx, Fingerprint(root)))
+	}
+	anchors, err := store.GetByPurpose(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.NotContains(t, fingerprints(anchors), Fingerprint(root), "an old list grant was combined with a later quarantine removal")
+	assert.Equal(t, []string{Fingerprint(successor)}, fingerprints(anchors))
+}
