@@ -464,7 +464,6 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	assert.Equal(t, 256, luks2PairStrength("aes-cbc-essiv:sha256", "256"))
 }
 
-
 // With no permitted key size the cipher default cannot format a volume,
 // nor the key size default with no permitted cipher: neither is reported.
 func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
