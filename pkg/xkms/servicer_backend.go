@@ -158,7 +158,33 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	return allowedAlgorithms(resp, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
+	keys := append(declaredKeys(resp), s.declaredSymmetricKeys()...)
+	return allowedAlgorithmsUnder(resp, keys, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
+}
+
+// declaredSymmetricKeys returns the AES keys the configured backends
+// declare (Capabilities.KeyAlgorithms.Symmetric), one per key size, so a
+// key-service wrap under an AES key is offered only where a backend holds
+// one. A ChaCha20 key wraps nothing and is left out.
+func (s *XKMSService) declaredSymmetricKeys() []*cryptoagility.Key {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := make(map[int]bool)
+	var keys []*cryptoagility.Key
+	for _, b := range s.backends {
+		for _, alg := range b.KeyProvider().Capabilities().KeyAlgorithms.Symmetric {
+			switch alg {
+			case types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM:
+			default:
+				continue
+			}
+			if bits := alg.KeySize(); !seen[bits] {
+				seen[bits] = true
+				keys = append(keys, &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: bits})
+			}
+		}
+	}
+	return keys
 }
 
 // tenantIssuerCertificates is the optional part of TenantRecords that

@@ -205,8 +205,14 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 // transparency-log heads, for the log use. With no such key the use
 // reports no default. A nil policy limits nothing.
 func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+	return allowedAlgorithmsUnder(resp, declaredKeys(resp), tenant, operator, tenantPolicy, issuer, logSigner)
+}
+
+// allowedAlgorithmsUnder is allowedAlgorithms with the keys the backends
+// declare given: those of resp (declaredKeys) and the symmetric keys the
+// backends declare, which resp does not carry (declaredSymmetricKeys).
+func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagility.Key, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
 	supported := supportedSet(resp)
-	keys := declaredKeys(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
 		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
@@ -279,8 +285,8 @@ func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
 // name at a 4096-bit modulus, ECDSA at P-521); a key algorithm, curve,
 // signature, key wrap or suite name that some declared key can be used
 // with is kept only when one such key admits it under the policies. A
-// service-account token signature no declared key can make is dropped
-// (the token signer signs with one of them); any other name no
+// service-account token signature or key-service wrap no declared key can
+// be used with is dropped (declaredKeyOnly); any other name no
 // declared key can be used with, and a name of any other kind, keeps its
 // keyless rating.
 func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
@@ -317,13 +323,30 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 				break
 			}
 		}
-		// A service-account token is signed by a declared key: a token
-		// signature none of them can make is never offered.
-		if admitted || (!usable && (kind != cryptoagility.KindSignature || use != cryptoagility.UseServiceAccountToken)) {
+		// A service-account token is signed by a declared key, and a
+		// key-service wrap wraps one service key under another: a token
+		// signature or service wrap none of them can make is never offered.
+		if admitted || (!usable && !declaredKeyOnly(use, kind)) {
 			out[name] = struct{}{}
 		}
 	}
 	return out, nil
+}
+
+
+// declaredKeyOnly reports whether a name of the kind runs for the use only
+// under a key a backend declares, so discovery drops it when no declared
+// key can be used with it: a service-account token signature (the token
+// signer signs with a service key) and a key-service wrap (both keys are
+// the key service's).
+func declaredKeyOnly(use cryptoagility.Use, kind cryptoagility.Kind) bool {
+	switch {
+	case use == cryptoagility.UseServiceAccountToken && kind == cryptoagility.KindSignature:
+		return true
+	case use == cryptoagility.UseKeyServiceWrap && kind == cryptoagility.KindKeyWrap:
+		return true
+	}
+	return false
 }
 
 // declaredSignerSignatures narrows the allowed names of a key-derived use

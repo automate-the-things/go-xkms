@@ -222,6 +222,39 @@ func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
 	assert.Equal(t, string(types.SigECDSAWithSHA256), byUse[string(cryptoagility.UseTransparencyLogSignature)])
 }
 
+
+// TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey: on an ECDSA-only
+// deployment no key-service wrap is offered, though a keyless rating
+// would admit RSA-OAEP under a hypothetical RSA-4096 key; a backend's
+// declared AES-256 key brings the AES-256 wraps back (finding 6 of #3319
+// round 11).
+func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
+	resp := &types.AlgorithmsResponse{
+		Signing: []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
+		KeyWraps: []string{string(types.WrapRSAOAEPSHA256), string(types.WrapAES256KWP)},
+	}
+	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceWrap, MinStrength: 128}}}
+	wrapUse := func(keys []*cryptoagility.Key) types.AllowedUse {
+		t.Helper()
+		got, err := allowedAlgorithmsUnder(resp, keys, "tenant-a", policy, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseKeyServiceWrap) {
+				return u
+			}
+		}
+		t.Fatal("no key-service-wrap use")
+		return types.AllowedUse{}
+	}
+	u := wrapUse(declaredKeys(resp))
+	assert.Empty(t, u.Allowed, "no declared key wraps a service key")
+	assert.Empty(t, u.Default)
+
+	u = wrapUse(append(declaredKeys(resp), &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
+	assert.Equal(t, []string{string(types.WrapAES256KWP)}, u.Allowed)
+	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
+}
+
 // TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
 // transparency-log default comes from the names the log head signer
 // (pkg/ca/tlog) produces: ECDSA with SHA-256 under a P-256 key, none
