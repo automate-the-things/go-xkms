@@ -138,6 +138,11 @@ func crossTenantRoutes() []crossTenantRoute {
 	}
 	return []crossTenantRoute{
 		{
+			name: "sign", method: http.MethodPost, pattern: "/api/v1/keys/{id}/sign",
+			handler: func(h *HandlerContext) http.HandlerFunc { return h.SignHandler },
+			request: byID(http.MethodPost, "/sign", &SignRequest{Backend: crossTenantSource, Data: []byte("d")}),
+		},
+		{
 			name: "delete", method: http.MethodDelete, pattern: "/api/v1/keys/{id}",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.DeleteKeyHandler },
 			request: byID(http.MethodDelete, "", nil),
