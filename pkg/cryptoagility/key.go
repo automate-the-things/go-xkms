@@ -251,3 +251,27 @@ func signatureKeyAlgorithm(name Name) (Name, bool) {
 	}
 	return "", false
 }
+
+
+// issuerSignature returns the signature a CA key of key issues
+// certificates with, the selection pkg/ca makes from the issuer's key
+// type and curve: SHA-256 with RSA (PKCS #1 v1.5) for an RSA key, ECDSA
+// with SHA-384 on P-384, with SHA-512 on P-521 and with SHA-256 on any
+// other curve, Ed25519 for an Ed25519 key, and "" for any other key.
+func issuerSignature(key *Key) Name {
+	switch key.Algorithm {
+	case Name(types.AlgorithmRSA):
+		return Name(types.SigSHA256WithRSA)
+	case Name(types.AlgorithmECDSA):
+		switch key.Curve {
+		case Name(types.CurveP384):
+			return Name(types.SigECDSAWithSHA384)
+		case Name(types.CurveP521):
+			return Name(types.SigECDSAWithSHA512)
+		}
+		return Name(types.SigECDSAWithSHA256)
+	case Name(types.AlgorithmEd25519):
+		return Name(types.SigEd25519)
+	}
+	return ""
+}

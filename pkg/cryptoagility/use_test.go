@@ -251,31 +251,77 @@ func TestKeyDerivedAllowed_FilteredByKeyAlgorithm(t *testing.T) {
 	for _, id := range Identifiers() {
 		supported[id.Name] = struct{}{}
 	}
+	// The issuer signs with the one name pkg/ca selects for its key, the
+	// log head signer (pkg/ca/tlog) with Ed25519 or ECDSA P-256 only.
 	for _, tc := range []struct {
-		key  *Key
-		want Set
+		key           *Key
+		issuer, tlogs Set
 	}{
-		{&Key{Algorithm: Name(types.AlgorithmEd25519)}, NewSet(Name(types.SigEd25519))},
+		{&Key{Algorithm: Name(types.AlgorithmEd25519)}, NewSet(Name(types.SigEd25519)), NewSet(Name(types.SigEd25519))},
+		{&Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP256)},
+			NewSet(Name(types.SigECDSAWithSHA256)), NewSet(Name(types.SigECDSAWithSHA256))},
 		{&Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)},
-			NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512))},
-		{&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, NewSet(Name(types.QuantumAlgorithmMLDSA65))},
-		{&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}, NewSet(
-			Name(types.SigSHA256WithRSAPSS), Name(types.SigSHA384WithRSAPSS), Name(types.SigSHA512WithRSAPSS),
-			Name(types.SigSHA256WithRSA), Name(types.SigSHA384WithRSA), Name(types.SigSHA512WithRSA))},
+			NewSet(Name(types.SigECDSAWithSHA384)), NewSet()},
+		{&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, NewSet(), NewSet()},
+		{&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}, NewSet(Name(types.SigSHA256WithRSA)), NewSet()},
 	} {
-		for _, u := range []Use{UseTransparencyLogSignature, UseCertificateIssuerSignature} {
+		for u, want := range map[Use]Set{UseCertificateIssuerSignature: tc.issuer, UseTransparencyLogSignature: tc.tlogs} {
 			allowed, err := Allowed(u, supported, nil, nil, tc.key)
 			if err != nil {
 				t.Fatalf("%s under %s: Allowed: %v", u, tc.key.Algorithm, err)
 			}
-			if len(allowed) != len(tc.want) {
-				t.Errorf("%s under %s: allowed %v, want %v", u, tc.key.Algorithm, allowed, tc.want)
+			if len(allowed) != len(want) {
+				t.Errorf("%s under %s %s: allowed %v, want %v", u, tc.key.Algorithm, tc.key.Curve, allowed, want)
 				continue
 			}
-			for n := range tc.want {
+			for n := range want {
 				if !allowed.Contains(n) {
-					t.Errorf("%s under %s: allowed %v, want %v", u, tc.key.Algorithm, allowed, tc.want)
+					t.Errorf("%s under %s %s: allowed %v, want %v", u, tc.key.Algorithm, tc.key.Curve, allowed, want)
 				}
+			}
+		}
+	}
+}
+
+
+// TestSignerCapabilities_ChooseAndKeyless: Choose never picks a name the
+// use's signer cannot make (an RSA CA issues with SHA-256 with RSA, not
+// RSA-PSS), and a keyless Allowed holds only names the signer makes.
+func TestSignerCapabilities_ChooseAndKeyless(t *testing.T) {
+	rsaKey := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}
+	pss := Name(types.SigSHA256WithRSAPSS)
+	got, err := Choose(UseCertificateIssuerSignature, NewSet(pss, Name(types.SigSHA256WithRSA)), nil, nil, rsaKey)
+	if err != nil || got != Name(types.SigSHA256WithRSA) {
+		t.Fatalf("Choose for an RSA issuer = %q, %v; want SHA256-RSA", got, err)
+	}
+	if got, err := Choose(UseCertificateIssuerSignature, NewSet(pss), nil, nil, rsaKey); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Fatalf("Choose of RSA-PSS for an RSA issuer = %q, %v; want ErrNoAllowedAlgorithm", got, err)
+	}
+	p384 := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
+	if got, err := Choose(UseServiceAccountToken, NewSet(Name(types.SigECDSAWithSHA256)), nil, nil, p384); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Fatalf("Choose of ES256 for a P-384 token key = %q, %v; want ErrNoAllowedAlgorithm", got, err)
+	}
+	supported := NewSet()
+	for _, id := range Identifiers() {
+		supported[id.Name] = struct{}{}
+	}
+	for u, want := range map[Use][]Name{
+		UseServiceAccountToken: {Name(types.SigSHA256WithRSA), Name(types.SigECDSAWithSHA256),
+			Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)},
+		UseTransparencyLogSignature: {Name(types.SigEd25519), Name(types.SigECDSAWithSHA256)},
+		UseCertificateIssuerSignature: {Name(types.SigSHA256WithRSA), Name(types.SigECDSAWithSHA256),
+			Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512), Name(types.SigEd25519)},
+	} {
+		allowed, err := Allowed(u, supported, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: Allowed: %v", u, err)
+		}
+		if len(allowed) != len(want) {
+			t.Errorf("%s: keyless allowed %v, want %v", u, allowed, want)
+		}
+		for _, n := range want {
+			if !allowed.Contains(n) {
+				t.Errorf("%s: keyless allowed %v lacks %s", u, allowed, n)
 			}
 		}
 	}

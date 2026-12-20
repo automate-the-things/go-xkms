@@ -260,7 +260,57 @@ func admits(use Use, name Name, op, tn *UsePolicy, key *Key, keyBits int) (Kind,
 	if key != nil && !key.canUse(use, kind, name) {
 		return 0, false
 	}
+	if !signerProduces(use, name, key) {
+		return 0, false
+	}
 	return kind, true
+}
+
+// signerProduces reports whether the one signer a use's signatures come
+// from can produce the name, under key when one is given, so Allowed,
+// Choose and discovery never offer a name that signer refuses. The CA
+// issuer signs certificates with SHA-256 with RSA (PKCS #1 v1.5), ECDSA
+// with SHA-256, SHA-384 or SHA-512, or Ed25519, and under a key with the
+// one of them pkg/ca selects for it (issuerSignature). A Kubernetes
+// service-account token is signed with RS256, ES256 on P-256, ES384 on
+// P-384 or ES512 on P-521 (the algorithms the API server verifies). A
+// transparency-log head is signed with Ed25519 or ECDSA P-256 with
+// SHA-256 (pkg/ca/tlog: go-qrdb accepts those heads only). No other use
+// is limited here.
+func signerProduces(use Use, name Name, key *Key) bool {
+	// curves maps each name the signer produces to the curve its ECDSA
+	// key must be on, "" for any key the name can be used with.
+	var curves map[Name]Name
+	switch use {
+	case UseCertificateIssuerSignature:
+		if key != nil {
+			return name == issuerSignature(key)
+		}
+		curves = map[Name]Name{
+			Name(types.SigSHA256WithRSA): "", Name(types.SigECDSAWithSHA256): "",
+			Name(types.SigECDSAWithSHA384): "", Name(types.SigECDSAWithSHA512): "",
+			Name(types.SigEd25519): "",
+		}
+	case UseServiceAccountToken:
+		curves = map[Name]Name{
+			Name(types.SigSHA256WithRSA):   "",
+			Name(types.SigECDSAWithSHA256): Name(types.CurveP256),
+			Name(types.SigECDSAWithSHA384): Name(types.CurveP384),
+			Name(types.SigECDSAWithSHA512): Name(types.CurveP521),
+		}
+	case UseTransparencyLogSignature:
+		curves = map[Name]Name{
+			Name(types.SigEd25519):         "",
+			Name(types.SigECDSAWithSHA256): Name(types.CurveP256),
+		}
+	default:
+		return true
+	}
+	curve, ok := curves[name]
+	if !ok {
+		return false
+	}
+	return key == nil || key.Algorithm != Name(types.AlgorithmECDSA) || curve == "" || curve == key.Curve
 }
 
 // validatedCall parses the use, validates both policies and rates the key

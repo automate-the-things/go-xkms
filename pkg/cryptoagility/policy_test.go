@@ -553,8 +553,14 @@ func TestAllowed_KeyCompatibleEveryUse(t *testing.T) {
 	}{
 		{"signed document under ECDSA", UseSignedDocument, ecdsa384, []Name{
 			Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)}},
+		// The token signer makes RS256, ES256, ES384 and ES512 only, each
+		// ECDSA one on its own curve.
 		{"service-account token under ML-DSA-65", UseServiceAccountToken,
-			&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, []Name{Name(types.QuantumAlgorithmMLDSA65)}},
+			&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, nil},
+		{"service-account token under ECDSA P-384", UseServiceAccountToken, ecdsa384,
+			[]Name{Name(types.SigECDSAWithSHA384)}},
+		{"service-account token under RSA", UseServiceAccountToken,
+			&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}, []Name{Name(types.SigSHA256WithRSA)}},
 		{"key-service wrap under AES", UseKeyServiceWrap, aes256, []Name{
 			Name(types.WrapAESKWP), Name(types.WrapAES256KWP), Name(types.WrapAESGCM)}},
 		{"key-release suite under ECDSA P-384", UseKeyReleaseWrap, ecdsa384, []Name{suiteP384}},

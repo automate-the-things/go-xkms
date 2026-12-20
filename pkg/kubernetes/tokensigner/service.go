@@ -390,14 +390,15 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 
 // verifiable reports whether the policies still let tokens be verified at
 // now (contract §6) with the version's public key. That is checked for the
-// algorithm the listing records for the version and, for an RSA key, for
-// RS256 as well: the API server verifies every token under an RSA key as
-// RS256, whatever scheme the version records. Each policy must leave each
-// of those names verifiable (verifiableUnder).
+// algorithm the listing records for the version, and for an RSA key for
+// RS256 instead: the API server verifies every token under an RSA key as
+// RS256, whatever scheme the version records (an older version bound to
+// PSS records PS256, which is no token algorithm). Each policy must leave
+// that name verifiable (verifiableUnder).
 func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
 	algs := []string{key.Algorithm}
-	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && key.Algorithm != "RS256" {
-		algs = append(algs, "RS256")
+	if _, ok := key.PublicKey.(*rsa.PublicKey); ok {
+		algs = []string{"RS256"}
 	}
 	for _, alg := range algs {
 		name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
