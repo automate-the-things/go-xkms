@@ -455,9 +455,65 @@ func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
 // LUKS2 header values pkg/luks implements for each LUKS2 use (less a KDF
 // outside the FIPS module in FIPS mode), filtered by the policies, and a
 // retired format default is not reported as the default.
+// formatResponse is a discovery response carrying only the LUKS2 and
+// ocicrypt format lists BuildAlgorithmsResponse publishes, the inventory the
+// format uses' allowed sets are drawn from.
+func formatResponse() *types.AlgorithmsResponse {
+	return &types.AlgorithmsResponse{
+		LUKS2Ciphers:    formatNames(cryptoagility.KindLUKS2Cipher),
+		LUKS2KeySizes:   formatNames(cryptoagility.KindLUKS2KeySize),
+		LUKS2KDFs:       formatNames(cryptoagility.KindLUKS2KDF),
+		LUKS2Integrity:  formatNames(cryptoagility.KindLUKS2Integrity),
+		OCICryptCiphers: formatNames(cryptoagility.KindOCICryptCipher),
+	}
+}
+
+// assertFormatKinds asserts a discovery response lists the five format
+// kinds, without Argon2 in FIPS 140-3 mode (go-luks2 refuses it there).
+func assertFormatKinds(t *testing.T, resp *types.AlgorithmsResponse) {
+	t.Helper()
+	assert.Equal(t, []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"}, resp.LUKS2Ciphers)
+	assert.Equal(t, []string{"256", "512"}, resp.LUKS2KeySizes)
+	assert.Equal(t, []string{"none"}, resp.LUKS2Integrity)
+	assert.Equal(t, []string{"AES_256_CTR_HMAC_SHA256"}, resp.OCICryptCiphers)
+	kdfs := []string{"argon2i", "argon2id", "pbkdf2"}
+	if fips140.Enabled() {
+		kdfs = []string{"pbkdf2"}
+	}
+	assert.Equal(t, kdfs, resp.LUKS2KDFs)
+}
+
+// TestAlgorithms_DiscoveryListsTheFormatKinds: anonymous discovery publishes
+// the LUKS2 and ocicrypt values, so every allowed format name is in the
+// published inventory (docs/SPEC.md crypto-agility).
+func TestAlgorithms_DiscoveryListsTheFormatKinds(t *testing.T) {
+	resp := BuildAlgorithmsResponse(nil, stubCapabilities(nil))
+	assertFormatKinds(t, resp)
+
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
+	require.NoError(t, err)
+	published := supportedSet(resp)
+	for _, u := range got.Uses {
+		for _, name := range u.Allowed {
+			assert.True(t, published.Contains(cryptoagility.Name(name)), "use %s allows %q, absent from discovery", u.Use, name)
+		}
+	}
+}
+
+// TestAlgorithms_DiscoveryFormatKindsFIPSDropsArgon2: in FIPS 140-3 mode
+// discovery lists pbkdf2 as the only LUKS2 KDF.
+func TestAlgorithms_DiscoveryFormatKindsFIPSDropsArgon2(t *testing.T) {
+	if !runUnderFIPS140(t, "on") {
+		return
+	}
+	resp := BuildAlgorithmsResponse(nil, stubCapabilities(nil))
+	assertFormatKinds(t, resp)
+	assert.Equal(t, []string{"pbkdf2"}, resp.LUKS2KDFs)
+}
+
 func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 	byUse := func(op *cryptoagility.Policy) map[string]types.AllowedUse {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, nil, nil, nil)
+		got, err := allowedAlgorithms(formatResponse(), "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		out := make(map[string]types.AllowedUse)
 		for _, u := range got.Uses {
@@ -496,7 +552,7 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 // no key size the cipher takes neither default is reported.
 func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	defaults := func(op, tn *cryptoagility.Policy) (string, string) {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil, nil)
+		got, err := allowedAlgorithms(formatResponse(), "tenant-a", op, tn, nil, nil)
 		require.NoError(t, err)
 		var cipher, size string
 		for _, u := range got.Uses {
@@ -556,7 +612,7 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 // nor the key size default with no permitted cipher: neither is reported.
 func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 	luks2 := func(op, tn *cryptoagility.Policy) (cipher, size types.AllowedUse) {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil, nil)
+		got, err := allowedAlgorithms(formatResponse(), "tenant-a", op, tn, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			switch cryptoagility.Use(u.Use) {
