@@ -15,7 +15,9 @@ package xkms
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rand"
 	"testing"
@@ -25,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -542,6 +546,41 @@ func TestAlgorithms_CertificateKeyAndCurveDefaultsAreOneKey(t *testing.T) {
 	if alg == string(types.AlgorithmECDSA) || alg == string(types.AlgorithmEd25519) {
 		t.Fatalf("key default %s on curve %q, want no key on a refused or too weak curve", alg, curve)
 	}
+}
+
+// A service built with NewService, the embedded entry point, discovers
+// from its own backends, not the process-wide service's: with no global
+// service it still advertises its CA key's issuer signature and default.
+func TestAlgorithms_NewServiceDiscoversFromItsOwnBackends(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
+	require.NoError(t, err)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Embedded Root", caKey)})
+
+	got, err := svc.Algorithms(tenantCtx("tenant-a"))
+	require.NoError(t, err)
+	var ecdsaBackends []string
+	for _, info := range got.Signing {
+		if info.Algorithm == string(types.AlgorithmECDSA) {
+			ecdsaBackends = info.Backends
+		}
+	}
+	assert.Equal(t, []string{"software"}, ecdsaBackends, "the service's own backend declares ECDSA")
+	require.NotNil(t, got.Allowed)
+	for _, u := range got.Allowed.Uses {
+		if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+			assert.Contains(t, u.Allowed, string(types.SigECDSAWithSHA256))
+			assert.Equal(t, string(types.SigECDSAWithSHA256), u.Default)
+			return
+		}
+	}
+	t.Fatal("no certificate-issuer-signature use")
 }
 
 // TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys: a keyless policy set

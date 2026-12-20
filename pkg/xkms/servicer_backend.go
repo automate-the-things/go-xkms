@@ -92,10 +92,11 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 	}
 }
 
-// Algorithms reports the cryptographic algorithms this build supports and
-// which backends provide each one. The inventory is derived from the
-// compiled-in backend registry, so it needs no service state and is safe to
-// serve before a caller has authenticated. Besides the key algorithms it
+// Algorithms reports the cryptographic algorithms this service supports
+// and which of its backends provide each one. The inventory is derived
+// from the backends configured on s (discoverAlgorithms), the same ones
+// whose CA key the key-derived defaults are chosen under (signerKey), and
+// is safe to serve before a caller has authenticated. Besides the key algorithms it
 // lists signatures, hashes, AEADs, key wraps and key-encapsulation suites
 // (crypto-agility contract §1). An authenticated caller also gets the set
 // its tenant may use (§4): the supported names filtered by the operator
@@ -109,7 +110,7 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 // both policies when it happens (cryptoagility.Allowed), so the missing set
 // admits nothing.
 func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
-	resp := DiscoverAlgorithms()
+	resp := s.discoverAlgorithms()
 	if auth.GetIdentity(ctx) == nil {
 		return resp, nil
 	}
@@ -121,6 +122,28 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 	}
 	resp.Allowed = allowed
 	return resp, nil
+}
+
+// discoverAlgorithms is DiscoverAlgorithms for the backends configured on
+// s rather than on the process-wide service: an instance built with
+// NewService advertises what its own backends declare.
+func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
+	s.mu.RLock()
+	names := make([]BackendType, 0, len(s.backends))
+	caps := make(map[string]types.Capabilities, len(s.backends))
+	for name, b := range s.backends {
+		names = append(names, BackendType(name))
+		caps[name] = b.KeyProvider().Capabilities()
+	}
+	s.mu.RUnlock()
+	sortBackends(names)
+	return BuildAlgorithmsResponse(names, func(name string) (types.Capabilities, error) {
+		c, ok := caps[name]
+		if !ok {
+			return types.Capabilities{}, ErrBackendNotFound
+		}
+		return c, nil
+	})
 }
 
 // callerAllowedAlgorithms is the set the caller's tenant may use: the
