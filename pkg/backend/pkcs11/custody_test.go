@@ -22,6 +22,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -125,13 +127,48 @@ func TestKeyCustodyNeedsHardwareEvidence(t *testing.T) {
 	require.Equal(t, types.KeyCustodyExportable, withoutHardwareEvidence(types.KeyCustodyExportable))
 	require.Equal(t, types.KeyCustodyUnknown, withoutHardwareEvidence(types.KeyCustodyUnknown))
 
-	// A sealed SoftHSM key is software, whatever the slot's or the ECDH
-	// mechanism's flags.
-	b := newProvisionedBackend(t, "custody-hw")
+	// A sealed key in a module that advertises CKF_HW on every mechanism
+	// and CKF_HW_SLOT on its slot, but keeps the key in software
+	// (testdata/hwflag_module.c over SoftHSM), is software.
+	b := newHWFlagBackend(t, "custody-hw")
+	slot, err := b.resolveSlot()
+	require.NoError(t, err)
+	slotInfo, err := b.p11ctx.GetSlotInfo(slot)
+	require.NoError(t, err)
+	require.NotZero(t, slotInfo.Flags&pkcs11.CKF_HW_SLOT, "the fixture advertises a hardware slot")
+	mechInfo, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_ECDH1_DERIVE, nil)})
+	require.NoError(t, err)
+	require.NotZero(t, mechInfo.Flags&pkcs11.CKF_HW, "the fixture advertises hardware ECDH")
+
 	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
 	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+}
+
+// newHWFlagBackend builds testdata/hwflag_module.c and returns a logged-in
+// backend on it: a PKCS#11 module that reports CKF_HW for every mechanism
+// and CKF_HW_SLOT for its slot while SoftHSM, underneath, holds every key.
+func newHWFlagBackend(t *testing.T, label string) *Backend {
+	t.Helper()
+
+	token := softhsmtest.Provision(t, label)
+	module := filepath.Join(t.TempDir(), "libhwflag.so")
+	cmd := exec.Command("cc", "-shared", "-fPIC", "-o", module,
+		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
+		filepath.Join("testdata", "hwflag_module.c"), "-ldl")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "building the CKF_HW module fixture: %s", out)
+	t.Setenv("XKMS_HWFLAG_TARGET", token.Library)
+
+	config := testConfig(module, token.Label)
+	config.PIN = secrettest.Literal(t, []byte(token.UserPIN))
+	config.SOPIN = secrettest.Literal(t, []byte(token.SOPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err, "pkcs11 backend must construct on the fixture module")
+	require.NoError(t, b.Login(), "backend must log in through the fixture module")
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	return b
 }
 
 // TestKeyCustodyOfOnceReadableKey is the P1 review finding on #3111: a key
