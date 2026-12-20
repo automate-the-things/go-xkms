@@ -1647,7 +1647,7 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 	if err != nil {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: err.Error()}, nil
 	}
-	if imaJudged && extendsRegister(log, evidence.IMAPCR) {
+	if imaJudged && extendsRegister(log, evidence.IMAPCR, quote.Bank) {
 		// A judged IMA list replays register 10 from its reset value to
 		// the quoted value: a firmware log that records an extension of
 		// the register states another history of it, and the two never
@@ -1656,12 +1656,13 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 	}
 	boot := bootPCRs(proven, launchPCRs)
 	gap := false
-	if imaUnjudged && extendsRegister(log, evidence.IMAPCR) {
+	if value, quoted := proven[evidence.IMAPCR]; imaUnjudged && quoted && extendsRegister(log, evidence.IMAPCR, quote.Bank) {
 		// The firmware log records an extension of register 10 that no
 		// judged list replaces: only a replay that reaches the quoted
 		// value establishes that history; anything else is a gap the boot
-		// verdict carries.
-		if value, ok := proven[evidence.IMAPCR]; ok && evidence.VerifyEventLog(log, quote.Bank, map[int][]byte{evidence.IMAPCR: value}) == nil {
+		// verdict carries. A register 10 the quote does not select is in
+		// no verdict, so its history leaves no gap either.
+		if evidence.VerifyEventLog(log, quote.Bank, map[int][]byte{evidence.IMAPCR: value}) == nil {
 			boot[evidence.IMAPCR] = value
 		} else {
 			gap = true
@@ -1684,10 +1685,13 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 }
 
 // extendsRegister reports whether log records an event that extends
-// register idx (any event but EV_NO_ACTION).
-func extendsRegister(log *evidence.EventLog, idx int) bool {
+// register idx (any event but EV_NO_ACTION) in bank, the quoted bank: an
+// extension recorded only in another bank states nothing about the quoted
+// register, and a log without the bank is left to VerifyEventLog, which
+// reports it absent.
+func extendsRegister(log *evidence.EventLog, idx int, bank tpm2.TPMAlgID) bool {
 	for _, ev := range log.Events {
-		if ev.PCR == idx && ev.Type != evidence.EventNoAction {
+		if _, inBank := ev.Digests[bank]; ev.PCR == idx && ev.Type != evidence.EventNoAction && inBank {
 			return true
 		}
 	}

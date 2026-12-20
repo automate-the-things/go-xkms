@@ -13,9 +13,15 @@
 package appraisal
 
 import (
+	"bytes"
+	"crypto"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 )
 
@@ -43,5 +49,58 @@ func TestEventLogExcluded_ResetRegister10StaysInTheReplay(t *testing.T) {
 	// An extended register 10 beside a list stays out of the replay.
 	if got := (judgedRegisters{imaList: true}).eventLogExcluded([]uint32{16}); !slices.Contains(got, evidence.IMAPCR) {
 		t.Fatalf("eventLogExcluded = %v, want register 10 excluded", got)
+	}
+}
+
+// imaFirmwareLog is a firmware log in bank hash that extends registers 0
+// and 10, and the values its replay produces.
+func imaFirmwareLog(hash crypto.Hash) ([]byte, map[uint32][]byte) {
+	return appraisaltest.BootEventLogBank(hash, []appraisaltest.LogEvent{
+		{PCR: 0, Digest: bytes.Repeat([]byte{1}, hash.Size())},
+		{PCR: evidence.IMAPCR, Digest: bytes.Repeat([]byte{2}, hash.Size())},
+	})
+}
+
+// A firmware log that records register 10 only in another bank than the
+// quoted one does not contradict a judged IMA list: the check is the
+// replay's own absent outcome for a log without the quoted bank, never a
+// cryptographic failure.
+func TestAppraiseEventLog_Register10InAnotherBankIsNotAContradiction(t *testing.T) {
+	log, _ := imaFirmwareLog(crypto.SHA384)
+	quote := &evidence.Quote{Bank: tpm2.TPMAlgSHA256}
+	proven := map[int][]byte{0: bytes.Repeat([]byte{3}, 32), evidence.IMAPCR: bytes.Repeat([]byte{4}, 32)}
+	check, replay := appraiseEventLog(log, quote, proven, []uint32{evidence.IMAPCR}, true, false)
+	if check.Outcome != AppraisalAbsent || replay != nil {
+		t.Fatalf("check = %+v, want absent: the log carries no SHA-256 digests", check)
+	}
+	if strings.Contains(check.Reason, "register 10") {
+		t.Fatalf("check reason %q blames register 10", check.Reason)
+	}
+
+	// In the quoted bank the same log is the contradiction it was.
+	log, _ = imaFirmwareLog(crypto.SHA256)
+	if check, _ := appraiseEventLog(log, quote, proven, []uint32{evidence.IMAPCR}, true, false); check.Outcome != AppraisalForged {
+		t.Fatalf("check in the quoted bank = %+v, want forged", check)
+	}
+}
+
+// A quote that does not select register 10 leaves the firmware log's
+// history of it out of every verdict: an unanchored IMA list beside it
+// does not turn a replay that passes into a gap.
+func TestAppraiseEventLog_UnquotedRegister10LeavesNoGap(t *testing.T) {
+	log, values := imaFirmwareLog(crypto.SHA256)
+	quote := &evidence.Quote{Bank: tpm2.TPMAlgSHA256, Selected: []int{0}}
+	proven := map[int][]byte{0: values[0]}
+	check, replay := appraiseEventLog(log, quote, proven, []uint32{evidence.IMAPCR}, false, true)
+	if check.Outcome != AppraisalPass || replay == nil {
+		t.Fatalf("check = %+v, want pass", check)
+	}
+
+	// With register 10 quoted at a value the log does not reach, the
+	// gap stands.
+	quote.Selected = []int{0, evidence.IMAPCR}
+	proven[evidence.IMAPCR] = bytes.Repeat([]byte{5}, 32)
+	if check, _ := appraiseEventLog(log, quote, proven, []uint32{evidence.IMAPCR}, false, true); check.Outcome != AppraisalAbsent {
+		t.Fatalf("check with register 10 quoted = %+v, want absent", check)
 	}
 }
