@@ -527,7 +527,6 @@ func TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies(t *testing.T) {
 	assert.Contains(t, err.Error(), "kms unavailable")
 }
 
-
 // TestCryptoPolicy_UnenumerableTenantIssuersRefuse: with tenant records
 // that resolve issuers but no tenant service to list the tenants, or a
 // lookup that answers neither a certificate nor its absence, a policy

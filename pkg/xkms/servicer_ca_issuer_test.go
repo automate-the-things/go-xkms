@@ -223,7 +223,6 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 	check("matching issuer")
 }
 
-
 // TestCAIssuance_FailedPolicyStoreRefusesBothVerbs: a policy store that
 // could not be opened (SetCryptoPolicyStoreFailed) is no empty policy:
 // both verbs refuse with the store's fault, while a deployment with no
