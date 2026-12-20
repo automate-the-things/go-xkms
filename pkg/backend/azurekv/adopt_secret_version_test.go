@@ -38,7 +38,7 @@ func (r *racingSecrets) GetSecret(ctx context.Context, name, version string, opt
 	resp, err := r.MockSecretsClient.GetSecret(ctx, name, version, options)
 	if err == nil && name == r.name && !r.raced {
 		r.raced = true
-		if _, setErr := r.MockSecretsClient.SetSecret(ctx, name, azsecrets.SetSecretParameters{Value: &r.value}, nil); setErr != nil {
+		if _, setErr := r.SetSecret(ctx, name, azsecrets.SetSecretParameters{Value: &r.value}, nil); setErr != nil {
 			return resp, setErr
 		}
 	}
