@@ -158,3 +158,44 @@ func TestAllowed_AEADMatchesTheKey(t *testing.T) {
 		t.Errorf("Ed25519 key: allowed %v, %v, want none", got, err)
 	}
 }
+
+
+// TestAllowed_CertificateKeyAndCurveMatchTheKey: a certificate key
+// algorithm or curve policy evaluated with a key admits only the key's own
+// algorithm and curve, never an unrelated one.
+func TestAllowed_CertificateKeyAndCurveMatchTheKey(t *testing.T) {
+	algs := NewSet(Name(types.AlgorithmRSA), Name(types.AlgorithmECDSA), Name(types.AlgorithmEd25519),
+		Name(types.QuantumAlgorithmMLDSA65))
+	curves := NewSet(Name(types.CurveP256), Name(types.CurveP384), Name(types.CurveP521), Name(types.CurveEd25519))
+	p384 := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
+	ed := &Key{Algorithm: Name(types.AlgorithmEd25519)}
+	rsaKey := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}
+	for _, c := range []struct {
+		desc      string
+		use       Use
+		supported Set
+		key       *Key
+		want      []Name
+	}{
+		{"ECDSA P-384 key algorithm", UseUnitCertificateKey, algs, p384, []Name{Name(types.AlgorithmECDSA)}},
+		{"Ed25519 key algorithm", UseUnitCertificateKey, algs, ed, []Name{Name(types.AlgorithmEd25519)}},
+		{"RSA key algorithm", UseUnitCertificateKey, algs, rsaKey, []Name{Name(types.AlgorithmRSA)}},
+		{"ECDSA P-384 curve", UseUnitCertificateCurve, curves, p384, []Name{Name(types.CurveP384)}},
+		{"Ed25519 curve", UseUnitCertificateCurve, curves, ed, []Name{Name(types.CurveEd25519)}},
+		{"RSA has no curve", UseUnitCertificateCurve, curves, rsaKey, nil},
+	} {
+		got, err := Allowed(c.use, c.supported, nil, nil, c.key)
+		if err != nil {
+			t.Fatalf("%s: Allowed: %v", c.desc, err)
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("%s: allowed %v, want %v", c.desc, got, c.want)
+			continue
+		}
+		for _, n := range c.want {
+			if !got.Contains(n) {
+				t.Errorf("%s: allowed %v, want %v", c.desc, got, c.want)
+			}
+		}
+	}
+}

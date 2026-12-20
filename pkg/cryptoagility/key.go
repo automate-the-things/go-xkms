@@ -163,13 +163,23 @@ func usesRSA(kind Kind, name Name) bool {
 // hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
 // under a single key. An AEAD runs with a symmetric key of its own size:
 // an AES-n-GCM name needs an n-bit AES key, and ChaCha20-Poly1305, which
-// no key algorithm names, is not usable under a Key. The RSA key
-// algorithm needs an RSA key.
+// no key algorithm names, is not usable under a Key. A key algorithm
+// name is usable only under a key of that algorithm, and a curve only
+// under a key on it (an ECDSA key's Curve, Ed25519 for an Ed25519 key),
+// so a certificate key or curve policy evaluated with a key admits the
+// key's own parameters alone.
 func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	if k.Names != nil && !k.Names.Contains(name) {
 		return false
 	}
 	switch kind {
+	case KindKeyAlgorithm:
+		return name == k.Algorithm
+	case KindCurve:
+		if k.Algorithm == Name(types.AlgorithmEd25519) {
+			return name == Name(types.CurveEd25519)
+		}
+		return k.Curve != "" && name == k.Curve
 	case KindAEAD:
 		bits, ok := aeadAESKeyBits[name]
 		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits
