@@ -406,7 +406,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 		if err := b.checkRecordOwner(ctx, attrs); err != nil {
 			return nil, err
 		}
-		data, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
+		data, err := b.getRecord(ctx, vaultName(attrs))
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: attrs.CN}
 		}
@@ -472,6 +472,20 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 // is the caller's own (its name carries the owner hash) and only a cache for
 // ListKeys, but only key creation writes its tenant_id and tenant_bound.
 // From a tenant, data that is not a JSON object is refused as well.
+// getRecord reads the metadata record stored under name. The file and
+// Pebble stores answer an absent key with no data and no error
+// (pkg/storage/constructors.go); getRecord answers it with
+// storage.ErrNotFound, as the memory store does, so every decision on an
+// absent record (an unfinished adoption, a tenant's first Save) is the same
+// on every store.
+func (b *Backend) getRecord(ctx context.Context, name string) ([]byte, error) {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, name)
+	if err == nil && data == nil {
+		return nil, fmt.Errorf("azurekv: no record for %q: %w", name, storage.ErrNotFound)
+	}
+	return data, err
+}
+
 func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, data []byte) error {
 	// A tenant writes a record only for a key or secret it owns in the
 	// vault: the owner is read from the object, never from the record.
@@ -483,7 +497,7 @@ func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, dat
 		return err
 	}
 	previous := map[string]interface{}{}
-	stored, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
+	stored, err := b.getRecord(ctx, vaultName(attrs))
 	switch {
 	case err == nil:
 		var metadata map[string]interface{}
@@ -1165,7 +1179,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 	// Reconstruct KeyAttributes from each key's metadata.
 	for _, cn := range cns {
-		metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, cn)
+		metadataBytes, err := b.getRecord(ctx, cn)
 		if err != nil {
 			continue // Skip a CN whose metadata disappeared between List and Get
 		}
