@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -395,8 +396,9 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 // RS256, whatever scheme the version records (an older version bound to
 // PSS records PS256, which is no token algorithm). Each policy must leave
 // that name verifiable (verifiableUnder). A recorded scheme other than
-// RS256 must in addition not be retired past its grace period by either
-// policy (retiredUnder), so retiring it still withdraws the key.
+// RS256 must in addition stay verifiable as itself under each policy
+// (recordedVerifiable): an allow-list that leaves it out, or a retirement
+// past its grace period, still withdraws the key.
 func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
 	alg := key.Algorithm
 	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && alg != "RS256" {
@@ -405,7 +407,7 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
 		}
 		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
-			if retiredUnder(p, recorded, now) {
+			if !recordedVerifiable(p, recorded, now) {
 				return false, nil
 			}
 		}
@@ -430,21 +432,32 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 
 // retiredUnder reports whether p retires name for service-account tokens
 // with no verification grace left at now. A nil policy retires nothing.
-func retiredUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) bool {
+// recordedVerifiable reports whether p leaves the scheme an RSA version
+// records, name, verifiable at now beside RS256: a retirement of name for
+// service-account tokens sets it (verifiable until its VerifyUntil, as
+// verifiableUnder reads one), and otherwise name must be on p's
+// allow-list, when p has one. The minimums and the class rate the
+// recorded scheme as RS256 under the same key (same digest, same
+// modulus, both classical), which verifiableUnder checks. A nil policy
+// limits nothing.
+func recordedVerifiable(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) bool {
 	if p == nil {
-		return false
+		return true
 	}
 	for _, up := range p.Uses {
 		if up.Use != cryptoagility.UseServiceAccountToken {
 			continue
 		}
 		for _, r := range up.Retired {
-			if r.Name == name && !now.Before(r.VerifyUntil) {
-				return true
+			if r.Name == name {
+				return now.Before(r.VerifyUntil)
 			}
 		}
+		if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+			return false
+		}
 	}
-	return false
+	return true
 }
 
 // verifiableUnder reports whether p leaves tokens signed with name

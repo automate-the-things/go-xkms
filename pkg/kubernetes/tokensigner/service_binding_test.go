@@ -490,3 +490,41 @@ func TestFetchKeys_RSAVersionWithdrawnWhenRecordedPSSRetired(t *testing.T) {
 		t.Fatalf("after the PS256 retirement FetchKeys %v, want rsa/1 withdrawn", got)
 	}
 }
+
+
+// A rotated RSA version listed as PS256 is withheld under an allow-list
+// that names RS256 only, while the RS256 version is published: the
+// recorded scheme is held to each policy's allow-list beside RS256
+// (finding 1 of #3319 round 12).
+func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
+	rs256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "RS256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
+		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256},
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	got := fetchedKeyIDs(t, svc)
+	if slices.Contains(got, "rsa/1") {
+		t.Fatalf("FetchKeys %v, want the PS256 version rsa/1 withheld under an RS256-only allow-list", got)
+	}
+	if !slices.Contains(got, "rsa/2") {
+		t.Fatalf("FetchKeys %v, want the RS256 version rsa/2 published", got)
+	}
+}
