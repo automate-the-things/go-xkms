@@ -182,11 +182,17 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 // such a use reports no default. A nil policy limits nothing.
 func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
 	supported := supportedSet(resp)
+	keys := declaredKeys(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
 		allowed, err := cryptoagility.Allowed(use, useSupported(use, supported), operator, tenantPolicy, nil)
 		if err != nil {
 			return nil, err
+		}
+		if use.DefaultSource() != cryptoagility.DefaultFromKey {
+			if allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys); err != nil {
+				return nil, err
+			}
 		}
 		names := make([]string, 0, len(allowed))
 		for n := range allowed {
@@ -196,6 +202,88 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		au := types.AllowedUse{Use: string(use), Allowed: names}
 		au.Default = useDefault(use, supported, allowed, operator, tenantPolicy, signer)
 		out.Uses = append(out.Uses, au)
+	}
+	return out, nil
+}
+
+// declaredKeys returns the keys the backends of resp declare they hold:
+// an RSA key per declared key size, a key per declared curve, and one key
+// of any other algorithm. A declaration that cannot be rated (an ECDSA
+// key with no curve, an algorithm the identifier table does not rate) is
+// left out.
+func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
+	var keys []*cryptoagility.Key
+	add := func(k *cryptoagility.Key) {
+		if _, err := k.Strength(); err == nil {
+			keys = append(keys, k)
+		}
+	}
+	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
+		for _, info := range infos {
+			alg := cryptoagility.Name(info.Algorithm)
+			switch {
+			case len(info.KeySizes) > 0:
+				for _, bits := range info.KeySizes {
+					add(&cryptoagility.Key{Algorithm: alg, Bits: bits})
+				}
+			case len(info.Curves) > 0:
+				for _, c := range info.Curves {
+					add(&cryptoagility.Key{Algorithm: alg, Curve: cryptoagility.Name(c)})
+				}
+			default:
+				add(&cryptoagility.Key{Algorithm: alg})
+			}
+		}
+	}
+	return keys
+}
+
+// withinDeclaredKeys narrows the keyless allowed set of a use to what the
+// declared keys can reach (contract §4: the supported set is what the
+// backends report). A keyless call rates a name that leaves a key
+// parameter open at the strongest parameter go-xkms supports (an RSA
+// name at a 4096-bit modulus, ECDSA at P-521); a key algorithm, curve,
+// signature, key wrap or suite name that some declared key can be used
+// with is kept only when one such key admits it under the policies. A
+// name no declared key can be used with, and a name of any other kind,
+// keeps its keyless rating.
+func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
+	out := make(cryptoagility.Set)
+	for name := range allowed {
+		kind, err := use.KindOf(name)
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case cryptoagility.KindKeyAlgorithm, cryptoagility.KindCurve, cryptoagility.KindSignature,
+			cryptoagility.KindKeyWrap, cryptoagility.KindSuite:
+		default:
+			out[name] = struct{}{}
+			continue
+		}
+		one := cryptoagility.NewSet(name)
+		usable, admitted := false, false
+		for _, key := range keys {
+			can, err := cryptoagility.Allowed(use, one, nil, nil, key)
+			if err != nil {
+				return nil, err
+			}
+			if !can.Contains(name) {
+				continue
+			}
+			usable = true
+			ok, err := cryptoagility.Allowed(use, one, operator, tenantPolicy, key)
+			if err != nil {
+				return nil, err
+			}
+			if ok.Contains(name) {
+				admitted = true
+				break
+			}
+		}
+		if !usable || admitted {
+			out[name] = struct{}{}
+		}
 	}
 	return out, nil
 }

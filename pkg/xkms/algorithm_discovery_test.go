@@ -289,6 +289,56 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 	assert.Equal(t, "aes-cbc-essiv:sha256", cipher.Default, "a retired format default is not the default")
 }
 
+// TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible: the cipher
+// and key size defaults are resolved together, so the advertised pair can
+// be formatted: aes-cbc-essiv:sha256 takes only a 256-bit key, and with
+// no key size the cipher takes neither default is reported.
+// TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys: a keyless policy set
+// rates an RSA or ECDSA name by the key sizes and curves the backends
+// declare, not by the largest go-xkms supports: with only 2048-bit RSA
+// keys no RSA signature meets a 128-bit minimum, and with only P-256 no
+// ECDSA signature meets a 192-bit one.
+func TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys(t *testing.T) {
+	signed := func(resp *types.AlgorithmsResponse, minStrength int) []string {
+		resp.Signatures = []string{
+			string(types.SigSHA256WithRSAPSS), string(types.SigSHA512WithRSAPSS),
+			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigEd25519),
+		}
+		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: minStrength}}}
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseSignedDocument) {
+				return u.Allowed
+			}
+		}
+		t.Fatal("no signed-document use")
+		return nil
+	}
+	rsaOnly := func(sizes ...int) *types.AlgorithmsResponse {
+		return &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+			{Algorithm: string(types.AlgorithmRSA), KeySizes: sizes, Backends: []string{"tpm2"}},
+		}}
+	}
+	got := signed(rsaOnly(types.RSAKeySize2048), 128)
+	assert.NotContains(t, got, string(types.SigSHA256WithRSAPSS), "a 2048-bit key is 112 bits")
+	assert.NotContains(t, got, string(types.SigSHA512WithRSAPSS))
+	// A name no declared key signs with keeps its keyless rating.
+	assert.Contains(t, got, string(types.SigEd25519))
+
+	got = signed(rsaOnly(types.RSAKeySize2048, types.RSAKeySize3072), 128)
+	assert.Contains(t, got, string(types.SigSHA256WithRSAPSS), "a 3072-bit key reaches 128 bits")
+
+	p256 := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: string(types.AlgorithmECDSA), Curves: []string{string(types.CurveP256)}, Backends: []string{"tpm2"}},
+	}}
+	got = signed(p256, 192)
+	assert.NotContains(t, got, string(types.SigECDSAWithSHA384), "a P-256 key is 128 bits")
+	got = signed(p256, 128)
+	assert.Contains(t, got, string(types.SigECDSAWithSHA256))
+	assert.Contains(t, got, string(types.SigECDSAWithSHA384))
+}
+
 // TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery
 // does not fail for an authenticated caller whose policies cannot be read:
 // it gets the public lists without an allowed set, as an anonymous caller
