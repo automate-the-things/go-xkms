@@ -2067,9 +2067,12 @@ func (s *TenantAwareAdminService) tenantCASigner(tenantID string) (crypto.Signer
 // absent (no record, an inactive record, or no global CA) is also an
 // xkms.ErrCertNotFound; a storage or KMS failure is not, so the crypto
 // policy lockout check refuses on it rather than skipping the tenant.
-// With no tenant records (ACME disabled), and for the system tenant with
+// With ACME disabled (no storage factory), and for the system tenant with
 // no record, no record selects an issuer: the error wraps
-// xkms.ErrNotConfigured, and the caller's service-wide CA signs.
+// xkms.ErrNotConfigured, and the caller's service-wide CA signs. With ACME
+// enabled over a storage factory that keeps no tenant records, a named
+// tenant has no issuer (xkms.ErrCertNotFound), as finalization refuses
+// its orders.
 // Algorithm discovery reads
 // the issuer's key from it, so neither the in-memory CA cache nor a
 // record's stale certificate decides the issuer.
@@ -2079,9 +2082,19 @@ func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, t
 	}
 	if tenantID != "" {
 		if s.tenantDAO == nil {
-			// ACME is disabled: no tenant records select an issuer, so
-			// the caller's service-wide CA signs (xkms.ErrNotConfigured).
-			return nil, fmt.Errorf("%w: %w: no tenant records", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+			if s.AdminService == nil || s.storageFactory == nil || tenantID == qrdbsdk.SystemTenantID {
+				// ACME is disabled, or the system tenant, which has no
+				// record of its own CA: no tenant record selects an
+				// issuer, so the caller's service-wide CA signs
+				// (xkms.ErrNotConfigured).
+				return nil, fmt.Errorf("%w: %w: no tenant records", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+			}
+			// ACME is enabled with a storage factory that keeps no tenant
+			// records: finalization refuses every order of a named tenant
+			// (handlers ErrTenantStorageUnsupported), so the tenant has no
+			// issuer.
+			return nil, fmt.Errorf("%w: %w: the ACME storage keeps no tenant records: %s",
+				ErrNoSigningCAAvailable, xkms.ErrCertNotFound, tenantID)
 		}
 		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
 		switch {

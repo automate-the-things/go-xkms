@@ -33,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -149,4 +150,30 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoSigningCAAvailable)
 	assert.ErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.NotErrorIs(t, err, xkms.ErrCertNotFound)
+}
+
+
+// plainACMEFactory is an ACME storage factory that keeps no tenant
+// records, as objstore.NewFactory, which xkmsd's ACME listener uses.
+type plainACMEFactory struct{ storage.Factory }
+
+// TestTenantIssuerCertificate_ACMEStorageWithoutTenantRecords: ACME
+// enabled over a storage factory that keeps no tenant records refuses a
+// named tenant's orders at finalization, so the tenant has no issuer (a
+// positively absent one) rather than the service-wide CA; the system
+// tenant keeps the service-wide CA, and only a deployment with no ACME
+// storage at all selects none (finding 3 of #3319 round 15).
+func TestTenantIssuerCertificate_ACMEStorageWithoutTenantRecords(t *testing.T) {
+	ctx := context.Background()
+	svc := &TenantAwareAdminService{AdminService: &AdminService{storageFactory: plainACMEFactory{}}}
+	_, err := svc.TenantIssuerCertificate(ctx, "tenant-a")
+	require.ErrorIs(t, err, ErrNoSigningCAAvailable)
+	assert.ErrorIs(t, err, xkms.ErrCertNotFound)
+	assert.NotErrorIs(t, err, xkms.ErrNotConfigured, "ACME is enabled: the service CA must not stand in")
+
+	_, err = svc.TenantIssuerCertificate(ctx, qrdbsdk.SystemTenantID)
+	assert.ErrorIs(t, err, xkms.ErrNotConfigured, "the system tenant: the service-wide CA signs")
+
+	_, err = (&TenantAwareAdminService{AdminService: &AdminService{}}).TenantIssuerCertificate(ctx, "tenant-a")
+	assert.ErrorIs(t, err, xkms.ErrNotConfigured, "no ACME storage: ACME is disabled")
 }
