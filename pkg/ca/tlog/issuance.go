@@ -1,0 +1,172 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package tlog
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
+
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+)
+
+// IssuanceLogName is the name of the verifiable log the CA writes its
+// cert-issued entries to, in the database of the client IssuanceLog is given.
+const IssuanceLogName = "ca-issuance"
+
+var (
+	// ErrNoVlogClient refuses an IssuanceLog built without a verifiable-log
+	// client.
+	ErrNoVlogClient = errors.New("tlog: issuance log needs a verifiable-log client")
+
+	// ErrInvalidIssuedEntry refuses an entry that is not a complete
+	// cert-issued entry: nil, another kind, or without a non-negative
+	// serial.
+	ErrInvalidIssuedEntry = errors.New("tlog: invalid cert-issued entry")
+)
+
+// VlogClient is the part of go-qrdb's verifiable-log client
+// (sdk/go transport.VlogClient, from Client.Vlog) IssuanceLog uses.
+type VlogClient interface {
+	VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) (*vlogwire.CreateResult, error)
+	VlogList(ctx context.Context, req *vlogwire.ListRequest) (*vlogwire.ListResult, error)
+	VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) (*vlogwire.AppendResult, error)
+}
+
+// CallContext derives the context every log call is made under, such as
+// the node's service context; nil uses the caller's context as is.
+type CallContext func(ctx context.Context) (context.Context, error)
+
+// IssuanceLog is the CA's transparency log (ca.IssuanceLog) on go-qrdb's
+// verifiable log: each AppendIssued appends one cert-issued entry, encoded
+// by EncodeIssuedEntry, to the log IssuanceLogName, creating the log on
+// first use. go-qrdb keeps the log, its tree and its proofs.
+type IssuanceLog struct {
+	vlog    VlogClient
+	callCtx CallContext
+
+	mu      sync.Mutex
+	created bool
+}
+
+var _ ca.IssuanceLog = (*IssuanceLog)(nil)
+
+// NewIssuanceLog returns the issuance log over client, whose calls are
+// made under callCtx (nil: the caller's context). A nil client is refused.
+func NewIssuanceLog(client VlogClient, callCtx CallContext) (*IssuanceLog, error) {
+	if client == nil {
+		return nil, ErrNoVlogClient
+	}
+	return &IssuanceLog{vlog: client, callCtx: callCtx}, nil
+}
+
+// issuedEntryWire is the JSON body of a cert-issued log entry.
+type issuedEntryWire struct {
+	Kind              string `json:"kind"`
+	CertificateSHA256 string `json:"certificate_sha256"`
+	Serial            string `json:"serial"`
+	Profile           string `json:"profile,omitempty"`
+	Tenant            string `json:"tenant,omitempty"`
+}
+
+// EncodeIssuedEntry is the log entry body of e: a JSON object with the
+// kind, the certificate's SHA-256 and the serial in lowercase hex, and the
+// profile and tenant when set. It refuses an entry that is not a complete
+// cert-issued entry.
+func EncodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
+	if e == nil {
+		return nil, fmt.Errorf("%w: nil entry", ErrInvalidIssuedEntry)
+	}
+	if e.Kind != ca.EntryKindCertIssued {
+		return nil, fmt.Errorf("%w: kind %q", ErrInvalidIssuedEntry, e.Kind)
+	}
+	if e.Serial == nil || e.Serial.Sign() < 0 {
+		return nil, fmt.Errorf("%w: serial missing or negative", ErrInvalidIssuedEntry)
+	}
+	return json.Marshal(issuedEntryWire{
+		Kind:              e.Kind,
+		CertificateSHA256: hex.EncodeToString(e.CertificateSHA256[:]),
+		Serial:            e.Serial.Text(16),
+		Profile:           e.Profile,
+		Tenant:            e.TenantID,
+	})
+}
+
+// AppendIssued appends e's cert-issued entry. It returns an error, and the
+// CA refuses the issuance, when the entry is invalid, the log cannot be
+// created or the append is not confirmed.
+func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error {
+	body, err := EncodeIssuedEntry(e)
+	if err != nil {
+		return err
+	}
+	if l.callCtx != nil {
+		if ctx, err = l.callCtx(ctx); err != nil {
+			return fmt.Errorf("tlog: issuance log call context: %w", err)
+		}
+	}
+	if err := l.ensureLog(ctx); err != nil {
+		return err
+	}
+	res, err := l.vlog.VlogAppend(ctx, &vlogwire.AppendRequest{Log: IssuanceLogName, Entries: [][]byte{body}})
+	if err != nil {
+		return fmt.Errorf("tlog: append to %s: %w", IssuanceLogName, err)
+	}
+	if res == nil || res.Count != 1 {
+		return fmt.Errorf("tlog: append to %s not confirmed", IssuanceLogName)
+	}
+	return nil
+}
+
+// ensureLog creates the log once. A log that exists already, made by an
+// earlier start or another node, is used as is; any other failure is
+// returned and retried on the next append.
+func (l *IssuanceLog) ensureLog(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.created {
+		return nil
+	}
+	exists, err := l.logExists(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, cerr := l.vlog.VlogCreate(ctx, &vlogwire.CreateRequest{Log: IssuanceLogName}); cerr != nil {
+			// Another node may have created it in between.
+			if exists, err = l.logExists(ctx); err != nil || !exists {
+				return fmt.Errorf("tlog: create %s: %w", IssuanceLogName, cerr)
+			}
+		}
+	}
+	l.created = true
+	return nil
+}
+
+func (l *IssuanceLog) logExists(ctx context.Context) (bool, error) {
+	res, err := l.vlog.VlogList(ctx, &vlogwire.ListRequest{})
+	if err != nil {
+		return false, fmt.Errorf("tlog: list logs: %w", err)
+	}
+	if res == nil {
+		return false, fmt.Errorf("tlog: list logs: no result")
+	}
+	return slices.Contains(res.Logs, IssuanceLogName), nil
+}
