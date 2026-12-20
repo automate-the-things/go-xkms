@@ -232,7 +232,6 @@ func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, operator), ErrWiderThanOperator)
 }
 
-
 // TestWithin_VerificationOnlyTokenName: a tenant allow-list naming RS256
 // and PS256 for service-account tokens, which FetchKeys needs to keep a
 // historical PS256 version published, is within an operator policy that

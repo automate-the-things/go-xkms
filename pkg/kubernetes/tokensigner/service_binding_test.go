@@ -530,7 +530,6 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 	}
 }
 
-
 // A tenant allow-list of RS256 and the PS256 a rotated RSA version
 // records, which a tenant must hold to keep that version published, is
 // one PutTenant stores (policystore.Within under an operator policy that
