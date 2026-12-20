@@ -14,6 +14,11 @@
 package cryptoagility
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"testing"
 
@@ -68,5 +73,55 @@ func TestUsesRSA(t *testing.T) {
 		if got := usesRSA(tc.kind, tc.name); got != tc.want {
 			t.Errorf("usesRSA(%s, %q) = %v, want %v", tc.kind, tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestKeyFromPublic: a public key gives its real parameters, so a 4096-bit
+// RSA key under a 3072-bit minimum modulus keeps its RSA names, which a
+// call with no key (rated at 2048 bits) does not.
+func TestKeyFromPublic(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		pub  any
+		want Key
+	}{
+		{&rsaKey.PublicKey, Key{Algorithm: Name(types.AlgorithmRSA), Bits: 4096}},
+		{&ecKey.PublicKey, Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}},
+		{edPub, Key{Algorithm: Name(types.AlgorithmEd25519)}},
+	} {
+		got, err := KeyFromPublic(tc.pub)
+		if err != nil || got.Algorithm != tc.want.Algorithm || got.Bits != tc.want.Bits || got.Curve != tc.want.Curve {
+			t.Errorf("KeyFromPublic(%T) = %+v, %v; want %+v", tc.pub, got, err, tc.want)
+		}
+	}
+	if _, err := KeyFromPublic("not a key"); !errors.Is(err, ErrUnknownAlgorithm) {
+		t.Errorf("KeyFromPublic(string) error %v, want ErrUnknownAlgorithm", err)
+	}
+	if _, err := KeyFromPublic(nil); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("KeyFromPublic(nil) error %v, want ErrInvalidKey", err)
+	}
+
+	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 3072}}}
+	pss := Name(types.SigSHA256WithRSAPSS)
+	key, err := KeyFromPublic(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key); !got.Contains(pss) {
+		t.Errorf("4096-bit key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
+	}
+	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil); got.Contains(pss) {
+		t.Errorf("no key under a 3072-bit minimum: %s allowed", pss)
 	}
 }

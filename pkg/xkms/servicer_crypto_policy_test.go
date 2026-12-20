@@ -372,3 +372,17 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
 		})
 	}
 }
+
+// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
+// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
+// minimum modulus and a 128-bit minimum strength, which a key rated at the
+// smallest modulus (2048 bits) would miss.
+func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", rsaKey)})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		signedDocumentPolicy(transport.CryptoPolicyUse{MinRSAModulus: 3072, MinStrength: 128}))
+	require.NoError(t, err, "a 4096-bit CA key meets a 3072-bit minimum")
+}

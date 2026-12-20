@@ -373,7 +373,11 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 	if err != nil {
 		return "", &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
 	}
-	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, nil)
+	pub, err := policyKey(key)
+	if err != nil {
+		return "", err
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, pub)
 	if err != nil {
 		return "", withCode(codes.Internal, err)
 	}
@@ -400,8 +404,12 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 		if err != nil {
 			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
 		}
+		pub, err := policyKey(key)
+		if err != nil {
+			return false, err
+		}
 		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
-			ok, err := verifiableUnder(p, name, now)
+			ok, err := verifiableUnder(p, name, pub, now)
 			if err != nil || !ok {
 				return false, err
 			}
@@ -414,9 +422,9 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 // verifiable at now: p retires name for service-account tokens with a
 // grace period, Retirement.VerifyUntil, not yet over -- whatever else p
 // says of name, as the retirement is what sets its verification -- or p
-// allows name for new use. A retirement without a grace period ends
+// allows name for new use under the version's key, pub. A retirement without a grace period ends
 // verification with use. A nil policy limits nothing.
-func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) (bool, error) {
+func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, pub *cryptoagility.Key, now time.Time) (bool, error) {
 	if p != nil {
 		for _, up := range p.Uses {
 			if up.Use != cryptoagility.UseServiceAccountToken {
@@ -429,11 +437,25 @@ func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.
 			}
 		}
 	}
-	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), p, nil, nil)
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), p, nil, pub)
 	if err != nil {
 		return false, withCode(codes.Internal, err)
 	}
 	return set.Contains(name), nil
+}
+
+// policyKey is the version's public key as the policies rate it, so their
+// minimums judge its real RSA modulus or curve, not the smallest modulus
+// go-xkms accepts. A key that cannot be rated signs and verifies nothing.
+func policyKey(key signing.PublishedKey) (*cryptoagility.Key, error) {
+	pub, err := cryptoagility.KeyFromPublic(key.PublicKey)
+	if err == nil {
+		_, err = pub.Strength()
+	}
+	if err != nil {
+		return nil, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s: %v", ErrAlgorithmUnsupported, key.KeyID, err)}
+	}
+	return pub, nil
 }
 
 // keySet reads the enabled versions of the key in the backend New resolved.

@@ -18,6 +18,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -111,8 +112,17 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 	for _, n := range names {
 		supported[cryptoagility.Name(n)] = struct{}{}
 	}
-	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, supported, policy, nil, nil)
+	// The CA's own key, so the policy's minimums judge its real modulus
+	// or curve and not the smallest one go-xkms accepts.
+	caKey, err := cryptoagility.KeyFromPublic(cert.PublicKey)
 	if err != nil {
+		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, supported, policy, nil, caKey)
+	if err != nil {
+		if errors.Is(err, cryptoagility.ErrInvalidKey) {
+			return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
+		}
 		return err
 	}
 	if len(allowed) == 0 {

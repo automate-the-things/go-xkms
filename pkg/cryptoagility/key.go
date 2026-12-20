@@ -14,6 +14,10 @@
 package cryptoagility
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,6 +91,30 @@ func (k *Key) Strength() (int, error) {
 		return bits, nil
 	}
 	return 0, fmt.Errorf("%w: key algorithm %q", ErrUnknownAlgorithm, string(k.Algorithm))
+}
+
+// KeyFromPublic returns the Key of a public key, so a policy limits the
+// key a call really uses: an RSA key with its modulus, an ECDSA key with
+// its curve, an Ed25519 key. Names is nil. A key of another type is an
+// error wrapping ErrUnknownAlgorithm, a nil one wrapping ErrInvalidKey.
+func KeyFromPublic(pub crypto.PublicKey) (*Key, error) {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if k == nil || k.N == nil {
+			return nil, fmt.Errorf("%w: no RSA key", ErrInvalidKey)
+		}
+		return &Key{Algorithm: Name(types.AlgorithmRSA), Bits: k.N.BitLen()}, nil
+	case *ecdsa.PublicKey:
+		if k == nil || k.Curve == nil {
+			return nil, fmt.Errorf("%w: no ECDSA key", ErrInvalidKey)
+		}
+		return &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(k.Curve.Params().Name)}, nil
+	case ed25519.PublicKey:
+		return &Key{Algorithm: Name(types.AlgorithmEd25519)}, nil
+	case nil:
+		return nil, fmt.Errorf("%w: no key", ErrInvalidKey)
+	}
+	return nil, fmt.Errorf("%w: public key of type %T", ErrUnknownAlgorithm, pub)
 }
 
 // rsaNames are the names, other than the key algorithm, that use an RSA

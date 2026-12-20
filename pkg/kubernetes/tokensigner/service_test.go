@@ -349,6 +349,7 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 	}
 	rsaKey := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	rsa4096Key := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 4096}
 	ecKey := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
 	for _, tc := range []struct {
 		name             string
@@ -365,6 +366,10 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 			tenant:   policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("ES256")}}}), denied: true},
 		{name: "allowed", key: ecKey,
 			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}})},
+		{name: "2048-bit RSA key under a 3072-bit minimum modulus", key: rsaKey,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072}), denied: true},
+		{name: "4096-bit RSA key under a 3072-bit minimum modulus", key: rsa4096Key,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inner := newKeyService(t)
