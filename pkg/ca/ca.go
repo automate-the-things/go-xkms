@@ -2516,6 +2516,15 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 			return &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", cn), Err: err}
 		}
 	}
+	// The certificate is checked against the root and the endorsement
+	// constraints before its key is adopted, so a certificate this Load
+	// refuses never changes the cloud key's owner. The key itself is checked
+	// against the certificate by the adoption and again below.
+	if cert != nil {
+		if err := verifyEndorsementIssuer(ca.rootCert, cert, cert.PublicKey); err != nil {
+			return err
+		}
+	}
 	if err := ca.adoptEndorsementKey(ctx, identity, cert); err != nil {
 		return err
 	}
