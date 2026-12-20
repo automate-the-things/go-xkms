@@ -2978,11 +2978,8 @@ func (ca *CA) issueSignedSpec(
 	if !ownKey {
 		spec.Request.issuingSigner, spec.Request.issuingCert = sc.signer, sc.issuingCert
 	}
-	// A Kubernetes CA issues only the Kubernetes profiles, whatever profile
-	// the caller names (docs/kubernetes-pki).
-	if err := checkKubernetesCARoleUse(spec.Profile, sc.issuingCert); err != nil {
-		return nil, err
-	}
+	// A Kubernetes CA issues only the Kubernetes profiles: Issuer.Template,
+	// below, refuses any other profile under one (docs/kubernetes-pki).
 	// The fleet agent claim comes only from the issuing call's FleetAgent.
 	extensions, err := stampFleetAgentClaim(spec.ExtraExtensions, fleetAgent)
 	if err != nil {
