@@ -290,9 +290,9 @@ func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
 			store := svc.TrustRootStore()
 			require.NotNil(t, store)
 			ctx := context.Background()
-			// A quarantine of a root a held list carries is refused, so
-			// the quarantine is held before the image-signer list is
-			// applied.
+			// The quarantine is held before the image-signer list is
+			// applied, as the removal is: the list is applied over a
+			// root the operator already withdrew.
 			held := truststore.PurposeUserCA
 			if quarantine {
 				held = truststore.PurposeSynced

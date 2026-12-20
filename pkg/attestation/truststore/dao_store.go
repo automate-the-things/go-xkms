@@ -542,12 +542,12 @@ func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into Ce
 		}
 		if into == "" && entity.Purpose == string(PurposeSynced) {
 			// A removal leaves a tombstone, and a tombstone does not
-			// withdraw a root a tpm-manufacturer list carries: removing a
-			// quarantined root that list carries would lift its
-			// quarantine and put it back in use for the attestation-key
-			// judgement, so the removal is refused.
+			// withdraw a root a held list carries: removing a quarantined
+			// root a list of any purpose carries would lift its quarantine
+			// and give the list's grant back (GetByPurpose, the
+			// attestation-key judgement), so the removal is refused.
 			for _, root := range listed {
-				if root.Fingerprint == fingerprint && CertPurpose(root.Purpose) == attestationKeyRootPurpose {
+				if root.Fingerprint == fingerprint {
 					list := managed[CertPurpose(root.Purpose)]
 					return nil, &DetailError{Err: errRootListManaged, Detail: fmt.Sprintf(": %s is quarantined and carried by the %s list %d; removing it would lift the quarantine", fingerprint, list.Purpose, list.Sequence)}
 				}
@@ -664,13 +664,17 @@ func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x5
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
 	}
-	certs, err := s.purposeRoots(ctx, purpose)
-	if err != nil || purpose == PurposeSynced {
+	certs, fromList, err := s.purposeRoots(ctx, purpose)
+	if err != nil || purpose == PurposeSynced || len(certs) == 0 {
 		return certs, err
 	}
 	// A quarantine withdraws a root from every purpose: a root a held list
-	// of the purpose carries anchors nothing while it is quarantined.
-	quarantined, err := s.quarantinedFingerprints(ctx)
+	// of the purpose carries anchors nothing while it is quarantined. A
+	// quarantine record is the root's one record, so roots read from the
+	// records of the purpose are never quarantine records, and only the
+	// quarantine list is read for them: the records are scanned again only
+	// when a list supplied the roots.
+	quarantined, err := s.quarantinedFingerprints(ctx, fromList)
 	if err != nil {
 		return nil, err
 	}
@@ -687,21 +691,21 @@ func (s *DAOStore) GetByPurpose(ctx context.Context, purpose CertPurpose) ([]*x5
 }
 
 // purposeRoots reads the roots of purpose: the roots of the purpose's held
-// list, or else its records.
-func (s *DAOStore) purposeRoots(ctx context.Context, purpose CertPurpose) ([]*x509.Certificate, error) {
+// list, or else its records. It reports whether a list supplied them.
+func (s *DAOStore) purposeRoots(ctx context.Context, purpose CertPurpose) ([]*x509.Certificate, bool, error) {
 	list, err := s.rootList(ctx, purpose)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if list != nil {
-		return parseRootPEMs(list.Roots), nil
+		return parseRootPEMs(list.Roots), true, nil
 	}
 	if s.snapshotRead != nil {
 		s.snapshotRead()
 	}
 	stored, err := s.storedByPurpose(ctx, purpose)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// A first list applied during the record read may have let a record of
 	// the purpose move elsewhere: the list's roots are read instead, so the
@@ -709,19 +713,21 @@ func (s *DAOStore) purposeRoots(ctx context.Context, purpose CertPurpose) ([]*x5
 	// never removed, so a list absent after the read was absent throughout.
 	list, err = s.rootList(ctx, purpose)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if list != nil {
-		return parseRootPEMs(list.Roots), nil
+		return parseRootPEMs(list.Roots), true, nil
 	}
-	return stored, nil
+	return stored, false, nil
 }
 
 // quarantinedFingerprints names every quarantined root: a record of the
 // quarantine purpose and a root a held quarantine list carries. A
 // quarantine list root that no longer parses fails the read rather than
-// leave the root trusted.
-func (s *DAOStore) quarantinedFingerprints(ctx context.Context) (map[string]struct{}, error) {
+// leave the root trusted. The records are scanned only when records is
+// set: a caller filtering roots it read from records of another purpose
+// needs the quarantine list alone.
+func (s *DAOStore) quarantinedFingerprints(ctx context.Context, records bool) (map[string]struct{}, error) {
 	quarantined := make(map[string]struct{})
 	list, err := s.rootList(ctx, PurposeSynced)
 	if err != nil {
@@ -735,6 +741,9 @@ func (s *DAOStore) quarantinedFingerprints(ctx context.Context) (map[string]stru
 			}
 			quarantined[Fingerprint(cert)] = struct{}{}
 		}
+	}
+	if !records {
+		return quarantined, nil
 	}
 	err = s.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
 		for _, entity := range result.Entities {
@@ -870,6 +879,9 @@ func (s *DAOStore) quarantinedCertificates(ctx context.Context) ([]*x509.Certifi
 // the store, across every purpose (removedAcross): Delete keeps each removed root as a tombstone and
 // a signed list records the roots it withdrew, so a reader that holds the
 // root from another source (a tenant endorsement) can see it is withdrawn.
+// A tombstone of a root the tpm-manufacturer list carries is not reported:
+// that list's grant holds for the attestation-key judgement this read
+// serves (PlatformRootLister).
 func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -897,17 +909,16 @@ func (s *DAOStore) RemovedFingerprints() ([]string, error) {
 
 // removedAcross is the store-wide removal read RemovedFingerprints
 // returns: the withdrawals of every signed list, whatever its purpose, and
-// the tombstones of the roots no held list carries. Unlike the
-// attestation-key judgement (platformWithdrawals), a list of one purpose
-// dropping a root is reported though a list of another purpose carries it:
-// a caller holding its own copy of the root learns it was withdrawn.
+// the tombstones of the roots the tpm-manufacturer list does not carry.
+// Unlike the attestation-key judgement (platformWithdrawals), a list of one
+// purpose dropping a root is reported though a list of another purpose
+// carries it: a caller holding its own copy of the root learns it was
+// withdrawn. A tombstone is hidden only while the tpm-manufacturer list
+// carries the root, since RemovedFingerprints' reader judges attestation
+// keys and that list speaks for that purpose alone; a list of another
+// purpose carrying the root never hides the operator's removal.
 func (s *DAOStore) removedAcross(ctx context.Context, lists []*TrustRootListEntity) ([]string, error) {
-	carried := make(map[string]struct{})
-	for _, list := range lists {
-		for fingerprint := range listCarried(lists, CertPurpose(list.Purpose)) {
-			carried[fingerprint] = struct{}{}
-		}
-	}
+	carried := listCarried(lists, attestationKeyRootPurpose)
 	var removed []string
 	seen := make(map[string]struct{})
 	add := func(fingerprint string) {

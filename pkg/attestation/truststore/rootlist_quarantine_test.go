@@ -78,6 +78,37 @@ func TestDelete_QuarantinedRootTheTPMListCarriesIsRefused(t *testing.T) {
 	assert.Contains(t, fingerprints(certs), Fingerprint(held))
 }
 
+
+// A quarantine withdraws a root from every purpose, so removing a
+// quarantined root a list of another purpose carries is refused too: its
+// tombstone would not withdraw a list-carried root, and the image-signer
+// list's grant would come back.
+func TestDelete_QuarantinedRootAnImageSignerListCarriesIsRefused(t *testing.T) {
+	store, _ := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	held := generateTestCert(t, "Quarantined Image Root")
+	require.NoError(t, store.Add(ctx, held, purposeOpts(PurposeSynced)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, held))
+	require.NoError(t, err)
+	images, err := store.CertificatesByPurpose(PurposeImageSigner)
+	require.NoError(t, err)
+	require.NotContains(t, fingerprints(images), Fingerprint(held), "the quarantine did not withdraw the list-carried root")
+
+	err = store.Delete(ctx, Fingerprint(held))
+	require.ErrorIs(t, err, errRootListManaged)
+
+	images, err = store.CertificatesByPurpose(PurposeImageSigner)
+	require.NoError(t, err)
+	assert.NotContains(t, fingerprints(images), Fingerprint(held), "the refused removal gave the image-signer list's grant back")
+	byPurpose, err := store.GetByPurpose(ctx, PurposeImageSigner)
+	require.NoError(t, err)
+	assert.NotContains(t, fingerprints(byPurpose), Fingerprint(held))
+	quarantined, err := store.CertificatesByPurpose(PurposeSynced)
+	require.NoError(t, err)
+	assert.Contains(t, fingerprints(quarantined), Fingerprint(held), "the refused removal lifted the quarantine")
+}
+
 // A quarantined root no tpm-manufacturer list carries is removed as before:
 // its tombstone withdraws it.
 func TestDelete_QuarantinedRootNoTPMListCarriesIsRemoved(t *testing.T) {

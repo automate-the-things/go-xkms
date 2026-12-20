@@ -48,7 +48,16 @@ var reader any
 
 // Register sets the snapshot reader of stores of type S. The trust-root
 // store registers it from its init function, before any appraisal runs.
+// There is one reader: a second registration, or a nil reader, panics
+// rather than silently replace the first and turn its store's snapshot
+// reads into ErrNoReader refusals.
 func Register[S any, P any](read func(context.Context, S) (Snapshot[P], error)) {
+	if read == nil {
+		panic("rootsnapshot: Register with a nil reader")
+	}
+	if reader != nil {
+		panic("rootsnapshot: a platform trust-root snapshot reader is already registered")
+	}
 	reader = read
 }
 

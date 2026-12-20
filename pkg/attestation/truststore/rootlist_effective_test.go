@@ -79,6 +79,30 @@ func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testi
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
 }
 
+
+// RemovedFingerprints serves the attestation-key judgement: a list of
+// another purpose carrying a removed root never hides its tombstone, so a
+// reader holding its own copy of the root still learns the operator
+// removed it.
+func TestRootList_OtherPurposeListNeverHidesARemoval(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Removed TPM Root")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeImageSigner), auth.signedList(t, PurposeImageSigner, 1, root))
+	require.NoError(t, err)
+
+	require.NoError(t, store.Delete(ctx, Fingerprint(root)))
+
+	removed, err := store.RemovedFingerprints()
+	require.NoError(t, err)
+	assert.Contains(t, removed, Fingerprint(root), "the image-signer list hid the operator's removal")
+	snap, err := store.platformRootSnapshot(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, snap.Removed, Fingerprint(root))
+}
+
 // A list of one purpose speaks for that purpose only (docs/SPEC.md
 // trust-root-list-sync): an image-signer list that carries a TPM root
 // imported one by one leaves the operator free to remove the TPM grant,

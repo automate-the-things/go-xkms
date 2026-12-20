@@ -117,7 +117,8 @@ Not readers of this store:
   file truststore from the CA's own `trust-anchors` configuration.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them (`ReadPlatformRootSnapshot`, `dao_store.go`). The appraiser
+only withdraws them (`platformRootSnapshot` in `dao_store.go`, read through
+`rootsnapshot.Read`). The appraiser
 judges only by a store that reads its quarantine, removals and list positions
 as one snapshot; a store that answers them apart fails the appraisal, since a
 root moving between quarantine and removal on every read would be missed by
@@ -133,11 +134,13 @@ each pair of reads. A root is withdrawn when:
 - it is removed (a tombstone) or dropped by the quarantine list, and the
   current `tpm-manufacturer` list does not carry it.
 
-A quarantine of a root a held list of any purpose carries is refused
-(a failed precondition, `errRootListManaged`): the list's grant would keep the root anchoring. So is
-the removal of a quarantined root the `tpm-manufacturer` list carries: its
-tombstone would not withdraw a root that list carries, so the removal would
-lift the quarantine. The
+A quarantine is never refused: it withdraws the root by its fingerprint from
+every purpose, the roots a held list of any purpose carries included, so the
+list's grant does not keep a quarantined root anchoring. The removal of a
+quarantined root a held list of any purpose carries is refused (a failed
+precondition, `errRootListManaged`): its tombstone would not withdraw a root
+a list carries, so the removal would lift the quarantine and give the list's
+grant back. The
 snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
 only, the lists its withdrawals are judged by.
 
@@ -148,8 +151,10 @@ cannot be replaced (storage-read error), and the quarantine read fails when a
 quarantined record's certificate no longer parses.
 
 `RemovedFingerprints` stays store-wide: it reports every signed list's
-withdrawals, whatever the purpose, and the tombstones of roots no held list
-carries, so a caller holding its own copy of a root learns it was withdrawn.
+withdrawals, whatever the purpose, and the tombstones of roots the
+`tpm-manufacturer` list does not carry, so a caller holding its own copy of a
+root learns it was withdrawn. A list of another purpose carrying a removed
+root never hides its tombstone: that list speaks for its own purpose only.
 Each service the composed stores are wired into appraises against its own
 trust-root store.
 

@@ -23,6 +23,7 @@ type store struct{ name string }
 func TestRead_RegisteredReaderServesItsStoreType(t *testing.T) {
 	prev := reader
 	t.Cleanup(func() { reader = prev })
+	reader = nil
 
 	Register(func(_ context.Context, s *store) (Snapshot[int], error) {
 		return Snapshot[int]{Removed: []string{s.name}, Positions: []int{7}}, nil
@@ -51,5 +52,37 @@ func TestRead_NoReaderFailsClosed(t *testing.T) {
 
 	if _, err := Read[int](context.Background(), &store{}); !errors.Is(err, ErrNoReader) {
 		t.Fatalf("Read with no reader: err = %v, want ErrNoReader", err)
+	}
+}
+
+
+// A second registration never replaces the first: it panics, and the
+// first reader keeps serving its store type.
+func TestRegister_SecondRegistrationPanics(t *testing.T) {
+	prev := reader
+	t.Cleanup(func() { reader = prev })
+	reader = nil
+
+	Register(func(_ context.Context, s *store) (Snapshot[int], error) {
+		return Snapshot[int]{Removed: []string{s.name}}, nil
+	})
+	mustPanic := func(name string, register func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: Register did not panic", name)
+			}
+		}()
+		register()
+	}
+	mustPanic("second reader", func() {
+		Register(func(context.Context, string) (Snapshot[string], error) { return Snapshot[string]{}, nil })
+	})
+	mustPanic("nil reader", func() {
+		Register[*store, int](nil)
+	})
+	snap, err := Read[int](context.Background(), &store{name: "first"})
+	if err != nil || len(snap.Removed) != 1 || snap.Removed[0] != "first" {
+		t.Fatalf("Read after the refused registration = %+v, %v; want the first reader's snapshot", snap, err)
 	}
 }
