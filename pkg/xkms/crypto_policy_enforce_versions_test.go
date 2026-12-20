@@ -23,7 +23,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -178,6 +180,57 @@ func TestStoredSecretName_JudgesTheVersionThatEncrypts(t *testing.T) {
 	_, err = k.current()
 	var missing *KeyVersionMissingError
 	require.ErrorAs(t, err, &missing, "no current version: nothing encrypts, so nothing is judged")
+}
+
+// TestEnforce_EncryptJudgedAgainAtAdmission: Encrypt and EncryptBatch judge
+// the stored-secret policy again at admission, under the key record's lock,
+// on the version that then encrypts. A policy that stops allowing the key's
+// AEAD between the first check and admission refuses the call, and the
+// refused call counts no use.
+func TestEnforce_EncryptJudgedAgainAtAdmission(t *testing.T) {
+	verbs := map[string]func(context.Context, *XKMSService) error{
+		"Encrypt": func(ctx context.Context, svc *XKMSService) error {
+			_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "sealed", Plaintext: []byte("x")})
+			return err
+		},
+		"EncryptBatch": func(ctx context.Context, svc *XKMSService) error {
+			_, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{Backend: "software", KeyID: "sealed", Items: []transport.EncryptBatchItem{{Plaintext: []byte("x")}}})
+			return err
+		},
+	}
+	for name, run := range verbs {
+		t.Run(name, func(t *testing.T) {
+			svc := keyManagementService(t)
+			store, err := policystore.New(testutil.NewMemoryDAOFactory())
+			require.NoError(t, err)
+			svc.SetCryptoPolicyStore(store)
+			ctx := ctxFor("acme")
+			genKey(t, svc, "acme", "sealed", "aes-256-gcm", 0)
+			_, err = svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "sealed", MaxOperations: 100})
+			require.NoError(t, err)
+			used := func() uint64 {
+				report, err := svc.SafetyReport(ctx, &transport.SafetyReportRequest{})
+				require.NoError(t, err)
+				require.Len(t, report.AllItems, 1)
+				return report.AllItems[0].OperationsUsed
+			}
+
+			require.NoError(t, run(ctx, svc), "no policy limits the key's AEAD")
+			require.Equal(t, uint64(1), used(), "the admitted call counted its use")
+
+			testHookEncryptBeforeAdmit = func() {
+				testHookEncryptBeforeAdmit = nil
+				_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+					Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)},
+				}}})
+				require.NoError(t, err)
+			}
+			t.Cleanup(func() { testHookEncryptBeforeAdmit = nil })
+			err = run(ctx, svc)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "the policy written before admission refuses the call")
+			assert.Equal(t, uint64(1), used(), "the refused call counted no use")
+		})
+	}
 }
 
 // TestEnforce_RSARatedByItsModulus: an RSA signature name carries no

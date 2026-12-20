@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -408,6 +407,11 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 // testHookSignBeforeAdmit, when set by a test, runs in Sign between the
 // first check of the caller's pins and the use's admission.
 var testHookSignBeforeAdmit func()
+
+// testHookEncryptBeforeAdmit, when set by a test, runs in Encrypt and
+// EncryptBatch between the first stored-secret policy check and the use's
+// admission.
+var testHookEncryptBeforeAdmit func()
 
 // checkSignerVersion refuses, with keyversion.ErrVersionConflict, a signer
 // checked before admission (pinnedSigner) for another version than the one
@@ -1058,15 +1062,21 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 			mode = meterCheck
 		}
 	}
-	// The policy judges the version that encrypts: the current one.
+	// The policy judges the version that encrypts: the current one, judged
+	// again under the record's lock on the version admission settles on,
+	// which is the version read below.
+	permit := s.storedSecretCheck(ctx, req.Mode)
+	if err := permit(k); err != nil {
+		return nil, err
+	}
+	if testHookEncryptBeforeAdmit != nil {
+		testHookEncryptBeforeAdmit()
+	}
+	if err := s.meterKeyUseChecked(ctx, k, keypolicy.OpEncrypt, mode, 0, permit, uint64(len(req.Plaintext))); err != nil {
+		return nil, err
+	}
 	cur, err := k.current()
 	if err != nil {
-		return nil, err
-	}
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(cur, req.Mode)); err != nil {
-		return nil, err
-	}
-	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
 	resp, err = encryptVersion(ctx, k.backend, cur, req)

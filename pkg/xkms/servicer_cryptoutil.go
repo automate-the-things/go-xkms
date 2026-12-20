@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -90,19 +89,28 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 		return nil, err
 	}
 	// The batch runs the current version's AEAD in its default mode, the
-	// one Encrypt checks; a refused batch counts no use.
-	cur, err := k.current()
-	if err != nil {
+	// one Encrypt checks, judged again under the record's lock on the
+	// version admission settles on; a refused batch counts no use.
+	permit := s.storedSecretCheck(ctx, "")
+	if err := permit(k); err != nil {
 		return nil, err
 	}
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(cur, "")); err != nil {
-		return nil, err
+	if testHookEncryptBeforeAdmit != nil {
+		testHookEncryptBeforeAdmit()
 	}
 	sizes := make([]uint64, len(req.Items))
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, sizes...); err != nil {
+	mode := meterNone
+	if keypolicy.CountsTowardSafety(keypolicy.OpEncrypt) && aeadKey(k) {
+		mode = meterFull
+	}
+	if err := s.meterKeyUseChecked(ctx, k, keypolicy.OpEncrypt, mode, 0, permit, sizes...); err != nil {
+		return nil, err
+	}
+	cur, err := k.current()
+	if err != nil {
 		return nil, err
 	}
 

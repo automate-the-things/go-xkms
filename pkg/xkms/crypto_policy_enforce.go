@@ -764,6 +764,23 @@ func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*typ
 // v, the version that encrypts (the key's current one): v's AEAD in its
 // default mode, nothing (outside every stored-secret policy) in an
 // unauthenticated mode or with a version that has no AEAD.
+// storedSecretCheck returns the stored-secret policy check of an encrypt
+// request in mode: it judges the AEAD of k's current version, the one that
+// encrypts. Encrypt and EncryptBatch run it before admission and again as
+// the admission check, under the key record's lock after any re-resolve and
+// before anything is charged, so a rotation between the two never lets a
+// version the policy did not judge encrypt, and a refused call counts no
+// use.
+func (s *XKMSService) storedSecretCheck(ctx context.Context, mode string) func(*versionedKey) error {
+	return func(k *versionedKey) error {
+		cur, err := k.current()
+		if err != nil {
+			return err
+		}
+		return s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(cur, mode))
+	}
+}
+
 func storedSecretName(v keyVersion, mode string) cryptoagility.Name {
 	if v.attrs == nil || nonAEADMode(mode) || v.attrs.KeyType == types.KeyTypeHMAC {
 		return ""
