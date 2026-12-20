@@ -162,23 +162,27 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 // TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
 // transparency-log default comes from the names the log head signer
 // (pkg/ca/tlog) produces: ECDSA with SHA-256 under a P-256 key, none
-// under a P-384 or RSA key, while the certificate issuer keeps the
-// signature inventory.
+// under a P-384 or RSA key, while the certificate issuer's default is
+// the signature pkg/ca selects for the key.
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	resp := &types.AlgorithmsResponse{Signatures: []string{
 		string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
-		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSAPSS), string(types.SigSHA384WithRSA)}}
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS),
+		string(types.SigSHA384WithRSA)}}
 	for _, c := range []struct {
-		desc    string
-		key     *cryptoagility.Key
-		logWant string
+		desc     string
+		key      *cryptoagility.Key
+		logWant  string
+		certWant string
 	}{
 		{"P-256", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)},
-			string(types.SigECDSAWithSHA256)},
+			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA256)},
 		{"P-384", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
-			""},
+			"", string(types.SigECDSAWithSHA384)},
+		{"P-521", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP521)},
+			"", string(types.SigECDSAWithSHA512)},
 		{"RSA-3072", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072},
-			""},
+			"", string(types.SigSHA256WithRSA)},
 	} {
 		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, c.key)
 		require.NoError(t, err)
@@ -187,8 +191,38 @@ func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 			byUse[u.Use] = u.Default
 		}
 		assert.Equal(t, c.logWant, byUse[string(cryptoagility.UseTransparencyLogSignature)], "%s: log default", c.desc)
-		assert.NotEmpty(t, byUse[string(cryptoagility.UseCertificateIssuerSignature)], "%s: certificate default", c.desc)
+		assert.Equal(t, c.certWant, byUse[string(cryptoagility.UseCertificateIssuerSignature)], "%s: certificate default", c.desc)
+		assert.Equal(t, c.certWant, string(CertificateIssuerSignature(c.key)), "%s: issuer selection", c.desc)
 	}
+}
+
+// TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone: the
+// certificate-issuer default is the one signature pkg/ca signs with for
+// the CA key, never another name the inventory or the policy admits; when
+// a policy excludes that name the use has no default.
+func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signatures: []string{
+		string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS), string(types.SigSHA384WithRSA),
+		string(types.SigSHA512WithRSA)}}
+	rsaKey := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072}
+	certDefault := func(op *cryptoagility.Policy) string {
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, rsaKey)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+				return u.Default
+			}
+		}
+		return ""
+	}
+	assert.Equal(t, string(types.SigSHA256WithRSA), certDefault(nil), "no policy: the issuer's selection")
+	op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use:     cryptoagility.UseCertificateIssuerSignature,
+		Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigSHA384WithRSA), cryptoagility.Name(types.SigSHA512WithRSA)},
+	}}}
+	assert.Empty(t, certDefault(op), "the policy excludes the issuer's selection: no other name is reported")
+	assert.Empty(t, CertificateIssuerSignature(nil))
+	assert.Empty(t, CertificateIssuerSignature(&cryptoagility.Key{Algorithm: "unknown"}))
 }
 
 // TestAlgorithms_LUKS2UsesListTheImplementedValues: discovery lists the

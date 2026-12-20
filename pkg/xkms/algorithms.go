@@ -228,24 +228,57 @@ func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, ope
 // signerCapable returns the supported names of a key-derived use that the
 // use's own signer can produce under key. The transparency-log head signer
 // (pkg/ca/tlog) signs only with an Ed25519 key (Ed25519) or an ECDSA P-256
-// key (ECDSA with SHA-256), so any other key gives that use no name; the
-// certificate issuer takes the signature inventory.
+// key (ECDSA with SHA-256), so any other key gives that use no name. The
+// certificate issuer signs with the one name pkg/ca selects for its key
+// (CertificateIssuerSignature), whatever else the inventory lists.
 func signerCapable(use cryptoagility.Use, supported cryptoagility.Set, key *cryptoagility.Key) cryptoagility.Set {
-	if use != cryptoagility.UseTransparencyLogSignature {
-		return supported
-	}
 	var name cryptoagility.Name
-	switch {
-	case key.Algorithm == cryptoagility.Name(types.AlgorithmEd25519):
-		name = cryptoagility.Name(types.SigEd25519)
-	case key.Algorithm == cryptoagility.Name(types.AlgorithmECDSA) && key.Curve == cryptoagility.Name(types.CurveP256):
-		name = cryptoagility.Name(types.SigECDSAWithSHA256)
+	switch use {
+	case cryptoagility.UseTransparencyLogSignature:
+		switch {
+		case key.Algorithm == cryptoagility.Name(types.AlgorithmEd25519):
+			name = cryptoagility.Name(types.SigEd25519)
+		case key.Algorithm == cryptoagility.Name(types.AlgorithmECDSA) && key.Curve == cryptoagility.Name(types.CurveP256):
+			name = cryptoagility.Name(types.SigECDSAWithSHA256)
+		}
+	case cryptoagility.UseCertificateIssuerSignature:
+		name = CertificateIssuerSignature(key)
+	default:
+		return supported
 	}
 	out := make(cryptoagility.Set)
 	if name != "" && supported.Contains(name) {
 		out[name] = struct{}{}
 	}
 	return out
+}
+
+// CertificateIssuerSignature returns the signature a CA key of key issues
+// certificates with: the selection pkg/ca makes from the issuer's key
+// type and curve (determineSignatureAlgorithm, which pkg/xkms cannot call:
+// pkg/ca imports it). SHA-256 with RSA (PKCS #1 v1.5) for an RSA key,
+// ECDSA with SHA-384 on P-384, with SHA-512 on P-521 and with SHA-256 on
+// any other curve, Ed25519 for an Ed25519 key, and "" for any other key.
+// pkg/ca pins its issued certificates to it.
+func CertificateIssuerSignature(key *cryptoagility.Key) cryptoagility.Name {
+	if key == nil {
+		return ""
+	}
+	switch key.Algorithm {
+	case cryptoagility.Name(types.AlgorithmRSA):
+		return cryptoagility.Name(types.SigSHA256WithRSA)
+	case cryptoagility.Name(types.AlgorithmECDSA):
+		switch key.Curve {
+		case cryptoagility.Name(types.CurveP384):
+			return cryptoagility.Name(types.SigECDSAWithSHA384)
+		case cryptoagility.Name(types.CurveP521):
+			return cryptoagility.Name(types.SigECDSAWithSHA512)
+		}
+		return cryptoagility.Name(types.SigECDSAWithSHA256)
+	case cryptoagility.Name(types.AlgorithmEd25519):
+		return cryptoagility.Name(types.SigEd25519)
+	}
+	return ""
 }
 
 // mergeAlgorithm adds the backend name, curves and key sizes to an existing
