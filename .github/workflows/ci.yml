@@ -4380,26 +4380,6 @@ jobs:
             /*
             !/docs/
 
-      # >>> CUSTOMIZE (go-xkms): #3189, on a push to main alone and before any
-      # build: the queue cache tags (queue-<tag> in the handoff repository,
-      # which queue and pull request builds read as a layer cache source) move
-      # to the images the merge group run that built this commit's tree handed
-      # to its shards. That run is found by its handoff tags,
-      # mq-<run id>-<attempt>-<tree>-<image>: the step lists the handoff
-      # repository's tags with the run's token (packages) and takes the newest
-      # run whose tags carry `git rev-parse HEAD^{tree}`. A registry retag
-      # each, no build. No such run, or any failure, warns and moves nothing;
-      # the step never fails the run. No other run moves a queue cache tag
-      # (scripts/ci-registry.sh queue-cache).
-      - name: Point the queue cache tags at the merge group run of this tree
-        if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        timeout-minutes: 5
-        env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/ci-registry.sh queue-cache || echo "::warning::queue-cache failed; the queue cache tags stay as they were"
-      # <<< CUSTOMIZE
-
       # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
       # the background (scripts/ci-free-disk.sh, replacing go-xkms's own
       # Free runner disk step of #2690); the step before the first disk-heavy
@@ -4425,6 +4405,26 @@ jobs:
       - name: Mask the LAN addresses
         timeout-minutes: 2
         run: scripts/ci-mask-lan.sh
+
+      # >>> CUSTOMIZE (go-xkms): #3189, on a push to main alone, after the LAN
+      # mask and before any build: the queue cache tags (queue-<tag> in the handoff repository,
+      # which queue and pull request builds read as a layer cache source) move
+      # to the images the merge group run that built this commit's tree handed
+      # to its shards. That run is found by its handoff tags,
+      # mq-<run id>-<attempt>-<tree>-<image>: the step lists the handoff
+      # repository's tags with the run's token (packages) and takes the newest
+      # run whose tags carry `git rev-parse HEAD^{tree}`. A registry retag
+      # each, no build. No such run, or any failure, warns and moves nothing;
+      # the step never fails the run. No other run moves a queue cache tag
+      # (scripts/ci-registry.sh queue-cache).
+      - name: Point the queue cache tags at the merge group run of this tree
+        if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        timeout-minutes: 5
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh queue-cache || echo "::warning::queue-cache failed; the queue cache tags stay as they were"
+      # <<< CUSTOMIZE
 
       - name: Reap stale CI stacks
         timeout-minutes: 15
@@ -4465,7 +4465,7 @@ jobs:
       # #3189: every run but a push to main also reads the handoff
       # repository's queue-<tag> images (IT_CACHE_HANDOFF), read only: the
       # images the merge group run of main's tree handed to its shards, which
-      # the first step of main's push points them at, so the queue run after
+      # a step of main's push points them at before any build, so the queue run after
       # an image-input change starts warm before main's push saved the cache.
       - name: Log in to the image layer cache
         if: ${{ github.server_url == 'https://github.com' }}
