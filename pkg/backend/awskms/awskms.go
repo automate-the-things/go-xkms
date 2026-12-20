@@ -781,7 +781,6 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
 
-
 // checkExpectedPublicKey reads the public key of the KMS key keyID and
 // refuses with ErrAdoptedKeyMismatch unless it equals expected. name is the
 // alias reported in an error.
