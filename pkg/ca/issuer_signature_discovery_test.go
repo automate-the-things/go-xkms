@@ -17,7 +17,10 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -26,8 +29,9 @@ import (
 
 // TestIssueCertificate_SignatureIsTheAdvertisedIssuerDefault: for each CA
 // key type the certificate the CA issues is signed with the signature
-// algorithm discovery advertises as the certificate-issuer default
-// (xkms.CertificateIssuerSignature of the CA key).
+// algorithm discovery advertises as the certificate-issuer default: the
+// default XKMSService.Algorithms reports to a tenant caller of a service
+// running this CA.
 func TestIssueCertificate_SignatureIsTheAdvertisedIssuerDefault(t *testing.T) {
 	x509Name := map[x509.SignatureAlgorithm]cryptoagility.Name{
 		x509.ECDSAWithSHA256: cryptoagility.Name(types.SigECDSAWithSHA256),
@@ -69,7 +73,7 @@ func TestIssueCertificate_SignatureIsTheAdvertisedIssuerDefault(t *testing.T) {
 			if c.key.ECCConfig != nil {
 				assert.Equal(t, cryptoagility.Name(c.key.ECCConfig.Curve), caKey.Curve, "the CA runs the configured curve")
 			}
-			advertised := xkms.CertificateIssuerSignature(caKey)
+			advertised := advertisedIssuerDefault(t, ca)
 			require.NotEmpty(t, advertised, "the CA key has an issuer default")
 
 			issued, err := ca.IssueCertificate(context.Background(), &CertificateRequest{
@@ -85,4 +89,29 @@ func TestIssueCertificate_SignatureIsTheAdvertisedIssuerDefault(t *testing.T) {
 			assert.Equal(t, advertised, got, "the issued certificate's signature is the advertised default")
 		})
 	}
+}
+
+
+// advertisedIssuerDefault is the certificate-issuer default algorithm
+// discovery (XKMSService.Algorithms) reports to a tenant caller of a
+// service with a software backend and c as its CA.
+func advertisedIssuerDefault(t *testing.T, c *CA) cryptoagility.Name {
+	t.Helper()
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": newMemoryTestBackend(t)}})
+	require.NoError(t, err)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	svc.SetCA(c)
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "caller", TenantID: testTenant})
+	resp, err := svc.Algorithms(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, resp.Allowed, "a tenant caller gets an allowed set")
+	for _, u := range resp.Allowed.Uses {
+		if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+			return cryptoagility.Name(u.Default)
+		}
+	}
+	t.Fatal("discovery reports no certificate-issuer-signature use")
+	return ""
 }

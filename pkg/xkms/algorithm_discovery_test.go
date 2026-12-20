@@ -292,7 +292,6 @@ func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 		}
 		assert.Equal(t, c.logWant, byUse[string(cryptoagility.UseTransparencyLogSignature)], "%s: log default", c.desc)
 		assert.Equal(t, c.certWant, byUse[string(cryptoagility.UseCertificateIssuerSignature)], "%s: certificate default", c.desc)
-		assert.Equal(t, c.certWant, string(CertificateIssuerSignature(c.key)), "%s: issuer selection", c.desc)
 	}
 }
 
@@ -478,8 +477,6 @@ func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
 		Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigSHA384WithRSA), cryptoagility.Name(types.SigSHA512WithRSA)},
 	}}}
 	assert.Empty(t, certDefault(op), "the policy excludes the issuer's selection: no other name is reported")
-	assert.Empty(t, CertificateIssuerSignature(nil))
-	assert.Empty(t, CertificateIssuerSignature(&cryptoagility.Key{Algorithm: "unknown"}))
 }
 
 // TestAlgorithms_LUKS2UsesListTheImplementedValues: discovery lists the
