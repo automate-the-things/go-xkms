@@ -491,7 +491,6 @@ func TestFetchKeys_RSAVersionWithdrawnWhenRecordedPSSRetired(t *testing.T) {
 	}
 }
 
-
 // A rotated RSA version listed as PS256 is withheld under an allow-list
 // that names RS256 only, while the RS256 version is published: the
 // recorded scheme is held to each policy's allow-list beside RS256
