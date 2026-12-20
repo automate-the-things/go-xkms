@@ -196,8 +196,8 @@ type KeyManagementService interface {
 	// deletion date.
 	ScheduleKeyDeletion(ctx context.Context, req *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
 
-	// CancelKeyDeletion takes a key out of pending deletion; it is left
-	// disabled.
+	// CancelKeyDeletion takes a key out of pending deletion and restores
+	// the state it had when its deletion was scheduled.
 	CancelKeyDeletion(ctx context.Context, req *KeyManagementRequest) (*KeyDeletionResponse, error)
 
 	// GetKeyMetadata returns a key's metadata.
