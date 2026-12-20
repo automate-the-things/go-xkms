@@ -159,7 +159,6 @@ func TestAllowed_AEADMatchesTheKey(t *testing.T) {
 	}
 }
 
-
 // TestAllowed_CertificateKeyAndCurveMatchTheKey: a certificate key
 // algorithm or curve policy evaluated with a key admits only the key's own
 // algorithm and curve, never an unrelated one.
