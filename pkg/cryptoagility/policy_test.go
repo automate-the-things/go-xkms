@@ -406,7 +406,6 @@ func TestAllowed_RSANameNeedsRSAKey(t *testing.T) {
 	}
 }
 
-
 // TestAllowed_KeyCompatibleEveryUse: under a key, a signature, key wrap or
 // suite name is allowed only when it is used with the key's algorithm, for
 // a use whose default is a name as for one whose default is the key's.
