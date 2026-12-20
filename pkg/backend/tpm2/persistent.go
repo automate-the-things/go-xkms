@@ -260,7 +260,7 @@ func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMH
 	if err := b.checkPersistentRecord(attrs, handle, name); err != nil {
 		return types.KeyCustodyUnknown, err
 	}
-	return objectCustody(pub.ObjectAttributes, b.tpm)
+	return objectCustody(pub, b.tpm)
 }
 
 // checkPersistentRecord refuses the object named name at handle when the

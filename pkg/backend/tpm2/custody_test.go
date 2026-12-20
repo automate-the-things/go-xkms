@@ -47,7 +47,7 @@ func TestObjectCustody(t *testing.T) {
 		{"duplicable without a config", tpm2.TPMAObject{SensitiveDataOrigin: true}, configTPM{}, types.KeyCustodyExportable, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := objectCustody(tc.attrs, tc.tpm)
+			got, err := objectCustody(tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tc.attrs}, tc.tpm)
 			if !errors.Is(err, tc.err) || got != tc.want {
 				t.Fatalf("objectCustody = %v, %v; want %v, %v", got, err, tc.want, tc.err)
 			}
@@ -216,7 +216,8 @@ func TestKeyCustodyReportsExportableOnAnyTPM(t *testing.T) {
 // every object not named RSA or ECDSA, and TPM2_Unseal accepts only a
 // sealed data object (a keyedHash object with neither sign, decrypt nor
 // restricted set), so no custody is reported for any other object, a
-// symmetric cipher key CreateSecretKey makes included (#3216).
+// symmetric cipher key CreateSecretKey makes included (#3216), and the
+// sealed data object itself is never reported non-exportable.
 func TestKeyCustodyRefusesObjectsDeleteKeyCannotUnseal(t *testing.T) {
 	sealed := tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}
 	for _, tc := range []struct {
@@ -241,14 +242,22 @@ func TestKeyCustodyRefusesObjectsDeleteKeyCannotUnseal(t *testing.T) {
 		})
 	}
 
-	// A sealed data object is what DeleteKey unseals and then deletes.
-	b := &Backend{tpm: objectTPM{
-		mockTPM: &mockTPM{},
-		config:  &pkgtpm2.Config{UseSimulator: true},
-		pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: sealed},
-	}}
-	got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"})
-	if err != nil || got != types.KeyCustodySoftwareNonExportable {
-		t.Fatalf("KeyCustody of a sealed data object = %v, %v; want %v", got, err, types.KeyCustodySoftwareNonExportable)
+	// A sealed data object is what DeleteKey unseals and then deletes. Its
+	// secret reaches process memory there, and TPM2_Unseal hands it to any
+	// holder of its authorization, so it is exportable on any TPM even when
+	// the TPM generated it and it is fixed to the TPM (#3348).
+	for _, tpm := range []pkgtpm2.TrustedPlatformModule{
+		configTPM{config: &pkgtpm2.Config{UseSimulator: true}},
+		configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}},
+	} {
+		b := &Backend{tpm: objectTPM{
+			mockTPM: &mockTPM{},
+			config:  tpm.Config(),
+			pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: sealed},
+		}}
+		got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"})
+		if err != nil || got != types.KeyCustodyExportable {
+			t.Fatalf("KeyCustody of a sealed data object = %v, %v; want %v", got, err, types.KeyCustodyExportable)
+		}
 	}
 }
