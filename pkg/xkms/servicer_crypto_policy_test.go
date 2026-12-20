@@ -500,6 +500,33 @@ func TestCryptoPolicy_IssuerLookupFailureRefuses(t *testing.T) {
 	assert.NoError(t, err, "a tenant with no issuer is skipped")
 }
 
+// TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies: a tenant
+// issuer lookup that fails blocks only an operator policy that restricts
+// the certificate-issuer use; a digest policy, or clearing every
+// restriction, needs no issuer lookup and is written (finding 4 of #3319
+// round 14).
+func TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-kms"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{"tenant-kms": errors.New("kms unavailable")}})
+
+	rec, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
+	require.NoError(t, err, "a digest policy excludes no issuer signature")
+	rec, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, rec.Revision, &transport.CryptoPolicyDocument{})
+	require.NoError(t, err, "clearing every restriction excludes no issuer signature")
+
+	issuerDoc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, rec.Revision, issuerDoc)
+	require.Error(t, err, "a policy that restricts the issuer use still depends on the issuer")
+	assert.Contains(t, err.Error(), "kms unavailable")
+}
+
 func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)

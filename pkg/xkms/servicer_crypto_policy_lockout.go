@@ -39,7 +39,8 @@ const sealingAEAD = cryptoagility.Name(types.AEADAES256GCM)
 // policy allows, the issuer of every tenant, whose certificate-issuer
 // signature it must still allow (tenantIssuersPermitted), and the sealing
 // key of every backend that seals, whose AEAD the stored-secret use must
-// still allow, and the same CA key as the transparency log's head signer,
+// still allow (looked up only when the policy restricts that use:
+// restrictsIssuerSignature), and the same CA key as the transparency log's head signer,
 // whose head signature the log use must still allow (logSignerPermitted).
 // The error names the key.
 func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cryptoagility.Policy) error {
@@ -55,8 +56,13 @@ func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cry
 			return err
 		}
 	}
-	if err := s.tenantIssuersPermitted(ctx, policy); err != nil {
-		return err
+	if restrictsIssuerSignature(policy) {
+		// Only a policy that limits the certificate-issuer use can lock
+		// out a tenant issuer; any other write needs no issuer lookup, so
+		// an unavailable tenant issuer cannot block it.
+		if err := s.tenantIssuersPermitted(ctx, policy); err != nil {
+			return err
+		}
 	}
 	for _, name := range s.sealingBackendNames() {
 		allowed, err := cryptoagility.Allowed(cryptoagility.UseStoredSecret,
