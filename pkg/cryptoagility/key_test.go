@@ -159,7 +159,6 @@ func TestAllowed_AEADMatchesTheKey(t *testing.T) {
 	}
 }
 
-
 // TestAllowed_SizedKeyWrapMatchesTheKeySize: AES_256_KWP is made only with
 // a 256-bit AES key, while the generic AES_KWP keeps the other sizes.
 func TestAllowed_SizedKeyWrapMatchesTheKeySize(t *testing.T) {

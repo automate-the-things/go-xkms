@@ -144,7 +144,6 @@ var aeadAESKeyBits = map[Name]int{
 	ocicryptDefaultCipher:     256,
 }
 
-
 // wrapAESKeyBits is the AES key size a size-named key wrap requires: an
 // AES_256_KWP wrap is made only with a 256-bit key, while AES_KWP keeps
 // every supported size.
