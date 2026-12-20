@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -230,8 +231,59 @@ func TestAuditRecordGolden_FileLoggerReopensTheCommittedTrail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
-	if len(page.Events) != 3 {
-		t.Fatalf("the trail answers %d events for alice after the append, want 3", len(page.Events))
+	want := []*audit.Event{goldenAuditEvent(), chainedAuditEvent(1), chainedAuditEvent(2)}
+	for _, f := range trailEventFaults(page.Events, want) {
+		t.Error(f)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(after, committed) {
+		t.Error("the append rewrote the committed records")
+	}
+	if n := bytes.Count(after, []byte("\n")); n != len(want) {
+		t.Errorf("the trail file holds %d records after one append to %d, want %d", n, len(want)-1, len(want))
+	}
+}
+
+// trailEventFaults reports each way the events the logger answers differ,
+// in order, from want by action and timestamp, so a logger that records a
+// duplicate in place of the appended event, or records an event twice, is
+// caught and not only a wrong count.
+func trailEventFaults(got []qrdbsdk.NodeAuditEvent, want []*audit.Event) []string {
+	var faults []string
+	if len(got) != len(want) {
+		faults = append(faults, fmt.Sprintf("the trail answers %d events, want %d", len(got), len(want)))
+	}
+	for i := 0; i < len(got) && i < len(want); i++ {
+		if got[i].Action != want[i].Action || !got[i].Timestamp.Equal(want[i].Timestamp) {
+			faults = append(faults, fmt.Sprintf("record %d = %s at %v, want %s at %v", i, got[i].Action, got[i].Timestamp, want[i].Action, want[i].Timestamp))
+		}
+	}
+	return faults
+}
+
+// TestTrailEventFaults_CatchesADuplicateAppend holds the append check to the
+// appended event: a trail whose third record repeats the second, or that
+// holds the appended event twice, is reported; the right trail is not.
+func TestTrailEventFaults_CatchesADuplicateAppend(t *testing.T) {
+	want := []*audit.Event{goldenAuditEvent(), chainedAuditEvent(1), chainedAuditEvent(2)}
+	rec := func(ev *audit.Event) qrdbsdk.NodeAuditEvent {
+		return qrdbsdk.NodeAuditEvent{Action: ev.Action, Timestamp: ev.Timestamp}
+	}
+	right := []qrdbsdk.NodeAuditEvent{rec(want[0]), rec(want[1]), rec(want[2])}
+	if faults := trailEventFaults(right, want); len(faults) != 0 {
+		t.Fatalf("the right trail: %v", faults)
+	}
+	for name, got := range map[string][]qrdbsdk.NodeAuditEvent{
+		"second repeated in place of the append": {rec(want[0]), rec(want[1]), rec(want[1])},
+		"appended event recorded twice":          {rec(want[0]), rec(want[1]), rec(want[2]), rec(want[2])},
+		"appended event lost":                    {rec(want[0]), rec(want[1])},
+	} {
+		if faults := trailEventFaults(got, want); len(faults) == 0 {
+			t.Errorf("%s: no fault reported", name)
+		}
 	}
 }
 
