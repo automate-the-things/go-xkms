@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -321,25 +322,60 @@ func Within(tenant, operator *cryptoagility.Policy) error {
 }
 
 // verifiableWithin reports whether the operator policy leaves name, which
-// the use's signer never produces, verifiable for the use: a retirement of
-// name keeps it so only with a grace period (Retirement.VerifyUntil), and
-// otherwise an allow-list of the use must name it. A nil policy, or one
-// that does not list the use, limits nothing.
+// the use's signer never produces, verifiable for the use now, by the
+// rules the token signer's FetchKeys applies to a published version: a
+// retirement of name keeps it so only while its grace period
+// (Retirement.VerifyUntil) is still ahead, and otherwise an allow-list of
+// the use must name it. Either way the use's required class and minimum
+// strength and hash output must admit it, as they admit the RS256 the API
+// server verifies the version as (same digest and modulus, both
+// classical). A nil policy, or one that does not list the use, limits
+// nothing.
 func verifiableWithin(operator *cryptoagility.Policy, use cryptoagility.Use, name cryptoagility.Name) bool {
 	if operator == nil {
 		return true
 	}
+	now := time.Now()
 	for _, up := range operator.Uses {
 		if up.Use != use {
 			continue
 		}
 		if i := slices.IndexFunc(up.Retired, func(r cryptoagility.Retirement) bool { return r.Name == name }); i >= 0 {
-			if up.Retired[i].VerifyUntil.IsZero() {
+			if !now.Before(up.Retired[i].VerifyUntil) {
 				return false
 			}
-			continue
+		} else if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+			return false
 		}
-		if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+		if !meetsMinimums(up, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// meetsMinimums reports whether the use policy's required class, minimum
+// strength and minimum hash output admit name. A name the use's kinds do
+// not rate meets none of them.
+func meetsMinimums(up cryptoagility.UsePolicy, name cryptoagility.Name) bool {
+	kind, err := up.Use.KindOf(name)
+	if err != nil {
+		return false
+	}
+	if up.RequiredClass != cryptoagility.ClassNone {
+		class, err := cryptoagility.ClassOf(kind, name)
+		if err != nil || class != up.RequiredClass {
+			return false
+		}
+	}
+	if up.MinStrength > 0 {
+		bits, err := cryptoagility.Strength(kind, name)
+		if err != nil || bits < up.MinStrength {
+			return false
+		}
+	}
+	if up.MinHashOutput > 0 {
+		if bits, ok := cryptoagility.HashOutput(kind, name); ok && bits < up.MinHashOutput {
 			return false
 		}
 	}

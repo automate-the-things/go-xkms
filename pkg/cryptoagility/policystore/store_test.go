@@ -261,6 +261,30 @@ func TestWithin_VerificationOnlyTokenName(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, noRS256), ErrWiderThanOperator)
 }
 
+// TestWithin_VerificationOnlyNameUnderOperatorRules: a tenant
+// service-account-token allow-list naming PS256 is refused once the
+// operator's grace period for it is over, and when the operator requires a
+// class or minimum that excludes it, as FetchKeys would then withhold the
+// key (finding 7 of #3319 round 14).
+func TestWithin_VerificationOnlyNameUnderOperatorRules(t *testing.T) {
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{ps256}},
+	}}
+	expired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(-time.Hour)}}}}}
+	assert.ErrorIs(t, Within(tenant, expired), ErrWiderThanOperator)
+	ahead := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.NoError(t, Within(tenant, ahead))
+	class := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		RequiredClass: cryptoagility.ClassPostQuantum}}}
+	assert.ErrorIs(t, Within(tenant, class), ErrWiderThanOperator)
+	hash := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinHashOutput: 384}}}
+	assert.ErrorIs(t, Within(tenant, hash), ErrWiderThanOperator)
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
