@@ -37,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -64,7 +65,7 @@ func newKeyService(t *testing.T) transport.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
-	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}})
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}, KeyUseAudit: audittest.Discard{}})
 	if err != nil {
 		t.Fatal(err)
 	}
