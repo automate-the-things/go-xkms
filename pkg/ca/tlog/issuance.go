@@ -22,19 +22,25 @@ import (
 	"slices"
 	"sync"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // IssuanceLogName is the name of the verifiable log the CA writes its
-// cert-issued entries to, in the database of the client IssuanceLog is given.
+// cert-issued entries to: one log in each tenant, in the database of the
+// client IssuanceLog is given.
 const IssuanceLogName = "ca-issuance"
 
 var (
 	// ErrNoVlogClient refuses an IssuanceLog built without a verifiable-log
 	// client.
 	ErrNoVlogClient = errors.New("tlog: issuance log needs a verifiable-log client")
+
+	// ErrNoCallContext refuses an IssuanceLog built without the call
+	// context that binds each log call to the entry's tenant.
+	ErrNoCallContext = errors.New("tlog: issuance log needs a tenant call context")
 
 	// ErrInvalidIssuedEntry refuses an entry that is not a complete
 	// cert-issued entry: nil, another kind, or without a non-negative
@@ -50,31 +56,42 @@ type VlogClient interface {
 	VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) (*vlogwire.AppendResult, error)
 }
 
-// CallContext derives the context every log call is made under, such as
-// the node's service context; nil uses the caller's context as is.
-type CallContext func(ctx context.Context) (context.Context, error)
+// CallContext derives the context a log call for tenantID is made under,
+// such as the node's service context bound to that tenant. tenantID is the
+// entry's tenant, SystemTenant for a tenantless issuance.
+type CallContext func(ctx context.Context, tenantID string) (context.Context, error)
+
+// SystemTenant is the tenant whose log holds the entries of tenantless
+// issuances (go-qrdb's system tenant).
+const SystemTenant = qrdbsdk.SystemTenantID
 
 // IssuanceLog is the CA's transparency log (ca.IssuanceLog) on go-qrdb's
 // verifiable log: each AppendIssued appends one cert-issued entry, encoded
-// by EncodeIssuedEntry, to the log IssuanceLogName, creating the log on
-// first use. go-qrdb keeps the log, its tree and its proofs.
+// by EncodeIssuedEntry, to the log IssuanceLogName of the entry's tenant,
+// under the CallContext bound to that tenant, creating the log on first
+// use. go-qrdb's logs are per tenant, so no tenant sees another's entries
+// (docs/plans/1601.md). go-qrdb keeps the log, its tree and its proofs.
 type IssuanceLog struct {
 	vlog    VlogClient
 	callCtx CallContext
 
 	mu      sync.Mutex
-	created bool
+	created map[string]bool
 }
 
 var _ ca.IssuanceLog = (*IssuanceLog)(nil)
 
 // NewIssuanceLog returns the issuance log over client, whose calls are
-// made under callCtx (nil: the caller's context). A nil client is refused.
+// made under callCtx. A nil client or call context is refused: without the
+// binding, an entry could reach the wrong tenant's log.
 func NewIssuanceLog(client VlogClient, callCtx CallContext) (*IssuanceLog, error) {
 	if client == nil {
 		return nil, ErrNoVlogClient
 	}
-	return &IssuanceLog{vlog: client, callCtx: callCtx}, nil
+	if callCtx == nil {
+		return nil, ErrNoCallContext
+	}
+	return &IssuanceLog{vlog: client, callCtx: callCtx, created: map[string]bool{}}, nil
 }
 
 // issuedEntryWire is the JSON body of a cert-issued log entry.
@@ -117,12 +134,11 @@ func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error
 	if err != nil {
 		return err
 	}
-	if l.callCtx != nil {
-		if ctx, err = l.callCtx(ctx); err != nil {
-			return fmt.Errorf("tlog: issuance log call context: %w", err)
-		}
+	tenant := qrdbsdk.NormalizeTenantID(e.TenantID)
+	if ctx, err = l.callCtx(ctx, tenant); err != nil {
+		return fmt.Errorf("tlog: issuance log call context for tenant %q: %w", tenant, err)
 	}
-	if err := l.ensureLog(ctx); err != nil {
+	if err := l.ensureLog(ctx, tenant); err != nil {
 		return err
 	}
 	res, err := l.vlog.VlogAppend(ctx, &vlogwire.AppendRequest{Log: IssuanceLogName, Entries: [][]byte{body}})
@@ -135,13 +151,13 @@ func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error
 	return nil
 }
 
-// ensureLog creates the log once. A log that exists already, made by an
+// ensureLog creates the tenant's log once. A log that exists already, made by an
 // earlier start or another node, is used as is; any other failure is
 // returned and retried on the next append.
-func (l *IssuanceLog) ensureLog(ctx context.Context) error {
+func (l *IssuanceLog) ensureLog(ctx context.Context, tenant string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.created {
+	if l.created[tenant] {
 		return nil
 	}
 	exists, err := l.logExists(ctx)
@@ -156,7 +172,7 @@ func (l *IssuanceLog) ensureLog(ctx context.Context) error {
 			}
 		}
 	}
-	l.created = true
+	l.created[tenant] = true
 	return nil
 }
 
