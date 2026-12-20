@@ -10,7 +10,6 @@ import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 // go-qrdb's own qrdbsdk.PermissionKeys* constant.
 const PermissionKeysUpdate = qrdbsdk.Permission("keys:update")
 
-
 // The KeystoreService RPCs below have no go-qrdb keys:* verb of their own and
 // no authorize call in their handler: the unified server's reflection
 // interceptor enforces the (qrdb.v1.permission) option each one carries. Each
