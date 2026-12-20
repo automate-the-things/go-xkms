@@ -210,7 +210,6 @@ func TestTLSPeer_ValidityCap(t *testing.T) {
 	})
 }
 
-
 // TestResolveLifetime_DayCountOverflow checks that a day count is checked
 // before it becomes a Duration: 213504 days overflows int64 nanoseconds and
 // wraps to about 25 minutes, which a lifetime-bounded profile must refuse

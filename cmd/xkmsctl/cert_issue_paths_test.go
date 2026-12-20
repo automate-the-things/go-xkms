@@ -114,7 +114,6 @@ func TestCertIssueCmd_TLSPeerValidityCap(t *testing.T) {
 	assert.Equal(t, -1, code, stderr)
 }
 
-
 // TestCertIssueCmd_ValidityOverflowRefused checks that a --validity whose day
 // count would overflow a time.Duration, and wrap to a short or backwards
 // lifetime the tls-peer maximum lets through, is refused before anything is

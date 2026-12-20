@@ -539,7 +539,6 @@ func generateCA(cn, org, ou, country, province, locality string, validityDays in
 	return cert, privKey, nil
 }
 
-
 // maxValidityDays is the longest --validity a time.Duration holds.
 const maxValidityDays = int(math.MaxInt64 / int64(24*time.Hour))
 
