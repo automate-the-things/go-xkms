@@ -957,6 +957,42 @@ func TestKubernetesCA_IssuesOnlyTheKubernetesProfiles(t *testing.T) {
 	}
 }
 
+// TestKubernetesCA_SharedIssuerRefusesOtherProfiles drives the shared Issuer
+// directly, as every issuance path does: under a Kubernetes CA, Issue and
+// Template refuse any profile but the Kubernetes ones, and Sign, which takes
+// no profile, refuses outright. A CA without a role marker still signs.
+func TestKubernetesCA_SharedIssuerRefusesOtherProfiles(t *testing.T) {
+	c := setupTestCA(t)
+	leaf := newECKey(t, elliptic.P256())
+	for _, role := range []kubernetesCARole{kubernetesRoleCluster, kubernetesRoleFrontProxy, kubernetesRoleServing} {
+		k := kubeRoleCA(t, c, testTenant, role)
+		iss := &Issuer{Signer: k.key, Certificate: k.cert}
+		spec := &CertificateSpec{
+			Serial: big.NewInt(42), Profile: NewIPsecVTEPProfile(), PublicKey: leaf.Public(),
+			Subject:   pkix.Name{CommonName: "vtep", OrganizationalUnit: []string{testTenant}},
+			NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+		}
+		if _, err := iss.Template(spec); !errors.Is(err, ErrKubernetesIssuer) {
+			t.Errorf("%s: Template err = %v, want ErrKubernetesIssuer", role, err)
+		}
+		if _, err := iss.Issue(rand.Reader, spec); !errors.Is(err, ErrKubernetesIssuer) {
+			t.Errorf("%s: Issue err = %v, want ErrKubernetesIssuer", role, err)
+		}
+		template := &x509.Certificate{SerialNumber: big.NewInt(43), Subject: pkix.Name{CommonName: "raw"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+		if _, err := iss.Sign(rand.Reader, template, leaf.Public()); !errors.Is(err, ErrKubernetesIssuer) {
+			t.Errorf("%s: Sign err = %v, want ErrKubernetesIssuer", role, err)
+		}
+	}
+	plain := kubeIssuerCert(t, c, &x509.Certificate{
+		Subject: pkix.Name{CommonName: "plain CA"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}, "")
+	template := &x509.Certificate{SerialNumber: big.NewInt(44), Subject: pkix.Name{CommonName: "raw"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	if _, err := (&Issuer{Signer: plain.key, Certificate: plain.cert}).Sign(rand.Reader, template, leaf.Public()); err != nil {
+		t.Fatalf("Sign under a CA with no role marker: %v", err)
+	}
+}
+
 // TestKubernetesClient_SameUserInTwoTenantsKeepsBoth proves two tenants'
 // certificates for one Kubernetes user do not replace each other in the
 // CA's store, which is keyed by common name: a Kubernetes user is scoped
