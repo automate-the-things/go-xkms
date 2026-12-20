@@ -77,14 +77,61 @@ test.describe('Route navigation', () => {
     await expect(page.getByText('Not found')).toBeVisible();
   });
 
-  test('clicking a nav item navigates and updates the active hash', async ({ page }) => {
+  test('opening a place and clicking its item navigates and updates the active hash', async ({ page }) => {
     await installDefaultApiMocks(page);
     await seedAuthenticated(page, defaultAuthMe());
 
     await page.goto('/#/dashboard');
-    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Keys' }).click();
+    const nav = page.getByRole('navigation', { name: 'Primary' });
+    await nav.locator('button[aria-expanded]', { hasText: 'Keys' }).click();
+    await nav.getByRole('list', { name: 'Keys' }).getByRole('button', { name: 'Keys', exact: true }).click();
 
     await expect(page).toHaveURL(/#\/keys$/);
     await expect(page.getByRole('heading', { name: 'Keys' })).toBeVisible();
+    await expect(nav.locator('button[aria-expanded="true"]', { hasText: 'Keys' })).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('Ctrl K search navigates to the chosen page', async ({ page }) => {
+    await installDefaultApiMocks(page);
+    await seedAuthenticated(page, defaultAuthMe());
+
+    await page.goto('/#/dashboard');
+    await page.keyboard.press('Control+k');
+    const input = page.getByRole('combobox', { name: 'Search' });
+    await expect(input).toBeFocused();
+    await input.fill('backends');
+    await expect(page.getByRole('option', { name: /^Backends/ })).toBeVisible();
+    await input.press('Enter');
+
+    await expect(page).toHaveURL(/#\/backends$/);
+    await expect(page.getByRole('dialog', { name: 'Search' })).toHaveCount(0);
+  });
+
+  test('the tenant switcher turns the seal mark to the chosen tenant\'s barrier state', async ({ page }) => {
+    await installDefaultApiMocks(page);
+    await page.route(/\/api\/v1\/tenants\/(\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          tenants: [
+            { id: 'acme', name: 'Acme', sealed: false },
+            { id: 'beta', name: 'Beta', sealed: true },
+          ],
+          pagination: { total: 2 },
+        }),
+      });
+    });
+    await seedAuthenticated(page, defaultAuthMe({ tenant_id: 'acme' }));
+
+    await page.goto('/#/dashboard');
+    const banner = page.getByRole('banner');
+    await expect(banner.getByRole('img', { name: 'Barrier unsealed' })).toBeVisible();
+    await banner.getByRole('combobox', { name: 'Tenant' }).selectOption('beta');
+    await expect(banner.getByRole('img', { name: 'Barrier sealed' })).toBeVisible();
   });
 });

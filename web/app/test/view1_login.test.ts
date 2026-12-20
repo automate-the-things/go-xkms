@@ -12,13 +12,11 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
- * LoginView wires @go-xkms/svelte-auth's LoginPanel with this app's SDK
- * client, auth context and router. LoginPanel's own ceremony logic (the
- * anti-enumeration message collapse, begin/assertion/finish sequencing) is
- * covered upstream in sdk/ts/svelte-auth/test/LoginPanel.test.ts — these
- * tests instead pin the VIEW's own responsibility: the real auth store gets
- * configured, a successful login refreshes the session and navigates to
- * /dashboard, and a rejected login does neither.
+ * LoginView runs the passkey and certificate ceremonies through this app's
+ * SDK client, auth context and router: the real auth store gets configured,
+ * a successful login refreshes the session and navigates to /dashboard, and
+ * a rejected login does neither. Screen states and copy are pinned in
+ * login_view.test.ts.
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -96,7 +94,7 @@ describe("LoginView", () => {
   it("renders the passkey chooser with the xKMS Console branding", async () => {
     render(LoginView);
 
-    expect(await screen.findByText("xKMS Console")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to xKMS Console")).toBeInTheDocument();
     expect(
       await screen.findByRole("button", { name: "Sign in with passkey" }),
     ).toBeInTheDocument();
@@ -126,11 +124,9 @@ describe("LoginView", () => {
 
     render(LoginView);
 
-    const passkeyBtn = await screen.findByRole("button", { name: "Sign in with passkey" });
-    await fireEvent.click(passkeyBtn);
-    const identifierInput = await screen.findByLabelText("Email");
+    const identifierInput = await screen.findByLabelText("Email address");
     await fireEvent.input(identifierInput, { target: { value: "alice@example.com" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Authenticate with passkey" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
 
     await waitFor(() => expect(webAuthnFinishLogin).toHaveBeenCalledOnce());
     expect(webAuthnBeginLogin.mock.calls[0]![0]).toMatchObject({ email: "alice@example.com" });
@@ -146,11 +142,9 @@ describe("LoginView", () => {
 
     render(LoginView);
 
-    const passkeyBtn = await screen.findByRole("button", { name: "Sign in with passkey" });
-    await fireEvent.click(passkeyBtn);
-    const identifierInput = await screen.findByLabelText("Email");
+    const identifierInput = await screen.findByLabelText("Email address");
     await fireEvent.input(identifierInput, { target: { value: "nobody@example.com" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Authenticate with passkey" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
 
     expect(
       await screen.findByText("Sign-in failed. Check your details and try again."),
@@ -163,9 +157,7 @@ describe("LoginView", () => {
 
   it("navigates to /register from the enrollment link", async () => {
     render(LoginView);
-    await screen.findByText("xKMS Console");
-
-    await fireEvent.click(screen.getByRole("button", { name: "No passkey yet? Enroll one" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Create an account" }));
 
     expect(navigateTo).toHaveBeenCalledWith("/register");
   });
