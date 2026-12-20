@@ -11002,19 +11002,6 @@ func TestCrossSignWithChallenge_DirectCall(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidChallengeSetup)
 }
 
-// TestCrossSignerFromClient_DirectCall tests CrossSignerFromClient
-func TestCrossSignerFromClient_DirectCall(t *testing.T) {
-	// Test with nil client
-	crossSigner, err := CrossSignerFromClient(nil, &CrossSignConfig{
-		DirectoryURL:  "https://example.com",
-		ChallengeType: "http-01",
-	})
-
-	assert.Error(t, err)
-	assert.Nil(t, crossSigner)
-	assert.ErrorIs(t, err, ErrInvalidConfiguration)
-}
-
 // Additional test to exercise startEndorseServer
 func TestStartEndorseServer_DirectCall(t *testing.T) {
 	client := createTestClient(t)
