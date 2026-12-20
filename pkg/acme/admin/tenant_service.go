@@ -1979,29 +1979,8 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 // 2. Tenant's root CA (if exists)
 // 3. Global default intermediate CA
 func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
-	s.mu.RLock()
-	entry, exists := s.tenantCAs[tenantID]
-	s.mu.RUnlock()
-
-	if exists {
-		// Priority 1: Tenant's default intermediate CA
-		if entry.defaultIntCA != "" {
-			if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
-
-		// Priority 2: First available intermediate CA
-		for _, intCA := range entry.intermediateCAs {
-			if intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
-
-		// Priority 3: Tenant's root CA (sign directly)
-		if entry.rootSigner != nil && entry.rootCA != nil {
-			return entry.rootSigner, entry.rootCA, nil
-		}
+	if signer, cert := s.tenantCASigner(tenantID); signer != nil {
+		return signer, cert, nil
 	}
 
 	// Priority 4: Global default intermediate CA
@@ -2027,6 +2006,99 @@ func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenant
 	}
 
 	return signer, intermediate, nil
+}
+
+// tenantCASigner selects the tenant's own signing CA from the in-memory
+// cache (default intermediate, another intermediate, else its root), or
+// nil when it has none. The selection reads entry fields that admin
+// operations write under the write lock, so it runs under the read lock.
+func (s *TenantAwareAdminService) tenantCASigner(tenantID string) (crypto.Signer, *x509.Certificate) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry, exists := s.tenantCAs[tenantID]
+	if !exists {
+		return nil, nil
+	}
+	// Priority 1: Tenant's default intermediate CA
+	if entry.defaultIntCA != "" {
+		if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 2: First available intermediate CA
+	for _, intCA := range entry.intermediateCAs {
+		if intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 3: Tenant's root CA (sign directly)
+	if entry.rootSigner != nil && entry.rootCA != nil {
+		return entry.rootSigner, entry.rootCA
+	}
+	return nil, nil
+}
+
+// TenantIssuerCertificate returns the certificate of the CA that signs the
+// tenant's certificates, selected as ACME finalization selects it: from
+// the persisted tenant record with the general purpose
+// (entities.Tenant.GetSigningCA), else the global CA's intermediate or
+// root. Algorithm discovery reads the issuer's key from it, so the
+// in-memory CA cache, empty after a restart, never decides the issuer.
+func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error) {
+	if s == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	if s.tenantDAO != nil {
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		switch {
+		case err == nil:
+			cert, global, perr := tenantIssuerCertificate(tenant)
+			if perr != nil || !global {
+				return cert, perr
+			}
+		case !isNotFoundError(err):
+			return nil, caerrors.StorageFailureError("admin: failed to load tenant record: %s", err)
+		}
+	}
+	if s.AdminService == nil || s.ca == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	if intermediate, err := s.ca.TrustedIntermediate(); err == nil && intermediate != nil {
+		return intermediate, nil
+	}
+	root, err := s.ca.TrustedRoot()
+	if err != nil || root == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	return root, nil
+}
+
+// tenantIssuerCertificate parses the certificate of the tenant CA that
+// GetSigningCA selects for the general purpose; global reports that the
+// tenant's certificates are signed by the global CA instead.
+func tenantIssuerCertificate(tenant *entities.Tenant) (cert *x509.Certificate, global bool, err error) {
+	if tenant == nil {
+		return nil, true, nil
+	}
+	info := tenant.GetSigningCA(entities.CAPurposeGeneral)
+	var certPEM string
+	switch {
+	case info.Type == entities.SigningCATypeIntermediate && info.IntermediateCA != nil:
+		certPEM = info.IntermediateCA.CertificatePEM
+	case info.Type == entities.SigningCATypeRoot && info.RootCA != nil:
+		certPEM = info.RootCA.CertificatePEM
+	default:
+		return nil, true, nil
+	}
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		return nil, false, fmt.Errorf("admin: tenant %q signing CA has no PEM certificate", tenant.ID)
+	}
+	cert, err = x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, false, fmt.Errorf("admin: tenant %q signing CA: %w", tenant.ID, err)
+	}
+	return cert, false, nil
 }
 
 // getTenantEABDAO returns a tenant-scoped EAB DAO.

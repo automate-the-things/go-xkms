@@ -15,7 +15,6 @@ package xkms
 
 import (
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -177,12 +176,12 @@ type issuerRecordsFake struct {
 	certs map[string]*x509.Certificate
 }
 
-func (f *issuerRecordsFake) GetTenantSigningCA(_ context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
+func (f *issuerRecordsFake) TenantIssuerCertificate(_ context.Context, tenantID string) (*x509.Certificate, error) {
 	cert, ok := f.certs[tenantID]
 	if !ok {
-		return nil, nil, errors.New("no signing CA")
+		return nil, errors.New("no signing CA")
 	}
-	return nil, cert, nil
+	return cert, nil
 }
 
 // TestAlgorithms_IssuerDefaultIsTheTenantsCA: the certificate-issuer

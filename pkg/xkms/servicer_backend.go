@@ -15,7 +15,6 @@ package xkms
 
 import (
 	"context"
-	"crypto"
 	"crypto/x509"
 	"log/slog"
 
@@ -162,25 +161,25 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	return allowedAlgorithms(resp, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
 }
 
-// tenantSigningCAs is the optional part of TenantRecords that resolves the
-// CA signing a tenant's certificates: the tenant's default intermediate,
-// another intermediate or its root, else the global CA, as ACME issuance
-// does (pkg/acme/admin TenantAwareAdminService.GetTenantSigningCA).
-type tenantSigningCAs interface {
-	GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error)
+// tenantIssuerCertificates is the optional part of TenantRecords that
+// reads the certificate of the CA signing a tenant's certificates, selected
+// from the persisted tenant record as ACME finalization selects it, else
+// the global CA (pkg/acme/admin TenantAwareAdminService.TenantIssuerCertificate).
+type tenantIssuerCertificates interface {
+	TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error)
 }
 
 // tenantIssuerKey is the key of the CA that signs the tenant's
 // certificates, as the policies rate it, for the certificate-issuer
-// default. With tenant records that resolve a tenant's signing CA it is
-// that CA's key, and nil when it cannot be resolved; without them every
+// default. With tenant records that read a tenant's issuer certificate it
+// is that CA's key, and nil when it cannot be read; without them every
 // certificate is signed by the service-wide CA (signerKey).
 func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *cryptoagility.Key {
-	records, ok := s.tenantRecords.load().(tenantSigningCAs)
+	records, ok := s.tenantRecords.load().(tenantIssuerCertificates)
 	if !ok {
 		return s.signerKey()
 	}
-	_, cert, err := records.GetTenantSigningCA(ctx, tenant)
+	cert, err := records.TenantIssuerCertificate(ctx, tenant)
 	if err != nil || cert == nil {
 		return nil
 	}
