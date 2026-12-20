@@ -785,6 +785,31 @@ func TestAlgorithms_RSACertificateKeyHasNoCurveDefault(t *testing.T) {
 	assert.Empty(t, out.Uses[1].Default, "the RSA fallback reports no curve")
 }
 
+// TestAlgorithms_NoCertificateKeyMeansNoCurveDefault: on a P-256-only
+// backend with ECDSA retired for the unit certificate key no key default
+// is reported, and so no curve default either (finding 9 of #3319 round
+// 12).
+func TestAlgorithms_NoCertificateKeyMeansNoCurveDefault(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: string(types.AlgorithmECDSA), Curves: []string{string(types.CurveP256)}, Backends: []string{"tpm2"}},
+	}}
+	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseUnitCertificateKey,
+		Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(types.AlgorithmECDSA)}}}}}
+	got, err := allowedAlgorithms(resp, "tenant-a", retired, nil, nil, nil)
+	require.NoError(t, err)
+	var alg, curve string
+	for _, u := range got.Uses {
+		switch cryptoagility.Use(u.Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			alg = u.Default
+		case cryptoagility.UseUnitCertificateCurve:
+			curve = u.Default
+		}
+	}
+	assert.Empty(t, alg, "no certificate key is allowed")
+	assert.Empty(t, curve, "no certificate key reports no curve")
+}
+
 // A service built with NewService, the embedded entry point, discovers
 // from its own backends, not the process-wide service's: with no global
 // service it still advertises its CA key's issuer signature and default.

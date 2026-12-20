@@ -505,7 +505,7 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 // that take no curve or have one that fits; with no such pair neither
 // default is reported. A key default that takes no curve (RSA), as given
 // or as chosen, reports no curve default, so RSA is never paired with an
-// ECDSA curve.
+// ECDSA curve, and with no key default no curve default is reported.
 func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var keyUse, curveUse *types.AllowedUse
 	for i := range out.Uses {
@@ -552,6 +552,7 @@ func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenan
 	}
 	alg, curve := keyUse.Default, curveUse.Default
 	if alg == "" {
+		curveUse.Default = ""
 		return
 	}
 	if !onCurve(alg) {
