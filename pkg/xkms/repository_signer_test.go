@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -162,6 +163,46 @@ func TestRepositorySigner_RetainedSignerFollowsTheRegisteredBackend(t *testing.T
 	require.NoError(t, RegisterServiceBackend("software", replacement))
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.Error(t, err, "a replacement backend without the key does not sign")
+
+	require.NoError(t, RegisterServiceBackend("software", original))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err, "the original backend registered again signs")
+}
+
+// relabelledBackend is a registered backend whose Type names another store.
+type relabelledBackend struct {
+	Backend
+	store types.StoreType
+}
+
+func (b relabelledBackend) Type() types.StoreType { return b.store }
+
+// TestRepositorySigner_NamesTheStoreOfItsBackend checks the provenance
+// pkg/image signs on (image.KMSSigner): the signer's KeyStore is the store
+// type the backend holding the key reports, and a retained signer refuses
+// to sign once a backend of another store is registered under the name, so
+// KeyStore never names a store the signature did not come from.
+func TestRepositorySigner_NamesTheStoreOfItsBackend(t *testing.T) {
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	digest := sha256.Sum256([]byte("image"))
+
+	signer, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	held, ok := signer.(interface{ KeyStore() types.StoreType })
+	require.True(t, ok, "the repository signer names its key store")
+	assert.Equal(t, types.StoreSoftware, held.KeyStore(), "the software backend holds the key")
+	proven, ok := signer.(interface{ KMSKey() kmsprovenance.Key })
+	require.True(t, ok, "the repository signer carries its backend's proof of the key store")
+	assert.Equal(t, types.StoreSoftware, proven.KMSKey().Store(), "the proof names the software store")
+
+	original, err := svc.lookupBackend("software")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, RegisterServiceBackend("software", original)) })
+	require.NoError(t, RegisterServiceBackend("software", relabelledBackend{Backend: original, store: types.StoreTPM2}))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, err, &missing, "a backend of another store under the name signs nothing")
 
 	require.NoError(t, RegisterServiceBackend("software", original))
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)

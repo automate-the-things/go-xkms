@@ -179,7 +179,13 @@ func (o *Opaque) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 
-	// If the key implements Equal, use it
+	// If the key implements Equal, use it. A key store that hands out
+	// opaque keys (a composite backend) returns another Opaque backed by
+	// the same store, whose Equal would look the key up again without end:
+	// such a key is compared by its public key below.
+	if _, nested := key.(*Opaque); nested {
+		key = nil
+	}
 	if equalKey, ok := key.(interface{ Equal(crypto.PrivateKey) bool }); ok {
 		return equalKey.Equal(x)
 	}

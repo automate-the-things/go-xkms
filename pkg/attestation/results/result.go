@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
 
 // Layer names the attester layer a result judges.
@@ -26,9 +27,17 @@ const (
 	// LayerHardware is the device identity: the endorsement and
 	// attestation-key chains (TPM) or the key attestation chain (Android).
 	LayerHardware Layer = "hardware"
+	// LayerFirmware is the firmware stages a stage table names. It has a
+	// result only when the appraisal made firmware stage claims; it rests
+	// on the same quote, event log and baseline as the boot layer.
+	LayerFirmware Layer = "firmware"
 	// LayerBoot is the measured boot: the signed quote, the event log and
 	// the reference-value baseline.
 	LayerBoot Layer = "boot"
+	// LayerVM is a virtual machine judged through its virtual TPM: the
+	// vTPM's certificates, the host's binding quote and the VM's quote,
+	// never above the host's own result.
+	LayerVM = Layer(claims.LayerVM)
 )
 
 // Attester classes: the evidence format the appraisal judged.
@@ -47,6 +56,11 @@ type Basis struct {
 	BaselineSource  string                     `json:"baseline-source,omitempty"`
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
+	// Stages are the layer's stage claims, when a stage table named any.
+	Stages appraisal.StageList `json:"stages,omitempty"`
+	// HostAppraisal is the identifier of the host's appraisal a vm layer
+	// result rests on.
+	HostAppraisal string `json:"host-appraisal,omitempty"`
 }
 
 // Result is one layer's attestation result, the JWS payload the Issuer
@@ -63,6 +77,17 @@ type Result struct {
 	Status      Tier        `json:"status"`
 	TrustVector TrustVector `json:"trust-vector"`
 	Basis       Basis       `json:"basis"`
+
+	// RootClass is what the TPM's keys are rooted in, set from
+	// certificates only; a result signed before it was carried has none.
+	RootClass claims.RootClass `json:"root.class,omitempty"`
+	// VTPMBoundary, VTPMGeneration, HostClass and HostResult describe a
+	// virtual TPM (layer vm): where it runs, its state generation, how its
+	// host protects guest memory, and the tier of the host's result.
+	VTPMBoundary   string `json:"vtpm.boundary,omitempty"`
+	VTPMGeneration uint64 `json:"vtpm.generation,omitempty"`
+	HostClass      string `json:"host.class,omitempty"`
+	HostResult     Tier   `json:"host.result,omitempty"`
 }
 
 // layerChecks returns the checks of ar that belong to layer, skipping the
@@ -84,7 +109,10 @@ func checkLayer(name string) Layer {
 		appraisal.AppraisalCheckAndroidKey:
 		return LayerHardware
 	case appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckEventLog,
-		appraisal.AppraisalCheckBaseline:
+		appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog:
+		// The launch log replays quoted registers, so it is judged with
+		// the boot layer's measurements: a forged launch log is never
+		// left out of a signed result.
 		return LayerBoot
 	default:
 		return ""
@@ -133,36 +161,100 @@ func classOf(ar *appraisal.AttestationResult) string {
 }
 
 // layerResults builds the unsigned result of every layer ar has a check
-// for, hardware first.
+// for, hardware first. A virtual TPM's appraisal has no hardware layer: its
+// hardware is the host's, judged in the vm layer (Issuer.IssueVM).
 func layerResults(ar *appraisal.AttestationResult) []Result {
 	class := classOf(ar)
 	var out []Result
-	if checks := layerChecks(ar, LayerHardware); len(checks) > 0 {
+	if checks := layerChecks(ar, LayerHardware); len(checks) > 0 && ar.RootClass != claims.RootVirtual {
 		v := TrustVector{
 			Hardware: judge(checks, appraisal.AppraisalCheckEKCertificate,
 				appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckAndroidKey),
 			InstanceIdentity: judge(checks, appraisal.AppraisalCheckAKCertificate,
 				appraisal.AppraisalCheckAndroidKey),
 		}
+		// A TPM's hardware claim affirms only when the appraisal tied the
+		// attestation key to an EK certificate under a TPM manufacturer or
+		// the endorsement intermediate; a verified AK alone says nothing
+		// about the hardware behind it.
+		if class == ClassTPM2 && v.Hardware == ValueAffirming &&
+			ar.RootClass != claims.RootHardwareRooted && ar.RootClass != claims.RootPlatformRooted {
+			v.Hardware = ValueWarning
+		}
 		out = append(out, Result{
-			Layer: LayerHardware, Class: class, TrustVector: v, Status: v.Status(),
+			Layer: LayerHardware, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
 			Basis: Basis{Checks: checks, TrustAnchor: ar.TrustAnchor, BootState: ar.BootState},
 		})
 	}
 	if checks := layerChecks(ar, LayerBoot); len(checks) > 0 {
-		v := TrustVector{
-			InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
-			Executables: judge(checks, appraisal.AppraisalCheckEventLog,
-				appraisal.AppraisalCheckBaseline),
-			Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
+		// The firmware stages rest on the boot layer's evidence, so they
+		// have a result of their own only when the appraisal made them:
+		// an appraisal without stage claims keeps its two results. Their
+		// basis is the quote, the event log and the baseline: a container
+		// launch log judges what ran after the firmware, so its failure
+		// stays in the boot result.
+		if len(ar.FirmwareStages) > 0 {
+			out = append(out, measuredResult(ar, LayerFirmware, class, firmwareChecks(checks), ar.FirmwareStages))
 		}
-		out = append(out, Result{
-			Layer: LayerBoot, Class: class, TrustVector: v, Status: v.Status(),
-			Basis: Basis{
-				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
-				Signer: ar.Signer, BaselineSource: ar.BaselineSource,
-			},
-		})
+		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages))
+	}
+	return out
+}
+
+// firmwareChecks is the basis of the firmware result: the boot layer's
+// checks without the launch-log check, which judges runtime launches.
+func firmwareChecks(checks []appraisal.AppraisalCheck) []appraisal.AppraisalCheck {
+	var out []appraisal.AppraisalCheck
+	for _, c := range checks {
+		if c.Name != appraisal.AppraisalCheckLaunchLog {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// measuredResult is the result of a measured layer: the quote, the event
+// log and the baseline, with the layer's stage claims. A stage that is
+// unlisted or absent keeps the layer's executables from affirming.
+func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, checks []appraisal.AppraisalCheck, stages appraisal.StageList) Result {
+	judged := layerBaseline(ar, checks, stages)
+	v := TrustVector{
+		InstanceIdentity: judge(judged, appraisal.AppraisalCheckQuote),
+		Executables: judge(judged, appraisal.AppraisalCheckEventLog,
+			appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
+		Configuration: judge(judged, appraisal.AppraisalCheckBaseline),
+	}
+	if !stages.Affirms() && v.Executables == ValueAffirming {
+		v.Executables = ValueWarning
+	}
+	return Result{
+		Layer: layer, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
+		Basis: Basis{
+			Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
+			Signer: ar.Signer, BaselineSource: ar.BaselineSource, Stages: stages,
+		},
+	}
+}
+
+// layerBaseline returns checks as one layer judges them. The appraiser
+// makes stage claims only when the stage table's components and final
+// values passed, and then leaves the shared baseline absent when either
+// layer's stages do not affirm, so the appraisal as a whole is not
+// verified. A layer whose own stages affirm is not judged by the other
+// layer's unlisted or absent stage: its baseline passes. A layer with no
+// stage claims has nothing of its own to affirm and keeps the shared
+// verdict. The checks the
+// result's basis records are the appraisal's, unchanged.
+func layerBaseline(ar *appraisal.AttestationResult, checks []appraisal.AppraisalCheck, stages appraisal.StageList) []appraisal.AppraisalCheck {
+	if len(stages) == 0 || !stages.Affirms() {
+		return checks
+	}
+	out := make([]appraisal.AppraisalCheck, len(checks))
+	copy(out, checks)
+	for i := range out {
+		if out[i].Name == appraisal.AppraisalCheckBaseline && out[i].Outcome == appraisal.AppraisalAbsent {
+			out[i] = appraisal.AppraisalCheck{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalPass}
+		}
 	}
 	return out
 }

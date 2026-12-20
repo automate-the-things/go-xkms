@@ -38,7 +38,12 @@ type Event struct {
 	ResourceID string            `json:"resource_id"` // Specific resource identifier
 	Outcome    string            `json:"outcome"`     // OutcomeAllow or OutcomeDeny
 	Details    map[string]string `json:"details,omitempty"`
-	TenantID   string            `json:"tenant_id,omitempty"` // Overrides the caller identity's tenant when set
+
+	// TenantID is the tenant the event is recorded under, for an event
+	// emitted with no caller identity on its context (a background job
+	// acting on one tenant's resources). Empty takes the tenant from the
+	// context's identity; an identity's tenant is never overridden.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // Emit records event on sink, go-qrdb's audit logger. A nil sink means audit
@@ -66,7 +71,8 @@ func Emit(ctx context.Context, sink qrdbsdk.NodeAuditLogger, event *Event) error
 // action, resource and outcome map directly, ResourceID and every Details
 // entry ride Attributes so no detail is lost in the chain, the remote address
 // and role lift into their dedicated fields, and the tenant resolves from the
-// authenticated identity on the context.
+// authenticated identity on the context, or from the event's TenantID when
+// the context carries no identity.
 //
 // The tenant is normalized through qrdbsdk.NormalizeTenantID: an absent
 // identity, or one with an empty TenantID, folds onto qrdbsdk.SystemTenantID
@@ -83,7 +89,7 @@ func toNodeEvent(ctx context.Context, event *Event) qrdbsdk.NodeAuditEvent {
 	}
 
 	tenantID := event.TenantID
-	if id := auth.GetIdentity(ctx); tenantID == "" && id != nil {
+	if id := auth.GetIdentity(ctx); id != nil {
 		tenantID = id.TenantID
 	}
 

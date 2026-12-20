@@ -16,15 +16,18 @@ The store is xkey's truststore, moved with its history to
 `pkg/attestation/truststore`, and persisted through go-qrdb's DAO layer
 (`go-qrdb/sdk/go` only).
 
-- **Purpose taxonomy** (`types.go:22-58`): `general`, `tpm-manufacturer`,
+- **Purpose taxonomy** (`types.go:22-64`): `general`, `tpm-manufacturer`,
   `android-hardware`, `user-ca`, `bootstrap-ca`, `idevid-issuer`,
-  `image-signer`, and `synced`, the quarantine.
-- **Classification** (`ClassifyCertificate`, `classify.go:61`) files a
+  `image-signer`, `vm-vendor`, and `synced`, the quarantine.
+- **Classification** (`ClassifyCertificate`, `classify.go:62`) files a
   certificate the caller did not classify. `android-hardware` is granted only to
   a certificate byte-identical to the embedded Google root (`config.go:31`),
-  never on issuer names or extensions a minter controls.
+  never on issuer names or extensions a minter controls. `vm-vendor`
+  (`isVMVendorRoot`, `classify.go:115`) is a self-signed CA named as AMD's ARK
+  or Intel's SGX Root CA, tested before the TPM manufacturer names so that the
+  Intel root never files as `tpm-manufacturer`.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
-  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:83`), and
+  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:90`), and
   `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:365-367`).
 - **Persistence** is `DAOStore` (`dao_store.go:41`) over the `trust_roots`
   database, entity type `trust_certs` (`dao_store.go:31`, `:34`). The entity ID
@@ -105,12 +108,12 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
 | go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
+| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:95` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:121`) |
 
 Not readers of this store:
 
 - **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:74-78`) build a
   file truststore from the CA's own `trust-anchors` configuration.
-- **VM attestation** reading the store is that row's work; it is outstanding.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
 only withdraws them. A root removed from the store is a tombstone it no longer

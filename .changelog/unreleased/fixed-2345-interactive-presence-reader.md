@@ -1,0 +1,1 @@
+- The interactive presence handler's prompts share one terminal reader (#2345): a cancelled prompt no longer leaves a reader that takes the next prompt's answer, and a line typed while no prompt is shown is discarded.

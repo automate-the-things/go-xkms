@@ -568,6 +568,11 @@ type WebAuthnConfig struct {
 	// creation is withheld.
 	AllowPublicRegistration *bool `yaml:"allow_public_registration,omitempty"`
 
+	// TenantHosts maps a request host (no port) to the tenant whose relying
+	// party serves logins on it. Each host must be an RP origin host; a login
+	// naming another tenant on a mapped host is decoyed.
+	TenantHosts map[string]string `yaml:"tenant_hosts,omitempty"`
+
 	// JWT settings for token generation after successful authentication
 	JWTKeyID     string   `yaml:"jwt_key_id"`     // Key ID in xkms for JWT signing
 	JWTIssuer    string   `yaml:"jwt_issuer"`     // JWT issuer claim
@@ -1743,6 +1748,13 @@ func (c *Config) Validate() error {
 	// CN and the node never gets a CA-issued certificate (#2253).
 	if c.TLS.Enabled && c.CA != nil && strings.TrimSpace(c.TLS.ServerCN) == "" && c.TLS.CertFile == "" && c.TLS.KeyFile == "" {
 		return &errs.Message{Msg: "tls.server_cn is required when tls.enabled is true without cert_file/key_file: the CA-issued server certificate needs a Common Name (set it to the external host name)"}
+	}
+
+	// A mistyped root pin fails here, before any store is opened.
+	if c.CA != nil {
+		if err := ca.ValidateExpectedRootSPKI(c.CA.ExpectedRootSPKI); err != nil {
+			return err
+		}
 	}
 
 	// Validate RNG mode

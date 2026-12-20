@@ -153,11 +153,14 @@ type VerifyOptions struct {
 	TrustedRoots []*x509.Certificate
 
 	// CheckFreshness enables nonce-based freshness verification
-	// Verifies that the attestation was created recently
+	// Verifies that the attestation was created recently. For a DICE
+	// trusted-firmware claims set the freshness is the set's signed nonce,
+	// held to ExpectedNonce, and the statement's Nonce and CreatedAt are not read
 	CheckFreshness bool
 
 	// ExpectedNonce is the nonce value expected in the attestation
-	// Only checked if CheckFreshness is enabled
+	// Only checked if CheckFreshness is enabled, except that a DICE
+	// trusted-firmware claims set's signed nonce is always held to it
 	ExpectedNonce []byte
 
 	// FreshnessWindow is the maximum age of an attestation (seconds)
@@ -183,6 +186,28 @@ type VerifyOptions struct {
 	// If nil, the current time is used
 	// Useful for testing and auditing
 	CurrentTime *int64
+
+	// DICELayerReferences are, for FormatDICE, the references of the model
+	// (oemid, hwmodel) the caller registered the device as, which a
+	// trusted-firmware claims set (eat_profile
+	// dice.OIDEATProfileTrustedFirmware or dice.OIDEATProfileTrustedFirmware2)
+	// is appraised against with
+	// dice.AppraiseModelLayers. A non-nil slice, even an empty one, is a
+	// policy: only nil means the caller set none. The caller selects them from its own record
+	// of the device, never from the device's claims. A trusted-firmware set
+	// is always appraised: with no reference, or none for its model and
+	// image, Verify fails with dice.ErrLayerReferenceNotFound, and, with
+	// references set, so does an anchored chain whose leaf carries no
+	// trusted-firmware set (no claims set, a version-1 or a version-2 set). It is read by
+	// dice.Verify, so it also requires ExpectedNonce, whatever
+	// CheckFreshness says, and refuses a software root of trust, and the
+	// statement's attested key must be the leaf's key (ErrKeyNotBound).
+	// References set, or a version-2 set (of any profile) carried, by a chain that
+	// verifies to no trust anchor are refused with
+	// dice.ErrClaimsSetV2Unanchored, and references given for a statement
+	// whose format is not DICE are refused with dice.ErrLayerReferenceNotFound.
+	// A trusted-firmware set's verified challenge sets Result.FreshnessValid.
+	DICELayerReferences []dice.LayerReference
 }
 
 // Result represents the outcome of an attestation verification.
@@ -228,6 +253,13 @@ type Result struct {
 	// verified to a trust anchor. It is nil for a version-1 set, for an
 	// unanchored chain and for every other format.
 	DICEClaimsV2 *dice.ClaimsSetV2
+
+	// DICEClaimsTrustedFirmware is, for FormatDICE, what the leaf's
+	// trusted-firmware claims set states, appraised against
+	// VerifyOptions.DICELayerReferences and read only from a chain that
+	// verified to a trust anchor. It is nil for any other claims set, for an
+	// unanchored chain and for every other format.
+	DICEClaimsTrustedFirmware *dice.ClaimsSetTrustedFirmware
 }
 
 // String returns a human-readable representation of the verification result.

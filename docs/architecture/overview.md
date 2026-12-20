@@ -89,4 +89,4 @@ the configuration names it. See
 - [Architecture index](./README.md)
 - [Datastore](../datastore/engineering.md)
 - [PKCS#11 manager](../pkcs11-provider-module/engineering.md#pkgpkcs11manager)
-- [Getting started](../../xkey/docs/usage/getting-started.md)
+- [Getting started](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md)

@@ -584,8 +584,8 @@ func TestCleanupHTTP01TokenFile_WarnPath(t *testing.T) {
 	// Put a file inside so RemoveAll would be needed, but Remove refuses ENOTEMPTY.
 	require.NoError(t, os.WriteFile(tokenAsDir+"/stub", []byte("x"), 0600))
 
-	// Must not panic; must log a warning (cannot assert the log here, but the
-	// code path is exercised and covered).
+	// Must not panic; cleanup created nothing here, so it leaves the
+	// directory at the token's name in place.
 	CleanupHTTP01TokenFile(webroot, token, testLogger())
 }
 
@@ -604,9 +604,10 @@ func TestWriteHTTP01TokenFile_WriteFailure(t *testing.T) {
 	challengeDir := webroot + "/.well-known/acme-challenge"
 	require.NoError(t, os.MkdirAll(challengeDir+"/tok", 0750))
 
+	// The exclusive create refuses the existing directory at the token's name.
 	err := WriteHTTP01TokenFile(webroot, "tok", "keyauth", testLogger())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to write token file")
+	assert.Contains(t, err.Error(), "failed to create token file")
 }
 
 // ==========================================================================

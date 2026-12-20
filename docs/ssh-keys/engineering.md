@@ -278,7 +278,7 @@ error: it answers the fixed message `"ssh: internal error"`
   `{tenant}/ssh/...` keys through the server-side service, the platform's
   under `system/`, and that equal subjects in two tenants never share one.
 - Unit: `make test-ssh` runs `pkg/ssh/...`. Also
-  `go test -tags codec_json ./xkey/pkg/gui/services/ -run SSH` and the SDK +
+  `go test -tags codec_json ./pkg/gui/services/ -run SSH` in go-xkey and the SDK +
   gRPC-service SSH test files (`sdk/go/client/ssh/*_test.go`,
   `pkg/api/grpc/service_ssh_test.go`, `pkg/api/rest/handlers_ssh_test.go`,
   `pkg/api/mcp/handlers_ssh_test.go`).

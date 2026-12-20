@@ -75,18 +75,20 @@ func TestEmit_NoIdentityFoldsOntoSystemTenant(t *testing.T) {
 	}
 }
 
-// TestEmit_EventTenantOverridesIdentityTenant pins that an event naming its
-// tenant is recorded under it while the actor stays the caller.
-func TestEmit_EventTenantOverridesIdentityTenant(t *testing.T) {
+// An event emitted with no identity is recorded under its TenantID when it
+// names one; an identity's tenant always wins over it.
+func TestEmit_EventTenantWithoutIdentity(t *testing.T) {
 	rec := &audittest.Recorder{}
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "platform"})
 
-	require.NoError(t, audit.Emit(ctx, rec, &audit.Event{Subject: "alice", Action: "sign", TenantID: "acme"}))
+	require.NoError(t, audit.Emit(context.Background(), rec, &audit.Event{Subject: "scheduler", Action: "rotate", TenantID: "acme"}))
+	require.NoError(t, audit.Emit(
+		auth.WithIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: "globex"}), rec,
+		&audit.Event{Subject: "bob", Action: "rotate", TenantID: "acme"}))
 
 	records := rec.Records()
-	require.Len(t, records, 1)
+	require.Len(t, records, 2)
 	assert.Equal(t, "acme", records[0].TenantID)
-	assert.Equal(t, "alice", records[0].Actor)
+	assert.Equal(t, "globex", records[1].TenantID)
 }
 
 func TestEmit_SinkFailureIsTypedGateError(t *testing.T) {

@@ -1584,6 +1584,39 @@ func TestExportKey_WithoutAWrappingKey(t *testing.T) {
 	assert.Contains(t, err.Error(), "wrapping key not found in HSM")
 }
 
+// TestExportKey_RefusesAnOutOfRangeWrappingKey proves ExportKey measures the
+// token's wrapping key before C_WrapKey: a wrapping public key on the token
+// whose modulus is below the project's RSA floor is refused with the typed
+// size error and no blob. The wrapping key is a public-key object created
+// from a fixed 1024-bit modulus, so the test needs no weak key generation.
+func TestExportKey_RefusesAnOutOfRangeWrappingKey(t *testing.T) {
+	b := newProvisionedBackend(t, "importexport-weak-wrapping-key")
+
+	attrs := aesAttributes("weak-wrapping-export", true)
+	createSecretKeyFixture(t, b, attrs, randomAESKey(t), false, true)
+
+	modulus := new(big.Int).Lsh(big.NewInt(1), 1023)
+	modulus.Or(modulus, big.NewInt(1))
+	session := openWritableSession(t, b)
+	_, err := b.p11ctx.CreateObject(session, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, []byte(wrappingKeyLabel)),
+		pkcs11.NewAttribute(pkcs11.CKA_WRAP, true),
+		pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, true),
+		pkcs11.NewAttribute(pkcs11.CKA_MODULUS, modulus.Bytes()),
+		pkcs11.NewAttribute(pkcs11.CKA_PUBLIC_EXPONENT, []byte{0x01, 0x00, 0x01}),
+	})
+	require.NoError(t, err, "the weak wrapping key must be creatable on the token")
+
+	wrapped, err := b.ExportKey(context.Background(), attrs, tokenOAEPAlgorithm)
+	var sizeErr *types.RSAKeySizeError
+	require.ErrorAs(t, err, &sizeErr)
+	assert.Equal(t, 1024, sizeErr.Requested)
+	assert.Nil(t, wrapped)
+}
+
 // TestExportKeyTo_RefusesAForeignDestination proves the PKCS#11 backend
 // refuses ExportKeyTo with the typed ErrExportToUnsupported sentinel rather
 // than emulating a re-wrap C_WrapKey does not perform: C_WrapKey wraps under

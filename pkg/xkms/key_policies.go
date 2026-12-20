@@ -465,6 +465,36 @@ func (s *XKMSService) admitKeyAt(ctx context.Context, k *versionedKey, op keypol
 	return s.admitKeyUse(ctx, k, op, use, sizes...)
 }
 
+// admitKeyChecked is admitKey with check run on the version that will be
+// used, inside the use's decision, after any re-resolve and before anything
+// is charged: a use check refuses moves no counter and is audited as a
+// denial. Sign checks there the version and scheme the caller pinned, so a
+// rotation between the caller's check and admission never spends a use (a
+// MaxUsageCount's last) on a request that signs nothing.
+func (s *XKMSService) admitKeyChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, check func(*versionedKey) error) error {
+	return s.meterKeyUseChecked(ctx, k, op, defaultMeter(k, op), 0, check)
+}
+
+// meterKeyUseChecked is meterKeyUse bound to version expect of the key when
+// expect is non-zero (see admitKeyAt), with check, when not nil, run on the
+// key resolved to the version to be used before anything is charged (see
+// admitKeyChecked).
+func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) error {
+	if expect == 0 && check == nil {
+		return s.meterKeyUse(ctx, k, op, mode, sizes...)
+	}
+	use := keyUse{check: func(v keyVersion) error {
+		if expect != 0 && v.number != expect {
+			return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
+		}
+		if check != nil {
+			return check(k)
+		}
+		return nil
+	}}
+	return s.gateKeyMetered(ctx, k, op, mode, func() string { return keyUseVersions(k, []keyUse{use}) }, &use, nil, nil, sizes...)
+}
+
 // keyUse names the key versions one use may run with.
 type keyUse struct {
 	// requested is the version the request names; 0 names none.

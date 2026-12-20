@@ -15,8 +15,8 @@ package quic
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
@@ -33,18 +33,10 @@ func extractAdminField(req interface{}, field string) string {
 		return ""
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := transport.DecodeJSON(data, &m); err != nil {
 		return ""
 	}
-	if v, ok := m[field]; ok {
-		switch val := v.(type) {
-		case string:
-			return val
-		case float64:
-			return fmt.Sprintf("%d", int64(val))
-		}
-	}
-	return ""
+	return transport.ScalarString(m[field])
 }
 
 // decodeAdminJSONResponse decodes a generic admin JSON response.
@@ -53,7 +45,7 @@ func decodeAdminJSONResponse(body []byte, headers http.Header) (interface{}, err
 		return nil, nil
 	}
 	var result interface{}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := transport.DecodeJSON(body, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -87,12 +79,12 @@ func buildAdminRouteMap() map[routeKey]*routeConfig {
 		{service: "admin.status", method: "stats"}:  adminStaticPathNoBody(http.MethodGet, "/admin/stats"),
 
 		// Certificate service
-		{service: "admin.certificate", method: "list"}:   adminStaticPathNoBody(http.MethodGet, "/admin/certificates"),
+		{service: "admin.certificate", method: "list"}:   adminDynamicFields(http.MethodGet, "/admin/certificates"),
 		{service: "admin.certificate", method: "get"}:    adminDynamicPath(http.MethodGet, "/admin/certificates/{serial}", "serial"),
 		{service: "admin.certificate", method: "revoke"}: adminDynamicPath(http.MethodPost, "/admin/certificates/{serial}/revoke", "serial"),
 
 		// Account service
-		{service: "admin.account", method: "list"}:    adminStaticPathNoBody(http.MethodGet, "/admin/accounts"),
+		{service: "admin.account", method: "list"}:    adminDynamicFields(http.MethodGet, "/admin/accounts"),
 		{service: "admin.account", method: "get"}:     adminDynamicPath(http.MethodGet, "/admin/accounts/{accountId}", "accountId"),
 		{service: "admin.account", method: "disable"}: adminDynamicPath(http.MethodDelete, "/admin/accounts/{accountId}", "accountId"),
 
@@ -125,7 +117,7 @@ func buildAdminRouteMap() map[routeKey]*routeConfig {
 		{service: "admin.user", method: "delete"}: adminDynamicFields(http.MethodDelete, "/api/v1/tenants/{tenantId}/users/{userId}", "tenantId", "userId"),
 
 		// Order service (admin)
-		{service: "admin.order", method: "list"}: adminStaticPathNoBody(http.MethodGet, "/admin/orders"),
+		{service: "admin.order", method: "list"}: adminDynamicFields(http.MethodGet, "/admin/orders"),
 		{service: "admin.order", method: "get"}:  adminDynamicPath(http.MethodGet, "/admin/orders/{orderId}", "orderId"),
 
 		// Tenant CA service
@@ -175,6 +167,11 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.certificate", method: "get"}:    {template: "/admin/certificates/{serial}", fields: []string{"serial"}},
 	{service: "admin.certificate", method: "revoke"}: {template: "/admin/certificates/{serial}/revoke", fields: []string{"serial"}},
 
+	// List routes carry their page and filters as the query.
+	{service: "admin.certificate", method: "list"}: {template: "/admin/certificates", query: transport.CertificateListQuery},
+	{service: "admin.account", method: "list"}:     {template: "/admin/accounts", query: transport.AccountListQuery},
+	{service: "admin.order", method: "list"}:       {template: "/admin/orders", query: transport.OrderListQuery},
+
 	// Account
 	{service: "admin.account", method: "get"}:     {template: "/admin/accounts/{accountId}", fields: []string{"accountId"}},
 	{service: "admin.account", method: "disable"}: {template: "/admin/accounts/{accountId}", fields: []string{"accountId"}},
@@ -207,7 +204,7 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.user", method: "delete"}: {template: "/api/v1/tenants/{tenantId}/users/{userId}", fields: []string{"tenantId", "userId"}},
 
 	// Order
-	{service: "admin.order", method: "get"}: {template: "/admin/orders/{orderId}", fields: []string{"orderId"}},
+	{service: "admin.order", method: "get"}: {template: "/admin/orders/{orderId}", fields: []string{"orderId"}, query: transport.OrderGetQuery},
 
 	// Tenant CA
 	{service: "admin.tenant.ca", method: "createRootCA"}:               {template: "/api/v1/tenants/{tenantId}/root-ca", fields: []string{"tenantId"}},
@@ -226,6 +223,15 @@ type adminPathInfo struct {
 	query    []transport.QueryParam
 }
 
+// adminURL is the URL an admin request is sent to: the route's static path,
+// or its template resolved from the request's fields and query params.
+func adminURL(baseURL string, key routeKey, route *routeConfig, req interface{}) string {
+	if route.path != "" {
+		return baseURL + route.path
+	}
+	return resolveAdminURL(baseURL, key, req)
+}
+
 // resolveAdminURL resolves a dynamic admin URL by substituting fields from the request.
 func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 	info, ok := adminPathTemplates[key]
@@ -239,7 +245,9 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		if id == "" {
 			return ""
 		}
-		path = strings.Replace(path, "{"+field+"}", id, 1)
+		// Each value is one path segment: a "/", "?" or "#" in it cannot
+		// change the route the request reaches.
+		path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
 	}
 	query, err := transport.EncodeQuery(req, info.query)
 	if err != nil {

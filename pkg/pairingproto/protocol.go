@@ -142,6 +142,107 @@ const (
 	// the transport's frame limit, so it was not sent. The caller asks for
 	// less data at once -- for remote.createBackup, fewer categories.
 	ErrorCodeMessageTooLarge = -32040
+
+	// Password-vault refusals (SPEC row password-vault-usb), one per refusal
+	// of the vault contract (docs/password-vault/api.md), so the desktop can
+	// tell them apart on the USB transport. -32041 to -32043 are the
+	// local.verifyUser refusals (verify_user.go).
+
+	// ErrorCodeVaultNotInitialized means the caller's vault has no enrolled
+	// factor: an unlock or a factor change came before any enrollment.
+	ErrorCodeVaultNotInitialized = -32044
+
+	// ErrorCodeVaultCredentialRejected means the presented credential
+	// unwrapped no factor: a wrong passphrase, passkey output or recovery
+	// code. It never says which part was wrong.
+	ErrorCodeVaultCredentialRejected = -32045
+
+	// ErrorCodeVaultInvalidCredential means the credential was malformed: an
+	// unknown factor type, a passphrase too short, a secret or PRF salt of
+	// the wrong length, or a passkey without a credential ID.
+	ErrorCodeVaultInvalidCredential = -32046
+
+	// ErrorCodeVaultFactorNotFound means a factor ID named no factor of the
+	// caller's vault.
+	ErrorCodeVaultFactorNotFound = -32047
+
+	// ErrorCodeVaultLastFactor means removing the factor would leave the
+	// vault with no non-recovery unlock factor: every remaining factor other
+	// than the recovery code counts (passphrase, passkey or key factor).
+	ErrorCodeVaultLastFactor = -32048
+
+	// ErrorCodeVaultRecoveryFactor means the recovery code was named where a
+	// passphrase or passkey is required: it is managed by recovery alone and
+	// does not unlock, rotate or remove.
+	ErrorCodeVaultRecoveryFactor = -32049
+
+	// ErrorCodeVaultPasskeyExists means the passkey credential is already
+	// enrolled.
+	ErrorCodeVaultPasskeyExists = -32050
+
+	// ErrorCodeVaultKeyExists means a key factor's key is already enrolled.
+	ErrorCodeVaultKeyExists = -32051
+
+	// ErrorCodeVaultRelyingPartyMismatch means a passkey was created for a
+	// relying party other than the server's.
+	ErrorCodeVaultRelyingPartyMismatch = -32052
+
+	// ErrorCodeVaultPasskeyUnavailable means passkeys cannot be enrolled:
+	// no WebAuthn relying party is configured.
+	ErrorCodeVaultPasskeyUnavailable = -32053
+
+	// ErrorCodeVaultLocked means a personal operation came while the
+	// caller's password session is locked.
+	ErrorCodeVaultLocked = -32054
+
+	// Phone-only error codes (#2406): refusals the phone's own key store,
+	// session and PIN gate raise, with no desktop equivalent. The phone
+	// names with a desktop equivalent take its number instead:
+	// BiometricNotEnrolled -32041, BiometricLockout -32042, PairingRequired
+	// -32043, VaultNotInitialized -32044, VaultCredentialRejected -32045 and
+	// PasswordStoreLocked -32054.
+
+	// ErrorCodeKeyGenerationFailed means the phone's key store failed to
+	// generate the requested key.
+	ErrorCodeKeyGenerationFailed = -32055
+
+	// ErrorCodeSigningFailed means the phone's key store failed to sign.
+	ErrorCodeSigningFailed = -32056
+
+	// ErrorCodeEncryptionFailed means the phone's key store failed to
+	// encrypt.
+	ErrorCodeEncryptionFailed = -32057
+
+	// ErrorCodeStrongBoxUnavailable means the request asked for a key in a
+	// dedicated secure element (Android StrongBox) the phone does not have.
+	ErrorCodeStrongBoxUnavailable = -32058
+
+	// ErrorCodeSessionExpired means the phone's session with the desktop has
+	// expired; the desktop renegotiates it.
+	ErrorCodeSessionExpired = -32059
+
+	// ErrorCodeRateLimited means the phone refused the request because the
+	// desktop sent too many; the desktop retries later.
+	ErrorCodeRateLimited = -32060
+
+	// ErrorCodeExportFailed means the phone failed to export the key or
+	// data asked for. Distinct from ErrorCodeShareNotExportable, which says
+	// policy forbids the export.
+	ErrorCodeExportFailed = -32061
+
+	// ErrorCodeDeviceAttestationRequired means the phone requires the
+	// desktop to pass device attestation before it serves the method.
+	ErrorCodeDeviceAttestationRequired = -32062
+
+	// ErrorCodePINRequired means the method needs a PIN and none was given.
+	ErrorCodePINRequired = -32063
+
+	// ErrorCodePINIncorrect means the PIN given was wrong.
+	ErrorCodePINIncorrect = -32064
+
+	// ErrorCodePINLocked means the PIN is blocked after too many wrong
+	// attempts.
+	ErrorCodePINLocked = -32065
 )
 
 // requestIDCounter provides unique request IDs.
@@ -371,6 +472,36 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeSyncNotApproved:      ErrSyncNotApproved,
 	// Transport error codes.
 	ErrorCodeMessageTooLarge: ErrMessageTooLarge,
+	// local.verifyUser refusals, which the phone also answers any other
+	// method with (#2406): a biometric not enrolled or locked out, or a
+	// desktop it is not paired with.
+	ErrorCodeVerifyUserNotEnrolled: ErrUserVerificationNotEnrolled,
+	ErrorCodeVerifyUserLockout:     ErrUserVerificationLockout,
+	ErrorCodeNotPaired:             ErrNotPaired,
+	// Password-vault error codes.
+	ErrorCodeVaultNotInitialized:       ErrVaultNotInitialized,
+	ErrorCodeVaultCredentialRejected:   ErrVaultCredentialRejected,
+	ErrorCodeVaultInvalidCredential:    ErrVaultInvalidCredential,
+	ErrorCodeVaultFactorNotFound:       ErrVaultFactorNotFound,
+	ErrorCodeVaultLastFactor:           ErrVaultLastFactor,
+	ErrorCodeVaultRecoveryFactor:       ErrVaultRecoveryFactor,
+	ErrorCodeVaultPasskeyExists:        ErrVaultPasskeyExists,
+	ErrorCodeVaultKeyExists:            ErrVaultKeyExists,
+	ErrorCodeVaultRelyingPartyMismatch: ErrVaultRelyingPartyMismatch,
+	ErrorCodeVaultPasskeyUnavailable:   ErrVaultPasskeyUnavailable,
+	ErrorCodeVaultLocked:               ErrVaultLocked,
+	// Phone-only error codes.
+	ErrorCodeKeyGenerationFailed:       ErrKeyGenerationFailed,
+	ErrorCodeSigningFailed:             ErrSigningFailed,
+	ErrorCodeEncryptionFailed:          ErrEncryptionFailed,
+	ErrorCodeStrongBoxUnavailable:      ErrStrongBoxUnavailable,
+	ErrorCodeSessionExpired:            ErrSessionExpired,
+	ErrorCodeRateLimited:               ErrRateLimited,
+	ErrorCodeExportFailed:              ErrExportFailed,
+	ErrorCodeDeviceAttestationRequired: ErrDeviceAttestationRequired,
+	ErrorCodePINRequired:               ErrPINRequired,
+	ErrorCodePINIncorrect:              ErrPINIncorrect,
+	ErrorCodePINLocked:                 ErrPINLocked,
 }
 
 // MapRPCError maps JSON-RPC error codes to package errors.

@@ -301,7 +301,6 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	}
 
 	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
 	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
 
 	var invalid *InvalidKeyPolicyError

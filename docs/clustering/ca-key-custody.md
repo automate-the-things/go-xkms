@@ -87,6 +87,13 @@ local copy at rest — defense in depth. This is the natural realization of "a
 node-local key encrypts a cluster-wide replicated key," using qrdb's own barrier
 rather than a parallel scheme.
 
+The shared passphrase is an operator secret present on every node, and the
+per-node barrier is local storage encryption, not a secret the cluster shares.
+On a confidential node the operator supplies no secret: use `hsm` custody, or
+obtain the passphrase through key release on the node's evidence (SPEC rows
+`attested-key-release` and `attested-cluster-join`). `barrier` custody with an
+operator-supplied passphrase is not for a deployment that excludes the operator.
+
 ### `hsm` (shared PKCS#11 — FIPS)
 
 The CA key is generated inside a shared HSM under a fixed label; every node
