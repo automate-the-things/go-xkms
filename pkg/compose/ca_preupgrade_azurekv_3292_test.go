@@ -77,6 +77,7 @@ func preUpgradeCAParams(t *testing.T, vault *azurekv.MockKeyVaultClient, state C
 	cfg.Identity[0].Keys[0].StoreType = types.StoreAzureKV
 	state.Config = cfg
 	state.BackendForStore = func(string, types.StoreType) (xkms.Backend, error) { return cloud, nil }
+	state.UnloggedIssuance = true
 	return state, cloud
 }
 
