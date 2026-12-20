@@ -187,6 +187,27 @@ func TestAdoptKey_ExpectedPublicKey(t *testing.T) {
 		}
 	})
 
+	t.Run("retry over a recorded key checks the expected key", func(t *testing.T) {
+		after, attrs, pub := setup(t)
+		if err := after.AdoptKey(ctx, attrs, pub); err != nil {
+			t.Fatalf("AdoptKey with the matching key: %v", err)
+		}
+		for name, expected := range map[string]crypto.PublicKey{
+			"other key":         other.Public(),
+			"key without Equal": notComparable{},
+		} {
+			if err := after.AdoptKey(ctx, attrs, expected); !errors.Is(err, ErrAdoptedKeyMismatch) {
+				t.Fatalf("AdoptKey retry with the %s over the recorded key error = %v, want ErrAdoptedKeyMismatch", name, err)
+			}
+		}
+		if err := after.AdoptKey(ctx, attrs, pub); err != nil {
+			t.Fatalf("AdoptKey retry with the matching key: %v", err)
+		}
+		if err := after.AdoptKey(ctx, attrs, nil); err != nil {
+			t.Fatalf("AdoptKey retry with no expected key: %v", err)
+		}
+	})
+
 	for name, expected := range map[string]crypto.PublicKey{
 		"other key refused":         other.Public(),
 		"key without Equal refused": notComparable{},
