@@ -337,10 +337,11 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 	}
 	assert.Contains(t, strings.Join(reasons, "\n"), "compose: passwords is off: no DAO factory was supplied")
 
-	// No datastore was configured at all: a storeless embedding, whose
-	// key verbs no crypto policy limits.
+	// No datastore was configured at all: a storeless embedding. Its key
+	// verbs no crypto policy limits, and the policy read records no build
+	// fault: it refuses with the bare ErrNotConfigured, as with no store.
 	_, _, err = svc.CryptoPolicies(context.Background())
-	require.NoError(t, err)
+	assert.Equal(t, xkms.ErrNotConfigured, err, "a storeless embedding is not a build fault")
 }
 
 // hostIssuanceLog counts the cert-issued entries it is given.

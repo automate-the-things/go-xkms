@@ -40,21 +40,31 @@ var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 // SetCryptoPolicyStore wires the crypto policy store and clears any fault
 // SetCryptoPolicyStoreFailed recorded. The key verbs' policy cache is
 // cleared, so no call is judged by policies the previous store held.
+//
+// The fault is cleared last and read first (CryptoPolicies,
+// enforcedCryptoPolicies), so a reader never sees a state between a
+// failure and the store that replaces it other than a refusal.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
-	s.cryptoPolicyFault.Store(nil)
 	s.cryptoPolicies.store(store)
 	s.cryptoPolicyCache.clear()
+	s.cryptoPolicyFault.Store(nil)
 }
 
-// SetCryptoPolicyStoreFailed records that the crypto policy store could not
-// be built. Every crypto policy call then refuses with ErrNotConfigured,
-// wrapping cause, rather than serve as if no policy were stored.
+// SetCryptoPolicyStoreFailed records that the crypto policy store was
+// configured but could not be opened or built. Unlike a service with no
+// store wired, whose key verbs are not limited by any policy, every crypto
+// policy call and every key verb a policy would judge then refuses with
+// ErrNotConfigured, wrapping cause: the policies the unavailable store holds
+// may be restrictive.
 func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
 	fault := ErrNotConfigured
 	if cause != nil {
-		fault = fmt.Errorf("%w: %w", ErrNotConfigured, cause)
+		fault = fmt.Errorf("%w: the crypto policy store failed to open: %w", ErrNotConfigured, cause)
 	}
+	// The fault is published before the previous store is dropped, so no
+	// call runs under that store's policies once the failure is recorded.
 	s.cryptoPolicyFault.Store(&fault)
+	s.cryptoPolicies.store(nil)
 	s.cryptoPolicyCache.clear()
 }
 
