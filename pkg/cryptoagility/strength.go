@@ -198,6 +198,10 @@ var hashOutputTable = map[Kind]map[Name]int{
 	KindOCICryptCipher: {
 		ocicryptDefaultCipher: 256,
 	},
+	// aes-cbc-essiv:sha256 derives its IVs with SHA-256 (ESSIV).
+	KindLUKS2Cipher: {
+		"aes-cbc-essiv:sha256": 256,
+	},
 }
 
 // HashOutput returns the output in bits of the hash a name of a kind names

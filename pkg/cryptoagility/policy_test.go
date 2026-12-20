@@ -89,6 +89,25 @@ func TestAllowed_MinHashOutput(t *testing.T) {
 	}
 }
 
+// TestAllowed_MinHashOutputLUKS2Cipher: aes-cbc-essiv:sha256 names
+// SHA-256, so a minimum hash output above 256 bits drops it; AES-XTS
+// names no hash and stays.
+func TestAllowed_MinHashOutputLUKS2Cipher(t *testing.T) {
+	if out, ok := HashOutput(KindLUKS2Cipher, "aes-cbc-essiv:sha256"); !ok || out != 256 {
+		t.Errorf("HashOutput(aes-cbc-essiv:sha256) = %d, %v, want 256, true", out, ok)
+	}
+	supported := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
+	op := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinHashOutput: 384}}}
+	got := mustAllowed(t, UseLUKS2Cipher, supported, op, nil, nil)
+	if got.Contains("aes-cbc-essiv:sha256") || !got.Contains("aes-xts-plain64") {
+		t.Errorf("LUKS2 ciphers under a 384-bit hash minimum = %v, want aes-xts-plain64 only", sortedNames(got))
+	}
+	op = &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinHashOutput: 256}}}
+	if got := mustAllowed(t, UseLUKS2Cipher, supported, op, nil, nil); !got.Contains("aes-cbc-essiv:sha256") {
+		t.Errorf("LUKS2 ciphers under a 256-bit hash minimum = %v, want aes-cbc-essiv:sha256", sortedNames(got))
+	}
+}
+
 // TestHashOutput names the hash of each kind of name, and no hash for a name
 // without one.
 func TestHashOutput(t *testing.T) {
