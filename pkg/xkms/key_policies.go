@@ -388,17 +388,6 @@ func defaultMeter(k *versionedKey, op keypolicy.Operation) meterMode {
 	return meterNone
 }
 
-// admitKeyMetered is admitKey for a use whose mechanism the caller knows:
-// metered says whether it is an AEAD invocation the safety limit counts.
-// An RSA-OAEP or AES-CBC encryption is a use of the key, not a metered one.
-func (s *XKMSService) admitKeyMetered(ctx context.Context, k *versionedKey, op keypolicy.Operation, metered bool, sizes ...uint64) error {
-	mode := meterNone
-	if metered {
-		mode = meterFull
-	}
-	return s.meterKeyUse(ctx, k, op, mode, sizes...)
-}
-
 // meterMode selects how meterKeyUse treats a use's safety limits.
 type meterMode int
 
@@ -418,7 +407,7 @@ const (
 	meterLate
 )
 
-// meterKeyUse is admitKeyMetered with an explicit metering mode. A
+// meterKeyUse is admitKey with an explicit metering mode. A
 // meterLate charge belongs to a use already decided and audited under
 // meterCheck: an accepted charge writes no event of its own; a refused one
 // withholds that use's output and is written as the use's final event, a
