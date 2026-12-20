@@ -29,6 +29,7 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
@@ -696,10 +697,16 @@ func (s *adminServiceServer) GetStats(ctx context.Context, _ *emptypb.Empty) (*a
 // Conversion helpers
 
 func convertAdminErrorToGRPC(err error) error {
+	// Malformed input (a *caerrors.TrustedCAError of type Malformed anywhere
+	// in the chain, as admin.FirstAdminRequiredError wraps one) is the
+	// caller's fault, as REST answers 400 for it.
+	var malformed *caerrors.TrustedCAError
 	switch {
 	case admin.IsNotFoundError(err):
 		return status.Error(codes.NotFound, err.Error())
 	case admin.IsValidationError(err):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.As(err, &malformed) && malformed.Type == caerrors.Malformed:
 		return status.Error(codes.InvalidArgument, err.Error())
 	case admin.IsAlreadyExistsError(err):
 		return status.Error(codes.AlreadyExists, err.Error())
