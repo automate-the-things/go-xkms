@@ -29,7 +29,6 @@ import (
 
 var _ transport.AttestationAppraisalService = (*Transport)(nil)
 
-// appraisalCall sends one appraisal request and decodes the result into a R.
 // evidenceRefusal restores a device evidence refusal: the server prefixes
 // the tool error of a refusal with appraisal.EvidenceRefusedCode, and the
 // returned error then matches appraisal.ErrEvidenceRefused. Any other error
@@ -42,7 +41,6 @@ func evidenceRefusal(err error) error {
 	return err
 }
 
-// appraisalDelete sends one appraisal delete request.
 // PutAttestationEndorsement stores a trust anchor.
 func (t *Transport) PutAttestationEndorsement(ctx context.Context, req *transport.PutAttestationEndorsementRequest) (*transport.AttestationEndorsement, error) {
 	return t.keystore().PutAttestationEndorsement(ctx, req)

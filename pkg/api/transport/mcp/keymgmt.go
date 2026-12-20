@@ -19,7 +19,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// keyManagementCall sends one key management RPC and decodes its result.
 // GetPublicKey returns the DER public key of a key version.
 func (t *Transport) GetPublicKey(ctx context.Context, req *transport.GetPublicKeyRequest) (*transport.GetPublicKeyResponse, error) {
 	return t.keystore().GetPublicKey(ctx, req)

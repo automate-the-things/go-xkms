@@ -97,12 +97,13 @@ type FirstAdminUsers struct {
 	nextID   uint64
 	users    map[uint64]*qrdbsdk.User
 	bindings map[uint64]string
+	notAfter map[uint64]int64
 	BindErr  error
 }
 
 // NewFirstAdminUsers returns an empty FirstAdminUsers.
 func NewFirstAdminUsers() *FirstAdminUsers {
-	return &FirstAdminUsers{users: map[uint64]*qrdbsdk.User{}, bindings: map[uint64]string{}}
+	return &FirstAdminUsers{users: map[uint64]*qrdbsdk.User{}, bindings: map[uint64]string{}, notAfter: map[uint64]int64{}}
 }
 
 // CreateUser records a user in req.TenantID; a username taken in that tenant
@@ -124,7 +125,7 @@ func (f *FirstAdminUsers) CreateUser(_ context.Context, req *qrdbsdk.CreateUserR
 // AddCertBinding binds thumbprint to the user, or fails with BindErr. Like
 // the node's user service, it refuses a thumbprint that is not a base64url
 // (unpadded) SHA-256, the form qrdbsdk.ComputeSPKIThumbprint returns.
-func (f *FirstAdminUsers) AddCertBinding(_ context.Context, userID uint64, thumbprint string, _ int64) (*qrdbsdk.User, error) {
+func (f *FirstAdminUsers) AddCertBinding(_ context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbsdk.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.BindErr != nil {
@@ -138,6 +139,7 @@ func (f *FirstAdminUsers) AddCertBinding(_ context.Context, userID uint64, thumb
 		return nil, errors.New("testutil: no such user")
 	}
 	f.bindings[userID] = thumbprint
+	f.notAfter[userID] = notAfterUnix
 	return u, nil
 }
 
@@ -147,6 +149,7 @@ func (f *FirstAdminUsers) DeleteUser(_ context.Context, id uint64) error {
 	defer f.mu.Unlock()
 	delete(f.users, id)
 	delete(f.bindings, id)
+	delete(f.notAfter, id)
 	return nil
 }
 
@@ -161,6 +164,48 @@ func (f *FirstAdminUsers) Admin(tenantID, username string) (u *qrdbsdk.User, thu
 		}
 	}
 	return nil, "", false
+}
+
+// BindingNotAfter returns the end (Unix seconds, 0 for none) of the key
+// binding of the user named username in tenantID; ok is false when there is
+// no such user.
+func (f *FirstAdminUsers) BindingNotAfter(tenantID, username string) (notAfterUnix int64, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, rec := range f.users {
+		if rec.TenantID == tenantID && rec.Username == username {
+			return f.notAfter[id], true
+		}
+	}
+	return 0, false
+}
+
+// FirstAdminCertPEMValid returns a fresh self-signed first admin
+// certificate valid from notBefore to notAfter, and the hex SHA-256 of its
+// key's SubjectPublicKeyInfo, for tests of a certificate's validity window.
+func FirstAdminCertPEMValid(notBefore, notAfter time.Time) (certPEM, fingerprint string) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic("testutil: generate first admin key: " + err.Error())
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: FirstBootTenantAdmin},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		panic("testutil: create first admin certificate: " + err.Error())
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		panic("testutil: parse first admin certificate: " + err.Error())
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), hex.EncodeToString(sum[:])
 }
 
 // Count returns how many users FirstAdminUsers holds.

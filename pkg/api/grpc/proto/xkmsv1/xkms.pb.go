@@ -19298,10 +19298,15 @@ type CreateTenantRequest struct {
 	// in the tenant with the Admin role.
 	AdminUsername string `protobuf:"bytes,6,opt,name=admin_username,json=adminUsername,proto3" json:"admin_username,omitempty"`
 	// admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
-	// DER SubjectPublicKeyInfo (required), bound to the admin user.
+	// DER SubjectPublicKeyInfo, bound to the admin user. Give it or
+	// admin_cert_pem, not both.
 	AdminKeyFingerprint string `protobuf:"bytes,7,opt,name=admin_key_fingerprint,json=adminKeyFingerprint,proto3" json:"admin_key_fingerprint,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// admin_cert_pem is the first admin's PEM X.509 certificate: its key's
+	// fingerprint is bound to the admin user, until the certificate's NotAfter.
+	// Give it or admin_key_fingerprint, not both.
+	AdminCertPem  string `protobuf:"bytes,8,opt,name=admin_cert_pem,json=adminCertPem,proto3" json:"admin_cert_pem,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateTenantRequest) Reset() {
@@ -19379,6 +19384,13 @@ func (x *CreateTenantRequest) GetAdminUsername() string {
 func (x *CreateTenantRequest) GetAdminKeyFingerprint() string {
 	if x != nil {
 		return x.AdminKeyFingerprint
+	}
+	return ""
+}
+
+func (x *CreateTenantRequest) GetAdminCertPem() string {
+	if x != nil {
+		return x.AdminCertPem
 	}
 	return ""
 }
@@ -32478,7 +32490,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12-\n" +
 	"\x06quotas\x18\x02 \x01(\v2\x15.xkms.v1.TenantQuotasR\x06quotas\"I\n" +
 	"\x1aUpdateTenantQuotasResponse\x12+\n" +
-	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\x8d\x02\n" +
+	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\xb3\x02\n" +
 	"\x13CreateTenantRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -32486,7 +32498,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eisolation_type\x18\x04 \x01(\tR\risolationType\x12.\n" +
 	"\x13barrier_auto_unseal\x18\x05 \x01(\bR\x11barrierAutoUnseal\x12%\n" +
 	"\x0eadmin_username\x18\x06 \x01(\tR\radminUsername\x122\n" +
-	"\x15admin_key_fingerprint\x18\a \x01(\tR\x13adminKeyFingerprint\"C\n" +
+	"\x15admin_key_fingerprint\x18\a \x01(\tR\x13adminKeyFingerprint\x12$\n" +
+	"\x0eadmin_cert_pem\x18\b \x01(\tR\fadminCertPem\"C\n" +
 	"\x14CreateTenantResponse\x12+\n" +
 	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"/\n" +
 	"\x10GetTenantRequest\x12\x1b\n" +

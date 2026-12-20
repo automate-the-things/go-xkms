@@ -19,7 +19,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// cryptoUtilityCall sends one crypto utility RPC and decodes its result.
 // Rewrap decrypts a ciphertext under its key and encrypts it under a target
 // key on the server.
 func (t *Transport) Rewrap(ctx context.Context, req *transport.RewrapRequest) (*transport.RewrapResponse, error) {

@@ -38,6 +38,14 @@ import (
 // legacy barrier-registry fallback.
 func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 	t.Helper()
+	svc, _ := newTenantServiceWiredXKMSAdmins(t)
+	return svc
+}
+
+// newTenantServiceWiredXKMSAdmins is newTenantServiceWiredXKMS that also
+// returns the user service the new tenants' first admins are created in.
+func newTenantServiceWiredXKMSAdmins(t *testing.T) (*xkms.XKMSService, *testutil.FirstAdminUsers) {
+	t.Helper()
 	ctx := context.Background()
 
 	base := storage.NewMemory()
@@ -67,7 +75,7 @@ func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 	admins := testutil.NewFirstAdminUsers()
 	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 	t.Cleanup(func() { xkms.Reset() })
-	return svc
+	return svc, admins
 }
 
 // TestCreateTenant_ServicerRoutedIsolation verifies that a CreateTenant gRPC

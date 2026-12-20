@@ -4148,8 +4148,13 @@ message CreateTenantRequest {
   // in the tenant with the Admin role.
   string admin_username = 6;
   // admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
-  // DER SubjectPublicKeyInfo (required), bound to the admin user.
+  // DER SubjectPublicKeyInfo, bound to the admin user. Give it or
+  // admin_cert_pem, not both.
   string admin_key_fingerprint = 7;
+  // admin_cert_pem is the first admin's PEM X.509 certificate: its key's
+  // fingerprint is bound to the admin user, until the certificate's NotAfter.
+  // Give it or admin_key_fingerprint, not both.
+  string admin_cert_pem = 8;
 }
 
 // CreateTenantResponse contains the created tenant.

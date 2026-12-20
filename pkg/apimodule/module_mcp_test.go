@@ -127,6 +127,24 @@ func TestRegisterMCP_RegistersOnlyPublicTools(t *testing.T) {
 // TestMCPToolHandler_LazyAndDispatch proves the tool handler answers a tool
 // error while unresolved, dispatches a real method once resolved, and
 // rejects invalid params JSON.
+// TestPublicMCPTools_PinnedNames pins, by name, the only tools go-qrdb admits
+// with no caller: health, algorithm discovery, and the invitation lookup and
+// PIV activation (which carry their invitation token's own checks, as their
+// REST routes do). A method newly registered public fails here, so no tool
+// becomes anonymous through the flag alone.
+func TestPublicMCPTools_PinnedNames(t *testing.T) {
+	backend := newMCPBackend(t)
+	m, err := NewModule(func() *xkms.XKMSService { return nil },
+		WithMCPServer(func() *xkmsmcp.Server { return backend }))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"xkms_health",
+		"xkms_algorithms",
+		"xkms_invite_get",
+		"xkms_invite_pivActivate",
+	}, m.PublicMCPTools())
+}
+
 func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 	var backend *xkmsmcp.Server
 	m, err := NewModule(func() *xkms.XKMSService { return nil },

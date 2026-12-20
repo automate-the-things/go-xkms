@@ -117,8 +117,10 @@ func (s *adminServiceServer) CreateTenant(ctx context.Context, req *adminv1.Crea
 	}
 
 	adminReq := admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: req.Name,
+		ID:                  tenantID,
+		Name:                req.Name,
+		AdminUsername:       req.GetAdminUsername(),
+		AdminKeyFingerprint: req.GetAdminKeyFingerprint(),
 	}
 	if req.Settings != nil {
 		adminReq.Settings = convertProtoSettingsToAdmin(req.Settings)

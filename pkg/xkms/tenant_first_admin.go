@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -37,6 +38,19 @@ type TenantFirstAdmin struct {
 	// KeyFingerprint is the lowercase hex SHA-256 of the admin key's
 	// DER SubjectPublicKeyInfo.
 	KeyFingerprint string
+	// NotAfter ends the key binding; zero binds the key with no end. A
+	// create naming the admin by certificate sets it to the certificate's
+	// NotAfter.
+	NotAfter time.Time
+}
+
+// notAfterUnix is NotAfter in the form go-qrdb's AddCertBinding takes: Unix
+// seconds, 0 for no end.
+func (a TenantFirstAdmin) notAfterUnix() int64 {
+	if a.NotAfter.IsZero() {
+		return 0
+	}
+	return a.NotAfter.Unix()
 }
 
 // FirstAdminRequiredError refuses a tenant create that names no first admin,
@@ -54,6 +68,14 @@ func (e *FirstAdminRequiredError) Error() string {
 // ErrFirstAdminCertInvalid reports an admin certificate in a create request
 // that is not one PEM-encoded X.509 certificate.
 var ErrFirstAdminCertInvalid = errors.New("keystore: first admin certificate is not a PEM X.509 certificate")
+
+// ErrFirstAdminCertNotValidNow reports an admin certificate in a create
+// request that has expired or is not yet valid.
+var ErrFirstAdminCertNotValidNow = errors.New("keystore: first admin certificate is outside its validity window")
+
+// firstAdminNow is the clock a first admin certificate's validity window is
+// checked against; tests replace it.
+var firstAdminNow = time.Now
 
 func (a TenantFirstAdmin) validate(tenantID string) error {
 	if strings.TrimSpace(a.Username) == "" {
@@ -89,8 +111,9 @@ func KeyFingerprint(spkiDER []byte) string {
 }
 
 // firstAdminFromRequest reads the first admin of a transport create request:
-// the username, and the fingerprint of the admin certificate's key when the
-// request carries one.
+// the username, and the fingerprint and NotAfter of the admin certificate's
+// key when the request carries one. A certificate outside its validity window
+// is refused.
 func firstAdminFromRequest(req *transport.CreateTenantRequest) (TenantFirstAdmin, error) {
 	admin := TenantFirstAdmin{Username: req.AdminUsername}
 	if strings.TrimSpace(req.AdminCertPEM) == "" {
@@ -104,7 +127,12 @@ func firstAdminFromRequest(req *transport.CreateTenantRequest) (TenantFirstAdmin
 	if err != nil {
 		return TenantFirstAdmin{}, fmt.Errorf("%w: %w", ErrFirstAdminCertInvalid, err)
 	}
+	if now := firstAdminNow(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return TenantFirstAdmin{}, fmt.Errorf("%w: valid %s to %s", ErrFirstAdminCertNotValidNow,
+			cert.NotBefore.UTC().Format(time.RFC3339), cert.NotAfter.UTC().Format(time.RFC3339))
+	}
 	admin.KeyFingerprint = KeyFingerprint(cert.RawSubjectPublicKeyInfo)
+	admin.NotAfter = cert.NotAfter
 	return admin, nil
 }
 
@@ -160,7 +188,7 @@ func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdmi
 		if err != nil {
 			return &ErrUserOperation{Operation: "create first admin", Err: err}
 		}
-		if _, err := s.users.AddCertBinding(ctx, u.ID, admin.thumbprint(), 0); err != nil {
+		if _, err := s.users.AddCertBinding(ctx, u.ID, admin.thumbprint(), admin.notAfterUnix()); err != nil {
 			s.rollbackCreatedUser(ctx, u.ID)
 			return &ErrUserOperation{Operation: "bind first admin key", Err: err}
 		}
@@ -183,7 +211,7 @@ func bindFirstAdminOnNode(ctx context.Context, users FirstAdminUserService, tena
 	if err != nil {
 		return &ErrUserOperation{Operation: "create first admin", Err: err}
 	}
-	if _, err := users.AddCertBinding(ctx, u.ID, admin.thumbprint(), 0); err != nil {
+	if _, err := users.AddCertBinding(ctx, u.ID, admin.thumbprint(), admin.notAfterUnix()); err != nil {
 		if delErr := users.DeleteUser(ctx, u.ID); delErr != nil {
 			log.Printf("xkms: rollback of first admin %d of tenant %q failed: %v", u.ID, tenantID, delErr)
 		}

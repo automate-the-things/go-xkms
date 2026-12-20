@@ -605,43 +605,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 	return t.keystore().GetImportParameters(ctx, req)
 }
 
-// ErrWrappingPublicKeyNotPEM is returned when the import parameters carry a
-// wrapping public key that is not a PEM PKIX public key.
-var ErrWrappingPublicKeyNotPEM = errors.New("mcp: wrapping public key in the import parameters is not a PEM PKIX public key")
-
-// WrappingPublicKeyError carries the decode failure behind
-// ErrWrappingPublicKeyNotPEM.
-type WrappingPublicKeyError struct {
-	Err error
-}
-
-func (e *WrappingPublicKeyError) Error() string {
-	return ErrWrappingPublicKeyNotPEM.Error() + ": " + e.Err.Error()
-}
-
-func (e *WrappingPublicKeyError) Unwrap() error { return e.Err }
-
-func (e *WrappingPublicKeyError) Is(target error) bool { return target == ErrWrappingPublicKeyNotPEM }
-
-// pemEncodePKIXPublicKey renders a DER-encoded PKIX public key as the PEM text
-// the MCP handlers expect, and returns "" for no key at all.
-//
-// The wrapping public key crosses this boundary in two different encodings:
-// transport.WrapKeyRequest and UnwrapKeyRequest carry DER bytes, while the MCP
-// params carry PEM text that the handler feeds to pem.Decode and
-// x509.ParsePKIXPublicKey. Assigning the DER into the string field marshals it
-// as base64 — non-empty, plausible-looking, and rejected by pem.Decode with a
-// bare "invalid wrapping public key PEM" (go-xkms#255).
-//
-// An empty input yields an empty string rather than an empty PEM block, so an
-// omitted optional key stays omitted instead of becoming a value the handler
-// would try to parse.
 // WrapKey wraps key material for secure transport.
-//
-// Params are built by name into the handler's own struct rather than
-// marshalled from req: the two disagree on the wrapping key's field name AND
-// its encoding, so marshalling req sent nothing the handler could read, and
-// dropped backend and key_spec besides. See pemEncodePKIXPublicKey.
 func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) (*transport.WrapKeyResponse, error) {
 	return t.keystore().WrapKey(ctx, req)
 }
@@ -825,26 +789,16 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 }
 
 // OfflineSigningRequests lists the signing requests of the children of an
-// offline root still waiting for their certificate (xkms.ca.offline-requests).
+// offline root still waiting for their certificate, through the derived
+// KeystoreService tool.
 func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
-	var result transport.OfflineSigningRequestsResponse
-	if err := t.rpcCall(ctx, "xkms.ca.offline-requests", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OfflineSigningRequests(ctx, req)
 }
 
-// ImportIssuedCA imports one CA certificate the offline root signed
-// (xkms.ca.offline-import).
+// ImportIssuedCA imports one CA certificate the offline root signed, through
+// the derived KeystoreService tool.
 func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-	var result transport.ImportIssuedCAResponse
-	if err := t.rpcCall(ctx, "xkms.ca.offline-import", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ImportIssuedCA(ctx, req)
 }
 
 // IsRevoked checks if a certificate is revoked.
@@ -1055,7 +1009,6 @@ func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.Pas
 	return t.keystore().PasswordVaultRecover(ctx, req)
 }
 
-// passwordVaultCall invokes a vault method whose result is an enrollment.
 // Platform Store Operations
 
 // SealStorePut stores a secret in the platform-sealed store.
@@ -1250,8 +1203,6 @@ func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRoo
 	return t.keystore().TrustRootRemove(ctx, req)
 }
 
-// trustRootCall runs method, a call that names a trust root and is
-// answered by one.
 // OIDC Credential Operations
 //
 // Each method calls the oidc.credential.* tool of the same name with the
@@ -1376,16 +1327,11 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 
 // Credential Management Methods
 
-// SubmitCredential submits a credential for manual mode.
-//
-// KeystoreService has no RPC for it, so go-qrdb derives no tool: it stays on
-// xkmsd's credentials.submit tool, which pkg/api/mcp serves.
+// SubmitCredential submits a credential for manual mode. KeystoreService
+// has no RPC for it, so go-qrdb derives no tool and xkmsd serves none over
+// MCP: it answers ErrNotSupported, as the gRPC transport does.
 func (t *Transport) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
-	var result transport.CredentialSubmitResponse
-	if err := t.rpcCall(ctx, "credentials.submit", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SubmitCredential(ctx, req)
 }
 
 // GetCredentialStrategy returns the configured credential strategy.

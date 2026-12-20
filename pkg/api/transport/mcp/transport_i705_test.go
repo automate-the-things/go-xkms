@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,19 +28,7 @@ import (
 // This file covers pkg/api/transport/mcp client methods (go-xkms #705, batch
 // A) that shipped without a test: Algorithms, GetShare/DeleteShare/
 // shareParams, QueryAudit, TenantBarrierStatus, UpdateTenantEntitlements/
-// Quotas, BarrierEnableEncryption, ClaimShareComplete, and
-// WrappingPublicKeyError.
-
-// --- WrappingPublicKeyError ---
-
-func TestWrappingPublicKeyError(t *testing.T) {
-	cause := errors.New("asn1: syntax error")
-	err := &WrappingPublicKeyError{Err: cause}
-	assert.Contains(t, err.Error(), ErrWrappingPublicKeyNotPEM.Error())
-	assert.Contains(t, err.Error(), "asn1: syntax error")
-	assert.Equal(t, cause, errors.Unwrap(err))
-	assert.ErrorIs(t, err, ErrWrappingPublicKeyNotPEM)
-}
+// Quotas, BarrierEnableEncryption and ClaimShareComplete.
 
 // --- shareParams ---
 

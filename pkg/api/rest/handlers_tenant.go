@@ -349,7 +349,8 @@ func handleTenantError(w http.ResponseWriter, err error) {
 	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
 	case errors.As(err, &firstAdminErr),
-		errors.Is(err, xkms.ErrFirstAdminCertInvalid):
+		errors.Is(err, xkms.ErrFirstAdminCertInvalid),
+		errors.Is(err, xkms.ErrFirstAdminCertNotValidNow):
 		writeError(w, err, http.StatusBadRequest)
 	case errors.Is(err, xkms.ErrTenantStatusInvalid),
 		errors.Is(err, xkms.ErrInvalidTenantID):
