@@ -287,13 +287,20 @@ func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
 
 // achievableRSAStrength rates a name that uses an RSA key for a call that
 // names no key (the policy set: policystore.Within, discovery): the
-// strength it reaches under the largest modulus Key.Strength rates (SP
-// 800-57 Table 2, 15360 bits), as rsaKeyedStrength rates it under a key.
-// The policy set holds every RSA name some supported key size can bring
-// to a minimum, and the call's key narrows it (contract §4): a keyed
-// Allowed never admits an RSA name the keyless one leaves out.
+// strength it reaches under the largest modulus go-xkms generates or
+// imports (types.RSAKeySize4096, which ValidateRSAKeySize holds every RSA
+// key to: 128 bits by SP 800-57 Table 2), as rsaKeyedStrength rates it
+// under a key. The policy set holds every RSA name some supported key
+// size can bring to a minimum, and no name only a larger modulus could,
+// and the call's key narrows it (contract §4): a keyed Allowed under a
+// supported key never admits an RSA name the keyless one leaves out.
 func achievableRSAStrength(kind Kind, name Name) (int, error) {
-	return rsaKeyedStrength(kind, name, rsaStrength[0].bits)
+	largest := Key{Algorithm: Name(types.AlgorithmRSA), Bits: types.RSAKeySize4096}
+	bits, err := largest.Strength()
+	if err != nil {
+		return 0, err
+	}
+	return rsaKeyedStrength(kind, name, bits)
 }
 
 // RSAModulusPermitted reports whether an RSA key of modulus bits may be

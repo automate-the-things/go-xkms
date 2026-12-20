@@ -393,29 +393,38 @@ func TestAllowed_RSAKeyRatedByModulus(t *testing.T) {
 }
 
 // TestAllowed_RSAPolicySetHoldsEveryKeyedSet: with no key an RSA name is
-// rated at the strength a supported modulus can reach, so the policy set
-// holds every name a keyed call admits under any rated RSA key, and the
-// key only narrows it; a digest still bounds an RSA signature.
+// rated at the strength the largest supported modulus (4096 bits,
+// types.ValidateRSAKeySize) reaches, so the policy set holds every name a
+// keyed call admits under any supported RSA key, and the key only narrows
+// it; no RSA name passes a minimum no supported key can meet, and a
+// digest still bounds an RSA signature.
 func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
 	for _, u := range []Use{UseSignedDocument, UseServiceAccountToken, UseCertificateIssuerSignature,
 		UseUnitCertificateKey, UseKeyServiceWrap} {
 		for _, minimum := range []int{112, 128, 192, 256} {
 			op := &Policy{Uses: []UsePolicy{{Use: u, MinStrength: minimum}}}
 			keyless := mustAllowed(t, u, supportedAll(), op, nil, nil)
-			for _, row := range rsaStrength {
-				key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: row.modulus}
+			for _, modulus := range []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096} {
+				key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: modulus}
 				for n := range mustAllowed(t, u, supportedAll(), op, nil, key) {
 					if !keyless.Contains(n) {
-						t.Errorf("%s at %d bits: RSA %d admits %s, the policy set omits it", u, minimum, row.modulus, n)
+						t.Errorf("%s at %d bits: RSA %d admits %s, the policy set omits it", u, minimum, modulus, n)
+					}
+				}
+			}
+			if minimum > 128 {
+				for n := range keyless {
+					if kind, err := u.KindOf(n); err == nil && usesRSA(kind, n) {
+						t.Errorf("%s at %d bits: the policy set admits %s, no supported RSA key reaches it", u, minimum, n)
 					}
 				}
 			}
 		}
 	}
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 192}}}
+	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 128}}}
 	keyless := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil)
-	if keyless.Contains(Name(types.SigSHA256WithRSAPSS)) || !keyless.Contains(Name(types.SigSHA384WithRSAPSS)) {
-		t.Errorf("no key at 192 bits: allowed %v", sortedNames(keyless))
+	if !keyless.Contains(Name(types.SigSHA256WithRSAPSS)) || !keyless.Contains(Name(types.SigSHA384WithRSAPSS)) {
+		t.Errorf("no key at 128 bits: allowed %v", sortedNames(keyless))
 	}
 }
 
