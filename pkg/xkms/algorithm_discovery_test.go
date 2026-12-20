@@ -196,6 +196,31 @@ func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	}
 }
 
+// TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces: the allowed
+// set of a key-derived use holds only the supported signatures its own
+// signer can produce under some key: the log head signer Ed25519 and ECDSA
+// with SHA-256, the certificate issuer the selection pkg/ca makes for each
+// key kind; never RSA-PSS, ML-DSA or another inventory name.
+func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signatures: []string{
+		string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS),
+		string(types.SigSHA384WithRSA), string(types.QuantumAlgorithmMLDSA87)}}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil)
+	require.NoError(t, err)
+	byUse := make(map[string][]string)
+	for _, u := range got.Uses {
+		byUse[u.Use] = u.Allowed
+	}
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigEd25519)},
+		byUse[string(cryptoagility.UseTransparencyLogSignature)], "log head signer")
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigEd25519), string(types.SigSHA256WithRSA)},
+		byUse[string(cryptoagility.UseCertificateIssuerSignature)], "certificate issuer")
+	assert.Contains(t, byUse[string(cryptoagility.UseSignedDocument)], string(types.SigSHA256WithRSAPSS),
+		"a use whose default is a name keeps the whole inventory")
+}
+
 // TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone: the
 // certificate-issuer default is the one signature pkg/ca signs with for
 // the CA key, never another name the inventory or the policy admits; when

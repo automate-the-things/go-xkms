@@ -173,7 +173,8 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 }
 
 // allowedAlgorithms returns, per use, the supported names of resp that the
-// operator and tenant policies allow, and the default each use would really
+// use can run with (useSupported) and the operator and tenant policies
+// allow, and the default each use would really
 // select: the format's own value of a use whose default it is, when the
 // policies permit it (cryptoagility.ErrFormatDefault), and for a use whose
 // default is the signing key's algorithm the name chosen under signer, the
@@ -183,7 +184,7 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 	supported := supportedSet(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
-		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
+		allowed, err := cryptoagility.Allowed(use, useSupported(use, supported), operator, tenantPolicy, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -231,6 +232,34 @@ func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, ope
 // key (ECDSA with SHA-256), so any other key gives that use no name. The
 // certificate issuer signs with the one name pkg/ca selects for its key
 // (CertificateIssuerSignature), whatever else the inventory lists.
+// signerKeys are the CA key kinds pkg/ca and pkg/ca/tlog sign with, one
+// per name signerCapable can give: Ed25519, ECDSA on each NIST curve, RSA.
+var signerKeys = []*cryptoagility.Key{
+	{Algorithm: cryptoagility.Name(types.AlgorithmEd25519)},
+	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)},
+	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
+	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP521)},
+	{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize2048},
+}
+
+// useSupported returns the supported names the use can run with before
+// any policy filters them (contract §2): for a key-derived use, the names
+// its own signer can produce under some key (signerCapable), so the
+// transparency-log set lists no signature its head signer cannot make;
+// for any other use, supported itself.
+func useSupported(use cryptoagility.Use, supported cryptoagility.Set) cryptoagility.Set {
+	if use.DefaultSource() != cryptoagility.DefaultFromKey {
+		return supported
+	}
+	out := make(cryptoagility.Set)
+	for _, key := range signerKeys {
+		for n := range signerCapable(use, supported, key) {
+			out[n] = struct{}{}
+		}
+	}
+	return out
+}
+
 func signerCapable(use cryptoagility.Use, supported cryptoagility.Set, key *cryptoagility.Key) cryptoagility.Set {
 	var name cryptoagility.Name
 	switch use {
