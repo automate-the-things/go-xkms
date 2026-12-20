@@ -41,14 +41,14 @@ type replacingCertStore struct {
 
 func (r *replacingCertStore) GetCertificate(key string) (*x509.Certificate, error) {
 	got, err := r.CertStore.GetCertificate(key)
-	if storeErr := r.CertStore.StoreCertificate(r.replacement); storeErr != nil {
+	if storeErr := r.StoreCertificate(r.replacement); storeErr != nil {
 		return nil, storeErr
 	}
 	return got, err
 }
 
 func (r *replacingCertStore) DeleteCertificateIfStored(cert *x509.Certificate) (bool, error) {
-	if err := r.CertStore.StoreCertificate(r.replacement); err != nil {
+	if err := r.StoreCertificate(r.replacement); err != nil {
 		return false, err
 	}
 	return r.CertStore.DeleteCertificateIfStored(cert)
