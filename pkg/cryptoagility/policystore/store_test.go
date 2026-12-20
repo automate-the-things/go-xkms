@@ -16,6 +16,7 @@ package policystore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -229,6 +230,36 @@ func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
 	assert.NoError(t, Within(tenant, operator))
 	operator.Uses[0].MinStrength = 192
 	assert.ErrorIs(t, Within(tenant, operator), ErrWiderThanOperator)
+}
+
+
+// TestWithin_VerificationOnlyTokenName: a tenant allow-list naming RS256
+// and PS256 for service-account tokens, which FetchKeys needs to keep a
+// historical PS256 version published, is within an operator policy that
+// permits everything, though the token signer never produces PS256; an
+// operator allow-list without PS256, or a retirement of it with no grace
+// period, still refuses it, and RS256 is still judged by the signer's
+// filter (finding 7 of #3319 round 13).
+func TestWithin_VerificationOnlyTokenName(t *testing.T) {
+	rs256 := cryptoagility.Name(types.SigSHA256WithRSA)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256, ps256}},
+	}}
+	assert.NoError(t, Within(tenant, nil))
+	assert.NoError(t, Within(tenant, &cryptoagility.Policy{}))
+	grace := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.NoError(t, Within(tenant, grace))
+	listed := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Allowed: []cryptoagility.Name{rs256}}}}
+	assert.ErrorIs(t, Within(tenant, listed), ErrWiderThanOperator)
+	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256}}}}}
+	assert.ErrorIs(t, Within(tenant, retired), ErrWiderThanOperator)
+	noRS256 := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: rs256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.ErrorIs(t, Within(tenant, noRS256), ErrWiderThanOperator)
 }
 
 func TestStore_PutTenantRefusesWider(t *testing.T) {

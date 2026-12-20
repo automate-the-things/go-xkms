@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -283,22 +284,66 @@ func (s *Store) stage(ctx context.Context, name string, revision uint64, p *cryp
 // nothing, and a minimum strength or a required class only narrows, so
 // neither can widen. A nil policy limits nothing: a nil tenant policy is
 // within any operator policy, and any tenant policy is within a nil one.
+//
+// A name the use's own signer never produces for new use (Allowed drops
+// it with no policy at all: RSA-PSS for a service-account token) can sit
+// on a tenant allow-list only to keep tokens or documents signed with it
+// verifiable, as the token signer's FetchKeys requires for a historical
+// version recorded as PS256. It widens nothing for new use, so the
+// signer's filter does not judge it; it is within the operator policy
+// unless that policy keeps it from verification: an operator allow-list
+// of the use that leaves it out, or a retirement of it with no grace
+// period (verifiableWithin).
 func Within(tenant, operator *cryptoagility.Policy) error {
 	if tenant == nil {
 		return nil
 	}
 	for _, up := range tenant.Uses {
 		for _, name := range up.Allowed {
-			allowed, err := cryptoagility.Allowed(up.Use, cryptoagility.NewSet(name), operator, nil, nil)
+			one := cryptoagility.NewSet(name)
+			allowed, err := cryptoagility.Allowed(up.Use, one, operator, nil, nil)
 			if err != nil {
 				return err
 			}
-			if !allowed.Contains(name) {
+			if allowed.Contains(name) {
+				continue
+			}
+			producible, err := cryptoagility.Allowed(up.Use, one, nil, nil, nil)
+			if err != nil {
+				return err
+			}
+			if producible.Contains(name) || !verifiableWithin(operator, up.Use, name) {
 				return fmt.Errorf("%w: use %s: %s", ErrWiderThanOperator, up.Use, name)
 			}
 		}
 	}
 	return nil
+}
+
+// verifiableWithin reports whether the operator policy leaves name, which
+// the use's signer never produces, verifiable for the use: a retirement of
+// name keeps it so only with a grace period (Retirement.VerifyUntil), and
+// otherwise an allow-list of the use must name it. A nil policy, or one
+// that does not list the use, limits nothing.
+func verifiableWithin(operator *cryptoagility.Policy, use cryptoagility.Use, name cryptoagility.Name) bool {
+	if operator == nil {
+		return true
+	}
+	for _, up := range operator.Uses {
+		if up.Use != use {
+			continue
+		}
+		if i := slices.IndexFunc(up.Retired, func(r cryptoagility.Retirement) bool { return r.Name == name }); i >= 0 {
+			if up.Retired[i].VerifyUntil.IsZero() {
+				return false
+			}
+			continue
+		}
+		if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // validate checks a policy for a write.

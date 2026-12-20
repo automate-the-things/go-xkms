@@ -35,7 +35,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // swapClient signs with another key when to is set, as a backend does once
@@ -525,5 +527,44 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 	}
 	if !slices.Contains(got, "rsa/2") {
 		t.Fatalf("FetchKeys %v, want the RS256 version rsa/2 published", got)
+	}
+}
+
+
+// A tenant allow-list of RS256 and the PS256 a rotated RSA version
+// records, which a tenant must hold to keep that version published, is
+// one PutTenant stores (policystore.Within under an operator policy that
+// permits everything) and one FetchKeys then publishes both versions
+// under (finding 7 of #3319 round 13).
+func TestFetchKeys_StoredTenantAllowListKeepsRecordedPSSVersion(t *testing.T) {
+	rs256 := cryptoagility.Name(types.SigSHA256WithRSA)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256, ps256},
+	}}}
+	operator := &cryptoagility.Policy{}
+	if err := policystore.Within(tenant, operator); err != nil {
+		t.Fatalf("Within: %v, want the two-name tenant allow-list storable", err)
+	}
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
+		OperatorPolicy: operator, TenantPolicy: tenant,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	got := fetchedKeyIDs(t, svc)
+	if !slices.Contains(got, "rsa/1") || !slices.Contains(got, "rsa/2") {
+		t.Fatalf("FetchKeys %v, want rsa/1 (PS256) and rsa/2 published under the stored tenant policy", got)
 	}
 }
