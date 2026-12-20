@@ -15,6 +15,8 @@ package truststore
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -106,4 +108,71 @@ func TestList_QuarantinedListRootIsNotAnActiveRootOfItsListPurpose(t *testing.T)
 	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
 	require.NoError(t, err)
 	assert.Equal(t, fingerprints(anchors), tpm, "the administrative view of the purpose differs from its anchors")
+}
+
+// writeListWithoutGuard stores a first list of purpose carrying roots the
+// way a node of an older build applies one during a rolling upgrade: with
+// no write guard.
+func writeListWithoutGuard(t *testing.T, store *DAOStore, purpose CertPurpose, roots ...*x509.Certificate) {
+	t.Helper()
+	list := &TrustRootListEntity{Purpose: string(purpose), Sequence: 1}
+	for _, root := range roots {
+		list.Roots = append(list.Roots, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})))
+	}
+	list.SetEntityID(store.rootListID(purpose))
+	saved, err := store.lists.SaveIfAbsent(context.Background(), list)
+	require.NoError(t, err)
+	require.True(t, saved)
+}
+
+// Finding 5: an import restoring a tombstoned root is judged with no list
+// of its purpose held; a node of an older build then applies a first list
+// of that purpose without the write guard, before the import commits. The
+// import's batch is guarded on the list's absence, so it is refused, judged
+// again against the list and refused as list-managed: the tombstone stays.
+func TestImport_TombstoneRestoreRacingAnUnguardedFirstList(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	root := generateTestCert(t, "Root")
+	kept := generateTestCert(t, "Kept")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer)))
+	require.NoError(t, store.Delete(ctx, Fingerprint(root)))
+	checks := 0
+	store.ownershipChecked = func() {
+		checks++
+		if checks == 1 {
+			writeListWithoutGuard(t, other, PurposeTPMManufacturer, kept)
+		}
+	}
+
+	err := store.Add(ctx, root, purposeOpts(PurposeTPMManufacturer))
+	require.ErrorIs(t, err, errRootListManaged)
+	entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
+	require.NoError(t, err)
+	assert.True(t, isTombstone(entity), "the import cleared the tombstone a first list judged")
+}
+
+// Finding 5, the same race for a reclassification: a move into a purpose
+// is judged with no list of it held, and an unguarded first list of the
+// purpose lands before the move commits. The move is judged again and
+// refused; the record keeps its purpose.
+func TestSetPurpose_MoveRacingAnUnguardedFirstList(t *testing.T) {
+	store, other := newSharedTrustStores(t)
+	ctx := context.Background()
+	root := generateTestCert(t, "Root")
+	kept := generateTestCert(t, "Kept")
+	require.NoError(t, store.Add(ctx, root, purposeOpts(PurposeGeneral)))
+	checks := 0
+	store.ownershipChecked = func() {
+		checks++
+		if checks == 1 {
+			writeListWithoutGuard(t, other, PurposeTPMManufacturer, kept)
+		}
+	}
+
+	_, err := store.SetPurpose(ctx, Fingerprint(root), PurposeTPMManufacturer)
+	require.ErrorIs(t, err, errRootListManaged)
+	entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
+	require.NoError(t, err)
+	assert.Equal(t, string(PurposeGeneral), entity.Purpose)
 }
