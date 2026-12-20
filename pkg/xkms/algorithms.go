@@ -425,7 +425,8 @@ func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
 // fits, a key size default that does not fit the cipher is replaced by the
 // choice among the allowed key sizes that do, and with no such pair (none
 // when either parameter has no permitted value) neither default is
-// reported.
+// reported. Both lists keep only the values of some such pair, so a caller
+// choosing from the advertised lists can format a volume.
 func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var cipher, size *types.AllowedUse
 	for i := range out.Uses {
@@ -439,15 +440,30 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 	if cipher == nil || size == nil {
 		return
 	}
-	if cipher.Default == "" || size.Default == "" {
-		// One parameter has no permitted value: the other's default
-		// cannot format a volume on its own.
-		cipher.Default, size.Default = "", ""
-		return
-	}
 	minimum := luks2CipherMinimum(operator, tenantPolicy)
 	fits := func(c, n string) bool {
 		return slices.Contains(luks2CipherKeySizes[c], n) && luks2PairStrength(c, n) >= minimum
+	}
+	// Only a value of some compatible pair is a choice a caller can format
+	// a volume with: both lists keep only those.
+	pairedCiphers := []string{}
+	for _, c := range cipher.Allowed {
+		if slices.ContainsFunc(size.Allowed, func(n string) bool { return fits(c, n) }) {
+			pairedCiphers = append(pairedCiphers, c)
+		}
+	}
+	pairedSizes := []string{}
+	for _, n := range size.Allowed {
+		if slices.ContainsFunc(cipher.Allowed, func(c string) bool { return fits(c, n) }) {
+			pairedSizes = append(pairedSizes, n)
+		}
+	}
+	cipher.Allowed, size.Allowed = pairedCiphers, pairedSizes
+	if cipher.Default == "" || size.Default == "" || len(pairedCiphers) == 0 {
+		// One parameter has no permitted value, or no pair can be
+		// formatted: the other's default cannot format a volume on its own.
+		cipher.Default, size.Default = "", ""
+		return
 	}
 	if fits(cipher.Default, size.Default) {
 		return
@@ -477,9 +493,7 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 	if len(sizesFor(c)) == 0 {
 		ciphers := make(cryptoagility.Set)
 		for _, a := range cipher.Allowed {
-			if len(sizesFor(a)) > 0 {
-				ciphers[cryptoagility.Name(a)] = struct{}{}
-			}
+			ciphers[cryptoagility.Name(a)] = struct{}{}
 		}
 		c = choose(cryptoagility.UseLUKS2Cipher, ciphers)
 	}

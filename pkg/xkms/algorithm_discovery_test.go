@@ -780,6 +780,41 @@ func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 	assert.Empty(t, size.Default, "no cipher to format the key size with")
 }
 
+// With only aes-cbc-essiv:sha256 and only a 512-bit key permitted no pair
+// can be formatted (the cipher takes a 256-bit key alone): neither list
+// advertises a value and neither default is reported (finding 8 of #3319
+// round 15).
+func TestAlgorithms_LUKS2ListsOnlyCompatiblePairs(t *testing.T) {
+	luks2 := func(op, tn *cryptoagility.Policy) (cipher, size types.AllowedUse) {
+		got, err := allowedAlgorithms(formatResponse(), "tenant-a", op, tn, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			switch cryptoagility.Use(u.Use) {
+			case cryptoagility.UseLUKS2Cipher:
+				cipher = u
+			case cryptoagility.UseLUKS2KeySize:
+				size = u
+			}
+		}
+		return cipher, size
+	}
+	essivOnly := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseLUKS2Cipher, Allowed: []cryptoagility.Name{"aes-cbc-essiv:sha256"}}}}
+	only512 := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseLUKS2KeySize, Allowed: []cryptoagility.Name{"512"}}}}
+	cipher, size := luks2(essivOnly, only512)
+	assert.Empty(t, cipher.Allowed, "no permitted key size formats the cipher")
+	assert.Empty(t, size.Allowed, "no permitted cipher takes the key size")
+	assert.Empty(t, cipher.Default)
+	assert.Empty(t, size.Default)
+
+	cipher, size = luks2(essivOnly, nil)
+	assert.Equal(t, []string{"aes-cbc-essiv:sha256"}, cipher.Allowed)
+	assert.Equal(t, []string{"256"}, size.Allowed, "only the key size the cipher takes")
+	assert.Equal(t, "aes-cbc-essiv:sha256", cipher.Default)
+	assert.Equal(t, "256", size.Default)
+}
+
 // The unit certificate key and curve defaults are one key both uses admit:
 // with P-256 and P-384 declared and a 192-bit minimum on the key, ECDSA
 // stays the key default on P-384, not on the curve's own default P-256,
