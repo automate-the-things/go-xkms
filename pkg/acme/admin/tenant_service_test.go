@@ -2412,10 +2412,14 @@ func TestTenantAwareAdminService_UpdateTenantStatus_MovesGoQRDBStatus(t *testing
 	assert.Equal(t, qrdbsdk.TenantStatusSuspended, fake.tenants["tenant-status-update"].Status)
 	assert.Equal(t, 1, fake.statusPatches)
 
-	// The CA record is left alone: go-qrdb owns the status.
+	// go-qrdb owns the status: GetTenant reports it, and the CA linkage
+	// record is left alone.
 	tenant, err := service.GetTenant(ctx, "tenant-status-update")
 	require.NoError(t, err)
-	assert.Equal(t, entities.TenantStatusActive, tenant.Status)
+	assert.Equal(t, string(qrdbsdk.TenantStatusSuspended), tenant.Status)
+	local, err := service.tenantDAO.Get(ctx, entities.StringToEntityID("tenant-status-update"))
+	require.NoError(t, err)
+	assert.Equal(t, entities.TenantStatusActive, local.Status)
 	assert.Equal(t, "Status Update Tenant", tenant.Name)
 
 	// A refused value reaches neither read nor patch.
