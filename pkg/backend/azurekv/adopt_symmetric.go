@@ -180,7 +180,7 @@ func (b *Backend) adoptionUnfinished(ctx context.Context, attrs *types.KeyAttrib
 	if checkOwnerTags(kind, attrs.CN, tags, attrs) != nil {
 		return false, nil
 	}
-	data, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(attrs))
+	data, err := b.getRecord(ctx, vaultName(attrs))
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		return true, nil
@@ -191,7 +191,7 @@ func (b *Backend) adoptionUnfinished(ctx context.Context, attrs *types.KeyAttrib
 	if json.Unmarshal(data, &record) != nil || record[cloudNameField] != attrs.CN {
 		return false, nil
 	}
-	bare, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	bare, err := b.getRecord(ctx, attrs.CN)
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		return false, nil
@@ -229,7 +229,7 @@ func (b *Backend) dropBareRecord(ctx context.Context, attrs *types.KeyAttributes
 	if vaultName(attrs) == attrs.CN {
 		return nil
 	}
-	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	data, err := b.getRecord(ctx, attrs.CN)
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		return nil
