@@ -68,8 +68,8 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 }
 
 // PublicMCPTools declares the hand-registered tools go-qrdb's MCP tool
-// registry admits without a permission: the public xkms methods, which
-// authenticate the caller (or need no caller) inside InvokeMethod.
+// registry admits without a permission: the public xkms methods publicMCPSpecs
+// serves (health and algorithm discovery), which need no caller.
 func (m *Module) PublicMCPTools() []string {
 	if m.resolveMCP == nil {
 		return nil
@@ -82,11 +82,26 @@ func (m *Module) PublicMCPTools() []string {
 	return names
 }
 
-// publicMCPSpecs returns the public methods of the xkms MCP surface.
+// mcpUnservedPublicMethods are the public xkms methods the module does NOT
+// serve as anonymous MCP tools: invitation redemption. Their REST routes
+// (/api/v1/invites, pkg/api/rest/server.go) run behind the auth rate
+// limiter, which an unauthenticated token-guessing caller has to pass, and
+// go-qrdb v0.59's MCP host rate-limits only its own public verbs
+// (publicverbs.Table, limitPublicTool), never a module's public tool. Served
+// here they would carry the invitation token's checks without the limiter,
+// so they stay off MCP; a newly provisioned account redeems over REST or
+// gRPC.
+var mcpUnservedPublicMethods = map[string]bool{
+	"invite.get":         true,
+	"invite.pivActivate": true,
+}
+
+// publicMCPSpecs returns the public methods of the xkms MCP surface the
+// module serves anonymously: every public method but mcpUnservedPublicMethods.
 func publicMCPSpecs() []xkmsmcp.MethodSpec {
 	var out []xkmsmcp.MethodSpec
 	for _, spec := range xkmsmcp.ModuleMethods() {
-		if spec.Public {
+		if spec.Public && !mcpUnservedPublicMethods[spec.Method] {
 			out = append(out, spec)
 		}
 	}

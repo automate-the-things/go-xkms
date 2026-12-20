@@ -103,7 +103,7 @@ func TestRegisterMCP_RegistersOnlyPublicTools(t *testing.T) {
 
 	var public []string
 	for _, spec := range xkmsmcp.ModuleMethods() {
-		if spec.Public {
+		if spec.Public && !mcpUnservedPublicMethods[spec.Method] {
 			public = append(public, spec.Tool)
 		}
 	}
@@ -124,14 +124,9 @@ func TestRegisterMCP_RegistersOnlyPublicTools(t *testing.T) {
 	assert.Empty(t, bare.PublicMCPTools())
 }
 
-// TestMCPToolHandler_LazyAndDispatch proves the tool handler answers a tool
-// error while unresolved, dispatches a real method once resolved, and
-// rejects invalid params JSON.
 // TestPublicMCPTools_PinnedNames pins, by name, the only tools go-qrdb admits
-// with no caller: health, algorithm discovery, and the invitation lookup and
-// PIV activation (which carry their invitation token's own checks, as their
-// REST routes do). A method newly registered public fails here, so no tool
-// becomes anonymous through the flag alone.
+// with no caller: health and algorithm discovery. A method newly registered
+// public fails here, so no tool becomes anonymous through the flag alone.
 func TestPublicMCPTools_PinnedNames(t *testing.T) {
 	backend := newMCPBackend(t)
 	m, err := NewModule(func() *xkms.XKMSService { return nil },
@@ -140,11 +135,46 @@ func TestPublicMCPTools_PinnedNames(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"xkms_health",
 		"xkms_algorithms",
-		"xkms_invite_get",
-		"xkms_invite_pivActivate",
 	}, m.PublicMCPTools())
 }
 
+// TestRegisterMCP_InviteRedemptionNotPublic proves the invitation lookup and
+// PIV activation, public JSON-RPC methods whose REST routes run behind the
+// auth rate limiter, are neither registered nor declared public over MCP:
+// go-qrdb's MCP host would serve a declared module tool anonymously with no
+// rate limit, so the token checks would be all that stands in front of them.
+func TestRegisterMCP_InviteRedemptionNotPublic(t *testing.T) {
+	backend := newMCPBackend(t)
+	m, err := NewModule(func() *xkms.XKMSService { return nil },
+		WithMCPServer(func() *xkmsmcp.Server { return backend }))
+	require.NoError(t, err)
+
+	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
+	m.RegisterMCP(srv)
+	tools := srv.ListTools()
+
+	for _, method := range []string{"invite.get", "invite.pivActivate"} {
+		spec, ok := moduleMethodSpec(method)
+		require.True(t, ok, "test fixture assumption: %s is an xkms method", method)
+		require.True(t, spec.Public, "test fixture assumption: %s is public on JSON-RPC", method)
+		assert.NotContains(t, m.PublicMCPTools(), spec.Tool)
+		assert.NotContains(t, tools, spec.Tool)
+	}
+}
+
+// moduleMethodSpec returns the xkms MCP method spec for method.
+func moduleMethodSpec(method string) (xkmsmcp.MethodSpec, bool) {
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		if spec.Method == method {
+			return spec, true
+		}
+	}
+	return xkmsmcp.MethodSpec{}, false
+}
+
+// TestMCPToolHandler_LazyAndDispatch proves the tool handler answers a tool
+// error while unresolved, dispatches a real method once resolved, and
+// rejects invalid params JSON.
 func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 	var backend *xkmsmcp.Server
 	m, err := NewModule(func() *xkms.XKMSService { return nil },

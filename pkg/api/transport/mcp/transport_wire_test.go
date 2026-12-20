@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -47,12 +48,6 @@ func wireCases() []wireCase {
 	return []wireCase{
 		{"Algorithms", "xkms.algorithms", nil, func(ctx context.Context, tr *Transport) error {
 			return errOf(tr.Algorithms(ctx))
-		}},
-		{"GetInvite", "invite.get", &transport.GetInviteRequest{}, func(ctx context.Context, tr *Transport) error {
-			return errOf(tr.GetInvite(ctx, &transport.GetInviteRequest{}))
-		}},
-		{"ActivateInvitePIV", "invite.pivActivate", &transport.ActivateInvitePIVRequest{}, func(ctx context.Context, tr *Transport) error {
-			return errOf(tr.ActivateInvitePIV(ctx, &transport.ActivateInvitePIVRequest{}))
 		}},
 		{"IssueLAKCertificate", "IssueLAKCertificate", &transport.IssueLAKCertificateRequest{}, func(ctx context.Context, tr *Transport) error {
 			return errOf(tr.IssueLAKCertificate(ctx, &transport.IssueLAKCertificateRequest{}))
@@ -240,4 +235,30 @@ func TestInviteRegistration_ExcludedByDesign(t *testing.T) {
 	assert.ErrorIs(t, err, ErrIdentityCeremonyExcluded)
 	_, err = tr.FinishInviteRegistration(context.Background(), &transport.FinishInviteRegistrationRequest{})
 	assert.ErrorIs(t, err, ErrIdentityCeremonyExcluded)
+}
+
+// TestInviteRedemption_NotServedOverMCP checks the invitation lookup and PIV
+// activation answer ErrInviteRedemptionExcluded without calling a tool: xkmsd
+// serves neither as an MCP tool (apimodule's mcpUnservedPublicMethods). The
+// transport is connected to a server that would answer both, so a call that
+// still reached the wire would succeed instead.
+func TestInviteRedemption_NotServedOverMCP(t *testing.T) {
+	var calls atomic.Int32
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		calls.Add(1)
+		return jsonrpcResponse{Result: json.RawMessage(`{"status":"ok"}`)}
+	})
+	defer cleanup()
+
+	tr, err := New(transport.WithAddress(addr))
+	require.NoError(t, err)
+	require.NoError(t, tr.Connect(context.Background()))
+	defer func() { _ = tr.Close() }()
+	before := calls.Load()
+
+	_, err = tr.GetInvite(context.Background(), &transport.GetInviteRequest{TenantID: "acme", Token: "tok"})
+	assert.ErrorIs(t, err, ErrInviteRedemptionExcluded)
+	_, err = tr.ActivateInvitePIV(context.Background(), &transport.ActivateInvitePIVRequest{TenantID: "acme", Token: "tok", CertPEM: "PEM"})
+	assert.ErrorIs(t, err, ErrInviteRedemptionExcluded)
+	assert.Equal(t, before, calls.Load(), "no tool call reaches the server")
 }

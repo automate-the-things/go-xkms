@@ -531,8 +531,6 @@ var mockToolMethods = []string{
 	"xkms.unwrapKeyByID",
 	"xkms.updateTenantEntitlements",
 	"xkms.updateTenantQuotas",
-	"invite.get",
-	"invite.pivActivate",
 	"xkms.ca.tcg.issue-lak",
 	"xkms.verify",
 	"xkms.verifySOPIN",

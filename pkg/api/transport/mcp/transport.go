@@ -64,6 +64,14 @@ var ErrNotSupported = errors.New("operation not supported by this protocol")
 // operator-facing transports.
 var ErrIdentityCeremonyExcluded = errors.New("mcp: WebAuthn registration and authentication are excluded from the MCP transport by design; use the REST or gRPC transport")
 
+// ErrInviteRedemptionExcluded is returned by GetInvite and
+// ActivateInvitePIV (the FIDO2 half answers ErrIdentityCeremonyExcluded).
+// xkmsd does not serve invitation redemption as an MCP tool: its REST routes are unauthenticated
+// behind the auth rate limiter, and go-qrdb's MCP host has no rate limit for
+// a module's anonymous tool, so redemption stays on the REST and gRPC
+// transports.
+var ErrInviteRedemptionExcluded = errors.New("mcp: invitation redemption is excluded from the MCP transport; use the REST or gRPC transport")
+
 // ErrNotConnected is returned when the client is not connected. It is the
 // pkg/mcptool sentinel, re-exported here for callers that only imported this
 // package.
@@ -418,8 +426,7 @@ func (t *Transport) rpcCall(ctx context.Context, method string, params interface
 // in protojson as its arguments, authorized by the RPC's permission
 // option), so every non-public verb reuses the gRPC transport's request
 // and response conversion over that connection. Only the public tools
-// (health, xkms.algorithms, invite.get, invite.pivActivate) are still
-// called through rpcCall. It is built per call so it always uses the
+// (health, xkms.algorithms) are still called through rpcCall. It is built per call so it always uses the
 // current session; on a Transport with no session every RPC is refused
 // with mcptool.ErrNotConnected.
 func (t *Transport) keystore() *grpctransport.Transport {
@@ -721,9 +728,10 @@ func (t *Transport) FinishAuthentication(ctx context.Context, _ *transport.Finis
 // BeginInviteRegistration/FinishInviteRegistration are excluded for the
 // SAME reason BeginRegistration/FinishRegistration above are: it is a
 // Begin/Finish WebAuthn ceremony, and MCP holds no identity-ceremony state
-// to correlate the two calls. GetInvite and ActivateInvitePIV have no such
-// problem — each is a single call with no ceremony state — so they are
-// real methods (invite.get, invite.pivActivate on the server side).
+// to correlate the two calls. GetInvite and ActivateInvitePIV are single
+// calls, but xkmsd does not serve them as MCP tools either: anonymous, they
+// would run without the auth rate limiter their REST routes sit behind, so
+// they answer ErrInviteRedemptionExcluded.
 
 // BeginInviteRegistration is excluded from the MCP transport by design; see
 // ErrIdentityCeremonyExcluded. It always returns ErrIdentityCeremonyExcluded.
@@ -737,22 +745,16 @@ func (t *Transport) FinishInviteRegistration(ctx context.Context, _ *transport.F
 	return nil, ErrIdentityCeremonyExcluded
 }
 
-// GetInvite resolves a still-usable invitation's metadata without consuming it.
-func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
-	var result transport.GetInviteResponse
-	if err := t.rpcCall(ctx, "invite.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+// GetInvite is not served over MCP; see ErrInviteRedemptionExcluded. It
+// always returns ErrInviteRedemptionExcluded.
+func (t *Transport) GetInvite(context.Context, *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
+	return nil, ErrInviteRedemptionExcluded
 }
 
-// ActivateInvitePIV activates the account by verifying a presented PIV certificate.
-func (t *Transport) ActivateInvitePIV(ctx context.Context, req *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
-	var result transport.ActivateInvitePIVResponse
-	if err := t.rpcCall(ctx, "invite.pivActivate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+// ActivateInvitePIV is not served over MCP; see ErrInviteRedemptionExcluded.
+// It always returns ErrInviteRedemptionExcluded.
+func (t *Transport) ActivateInvitePIV(context.Context, *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
+	return nil, ErrInviteRedemptionExcluded
 }
 
 // CA Operations

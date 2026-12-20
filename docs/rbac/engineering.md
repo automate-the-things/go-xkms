@@ -574,6 +574,14 @@ missing from `rpcMethods` has no handler, so it is refused as
 `ErrCodeMethodNotFound`; there is no dispatchable method without a
 permission.
 
+On xkmsd's unified MCP server (go-qrdb v0.59) only `xkms_health` and
+`xkms_algorithms` are anonymous tools (`apimodule.Module.PublicMCPTools`).
+The invitation methods are not served as MCP tools there
+(`mcpUnservedPublicMethods`, `pkg/apimodule/module_mcp.go`): go-qrdb's MCP host
+rate-limits only its own public verbs, so an anonymous `xkms_invite_get`
+would skip the auth rate limiter the REST `/api/v1/invites` routes sit
+behind.
+
 ## Role assignment mechanism
 
 There is exactly one entry point: `xkmsctl user register <username> --role
