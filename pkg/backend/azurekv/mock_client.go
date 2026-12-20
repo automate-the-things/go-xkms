@@ -84,6 +84,10 @@ type mockKey struct {
 type keyVersion struct {
 	publicKey  crypto.PublicKey
 	privateKey crypto.PrivateKey
+	// tags are this version's tags once it is no longer the current one:
+	// Key Vault tags belong to a key version (the current version's are
+	// mockKey.tags).
+	tags map[string]*string
 }
 
 // NewMockKeyVaultClient creates a new mock Azure Key Vault client for testing.
@@ -320,13 +324,15 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	resolvedVersion := mock.version
 	publicKey := mock.publicKey
-	if version != "" {
+	tags := mock.tags
+	if version != "" && version != mock.version {
 		ver, ok := mock.versions[version]
 		if !ok {
 			return azkeys.GetKeyResponse{}, &errs.Message{Msg: fmt.Sprintf("key version not found: %s/%s", name, version)}
 		}
 		resolvedVersion = version
 		publicKey = ver.publicKey
+		tags = ver.tags
 	}
 
 	// For symmetric keys, we skip public key encoding (oct keys have no public component)
@@ -344,7 +350,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 				Attributes: &azkeys.KeyAttributes{
 					Enabled: &enabled,
 				},
-				Tags: mock.tags,
+				Tags: tags,
 			},
 		}, nil
 	}
@@ -381,7 +387,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 			Attributes: &azkeys.KeyAttributes{
 				Enabled: &enabled,
 			},
-			Tags: mock.tags,
+			Tags: tags,
 		},
 	}
 
@@ -779,6 +785,14 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 		}
 	}
 
+	// The outgoing version keeps its own tags: Key Vault tags belong to a
+	// key version, and a rotation never changes an earlier version's.
+	if old, ok := mock.versions[mock.version]; ok {
+		old.tags = mock.tags
+	} else if mock.version != "" {
+		mock.versions[mock.version] = &keyVersion{publicKey: mock.publicKey, privateKey: mock.privateKey, tags: mock.tags}
+	}
+
 	// Increment version to simulate rotation
 	version := "2" // Simplified - in real implementation, parse and increment
 	if mock.version != "" {
@@ -874,7 +888,9 @@ func (m *MockKeyVaultClient) RotateKey(ctx context.Context, name string, options
 	return response, nil
 }
 
-// UpdateKey replaces the key's tags when the parameters carry them.
+// UpdateKey replaces the tags of one key version when the parameters carry
+// them: version, or the current version when version is empty. Key Vault
+// tags belong to a version, so the other versions' tags are unchanged.
 func (m *MockKeyVaultClient) UpdateKey(ctx context.Context, name string, version string, parameters azkeys.UpdateKeyParameters, options *azkeys.UpdateKeyOptions) (azkeys.UpdateKeyResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -885,11 +901,22 @@ func (m *MockKeyVaultClient) UpdateKey(ctx context.Context, name string, version
 	if !exists {
 		return azkeys.UpdateKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
 	}
-	if parameters.Tags != nil {
-		mock.tags = parameters.Tags
+	if version == "" || version == mock.version {
+		if parameters.Tags != nil {
+			mock.tags = parameters.Tags
+		}
+		keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, mock.version))
+		return azkeys.UpdateKeyResponse{KeyBundle: azkeys.KeyBundle{Key: &azkeys.JSONWebKey{KID: &keyID}, Tags: mock.tags}}, nil
 	}
-	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, mock.version))
-	return azkeys.UpdateKeyResponse{KeyBundle: azkeys.KeyBundle{Key: &azkeys.JSONWebKey{KID: &keyID}, Tags: mock.tags}}, nil
+	ver, ok := mock.versions[version]
+	if !ok {
+		return azkeys.UpdateKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
+	}
+	if parameters.Tags != nil {
+		ver.tags = parameters.Tags
+	}
+	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, version))
+	return azkeys.UpdateKeyResponse{KeyBundle: azkeys.KeyBundle{Key: &azkeys.JSONWebKey{KID: &keyID}, Tags: ver.tags}}, nil
 }
 
 // ImportKey imports a key into the mock vault.
