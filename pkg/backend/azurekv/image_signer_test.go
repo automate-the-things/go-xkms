@@ -34,11 +34,11 @@ import (
 // as it is: the image signer's KMS check accepts it and stops only at the
 // next missing field, never at image.ErrSoftwareKey.
 func TestSigner_IsAnImageKMSSigner(t *testing.T) {
-	b, err := azurekv.NewBackendWithClient(&azurekv.Config{
+	b, err := azurekv.NewBackendWithClients(&azurekv.Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, azurekv.NewMockKeyVaultClient())
+	}, azurekv.NewMockKeyVaultClient(), azurekv.NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{

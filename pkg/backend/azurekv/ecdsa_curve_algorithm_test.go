@@ -63,11 +63,11 @@ func TestSigner_ECDSAHashedUsesCurveAlgorithm(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &algorithmRecordingClient{MockKeyVaultClient: NewMockKeyVaultClient()}
-			b, err := NewBackendWithClient(&Config{
+			b, err := NewBackendWithClients(&Config{
 				VaultURL:    "https://test-vault.vault.azure.net/",
 				KeyStorage:  storage.New(),
 				CertStorage: storage.New(),
-			}, client)
+			}, client, NewMockSecretsClient())
 			require.NoError(t, err)
 
 			attrs := &types.KeyAttributes{

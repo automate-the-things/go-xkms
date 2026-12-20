@@ -36,11 +36,11 @@ func TestBackend_ListKeys_RestoresSymmetricAlgorithm(t *testing.T) {
 		[]byte(`{"key_type":"encryption","algorithm":"aes256-gcm","key_size":256,"symmetric":true}`)))
 	require.NoError(t, storage.SaveKey(ctx, keyStorage, "asym",
 		[]byte(`{"key_type":"signing","algorithm":"RSA"}`)))
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  keyStorage,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	require.NoError(t, err)
 
 	keys, err := b.ListKeys(ctx)

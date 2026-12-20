@@ -169,9 +169,10 @@ func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) e
 	}
 	// A key and a secret share one name: every create and import, of a
 	// key or a secret, checks both namespaces. A backend over an injected
-	// keys client alone has no secrets to collide with.
-	if b.keysOnly && b.secretsClient == nil {
-		return nil
+	// keys client alone cannot check the secrets namespace, so it refuses
+	// the write rather than take an unchecked name as free (go-xkms#3292).
+	if err := b.secretsCheckable(); err != nil {
+		return err
 	}
 	name, resp, found, err := b.findSecret(ctx, attrs)
 	if err != nil {

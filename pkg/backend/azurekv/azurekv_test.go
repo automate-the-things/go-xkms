@@ -142,7 +142,7 @@ func TestNewBackendWithClient(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() unexpected error = %v", err)
 	}
@@ -207,7 +207,7 @@ func TestCreateKey(t *testing.T) {
 				CertStorage: storage.New(),
 			}
 
-			b, err := NewBackendWithClient(config, mockClient)
+			b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 			if err != nil {
 				t.Fatalf("NewBackendWithClient() error = %v", err)
 			}
@@ -249,7 +249,7 @@ func TestCreateKeyIdempotent(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -305,7 +305,7 @@ func TestSignAndVerify(t *testing.T) {
 				CertStorage: storage.New(),
 			}
 
-			b, err := NewBackendWithClient(config, mockClient)
+			b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 			if err != nil {
 				t.Fatalf("NewBackendWithClient() error = %v", err)
 			}
@@ -371,7 +371,7 @@ func TestGet(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -450,7 +450,7 @@ func TestSave(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -561,7 +561,7 @@ func TestClose(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -610,7 +610,7 @@ func TestGetSigningAlgorithm(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -674,7 +674,7 @@ func TestConcurrentAccess(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}

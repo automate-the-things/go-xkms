@@ -132,11 +132,11 @@ func TestGetKeyParameters_RejectsUnsupportedSizeAndCurve(t *testing.T) {
 // Key Vault client and checks the created key's public half, so a request for
 // RSA-3072 or P-384 yields exactly that key (go-xkms#1757).
 func TestCreateKey_HonorsRequestedSizeAndCurve(t *testing.T) {
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	require.NoError(t, err)
 
 	rsaAttrs := &types.KeyAttributes{
@@ -175,11 +175,11 @@ func TestCreateKey_HonorsRequestedSizeAndCurve(t *testing.T) {
 // place.
 func TestCreateKey_UnsupportedSizeNeverReachesKeyVault(t *testing.T) {
 	client := NewMockKeyVaultClient()
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, client)
+	}, client, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	_, err = b.CreateKey(&types.KeyAttributes{

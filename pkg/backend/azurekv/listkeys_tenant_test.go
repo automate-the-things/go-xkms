@@ -32,11 +32,11 @@ import (
 // Without it every Azure Key Vault key was invisible to every tenant, and a
 // tenant's repository signing key bound to an existing key never resolved.
 func TestListKeys_ReportsTheTenantEachKeyWasCreatedFor(t *testing.T) {
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -77,11 +77,11 @@ func TestListKeys_ReportsTheTenantEachKeyWasCreatedFor(t *testing.T) {
 // answers with the other owner's key, and a second create by the same owner
 // is refused (go-xkms#3292).
 func TestCreateKey_SameNameGivesEachTenantItsOwnKey(t *testing.T) {
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}

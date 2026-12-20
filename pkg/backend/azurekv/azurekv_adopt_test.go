@@ -37,11 +37,11 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // store, as a process sees it after its storage was wiped.
 func newAdoptBackend(t *testing.T, client KeyVaultClient) *Backend {
 	t.Helper()
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, client)
+	}, client, NewMockSecretsClient())
 	require.NoError(t, err)
 	return b
 }
