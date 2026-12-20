@@ -574,3 +574,25 @@ func TestChoose_LUKS2FormatDefaultRetiredOrUnsupported(t *testing.T) {
 		t.Errorf("KDF under retirements: Choose = %q, %v, want pbkdf2", got, err)
 	}
 }
+
+
+// A keyed LUKS2 cipher check rates AES-XTS by the volume key size's XTS
+// reading and admits a cipher only under a key size it is formatted with,
+// as discovery pairs them (finding 5 of #3319 round 11): under a 256-bit
+// volume key AES-XTS is 128 bits, below a 192-bit minimum.
+func TestAllowed_LUKS2CipherKeyedByVolumeKeySize(t *testing.T) {
+	supported := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
+	pol := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinStrength: 192}}}
+	key := &Key{Algorithm: Name(types.AlgorithmAES), Bits: 256}
+	got, err := Allowed(UseLUKS2Cipher, supported, pol, nil, key)
+	if err != nil || got.Contains("aes-xts-plain64") || !got.Contains("aes-cbc-essiv:sha256") {
+		t.Errorf("Allowed under a 256-bit volume key and 192-bit minimum = %v, %v, want aes-cbc-essiv:sha256 only", got, err)
+	}
+	if c, err := Choose(UseLUKS2Cipher, supported, pol, nil, key); err != nil || c != "aes-cbc-essiv:sha256" {
+		t.Errorf("Choose = %q, %v, want aes-cbc-essiv:sha256", c, err)
+	}
+	got, err = Allowed(UseLUKS2Cipher, supported, nil, nil, &Key{Algorithm: Name(types.AlgorithmAES), Bits: 128})
+	if err != nil || len(got) != 0 {
+		t.Errorf("Allowed under a 128-bit volume key = %v, %v, want none (no cipher is formatted with it)", got, err)
+	}
+}

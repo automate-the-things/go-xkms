@@ -20,6 +20,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -190,6 +191,8 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 			return name == Name(types.CurveEd25519)
 		}
 		return k.Curve != "" && name == k.Curve
+	case KindLUKS2Cipher:
+		return k.Algorithm == Name(types.AlgorithmAES) && slices.Contains(luks2CipherKeyBits[name], k.Bits)
 	case KindAEAD, KindOCICryptCipher:
 		bits, ok := aeadAESKeyBits[name]
 		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits
@@ -207,6 +210,18 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 		return false
 	}
 	return true
+}
+
+
+// luks2CipherKeyBits are the volume key sizes go-luks2 formats each LUKS2
+// cipher with: AES-XTS with a 256- or 512-bit key, split into two halves,
+// aes-cbc-essiv:sha256 with a 256-bit key. A keyed LUKS2 cipher check
+// admits a cipher only under a volume key of one of its sizes (canUse) and
+// rates AES-XTS by the key size's XTS reading (effectiveStrength), as
+// discovery pairs them.
+var luks2CipherKeyBits = map[Name][]int{
+	"aes-xts-plain64":      {256, 512},
+	"aes-cbc-essiv:sha256": {256},
 }
 
 // keyAlgorithmOf returns the key algorithm, and for a DHKEM suite the

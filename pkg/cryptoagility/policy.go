@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -213,6 +214,15 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 		// So is an AES wrap that takes any AES key size (AES_KWP,
 		// AES_GCM): it runs at the key's size.
 		return keyBits, nil
+	}
+	if err == nil && kind == KindLUKS2Cipher && len(luks2CipherKeyBits[name]) > 1 {
+		// AES-XTS splits the volume key into two halves: it is rated
+		// at the key size's XTS reading, not at the full key size.
+		sizeBits, serr := Strength(KindLUKS2KeySize, Name(strconv.Itoa(key.Bits)))
+		if serr != nil {
+			return 0, serr
+		}
+		return min(bits, sizeBits), nil
 	}
 	return min(bits, keyBits), err
 }
