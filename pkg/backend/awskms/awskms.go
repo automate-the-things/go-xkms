@@ -728,8 +728,22 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		return err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
-	if _, _, _, found, err := b.readRecord(ctx, ref); err != nil || found {
+	foundRef, _, recorded, found, err := b.readRecord(ctx, ref)
+	if err != nil {
 		return err
+	}
+	if found {
+		// A retry, or an adoption of a key already recorded, succeeds only
+		// when the recorded key holds the expected public key: the record's
+		// existence is no proof of it.
+		if expected == nil {
+			return nil
+		}
+		keyID, _ := recorded["key_id"].(string)
+		if keyID == "" {
+			keyID = foundRef.alias()
+		}
+		return b.checkExpectedPublicKey(ctx, keyID, foundRef.alias(), expected)
 	}
 
 	wantSpec, err := b.getKeySpec(attrs)
@@ -760,20 +774,31 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has usage %s, want %s", aliasName, md.KeyUsage, wantUsage)}
 	}
 	if expected != nil {
-		out, err := b.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: md.KeyId})
-		if err != nil {
-			return &errs.Wrapped{Msg: "failed to get the public key of " + aliasName, Err: err}
-		}
-		got, err := x509.ParsePKIXPublicKey(out.PublicKey)
-		if err != nil {
-			return &errs.Wrapped{Msg: "failed to parse the public key of " + aliasName, Err: err}
-		}
-		eq, ok := expected.(interface{ Equal(crypto.PublicKey) bool })
-		if !ok || !eq.Equal(got) {
-			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: aliasName + " does not hold the expected public key"}
+		if err := b.checkExpectedPublicKey(ctx, aws.ToString(md.KeyId), aliasName, expected); err != nil {
+			return err
 		}
 	}
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
+}
+
+
+// checkExpectedPublicKey reads the public key of the KMS key keyID and
+// refuses with ErrAdoptedKeyMismatch unless it equals expected. name is the
+// alias reported in an error.
+func (b *Backend) checkExpectedPublicKey(ctx context.Context, keyID, name string, expected crypto.PublicKey) error {
+	out, err := b.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: aws.String(keyID)})
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to get the public key of " + name, Err: err}
+	}
+	got, err := x509.ParsePKIXPublicKey(out.PublicKey)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to parse the public key of " + name, Err: err}
+	}
+	eq, ok := expected.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !eq.Equal(got) {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: name + " does not hold the expected public key"}
+	}
+	return nil
 }
 
 // Sign signs a digest using the KMS key.
