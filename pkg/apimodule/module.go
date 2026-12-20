@@ -39,6 +39,7 @@ package apimodule
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -260,9 +261,12 @@ func WithCORS(opts *rest.CORSOptions) Option {
 type BarrierRegistryResolver func() *qrdbsdk.BarrierRegistry
 
 // WithBarrierRegistry wires the host's tenant barrier registry into the
-// module's host composition (pkg/compose). It enables the "barrier"
-// credential strategy and the barrier-backed features. Only consulted when
-// the module self-builds (no WithRESTServer).
+// module. The KeystoreService methods, over gRPC and as derived MCP tools,
+// refuse a caller whose tenant the registry does not hold or holds sealed
+// (RegisterGRPC); resolve runs on every call. When the module self-builds
+// (no WithRESTServer) the registry also feeds its host composition
+// (pkg/compose), enabling the "barrier" credential strategy and the
+// barrier-backed features.
 func WithBarrierRegistry(resolve BarrierRegistryResolver) Option {
 	return func(m *Module) {
 		m.resolveBarrierRegistry = resolve
@@ -515,8 +519,14 @@ func (m *Module) Name() string { return ModuleName }
 // though it runs before xkmsd has composed the XKMSService. Until the
 // resolver yields a service, every RPC answers codes.Unavailable — fail-safe,
 // never a nil dereference.
+//
+// Every method runs the xkms tenant gate against the WithBarrierRegistry
+// registry (tenantGatedServiceDesc), on gRPC and on the MCP tools go-qrdb
+// derives from these methods alike.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore), nil)
+	reg.RegisterService(tenantGatedServiceDesc(
+		lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore),
+		m.resolveBarrierRegistry, slog.Default()), nil)
 }
 
 // PublicGRPCMethods declares the KeystoreService RPCs reachable without
