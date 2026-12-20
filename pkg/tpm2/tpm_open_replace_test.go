@@ -293,3 +293,55 @@ func TestOpen_TCPIPv6DerivesTheControlPort(t *testing.T) {
 		t.Fatal("Open did not dial the control channel on the next port")
 	}
 }
+
+// TestOpen_KeepsTheCallersTransport: a TPM built on a caller-supplied
+// transport (a tenant vTPM's, whose Config copies the system TPM's) is
+// not reopened on the system endpoint its Config names; Open refuses and
+// leaves the tenant transport in place (#3348).
+func TestOpen_KeepsTheCallersTransport(t *testing.T) {
+	system, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	dialled := make(chan struct{}, 4)
+	t.Cleanup(func() { _ = system.Close() })
+	go func() {
+		for {
+			c, err := system.Accept()
+			if err != nil {
+				return
+			}
+			dialled <- struct{}{}
+			_ = c.Close()
+		}
+	}()
+	tenant, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	acceptAll(t, tenant)
+	tenantTransport, err := OpenTCPTransport(tenant.Addr().String(), tenant.Addr().String())
+	if err != nil {
+		t.Fatalf("open tenant transport: %v", err)
+	}
+	t.Cleanup(func() { _ = tenantTransport.(io.Closer).Close() })
+
+	// The tenant TPM's Config is a copy of the system TPM's.
+	tpm := &TPM2{
+		config:          &Config{CommandAddress: system.Addr().String(), PlatformAddress: system.Addr().String()},
+		logger:          slog.Default(),
+		transport:       tenantTransport,
+		callerTransport: true,
+	}
+	if err := tpm.Open(); !errors.Is(err, ErrCallerSuppliedTransport) {
+		t.Fatalf("Open on a caller-supplied transport = %v, want ErrCallerSuppliedTransport", err)
+	}
+	if tpm.transport != tenantTransport || tpm.conn != nil {
+		t.Fatal("Open replaced the caller's tenant transport")
+	}
+	select {
+	case <-dialled:
+		t.Fatal("Open dialled the system TPM endpoint for a tenant TPM")
+	case <-time.After(100 * time.Millisecond):
+	}
+}

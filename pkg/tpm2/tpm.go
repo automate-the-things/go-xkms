@@ -366,11 +366,14 @@ type TPM2 struct {
 	// key use (see SetPolicyBindingResolver). It is published atomically so
 	// the hot session path reads it without a lock.
 	policyResolver atomic.Pointer[PolicyBindingResolver]
-	random         io.Reader
-	simulator      SimulatorInterface
-	ssrkAttrs      *types.KeyAttributes
-	tracker        types.AEADSafetyTracker
-	transport      transport.TPM
+	// callerTransport records that the transport was Params.Transport,
+	// owned by the caller: Open refuses to replace it.
+	callerTransport bool
+	random          io.Reader
+	simulator       SimulatorInterface
+	ssrkAttrs       *types.KeyAttributes
+	tracker         types.AEADSafetyTracker
+	transport       transport.TPM
 	TrustedPlatformModule
 }
 
@@ -485,7 +488,11 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		// hash:         hash,
 		simulator: sim,
 		tracker:   tracker,
-		transport: tpmTransport}
+		transport: tpmTransport,
+		// A transport the caller supplied is the caller's: Open never
+		// replaces it with one its Config names (a tenant vTPM's Config
+		// copies the system TPM's).
+		callerTransport: params.Transport != nil}
 
 	if params.Config.UseEntropy {
 		tpm.random = tpm
@@ -536,10 +543,24 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	return tpm, nil
 }
 
+// ErrCallerSuppliedTransport is returned by Open for a TPM built on a
+// transport the caller supplied: only the caller can supply its
+// replacement, and Open never dials the endpoint its Config names instead.
+var ErrCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplied by the caller; build the TPM again on its replacement transport")
+
 // Opens a new logical connection with the underlying TPM
 // using an instance of this TPM2 object that's already been
 // instantiated.
+//
+// A TPM whose transport the caller supplied (Params.Transport) is not
+// reopened: its Config may name another TPM's endpoint (a tenant vTPM's
+// Config copies the system TPM's), so Open refuses with
+// ErrCallerSuppliedTransport rather than install that endpoint, and the
+// caller builds the TPM again on its replacement transport.
 func (tpm *TPM2) Open() error {
+	if tpm.callerTransport {
+		return ErrCallerSuppliedTransport
+	}
 
 	// The simulator is process-wide: a second one cannot open while this
 	// TPM's is live, so a live one is kept rather than reopened.
