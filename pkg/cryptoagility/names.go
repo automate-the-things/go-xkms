@@ -75,16 +75,31 @@ const (
 	KindKeyWrap
 	// KindSuite: key-encapsulation suites "<KEM>/<KDF>/<AEAD>".
 	KindSuite
+	// KindLUKS2Cipher: the cryptsetup cipher specs of a LUKS2 data
+	// segment that go-luks2 formats ("aes-xts-plain64").
+	KindLUKS2Cipher
+	// KindLUKS2KeySize: the volume key sizes of a LUKS2 data segment in
+	// bits, written in decimal ("512").
+	KindLUKS2KeySize
+	// KindLUKS2KDF: the key-derivation functions of a LUKS2 keyslot
+	// (go-luks2 KDFType).
+	KindLUKS2KDF
+	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment.
+	KindLUKS2Integrity
 )
 
 var kindNames = map[Kind]string{
-	KindKeyAlgorithm: "key-algorithm",
-	KindCurve:        "curve",
-	KindHash:         "hash",
-	KindSignature:    "signature",
-	KindAEAD:         "aead",
-	KindKeyWrap:      "key-wrap",
-	KindSuite:        "suite",
+	KindKeyAlgorithm:   "key-algorithm",
+	KindCurve:          "curve",
+	KindHash:           "hash",
+	KindSignature:      "signature",
+	KindAEAD:           "aead",
+	KindKeyWrap:        "key-wrap",
+	KindSuite:          "suite",
+	KindLUKS2Cipher:    "luks2-cipher",
+	KindLUKS2KeySize:   "luks2-key-size",
+	KindLUKS2KDF:       "luks2-kdf",
+	KindLUKS2Integrity: "luks2-integrity",
 }
 
 // String returns the kind's name.
@@ -199,9 +214,26 @@ var identifierTable = func() []Identifier {
 	return t
 }()
 
+// luks2Identifiers are the LUKS2 header values pkg/luks accepts, as
+// go-luks2 formats them: its cipher table (aes-xts-plain64 with a 256- or
+// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key), its keyslot KDFs
+// and integrity "none". They are names of their LUKS2 kinds for a policy,
+// not entries of contract §1, so Identifiers does not list them. go-luks2
+// refuses Argon2 in FIPS 140-3 mode.
+var luks2Identifiers = func() []Identifier {
+	var t []Identifier
+	t = append(t, entries(KindLUKS2Cipher, ClassNone, "aes-xts-plain64", "aes-cbc-essiv:sha256")...)
+	t = append(t, entries(KindLUKS2KeySize, ClassNone, "256", "512")...)
+	t = append(t, Identifier{Kind: KindLUKS2KDF, Name: "argon2id", OutsideFIPSModule: true},
+		Identifier{Kind: KindLUKS2KDF, Name: "argon2i", OutsideFIPSModule: true},
+		Identifier{Kind: KindLUKS2KDF, Name: "pbkdf2"})
+	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none")...)
+	return t
+}()
+
 var identifierIndex = func() map[Kind]map[Name]Identifier {
 	idx := make(map[Kind]map[Name]Identifier)
-	for _, id := range identifierTable {
+	for _, id := range append(append([]Identifier(nil), identifierTable...), luks2Identifiers...) {
 		if idx[id.Kind] == nil {
 			idx[id.Kind] = make(map[Name]Identifier)
 		}

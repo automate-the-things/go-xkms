@@ -327,24 +327,64 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 	}
 }
 
-// TestPolicyValidate_LUKS2TakesNoMinimum: a LUKS2 header value is no name,
-// so a policy that sets a minimum or a class for one is refused, and one
-// that only lists it is valid.
-func TestPolicyValidate_LUKS2TakesNoMinimum(t *testing.T) {
-	for _, u := range []Use{UseLUKS2Cipher, UseLUKS2KeySize, UseLUKS2KDF, UseLUKS2Integrity} {
-		if err := (&Policy{Uses: []UsePolicy{{Use: u}}}).Validate(); err != nil {
-			t.Errorf("%s listed: %v", u, err)
+// TestPolicyValidate_LUKS2Names: the LUKS2 uses take the header values
+// pkg/luks accepts as names, so a policy's allow-lists, retirements and
+// minimums validate and apply for them, and other values are refused.
+func TestPolicyValidate_LUKS2Names(t *testing.T) {
+	uses := map[Use][]Name{
+		UseLUKS2Cipher:    {"aes-xts-plain64", "aes-cbc-essiv:sha256"},
+		UseLUKS2KeySize:   {"256", "512"},
+		UseLUKS2KDF:       {"argon2id", "argon2i", "pbkdf2"},
+		UseLUKS2Integrity: {"none"},
+	}
+	unknown := map[Use]Name{
+		UseLUKS2Cipher:    "serpent-xts-plain64",
+		UseLUKS2KeySize:   "1024",
+		UseLUKS2KDF:       "scrypt",
+		UseLUKS2Integrity: "hmac-sha256",
+	}
+	for u, names := range uses {
+		up := UsePolicy{Use: u, Allowed: names, MinStrength: 128, RequiredClass: ClassNone,
+			Retired: []Retirement{{Name: names[len(names)-1]}}}
+		if u == UseLUKS2Integrity {
+			up.MinStrength = 0 // "none" protects nothing
 		}
-		for _, up := range []UsePolicy{
-			{Use: u, MinStrength: 128}, {Use: u, MinRSAModulus: 3072},
-			{Use: u, MinHashOutput: 256}, {Use: u, RequiredClass: ClassClassical},
+		if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); err != nil {
+			t.Errorf("%s: allow-list, retirement and minimum: %v", u, err)
+		}
+		for _, bad := range []UsePolicy{
+			{Use: u, Allowed: []Name{unknown[u]}},
+			{Use: u, Retired: []Retirement{{Name: unknown[u]}}},
+			{Use: u, Allowed: []Name{Name(types.AEADAES256GCM)}},
 		} {
-			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrInvalidPolicy) {
-				t.Errorf("%+v: err = %v, want ErrInvalidPolicy", up, err)
+			if err := (&Policy{Uses: []UsePolicy{bad}}).Validate(); !errors.Is(err, ErrUnknownAlgorithm) {
+				t.Errorf("%+v: err = %v, want ErrUnknownAlgorithm", bad, err)
 			}
 		}
 		if _, err := Choose(u, NewSet(), &Policy{Uses: []UsePolicy{{Use: u}}}, nil, nil); !errors.Is(err, ErrFormatDefault) {
 			t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 		}
+	}
+
+	// A minimum rates the LUKS2 names: AES-XTS with a 256-bit key is
+	// AES-128, so a 192-bit minimum leaves only AES-CBC-ESSIV and a
+	// 512-bit key; a retired KDF is out of new use.
+	supported := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
+	pol := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinStrength: 192}}}
+	if got, err := Allowed(UseLUKS2Cipher, supported, pol, nil, nil); err != nil ||
+		!got.Contains("aes-cbc-essiv:sha256") || got.Contains("aes-xts-plain64") {
+		t.Errorf("cipher under 192: %v, %v", got, err)
+	}
+	if got, err := Choose(UseLUKS2Cipher, supported, pol, nil, nil); err != nil || got != "aes-cbc-essiv:sha256" {
+		t.Errorf("Choose cipher under 192 = %q, %v", got, err)
+	}
+	pol = &Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, MinStrength: 192}}}
+	if got, err := Choose(UseLUKS2KeySize, NewSet("256", "512"), pol, nil, nil); err != nil || got != "512" {
+		t.Errorf("Choose key size under 192 = %q, %v", got, err)
+	}
+	pol = &Policy{Uses: []UsePolicy{{Use: UseLUKS2KDF, Retired: []Retirement{{Name: "pbkdf2"}}}}}
+	if got, err := Allowed(UseLUKS2KDF, NewSet("pbkdf2", "argon2id"), pol, nil, nil); err != nil ||
+		got.Contains("pbkdf2") || !got.Contains("argon2id") {
+		t.Errorf("KDF with pbkdf2 retired: %v, %v", got, err)
 	}
 }

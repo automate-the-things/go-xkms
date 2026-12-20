@@ -102,8 +102,8 @@ func (p *Policy) Validate() error {
 		}
 		if len(up.Use.Kinds()) == 0 && (up.MinStrength != 0 || up.MinRSAModulus != 0 ||
 			up.MinHashOutput != 0 || up.RequiredClass != ClassNone) {
-			// A LUKS2 header value is no name of the identifier table:
-			// nothing here could rate it against a minimum or a class.
+			// A use that takes no name has nothing to rate against a
+			// minimum or a class.
 			return fmt.Errorf("%w: use %s takes no name, so no minimum or class", ErrInvalidPolicy, up.Use)
 		}
 		for _, n := range up.Allowed {

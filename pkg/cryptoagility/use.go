@@ -164,9 +164,9 @@ func fromKey(u Use, kinds []Kind) useInfo {
 }
 
 // useTable is contract §3, in its order. The LUKS2 uses carry LUKS2
-// header values, which the identifier table does not name: they have no
-// kind, so a policy sets no name, minimum or class for them (Validate
-// refuses one) and pkg/luks sets the values.
+// header values of their own kinds (the values pkg/luks accepts), so a
+// policy can allow, retire and set minimums for them; pkg/luks sets the
+// values.
 var useTable = []useInfo{
 	fromName(UseKeyReleaseWrap, []Kind{KindSuite},
 		Name(dhkemPrefix+string(types.CurveP256)+suiteSeparator+
@@ -183,10 +183,11 @@ var useTable = []useInfo{
 	fromKey(UseCertificateIssuerSignature, []Kind{KindSignature}),
 	fromName(UseServiceAccountToken, []Kind{KindSignature}, Name(types.SigECDSAWithSHA256)),
 	fromKey(UseTransparencyLogSignature, []Kind{KindSignature}),
-	fromFormat(UseLUKS2Cipher, nil, "aes-xts-plain64"),
-	fromFormat(UseLUKS2KeySize, nil, ""),
-	fromFormat(UseLUKS2KDF, nil, ""),
-	fromFormat(UseLUKS2Integrity, nil, "none"),
+	// The LUKS2 format defaults are rated as their names are (strength.go).
+	fromRatedFormat(UseLUKS2Cipher, []Kind{KindLUKS2Cipher}, "aes-xts-plain64", 128, 0, ClassNone),
+	fromFormat(UseLUKS2KeySize, []Kind{KindLUKS2KeySize}, ""),
+	fromFormat(UseLUKS2KDF, []Kind{KindLUKS2KDF}, ""),
+	fromFormat(UseLUKS2Integrity, []Kind{KindLUKS2Integrity}, "none"),
 	fromName(UseStoredSecret, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
 	fromName(UseKeyServiceWrap, []Kind{KindKeyWrap},
 		Name(types.WrapAES256KWP), Name(types.WrapRSAOAEPSHA256)),
@@ -251,8 +252,8 @@ func (u Use) FormatDefault() string {
 }
 
 // KindOf returns the kind the name fills for the use: the first of the
-// use's kinds the name parses as. A use with no kind (a LUKS2 header
-// value) takes no name and returns ErrUnknownAlgorithm.
+// use's kinds the name parses as. A use with no kind takes no name and
+// returns ErrUnknownAlgorithm.
 func (u Use) KindOf(name Name) (Kind, error) {
 	info, ok := useIndex[u]
 	if !ok {
