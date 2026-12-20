@@ -584,6 +584,70 @@ func TestKubernetesProfiles_KeyPolicy(t *testing.T) {
 	}
 }
 
+// TestKubernetesProfiles_KeyPolicyAccepts issues under both profiles with
+// every key type the key policy accepts and checks the certificate: the
+// subject key is the CSR's, key usage is digitalSignature plus
+// keyEncipherment for RSA only, the profile's one EKU, and the chain
+// verifies to the cluster CA for that EKU.
+func TestKubernetesProfiles_KeyPolicyAccepts(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	rsa2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := map[string]struct {
+		key   crypto.Signer
+		usage x509.KeyUsage
+	}{
+		"p256":    {newECKey(t, elliptic.P256()), x509.KeyUsageDigitalSignature},
+		"p384":    {newECKey(t, elliptic.P384()), x509.KeyUsageDigitalSignature},
+		"rsa2048": {rsa2048, x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(k.cert)
+	for name, tc := range accepted {
+		profiles := map[string]struct {
+			opts *SignOptions
+			eku  x509.ExtKeyUsage
+		}{
+			"client": {&SignOptions{
+				TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, Profile: ProfileNameKubernetesClient,
+				RawSubject: kubeClientSubject(t, "alice", []string{"dev"}),
+			}, x509.ExtKeyUsageClientAuth},
+			"serving": {&SignOptions{
+				TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, Profile: ProfileNameKubernetesServing,
+				SANS: &SubjectAlternativeNames{DNS: []string{"kubernetes.default.svc"}},
+			}, x509.ExtKeyUsageServerAuth},
+		}
+		for profile, p := range profiles {
+			t.Run(profile+" "+name, func(t *testing.T) {
+				cert, err := c.SignCSR(context.Background(), kubeCSR(t, tc.key, pkix.Name{}, nil, nil, nil), p.opts)
+				if err != nil {
+					t.Fatalf("sign: %v", err)
+				}
+				subjectKey, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+				if !ok || !subjectKey.Equal(tc.key.Public()) {
+					t.Fatalf("certified key %T is not the CSR's key", cert.PublicKey)
+				}
+				if cert.KeyUsage != tc.usage {
+					t.Errorf("KeyUsage = %b, want %b", cert.KeyUsage, tc.usage)
+				}
+				if !slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{p.eku}) || cert.IsCA {
+					t.Errorf("EKU = %v IsCA = %v, want %v only", cert.ExtKeyUsage, cert.IsCA, p.eku)
+				}
+				opts := x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{p.eku}}
+				if p.eku == x509.ExtKeyUsageServerAuth {
+					opts.DNSName = "kubernetes.default.svc"
+				}
+				if _, err := cert.Verify(opts); err != nil {
+					t.Errorf("certificate does not verify to the cluster CA for %v: %v", p.eku, err)
+				}
+			})
+		}
+	}
+}
+
 func TestKubernetesServing_NamesFromIssuerServerAuth(t *testing.T) {
 	c := setupTestCA(t)
 	k := kubeCluster(t, c, testTenant)
