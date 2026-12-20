@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apitransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
@@ -47,57 +48,11 @@ import (
 //     ("tenant not found"), though its account holds that tenant's Admin role;
 //   - a caller of one registered tenant is refused another tenant's key.
 func TestUnifiedAPIServer_E2E_DerivedMCPToolsTenantGate(t *testing.T) {
-	tempDir := t.TempDir()
-	ports := reserveLoopbackPorts(t, 4)
-	certFile, keyFile, caFile := createTestTLSFiles(t)
-	socketDir := t.TempDir()
-	require.NoError(t, os.Chmod(socketDir, 0o700))
-
-	cfg := &config.Config{
-		Server: config.ServerConfig{
-			Host:     "127.0.0.1",
-			RESTPort: ports.port(0),
-			GRPCPort: ports.port(1),
-			QUICPort: ports.port(2),
-			MCPPort:  ports.port(3),
-		},
-		Protocols: config.ProtocolsConfig{Unix: true, REST: true, GRPC: true, MCP: true},
-		Unix:      config.UnixConfig{SocketPath: filepath.Join(socketDir, "xkms.sock")},
-		Logging:   config.LoggingConfig{Level: "error", Format: "json"},
-		TLS:       config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile, CAFile: caFile},
-		Auth:      testJWTAuthConfig(t),
-		Datastore: config.DatastoreConfig{Path: tempDir},
-		// The node's barrier, auto-unsealed: xkmsd adopts it and its
-		// registry, the registry the tenant gate reads.
-		Barrier: config.BarrierConfig{Enabled: true, Strategy: "none"},
-		Default: config.DefaultConfig("software"),
-		Backends: config.BackendsConfig{
-			Software: &config.SoftwareConfig{Enabled: true, Path: filepath.Join(tempDir, "software")},
-		},
-		CA: &ca.MultiIdentityCAConfig{
-			DefaultValidityDays: 365,
-			Identity: []ca.Identity{{
-				IsRoot:  true,
-				Valid:   1,
-				Subject: ca.Subject{CommonName: "Tenant Gate E2E Root CA", Organization: "Test Org", Country: "US"},
-				Keys: []*types.KeyConfig{
-					{KeyAlgorithm: types.AlgorithmECDSA, ECCConfig: &types.ECCConfig{Curve: types.CurveP256}},
-				},
-			}},
-		},
-	}
-
-	ports.Release(t)
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = server.Shutdown() })
-	require.NotNil(t, server.BarrierRegistry(), "the node barrier registry must be adopted")
+	server, cfg, caFile := startGateTestServer(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	svcs := server.qrdbNode.Services()
-	require.NotNil(t, svcs)
 	const (
 		tenantA     = "gate-tenant-a"
 		tenantB     = "gate-tenant-b"
@@ -106,45 +61,18 @@ func TestUnifiedAPIServer_E2E_DerivedMCPToolsTenantGate(t *testing.T) {
 	)
 	// Three tenants go-qrdb holds records (and so built-in roles) for, all
 	// prefix-isolated: go-qrdb serves each of them. Only A and B are in the
-	// node's barrier registry, registered there and unsealed; the ghost
-	// tenant is not, which is what the xkms tenant gate refuses. (The
-	// barriers are registered directly, memory-backed: an IsolationBarrier
-	// tenant created through the TenantService on this fixture fails
-	// reserving the default volume pool, which is not what this test is
-	// about.)
-	for _, id := range []string{tenantA, tenantB, tenantGhost} {
-		_, err := svcs.Tenant.CreateTenant(ctx, id, id, qrdbsdk.TenantIsolationPrefix, testutil.NoFirstAdmin())
-		require.NoError(t, err, "create tenant %s", id)
-	}
-	registry := server.BarrierRegistry()
-	for _, id := range []string{tenantA, tenantB} {
-		tb, err := registry.RegisterTenantDefault(id)
-		require.NoError(t, err, "register tenant %s", id)
-		creds := seal.MustCredentials(t.Context(), []byte("tenant-passphrase"))
-		require.NoError(t, registry.InitializeTenant(ctx, id, creds), "initialize tenant %s", id)
-		creds.Secret.Destroy()
-		require.False(t, tb.IsSealed(), "tenant %s must be unsealed", id)
-	}
-	_, err = server.BarrierRegistry().Tenant(tenantGhost)
+	// node's barrier registry; the ghost tenant is not, which is what the
+	// xkms tenant gate refuses.
+	createGateTenant(ctx, t, server, tenantA, true)
+	createGateTenant(ctx, t, server, tenantB, true)
+	createGateTenant(ctx, t, server, tenantGhost, false)
+	_, err := server.BarrierRegistry().Tenant(tenantGhost)
 	require.Error(t, err, "the ghost tenant must not be in the barrier registry")
 
 	// Every caller's account holds its own tenant's Admin role, the ghost's
-	// included: go-qrdb authorizes each of them. A system caller may not
-	// create a user in another tenant, so each account is created by its own
-	// tenant's administrator.
+	// included: go-qrdb authorizes each of them.
 	for _, id := range []string{tenantA, tenantB, tenantGhost} {
-		tenantCtx := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
-			Subject:  "seed-admin",
-			TenantID: id,
-			Roles:    []string{qrdbsdk.SystemRoleID(id, qrdbsdk.RoleNameAdmin)},
-		}), id)
-		_, err := svcs.User.CreateUser(tenantCtx, &qrdbsdk.CreateUserRequest{
-			Username:             operator,
-			WithoutEmailLoginKey: true,
-			TenantID:             id,
-			RoleIDs:              []string{qrdbsdk.SystemRoleID(id, qrdbsdk.RoleNameAdmin)},
-		})
-		require.NoError(t, err, "create the operator of %s", id)
+		createGateTenantUser(ctx, t, server, id, operator, qrdbsdk.RoleNameAdmin)
 	}
 
 	connect := func(tenant string) *mcptool.Client {
@@ -192,6 +120,142 @@ func TestUnifiedAPIServer_E2E_DerivedMCPToolsTenantGate(t *testing.T) {
 	var foreign map[string]any
 	err = b.CallTool(ctx, getKey, args(map[string]any{"keyId": "gate-a-key", "backend": "software"}), &foreign)
 	require.Error(t, err, "a caller of one tenant must be refused another tenant's key, got %v", foreign)
+}
+
+// TestUnifiedAPIServer_E2E_NonAdminRolesConnectOverGRPC connects the SDK's
+// gRPC transport to a real xkmsd server as a caller holding each built-in
+// role but Admin. The transport's Connect calls KeystoreService.Health
+// (keys:health) before it returns, and `xkmsctl algorithms` calls Algorithms
+// (keys:algorithms): a role without those grants cannot connect at all.
+func TestUnifiedAPIServer_E2E_NonAdminRolesConnectOverGRPC(t *testing.T) {
+	server, cfg, caFile := startGateTestServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const tenant = "probe-tenant"
+	createGateTenant(ctx, t, server, tenant, true)
+
+	for _, roleName := range []string{qrdbsdk.RoleNameUser, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameAuditor} {
+		t.Run(roleName, func(t *testing.T) {
+			username := "probe-" + roleName
+			createGateTenantUser(ctx, t, server, tenant, username, roleName)
+
+			tr, err := grpctransport.NewWithConfig(&apitransport.Config{
+				Address:    fmt.Sprintf("localhost:%d", cfg.Server.GRPCPort),
+				TLSEnabled: true,
+				TLSCAFile:  caFile,
+				JWTToken:   mintTestSessionJWTForTenant(t, username, tenant),
+			})
+			require.NoError(t, err)
+			var connectErr error
+			assert.Eventually(t, func() bool {
+				connectErr = tr.Connect(ctx)
+				return connectErr == nil
+			}, 10*time.Second, 100*time.Millisecond)
+			require.NoError(t, connectErr, "a %s must connect over gRPC (Health)", roleName)
+			t.Cleanup(func() { _ = tr.Close() })
+
+			algs, err := tr.Algorithms(ctx)
+			require.NoError(t, err, "a %s must read the algorithm list", roleName)
+			require.NotNil(t, algs)
+		})
+	}
+}
+
+// startGateTestServer starts a real xkmsd server, every protocol on, whose
+// node barrier is adopted, so the barrier registry holds the tenants and the
+// xkms tenant gate reads it. It returns the server, its config and the CA
+// file its TLS certificate chains to.
+func startGateTestServer(t *testing.T) (*Server, *config.Config, string) {
+	t.Helper()
+	tempDir := t.TempDir()
+	ports := reserveLoopbackPorts(t, 4)
+	certFile, keyFile, caFile := createTestTLSFiles(t)
+	socketDir := t.TempDir()
+	require.NoError(t, os.Chmod(socketDir, 0o700))
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{
+			Host:     "127.0.0.1",
+			RESTPort: ports.port(0),
+			GRPCPort: ports.port(1),
+			QUICPort: ports.port(2),
+			MCPPort:  ports.port(3),
+		},
+		Protocols: config.ProtocolsConfig{Unix: true, REST: true, GRPC: true, MCP: true},
+		Unix:      config.UnixConfig{SocketPath: filepath.Join(socketDir, "xkms.sock")},
+		Logging:   config.LoggingConfig{Level: "error", Format: "json"},
+		TLS:       config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile, CAFile: caFile},
+		Auth:      testJWTAuthConfig(t),
+		Datastore: config.DatastoreConfig{Path: tempDir},
+		// The node's barrier, auto-unsealed: xkmsd adopts it and its
+		// registry, the registry the tenant gate reads.
+		Barrier: config.BarrierConfig{Enabled: true, Strategy: "none"},
+		Default: config.DefaultConfig("software"),
+		Backends: config.BackendsConfig{
+			Software: &config.SoftwareConfig{Enabled: true, Path: filepath.Join(tempDir, "software")},
+		},
+		CA: &ca.MultiIdentityCAConfig{
+			DefaultValidityDays: 365,
+			Identity: []ca.Identity{{
+				IsRoot:  true,
+				Valid:   1,
+				Subject: ca.Subject{CommonName: "Tenant Gate E2E Root CA", Organization: "Test Org", Country: "US"},
+				Keys: []*types.KeyConfig{
+					{KeyAlgorithm: types.AlgorithmECDSA, ECCConfig: &types.ECCConfig{Curve: types.CurveP256}},
+				},
+			}},
+		},
+	}
+
+	ports.Release(t)
+	server, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Shutdown() })
+	require.NotNil(t, server.BarrierRegistry(), "the node barrier registry must be adopted")
+
+	return server, cfg, caFile
+}
+
+// createGateTenant creates the prefix-isolated tenant id in go-qrdb and, when
+// registered, registers it in the node's barrier registry and unseals it. (The
+// barriers are registered directly, memory-backed: an IsolationBarrier tenant
+// created through the TenantService on this fixture fails reserving the
+// default volume pool.)
+func createGateTenant(ctx context.Context, t *testing.T, server *Server, id string, registered bool) {
+	t.Helper()
+	_, err := server.qrdbNode.Services().Tenant.CreateTenant(ctx, id, id, qrdbsdk.TenantIsolationPrefix, testutil.NoFirstAdmin())
+	require.NoError(t, err, "create tenant %s", id)
+	if !registered {
+		return
+	}
+	registry := server.BarrierRegistry()
+	tb, err := registry.RegisterTenantDefault(id)
+	require.NoError(t, err, "register tenant %s", id)
+	creds := seal.MustCredentials(t.Context(), []byte("tenant-passphrase"))
+	require.NoError(t, registry.InitializeTenant(ctx, id, creds), "initialize tenant %s", id)
+	creds.Secret.Destroy()
+	require.False(t, tb.IsSealed(), "tenant %s must be unsealed", id)
+}
+
+// createGateTenantUser creates username in tenant holding that tenant's
+// built-in role roleName. A system caller may not create a user in another
+// tenant, so the account is created by the tenant's own administrator.
+func createGateTenantUser(ctx context.Context, t *testing.T, server *Server, tenant, username, roleName string) {
+	t.Helper()
+	tenantCtx := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
+		Subject:  "seed-admin",
+		TenantID: tenant,
+		Roles:    []string{qrdbsdk.SystemRoleID(tenant, qrdbsdk.RoleNameAdmin)},
+	}), tenant)
+	_, err := server.qrdbNode.Services().User.CreateUser(tenantCtx, &qrdbsdk.CreateUserRequest{
+		Username:             username,
+		WithoutEmailLoginKey: true,
+		TenantID:             tenant,
+		RoleIDs:              []string{qrdbsdk.SystemRoleID(tenant, roleName)},
+	})
+	require.NoError(t, err, "create %s (%s) in %s", username, roleName, tenant)
 }
 
 // mintTestSessionJWTForTenant mints a session JWT for subject in tenant,
