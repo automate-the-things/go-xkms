@@ -991,9 +991,16 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		// An opaque public key, such as a PKCS#11 token's ML-DSA object
 		// handle, is checked by the backend that holds it, against the same
 		// version's key.
+		// Only a check the backend completed and found wrong
+		// (backend.ErrSignatureInvalid) is a Valid=false verdict; a device,
+		// session or network fault is an error, so an outage is never
+		// reported as a checked signature.
 		if v, ok := b.KeyProvider().(backendVerifier); ok {
 			if verifyErr := v.Verify(attrs, digest, req.Signature); verifyErr != nil {
-				return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
+				if errors.Is(verifyErr, backend.ErrSignatureInvalid) {
+					return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
+				}
+				return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: verifyErr}
 			}
 			return &transport.VerifyResponse{Valid: true}, nil
 		}
@@ -1006,7 +1013,9 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 
 // backendVerifier is a backend that checks a signature with the key attrs
 // describes itself, as a PKCS#11 token does for a key whose public half it
-// does not export.
+// does not export. A signature the check finds wrong is an error marked
+// backend.ErrSignatureInvalid (backend.RejectSignature); any other error is
+// a fault.
 type backendVerifier interface {
 	Verify(attrs *types.KeyAttributes, digest, signature []byte) error
 }

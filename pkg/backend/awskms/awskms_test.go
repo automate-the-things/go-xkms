@@ -27,6 +27,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -794,6 +795,44 @@ func TestVerify(t *testing.T) {
 }
 
 // TestConcurrentAccess tests concurrent access to the backend.
+// TestVerify_RejectionIsMarked: a signature AWS KMS checked and found
+// wrong, answered as SignatureValid=false or as
+// KMSInvalidSignatureException, is ErrSignatureFailed marked
+// backend.ErrSignatureInvalid; any other failure is a fault and unmarked.
+func TestVerify_RejectionIsMarked(t *testing.T) {
+	attrs := &types.KeyAttributes{CN: "test-key", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_AWSKMS, KeyAlgorithm: x509.RSA}
+	for _, tc := range []struct {
+		name     string
+		out      *kms.VerifyOutput
+		err      error
+		rejected bool
+	}{
+		{name: "signature not valid", out: &kms.VerifyOutput{SignatureValid: false}, rejected: true},
+		{name: "invalid signature exception", err: &awstypes.KMSInvalidSignatureException{Message: aws.String("invalid")}, rejected: true},
+		{name: "service fault", err: errors.New("KMS unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockClient := &MockKMSClient{VerifyFunc: func(context.Context, *kms.VerifyInput, ...func(*kms.Options)) (*kms.VerifyOutput, error) {
+				return tc.out, tc.err
+			}}
+			b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New()}, mockClient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = b.Verify(attrs, []byte("test-digest"), []byte("signature"))
+			if err == nil {
+				t.Fatal("Verify() = nil, want an error")
+			}
+			if got := errors.Is(err, backend.ErrSignatureInvalid); got != tc.rejected {
+				t.Fatalf("errors.Is(%v, ErrSignatureInvalid) = %v, want %v", err, got, tc.rejected)
+			}
+			if tc.rejected && !errors.Is(err, ErrSignatureFailed) {
+				t.Fatalf("Verify() = %v, want ErrSignatureFailed", err)
+			}
+		})
+	}
+}
+
 func TestConcurrentAccess(t *testing.T) {
 	mockClient := &MockKMSClient{
 		GetPublicKeyFunc: func(ctx context.Context, params *kms.GetPublicKeyInput, optFns ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {

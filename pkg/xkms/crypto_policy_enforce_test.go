@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -298,13 +299,19 @@ type handlePublicKey struct{}
 func (handleSigner) Public() crypto.PublicKey { return handlePublicKey{} }
 
 // opaqueProvider checks a signature itself, with the key the wrapped
-// backend holds, as a PKCS#11 token does.
+// backend holds, as a PKCS#11 token does: a signature it finds wrong is a
+// rejection (backend.RejectSignature), and fault, when set, is a device
+// fault that keeps the check from completing.
 type opaqueProvider struct {
 	types.KeyProvider
-	keys Backend
+	keys  Backend
+	fault error
 }
 
 func (p opaqueProvider) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
+	if p.fault != nil {
+		return p.fault
+	}
 	key, err := p.keys.GetKey(context.Background(), attrs)
 	if err != nil {
 		return err
@@ -313,10 +320,16 @@ func (p opaqueProvider) Verify(attrs *types.KeyAttributes, digest, signature []b
 	if err != nil {
 		return err
 	}
-	return mldsa.Verify(mpk, digest, signature, nil)
+	if err := mldsa.Verify(mpk, digest, signature, nil); err != nil {
+		return backend.RejectSignature(err)
+	}
+	return nil
 }
 
-type opaqueBackend struct{ Backend }
+type opaqueBackend struct {
+	Backend
+	fault error
+}
 
 func (b opaqueBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, err := b.Backend.GetKey(ctx, attrs)
@@ -327,7 +340,7 @@ func (b opaqueBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 }
 
 func (b opaqueBackend) KeyProvider() types.KeyProvider {
-	return opaqueProvider{KeyProvider: b.Backend.KeyProvider(), keys: b.Backend}
+	return opaqueProvider{KeyProvider: b.Backend.KeyProvider(), keys: b.Backend, fault: b.fault}
 }
 
 // TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend: an ML-DSA key whose
@@ -335,7 +348,7 @@ func (b opaqueBackend) KeyProvider() types.KeyProvider {
 func TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend(t *testing.T) {
 	e, sig := peMLDSA(t)
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.QuantumAlgorithmMLDSA65)})
-	e.svc.backends["quantum"] = opaqueBackend{e.svc.backends["quantum"]}
+	e.svc.backends["quantum"] = opaqueBackend{Backend: e.svc.backends["quantum"]}
 	resp, err := peVerifyMLDSA(e.svc, sig)
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
@@ -344,6 +357,21 @@ func TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend(t *testing.T) {
 	resp, err = peVerifyMLDSA(e.svc, tampered)
 	require.NoError(t, err)
 	assert.False(t, resp.Valid, "a changed signature does not verify")
+}
+
+
+// TestEnforce_OpaqueKeyVerifierFaultIsAnError: a backend verifier fault
+// that kept the check from completing (a device or session error) is an
+// error, never a Valid=false verdict on a signature nobody checked.
+func TestEnforce_OpaqueKeyVerifierFaultIsAnError(t *testing.T) {
+	e, sig := peMLDSA(t)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.QuantumAlgorithmMLDSA65)})
+	fault := errors.New("pkcs11: CKR_DEVICE_ERROR")
+	e.svc.backends["quantum"] = opaqueBackend{Backend: e.svc.backends["quantum"], fault: fault}
+	resp, err := peVerifyMLDSA(e.svc, sig)
+	require.ErrorIs(t, err, ErrVerificationFailed, "a fault is not a verdict: %+v", resp)
+	require.ErrorIs(t, err, fault)
+	assert.Nil(t, resp)
 }
 
 // --- stored-secret: Encrypt and Decrypt ---
