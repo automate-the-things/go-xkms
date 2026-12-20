@@ -248,6 +248,15 @@ func Identifiers() []Identifier {
 	return append([]Identifier(nil), identifierTable...)
 }
 
+
+// LUKS2Identifiers returns the LUKS2 header values pkg/luks implements,
+// as names of their LUKS2 kinds (cipher, key size, KDF, integrity), so
+// discovery can list them as supported (contract §4). An entry with
+// OutsideFIPSModule set is refused in FIPS 140-3 mode.
+func LUKS2Identifiers() []Identifier {
+	return append([]Identifier(nil), luks2Identifiers...)
+}
+
 // Lookup returns the identifier table entry for a single name of a kind,
 // matched exactly. A suite or hybrid name is not a table entry; use
 // ParseName for those.

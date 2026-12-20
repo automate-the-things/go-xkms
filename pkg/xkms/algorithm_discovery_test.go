@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
 	"testing"
 
@@ -156,6 +157,39 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	for _, u := range []cryptoagility.Use{cryptoagility.UseCertificateIssuerSignature, cryptoagility.UseTransparencyLogSignature} {
 		assert.Equal(t, string(types.SigEd25519), byUse[string(u)], "%s takes the CA key's algorithm, not the strongest name", u)
 	}
+}
+
+
+// TestAlgorithms_LUKS2UsesListTheImplementedValues: discovery lists the
+// LUKS2 header values pkg/luks implements for each LUKS2 use (less a KDF
+// outside the FIPS module in FIPS mode), filtered by the policies, and a
+// retired format default is not reported as the default.
+func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
+	byUse := func(op *cryptoagility.Policy) map[string]types.AllowedUse {
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, nil, nil)
+		require.NoError(t, err)
+		out := make(map[string]types.AllowedUse)
+		for _, u := range got.Uses {
+			out[u.Use] = u
+		}
+		return out
+	}
+	uses := byUse(nil)
+	assert.Equal(t, []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"}, uses[string(cryptoagility.UseLUKS2Cipher)].Allowed)
+	assert.Equal(t, "aes-xts-plain64", uses[string(cryptoagility.UseLUKS2Cipher)].Default)
+	assert.Equal(t, []string{"256", "512"}, uses[string(cryptoagility.UseLUKS2KeySize)].Allowed)
+	assert.Equal(t, []string{"none"}, uses[string(cryptoagility.UseLUKS2Integrity)].Allowed)
+	kdfs := []string{"argon2i", "argon2id", "pbkdf2"}
+	if fips140.Enabled() {
+		kdfs = []string{"pbkdf2"}
+	}
+	assert.Equal(t, kdfs, uses[string(cryptoagility.UseLUKS2KDF)].Allowed)
+
+	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseLUKS2Cipher, Retired: []cryptoagility.Retirement{{Name: "aes-xts-plain64"}}}}}
+	cipher := byUse(retired)[string(cryptoagility.UseLUKS2Cipher)]
+	assert.Equal(t, []string{"aes-cbc-essiv:sha256"}, cipher.Allowed)
+	assert.Equal(t, "aes-cbc-essiv:sha256", cipher.Default, "a retired format default is not the default")
 }
 
 // TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery
