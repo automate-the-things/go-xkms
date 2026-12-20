@@ -91,7 +91,6 @@ func TestIssueCertificate_SignatureIsTheAdvertisedIssuerDefault(t *testing.T) {
 	}
 }
 
-
 // advertisedIssuerDefault is the certificate-issuer default algorithm
 // discovery (XKMSService.Algorithms) reports to a tenant caller of a
 // service with a software backend and c as its CA.
