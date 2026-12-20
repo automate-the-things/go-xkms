@@ -482,7 +482,10 @@ func TestCompatibilityDoc_AttestationResultVersion(t *testing.T) {
 	requireDocSays(t, doc,
 		"| Attestation result | result format version `"+v+"` (`ResultFormatVersion`",
 		"`format_version`",
-		"`"+media+"`")
+		"`"+media+"`",
+		"`pkg/attestation/appraisal/testdata/stored-format/appraisal-result-v1.json`",
+		"`appraisal-result-record-v1.json`",
+		"(payload and signed `ar+jwt` token per layer, no stored appraisal)")
 	if strings.Contains(doc, "| Attestation result | platform version") {
 		t.Errorf("%s gives the attestation result the platform version, though it carries format_version", compatibilityDoc)
 	}
@@ -514,4 +517,51 @@ func TestCompatibilityDoc_EnclaveKeyBlobs(t *testing.T) {
 		"| Confidential-VM enclave key blob:",
 		"| version `"+cvm+"` (`blobVersion`) |",
 		"`pkg/enclaveprovider/confidentialvm/keyprotector.go` (`sealBlob`, reader `blobRequest`)")
+}
+
+// TestCompatibilityDoc_XkmsdMountedRoutes holds the inventory to the routes
+// xkmsd mounts outside the REST API's Routes(): the ACME directory, the
+// unversioned ACME admin plane and admin web UI, and the cluster CA secret
+// delivery path. A mount that moves, or a row that drops one, fails.
+func TestCompatibilityDoc_XkmsdMountedRoutes(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	acme, err := os.ReadFile("../../cmd/xkmsd/acme.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`directoryPath = "/acme"`, "clustercasdk.SecretDeliveryPath"} {
+		if !strings.Contains(string(acme), want) {
+			t.Errorf("cmd/xkmsd/acme.go no longer has %q: update the xkmsd routes row of %s and this test", want, compatibilityDoc)
+		}
+	}
+	ui := constInSource(t, "../../cmd/xkmsd/admin.go", "adminUIPrefix")
+	delivery := constInSource(t, "../../pkg/trust/clusterca/secret_delivery.go", "SecretDeliveryPath")
+	requireDocSays(t, doc,
+		"| Routes `xkmsd` mounts beside the REST API (`cmd/xkmsd`):",
+		"default `/acme`",
+		"the ACME admin plane `/admin/...`",
+		"the admin web UI under `"+ui+"`",
+		"`"+delivery+"`",
+		"`TestCompatibilityDoc_XkmsdMountedRoutes`")
+}
+
+// TestCompatibilityDoc_TPMEventLogFormat holds the event log entry to the
+// header the reader requires: the TCG crypto-agile Spec ID event. The log is
+// not listed as having no format of its own.
+func TestCompatibilityDoc_TPMEventLogFormat(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	src, err := os.ReadFile("../../pkg/attestation/evidence/eventlog.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `specIDSignature = []byte("Spec ID Event03\x00")`) {
+		t.Errorf("the event log reader no longer requires the Spec ID Event03 header: update the TPM event log row of %s and this test", compatibilityDoc)
+	}
+	requireDocSays(t, doc,
+		"| TPM event log | the TCG PC Client Platform Firmware Profile crypto-agile format",
+		"`Spec ID Event03`",
+		"`pkg/attestation/evidence/eventlog.go` (`ParseEventLog`, `SpecID`, `specIDSignature`)")
+	if strings.Contains(doc, "(TPM quote and event log,") {
+		t.Errorf("%s still lists the TPM event log among the evidence with no format version", compatibilityDoc)
+	}
 }
