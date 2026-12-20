@@ -47,6 +47,9 @@ type mockPlatformAuth struct {
 	daResetErr     error
 	verifyErr      error
 	changeErr      error
+	// provisionedErr, when set, is the error Provisioned returns: a read of
+	// the SRK's handle that failed for a reason other than an empty handle.
+	provisionedErr error
 
 	// gen is the credential generation: ChangeAuth advances it on success,
 	// and a test advances it to model a rebind onto another TPM.
@@ -130,6 +133,13 @@ func (m *mockPlatformAuth) DictionaryAttackLockoutReset(lockoutAuth []byte) erro
 
 func (m *mockPlatformAuth) IsProvisioned() bool {
 	return m.provisioned.Load()
+}
+
+func (m *mockPlatformAuth) Provisioned() (bool, error) {
+	if m.provisionedErr != nil {
+		return false, m.provisionedErr
+	}
+	return m.provisioned.Load(), nil
 }
 
 func (m *mockPlatformAuth) IsAuthReady() bool {

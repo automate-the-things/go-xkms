@@ -36,6 +36,12 @@ type PlatformAuthProvider interface {
 	// IsProvisioned returns true if the TPM is provisioned with a PlatformSRK.
 	IsProvisioned() bool
 
+	// Provisioned is IsProvisioned with the error that keeps the answer from
+	// being known: a read of the SRK's handle that failed for any reason
+	// other than an empty handle. The PIN paths use it, so a TPM that cannot
+	// be read is reported as that fault and never as a PIN that is not set.
+	Provisioned() (bool, error)
+
 	// IsAuthReady returns true when the PlatformSRK's auth value is in a
 	// known-good state: it was set by this application or confirmed by a
 	// successful verification. IsProvisioned alone is not sufficient — an

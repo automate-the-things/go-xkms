@@ -143,7 +143,9 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 	if err := validatePINLength(newUserPIN); err != nil {
 		return err
 	}
-	if !b.platformStore.IsProvisioned() {
+	if provisioned, err := b.platformStore.Provisioned(); err != nil {
+		return err
+	} else if !provisioned {
 		return qrdbsdk.ErrPINNotSet
 	}
 	// A successful ChangeAuth advances the generation by exactly one; the
@@ -202,7 +204,10 @@ func (b *TPM2Backend) VerifySOPIN(_ string) error { return qrdbsdk.ErrPINNotSet 
 // On failure the DA lockout status is queried and surfaced via
 // qrdbsdk.PINTPMLockedError or qrdbsdk.PINInvalidWithStatusError.
 func (b *TPM2Backend) VerifyUserPIN(p string) error {
-	if !b.platformStore.IsProvisioned() {
+	// An SRK whose handle cannot be read is a fault, not an unset PIN.
+	if provisioned, err := b.platformStore.Provisioned(); err != nil {
+		return err
+	} else if !provisioned {
 		return qrdbsdk.ErrPINNotSet
 	}
 	gen := b.platformStore.CredentialGeneration()

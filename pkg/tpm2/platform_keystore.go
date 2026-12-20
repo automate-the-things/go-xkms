@@ -838,8 +838,19 @@ func (pks *PlatformKeyStore) DictionaryAttackLockoutReset(lockoutAuth []byte) er
 	return pks.tpm.DictionaryAttackLockoutReset(lockoutAuth)
 }
 
-// IsProvisioned returns true if the TPM has been provisioned. Determined by
-// checking whether the SRK handle is readable.
+// Provisioned reports whether the TPM has been provisioned, determined by
+// reading the SRK handle, with the error of a read that failed for a reason
+// other than an empty handle.
+func (pks *PlatformKeyStore) Provisioned() (bool, error) {
+	if err := pks.settleSRK(); err != nil {
+		return false, err
+	}
+	return pks.initialized.Load(), nil
+}
+
+// IsProvisioned reports whether the platform SRK is present. It has no error
+// to give: a probe that fails leaves the last known answer, and the PIN
+// paths, which must not read that as "no PIN", use Provisioned.
 func (pks *PlatformKeyStore) IsProvisioned() bool {
 	// A probe that fails again leaves the last known answer standing; the
 	// failure itself is reported by VerifyAuth.
