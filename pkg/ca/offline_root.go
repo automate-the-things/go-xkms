@@ -755,6 +755,11 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				// offline root renewed for the same key.
 				expired := cert
 				cert = nil
+				// Trust before ownership: an expired certificate the root
+				// never issued for this identity adopts nothing.
+				if err := checkExpiredIssuedCA(identity, ca.rootCert, expired); err != nil {
+					return nil, err
+				}
 				if _, err := ca.storedSignerFor(ctx, identity, expired, provision); err != nil {
 					if errors.Is(err, ErrKeyCertMismatch) {
 						return nil, err
@@ -765,6 +770,12 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				pending = append(pending, cn)
 				blocked[cn] = true
 			case err == nil:
+				// The stored certificate is checked against the root and
+				// the CA constraints before its key is adopted, so a
+				// certificate Load refuses changes no ownership.
+				if err := checkIssuedCA(identity, depths[cn], ca.rootCert, cert, cert.PublicKey); err != nil {
+					return nil, err
+				}
 				if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
 					if errors.Is(err, ErrKeyCertMismatch) {
 						return nil, err
@@ -817,6 +828,10 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				if cert, err = ca.provisionOfflineDescendant(ctx, identity, depths[cn], p.cert, p.signer); err != nil {
 					return nil, err
 				}
+			}
+			// Trust before ownership, as for a child of the root.
+			if err := checkOfflineDescendant(identity, depths[cn], p.cert, cert, cert.PublicKey); err != nil {
+				return nil, err
 			}
 			if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
 				if errors.Is(err, ErrKeyCertMismatch) {
@@ -1142,6 +1157,24 @@ func checkIssuedCA(identity *Identity, depth int, root, cert *x509.Certificate, 
 			return &errs.Joined{Lead: ErrIssuedCARefused, Detail: fmt.Sprintf("%q", cn), Cause: &errs.Detail{
 				Err: ErrEndorsementIssuerInvalid, Detail: "extended key usage is not exactly tcg-kp-EKCertificate"}}
 		}
+	}
+	return nil
+}
+
+// checkExpiredIssuedCA checks an expired child certificate of the root before
+// its key is adopted while its renewal is awaited (#3413): the root issued
+// and signed it, and it names identity. Its validity window is not checked;
+// the renewal import checks the new certificate in full.
+func checkExpiredIssuedCA(identity *Identity, root, cert *x509.Certificate) error {
+	cn := identity.Subject.CommonName
+	if !bytes.Equal(cert.RawIssuer, root.RawSubject) {
+		return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: the expired certificate is issued by another root", cn)}
+	}
+	if err := cert.CheckSignatureFrom(root); err != nil {
+		return &errs.Joined{Lead: ErrIssuedCARefused, Detail: fmt.Sprintf("expired %q is not signed by the offline root", cn), Cause: err}
+	}
+	if cert.Subject.CommonName != cn {
+		return &errs.Detail{Err: ErrIssuedCARefused, Detail: fmt.Sprintf("%q: the expired certificate names %q", cn, cert.Subject.CommonName)}
 	}
 	return nil
 }
