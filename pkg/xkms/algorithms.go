@@ -319,7 +319,7 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 		}
 		// A service-account token is signed by a declared key: a token
 		// signature none of them can make is never offered.
-		if admitted || (!usable && !(kind == cryptoagility.KindSignature && use == cryptoagility.UseServiceAccountToken)) {
+		if admitted || (!usable && (kind != cryptoagility.KindSignature || use != cryptoagility.UseServiceAccountToken)) {
 			out[name] = struct{}{}
 		}
 	}
