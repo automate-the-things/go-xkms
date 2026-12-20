@@ -43,6 +43,15 @@ type PlatformAuthProvider interface {
 	// unknown, and treating that as a configured user PIN makes the
 	// backend claim a PIN it cannot verify.
 	IsAuthReady() bool
+
+	// CredentialGeneration returns a counter the provider advances whenever
+	// the credential it verifies may have changed: by exactly one on each
+	// successful ChangeAuth, and on anything else that may replace the
+	// credential (a failed change, a rebind onto another TPM). A backend
+	// honours a PIN, and its FIDO2 hash, only at the generation it was
+	// confirmed at, so every backend over one provider stops accepting a PIN
+	// changed or rebound through any of them.
+	CredentialGeneration() uint64
 }
 
 // isAuthError returns true if the error indicates a TPM authorization failure.

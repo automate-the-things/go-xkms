@@ -47,6 +47,7 @@ func (f *fakePlatformKeyStorer) DictionaryAttackLockoutReset([]byte) error   { r
 func (f *fakePlatformKeyStorer) IsProvisioned() bool                         { return f.provisioned }
 func (f *fakePlatformKeyStorer) IsAuthReady() bool                           { return f.authReady }
 func (f *fakePlatformKeyStorer) SetAuthReady(ready bool)                     { f.authReady = ready }
+func (f *fakePlatformKeyStorer) CredentialGeneration() uint64                { return 0 }
 
 var _ pkgtpm2.PlatformKeyStorer = (*fakePlatformKeyStorer)(nil)
 

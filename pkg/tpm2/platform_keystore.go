@@ -132,6 +132,8 @@ type PlatformKeyStore struct {
 	srkAttrs    *types.KeyAttributes
 	initialized atomic.Bool
 	authReady   atomic.Bool
+	// credGen is the credential generation (CredentialGeneration).
+	credGen atomic.Uint64
 	// srkMu serialises the SRK probes of rebind and settleSRK.
 	srkMu sync.Mutex
 	// srkUnread is set while the SRK at the handle could not be read after
@@ -461,6 +463,8 @@ func (pks *PlatformKeyStore) ensureSRKAuth(soPIN, userPIN string) error {
 		return errors.Join(ErrPlatformKeyStoreCreateSRK, err)
 	}
 	pks.cacheSRKAttrs(srkAttrs)
+	// The recreated SRK holds a new auth value.
+	pks.credGen.Add(1)
 
 	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
@@ -560,6 +564,9 @@ func (pks *PlatformKeyStore) rebind() error {
 	// longer pass the old PIN's hash either. Every credential is verified
 	// again against this TPM.
 	pks.authReady.Store(false)
+	// Every PIN backend over this store, not only the one it holds (the PIN
+	// selector builds its own), stops honouring what it confirmed.
+	pks.credGen.Add(1)
 	var dropErr error
 	if old := pks.pinBackend.Swap(pintpm2.NewTPM2Backend(pks)); old != nil {
 		dropErr = old.Close()
@@ -721,6 +728,7 @@ func (pks *PlatformKeyStore) ChangeAuth(currentPIN, newPIN string) error {
 		// callers use that flag to skip enrollment and to decide a credential
 		// exists to check against.
 		pks.authReady.Store(false)
+		pks.credGen.Add(1)
 		// The same failure decides whether an SRK exists at all. Re-probe the
 		// handle and let IsProvisioned report what is actually there, so a
 		// retry through Initialize takes the clean-recreate branch when the
@@ -732,9 +740,18 @@ func (pks *PlatformKeyStore) ChangeAuth(currentPIN, newPIN string) error {
 	}
 
 	// The new auth value is the one this application just installed, so the
-	// auth is in a known-good state.
+	// auth is in a known-good state. The generation advances by exactly one,
+	// which is how the backend that made the change tells it apart from a
+	// change made through another one.
+	pks.credGen.Add(1)
 	pks.authReady.Store(true)
 	return nil
+}
+
+// CredentialGeneration implements pintpm2.PlatformAuthProvider: it advances
+// on every auth change and every rebind onto a replacement transport.
+func (pks *PlatformKeyStore) CredentialGeneration() uint64 {
+	return pks.credGen.Load()
 }
 
 // reconcileSRKPresence sets initialized from whether the persistent SRK

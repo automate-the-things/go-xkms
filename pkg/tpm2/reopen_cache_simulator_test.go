@@ -159,6 +159,33 @@ func TestReopen_VoidsThePINCredentials(t *testing.T) {
 	require.True(t, pks.IsAuthReady())
 }
 
+// TestReopen_VoidsEveryVerifierOverTheStore: the PIN selector builds its own
+// PIN backend over the platform store (pinselect.Select and buildGoverning
+// call pintpm2.NewTPM2Backend on it), which the store does not hold and so
+// cannot close on a rebind. Such a verifier refuses the old PIN's FIDO2 hash
+// and stops reporting the PIN set after a reconnect, and a PIN change made
+// through the store's own backend voids its hash as well (#3348 finding 1).
+func TestReopen_VoidsEveryVerifierOverTheStore(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := enrolledStore(t, h, "operator-pin")
+	selected := pintpm2.NewTPM2Backend(pks)
+	require.NoError(t, selected.VerifyUserPIN("operator-pin"))
+	require.True(t, selected.VerifyFIDO2Hash(fido2PINHash("operator-pin")), "precondition")
+
+	reconnect(h)
+	require.False(t, selected.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
+		"a verifier the store does not hold accepts the old FIDO2 hash after a rebind")
+	require.False(t, selected.UserPINSet(), "a verifier the store does not hold reports the PIN set after a rebind")
+
+	require.NoError(t, selected.VerifyUserPIN("operator-pin"))
+	require.True(t, selected.VerifyFIDO2Hash(fido2PINHash("operator-pin")))
+	own := pks.PINBackend().(*pintpm2.TPM2Backend)
+	require.NoError(t, own.ChangeUserPIN("operator-pin", "replacement-pin"))
+	require.False(t, selected.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
+		"a verifier accepts a PIN changed through another backend over the same store")
+	require.True(t, own.VerifyFIDO2Hash(fido2PINHash("replacement-pin")))
+}
+
 // TestReopen_RebuildsTheSRKAttributes: the store's SRK attributes after a
 // rebind carry nothing of the old SRK but what the TPM and configuration
 // give: no encoded public key, auth value or hierarchy auth of the old

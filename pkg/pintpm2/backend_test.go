@@ -48,6 +48,13 @@ type mockPlatformAuth struct {
 	verifyErr      error
 	changeErr      error
 
+	// gen is the credential generation: ChangeAuth advances it on success,
+	// and a test advances it to model a rebind onto another TPM.
+	gen atomic.Uint64
+	// afterVerify, when set, runs once after a successful VerifyAuth and
+	// before it returns, to interleave another operation at that point.
+	afterVerify func()
+
 	verifyCalls  atomic.Int32
 	changeCalls  atomic.Int32
 	daResetCalls atomic.Int32
@@ -77,6 +84,10 @@ func (m *mockPlatformAuth) VerifyAuth(pin string) error {
 	if !match {
 		return errors.New("TPM_RC_BAD_AUTH (session 1): authorization failure without DA implications")
 	}
+	if hook := m.afterVerify; hook != nil {
+		m.afterVerify = nil
+		hook()
+	}
 	return nil
 }
 
@@ -91,8 +102,11 @@ func (m *mockPlatformAuth) ChangeAuth(currentPIN, newPIN string) error {
 		return errors.New("TPM_RC_BAD_AUTH (session 1): authorization failure without DA implications")
 	}
 	m.authValue = newPIN
+	m.gen.Add(1)
 	return nil
 }
+
+func (m *mockPlatformAuth) CredentialGeneration() uint64 { return m.gen.Load() }
 
 func (m *mockPlatformAuth) GetLockoutInfo() (int, int, int, int, error) {
 	m.mu.RLock()
