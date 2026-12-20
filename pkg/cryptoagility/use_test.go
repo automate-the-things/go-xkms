@@ -283,7 +283,6 @@ func TestKeyDerivedAllowed_FilteredByKeyAlgorithm(t *testing.T) {
 	}
 }
 
-
 // TestSignerCapabilities_ChooseAndKeyless: Choose never picks a name the
 // use's signer cannot make (an RSA CA issues with SHA-256 with RSA, not
 // RSA-PSS), and a keyless Allowed holds only names the signer makes.

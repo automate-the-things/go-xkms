@@ -252,7 +252,6 @@ func signatureKeyAlgorithm(name Name) (Name, bool) {
 	return "", false
 }
 
-
 // issuerSignature returns the signature a CA key of key issues
 // certificates with, the selection pkg/ca makes from the issuer's key
 // type and curve: SHA-256 with RSA (PKCS #1 v1.5) for an RSA key, ECDSA
