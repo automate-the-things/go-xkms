@@ -30,8 +30,8 @@ import (
 // known curve.
 var ErrInvalidKey = errors.New("cryptoagility: invalid key parameters")
 
-// minRSAModulus is the smallest RSA modulus go-xkms accepts; a name that
-// uses RSA, with no key to say otherwise, is rated at it.
+// minRSAModulus is the smallest RSA modulus go-xkms accepts; a smaller
+// RSA key cannot be rated.
 const minRSAModulus = 2048
 
 // Key is the key a call uses (contract §4, "filtered by the key's own

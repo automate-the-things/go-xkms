@@ -121,8 +121,10 @@ func TestKeyFromPublic(t *testing.T) {
 	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key); !got.Contains(pss) {
 		t.Errorf("4096-bit key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
 	}
-	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil); got.Contains(pss) {
-		t.Errorf("no key under a 3072-bit minimum: %s allowed", pss)
+	// With no key the modulus is the call's to judge: the name stays in
+	// the policy set, since RSA keys that meet the minimum exist.
+	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil); !got.Contains(pss) {
+		t.Errorf("no key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
 	}
 }
 

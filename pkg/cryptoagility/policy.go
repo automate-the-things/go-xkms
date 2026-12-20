@@ -51,8 +51,9 @@ type UsePolicy struct {
 	MinStrength int `json:"min_strength,omitempty"`
 	// MinRSAModulus is the minimum RSA modulus in bits of a key the use
 	// runs with: Allowed judges a name that uses an RSA key on the call's
-	// key, or, with no key, at the smallest modulus go-xkms accepts
-	// (2048); RSAModulusPermitted judges a key on its own. Zero means none.
+	// key and, with no key, leaves the name in (the policy-set check of a
+	// tenant allow-list, discovery), since RSA keys that meet it exist;
+	// RSAModulusPermitted judges a key on its own. Zero means none.
 	MinRSAModulus int `json:"min_rsa_modulus,omitempty"`
 	// MinHashOutput is the minimum hash output in bits of a name that
 	// names a hash (HashOutput); zero means none. A name without a hash
@@ -156,14 +157,12 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 			return false
 		}
 	}
-	if up.MinRSAModulus > 0 && usesRSA(kind, name) {
-		modulus := minRSAModulus
-		if key != nil {
-			modulus = key.Bits
-		}
-		if modulus < up.MinRSAModulus {
-			return false
-		}
+	// The RSA modulus is a parameter of the key, not of the name: a call
+	// that names no key (policy-set checks such as policystore.Within,
+	// discovery) leaves it to the call that has one, which Allowed judges
+	// under its Key and RSAModulusPermitted on its own.
+	if up.MinRSAModulus > 0 && key != nil && usesRSA(kind, name) && key.Bits < up.MinRSAModulus {
+		return false
 	}
 	if up.MinHashOutput > 0 {
 		if bits, ok := HashOutput(kind, name); ok && bits < up.MinHashOutput {

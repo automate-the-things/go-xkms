@@ -199,6 +199,21 @@ func TestWithin(t *testing.T) {
 	}
 }
 
+// TestWithin_RSANamesUnderAMinimumModulus: a tenant allow-list of RSA
+// signature names is within an operator policy that sets a minimum RSA
+// modulus, since keys that meet it exist; the modulus is judged per call
+// on the real key (cryptoagility.RSAModulusPermitted).
+func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
+	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinRSAModulus: 3072},
+	}}
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
+	}}
+	assert.NoError(t, Within(tenant, operator))
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
