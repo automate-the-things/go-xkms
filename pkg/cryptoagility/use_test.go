@@ -611,3 +611,56 @@ func TestAllowed_LUKS2CipherKeyedByVolumeKeySize(t *testing.T) {
 		t.Errorf("Allowed under a 128-bit volume key = %v, %v, want none (no cipher is formatted with it)", got, err)
 	}
 }
+
+
+// The default LUKS2 volume, aes-xts-plain64 with a 512-bit volume key, is
+// rated under that key: the two-key XTS shape is a LUKS2 volume key, so a
+// keyed cipher and key size check admits it and reports the format
+// default, while other AES operations keep their key sizes (finding 2 of
+// #3319 round 12).
+func TestAllowed_LUKS2DefaultVolumeKey512(t *testing.T) {
+	key := &Key{Algorithm: Name(types.AlgorithmAES), Bits: 512}
+	ciphers := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
+	got, err := Allowed(UseLUKS2Cipher, ciphers, nil, nil, key)
+	if err != nil || !got.Contains("aes-xts-plain64") || got.Contains("aes-cbc-essiv:sha256") {
+		t.Fatalf("Allowed LUKS2 ciphers under a 512-bit volume key = %v, %v, want aes-xts-plain64 only", got, err)
+	}
+	if _, err := Choose(UseLUKS2Cipher, got, nil, nil, key); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose LUKS2 cipher under a 512-bit volume key = %v, want ErrFormatDefault", err)
+	}
+	pol := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, MinStrength: 256}}}
+	if got, err := Allowed(UseLUKS2Cipher, ciphers, pol, nil, key); err != nil || !got.Contains("aes-xts-plain64") {
+		t.Errorf("Allowed under a 512-bit volume key and 256-bit minimum = %v, %v, want aes-xts-plain64", got, err)
+	}
+	sizes := NewSet("256", "512")
+	got, err = Allowed(UseLUKS2KeySize, sizes, nil, nil, key)
+	if err != nil || !got.Contains("512") || got.Contains("256") {
+		t.Fatalf("Allowed LUKS2 key sizes under a 512-bit volume key = %v, %v, want 512 only", got, err)
+	}
+	if _, err := Choose(UseLUKS2KeySize, got, nil, nil, key); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose LUKS2 key size under a 512-bit volume key = %v, want ErrFormatDefault", err)
+	}
+	if _, err := Allowed(UseImageLayerCipher, NewSet(ocicryptDefaultCipher), nil, nil, key); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("Allowed image layer cipher under a 512-bit AES key = %v, want ErrInvalidKey", err)
+	}
+}
+
+// A keyed LUKS2 key size check admits only the supplied volume key's own
+// size: a policy allowing "512" leaves nothing under a 256-bit volume key,
+// and no 512-bit format default is reported (finding 3 of #3319 round 12).
+func TestAllowed_LUKS2KeySizeIsTheVolumeKeySize(t *testing.T) {
+	key := &Key{Algorithm: Name(types.AlgorithmAES), Bits: 256}
+	sizes := NewSet("256", "512")
+	pol := &Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, Allowed: []Name{"512"}}}}
+	got, err := Allowed(UseLUKS2KeySize, sizes, pol, nil, key)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("Allowed under a 256-bit volume key and a 512-only policy = %v, %v, want none", got, err)
+	}
+	if c, err := Choose(UseLUKS2KeySize, sizes, pol, nil, key); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Errorf("Choose = %q, %v, want ErrNoAllowedAlgorithm", c, err)
+	}
+	got, err = Allowed(UseLUKS2KeySize, sizes, nil, nil, key)
+	if err != nil || !got.Contains("256") || got.Contains("512") {
+		t.Errorf("Allowed under a 256-bit volume key = %v, %v, want 256 only", got, err)
+	}
+}

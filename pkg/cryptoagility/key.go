@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -92,6 +93,22 @@ func (k *Key) Strength() (int, error) {
 		return bits, nil
 	}
 	return 0, fmt.Errorf("%w: key algorithm %q", ErrUnknownAlgorithm, string(k.Algorithm))
+}
+
+
+// strengthFor rates the key for the use, as Allowed and Choose do before
+// anything else: Strength, except that a LUKS2 cipher or key size check
+// takes a volume key of the two-key AES-XTS shape, 512 bits split into
+// two AES-256 halves, rated at 256 bits (luks2CipherKeyBits), which no
+// other AES operation takes. A 256-bit volume key is an AES-256 key for
+// aes-cbc-essiv:sha256 and two AES-128 halves for AES-XTS, which
+// effectiveStrength reads from the key size.
+func (k *Key) strengthFor(use Use) (int, error) {
+	if k != nil && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == 2*types.AESKeySize256 &&
+		(use == UseLUKS2Cipher || use == UseLUKS2KeySize) {
+		return Strength(KindLUKS2KeySize, Name(strconv.Itoa(k.Bits)))
+	}
+	return k.Strength()
 }
 
 // KeyFromPublic returns the Key of a public key, so a policy limits the
@@ -178,7 +195,9 @@ func usesRSA(kind Kind, name Name) bool {
 // name is usable only under a key of that algorithm, and a curve only
 // under a key on it (an ECDSA key's Curve, Ed25519 for an Ed25519 key),
 // so a certificate key or curve policy evaluated with a key admits the
-// key's own parameters alone.
+// key's own parameters alone. A LUKS2 cipher is usable only under a
+// volume key of a size it is formatted with, and a LUKS2 key size only
+// under a volume key of that size.
 func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	if k.Names != nil && !k.Names.Contains(name) {
 		return false
@@ -193,6 +212,8 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 		return k.Algorithm == Name(types.AlgorithmECDSA) && k.Curve != "" && name == k.Curve
 	case KindLUKS2Cipher:
 		return k.Algorithm == Name(types.AlgorithmAES) && slices.Contains(luks2CipherKeyBits[name], k.Bits)
+	case KindLUKS2KeySize:
+		return k.Algorithm == Name(types.AlgorithmAES) && name == Name(strconv.Itoa(k.Bits))
 	case KindAEAD, KindOCICryptCipher:
 		bits, ok := aeadAESKeyBits[name]
 		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits

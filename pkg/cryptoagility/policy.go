@@ -358,7 +358,7 @@ func validatedCall(use Use, operator, tenant *Policy, key *Key) (op, tn *UsePoli
 		return nil, nil, 0, fmt.Errorf("tenant policy: %w", err)
 	}
 	if key != nil {
-		if keyBits, err = key.Strength(); err != nil {
+		if keyBits, err = key.strengthFor(use); err != nil {
 			return nil, nil, 0, err
 		}
 	}
