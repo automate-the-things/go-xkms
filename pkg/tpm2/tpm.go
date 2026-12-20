@@ -373,6 +373,12 @@ type TPM2 struct {
 	cacheOwnedIAK    *types.KeyAttributes
 	cacheOwnedIDevID *types.KeyAttributes
 	cacheOwnedLAK    *types.KeyAttributes
+	// reopenEKAuth is the endorsement hierarchy authorization the EK held
+	// when installTransport dropped it: a reconnect leaves the TPM's
+	// hierarchy auth unchanged, and a persistent EK read back from the TPM
+	// carries none (see EKAttributes). Every TPM2_Clear path forgets it,
+	// since the clear resets that authorization.
+	reopenEKAuth types.Password
 	lakAttrs         *types.KeyAttributes
 	logger           *slog.Logger
 	policyDigest     tpm2.TPM2BDigest
@@ -630,7 +636,12 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	live.mu.Unlock()
 
 	tpm.releaseReplaced(old, sim, conn, device)
+	ekAuth := tpm.reopenEKAuth
+	if tpm.ekAttrs != nil && tpm.ekAttrs.TPMAttributes != nil && tpm.ekAttrs.TPMAttributes.HierarchyAuth != nil {
+		ekAuth = tpm.ekAttrs.TPMAttributes.HierarchyAuth
+	}
 	tpm.dropHierarchyCache()
+	tpm.reopenEKAuth = ekAuth
 	// An attached platform key store describes the old TPM's SRK and holds
 	// credentials confirmed against it: rebind it to the new TPM.
 	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {

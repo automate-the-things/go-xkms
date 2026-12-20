@@ -370,6 +370,15 @@ func (tpm *TPM2) EKAttributes() (*types.KeyAttributes, error) {
 				Curve: eccCurve,
 			}
 		}
+
+		// The TPM's public area carries no hierarchy authorization. A
+		// persistent EK read back after a reconnect takes the endorsement
+		// authorization the dropped EK held (the SO PIN Provision or
+		// Install set); without it ActivateCredential and every other
+		// endorsement-authorized command would use an empty secret.
+		if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth == nil {
+			ekAttrs.TPMAttributes.HierarchyAuth = tpm.reopenEKAuth
+		}
 		tpm.ekAttrs = ekAttrs
 	}
 	return tpm.ekAttrs, nil

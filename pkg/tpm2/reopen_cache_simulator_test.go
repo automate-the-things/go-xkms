@@ -373,3 +373,48 @@ func TestReopen_LAKPasswordIsNotStranded(t *testing.T) {
 	require.NotSame(t, lak, rebuilt)
 	require.Empty(t, lak.Password.Bytes(), "the replaced LAK's password is stranded")
 }
+
+// TestReopen_ActivateCredentialKeepsTheEndorsementAuth proves a persistent
+// EK read back after a reconnect carries the endorsement hierarchy
+// authorization the dropped EK held: the TPM's public area has none, and
+// without it ActivateCredential authorizes the endorsement hierarchy with
+// an empty secret and fails on a TPM whose hierarchy has one.
+func TestReopen_ActivateCredentialKeepsTheEndorsementAuth(t *testing.T) {
+	h := newSimHarness(t, nil)
+
+	// Provision(nil) leaves the endorsement hierarchy with empty auth.
+	const endorsementAuth = "endorsement-auth-3348"
+	next, err := types.NewPassword([]byte(endorsementAuth))
+	require.NoError(t, err)
+	t.Cleanup(next.Clear)
+	endorsement := tpm2.TPMRHEndorsement
+	require.NoError(t, h.TPM.SetHierarchyAuth(nil, next, &endorsement))
+	// Install records the SO PIN on the cached EK the same way.
+	ekAttrs, err := h.TPM.EKAttributes()
+	require.NoError(t, err)
+	replaceHierarchyAuth(ekAttrs, next)
+
+	reconnect(h)
+	require.Nil(t, h.TPM.ekAttrs, "a reconnect drops the cached EK")
+
+	ekPub, err := h.TPM.EKRSA()
+	require.NoError(t, err)
+	iakAttrs, err := h.TPM.IAKAttributes()
+	require.NoError(t, err)
+	_, iakTPMPub, err := h.TPM.ReadHandle(iakAttrs.TPMAttributes.Handle)
+	require.NoError(t, err)
+	iak2B := tpm2.New2B(iakTPMPub)
+
+	secret := []byte("reopen-activation-secret-32bytes")
+	blob, encSecret, _, err := h.TPM.MakeCredentialWithExternalEK(
+		selfSignedCertForKey(t, ekPub), iak2B.Bytes(), secret)
+	require.NoError(t, err)
+
+	recovered, err := h.TPM.ActivateCredential(blob, encSecret)
+	require.NoError(t, err, "ActivateCredential right after a reconnect")
+	require.Equal(t, secret, recovered)
+
+	// TPM2_Clear resets the endorsement authorization: nothing is kept.
+	require.NoError(t, h.TPM.Clear(nil))
+	require.Nil(t, h.TPM.reopenEKAuth, "a clear forgets the endorsement authorization")
+}

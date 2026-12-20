@@ -55,6 +55,7 @@ func (tpm *TPM2) Clear(lockoutAuth []byte) error {
 // releases them (see rebuildCacheOwned).
 func (tpm *TPM2) dropHierarchyCache() {
 	tpm.ekAttrs = nil
+	tpm.reopenEKAuth = nil
 	tpm.ekECCPubKey = nil
 	tpm.ekRSAPubKey = nil
 	tpm.iakAttrs = nil
