@@ -16,9 +16,13 @@ package ca
 import (
 	"context"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/stretchr/testify/assert"
@@ -106,7 +110,10 @@ func TestTLSPeer_RefusesACARequest(t *testing.T) {
 		require.ErrorIs(t, validator.ValidateTemplate(&x509.Certificate{IsCA: true}), ErrCARequestNotPermitted)
 		err := validator.ValidateTemplate(&x509.Certificate{ExtraExtensions: []pkix.Extension{{Id: oidBasicConstraintsExt}}})
 		require.ErrorIs(t, err, ErrCARequestNotPermitted)
-		require.NoError(t, validator.ValidateTemplate(&x509.Certificate{BasicConstraintsValid: true}))
+		require.NoError(t, validator.ValidateTemplate(&x509.Certificate{
+			BasicConstraintsValid: true,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		}))
 	})
 }
 
@@ -128,4 +135,31 @@ func TestTLSPeer_TenantSPIFFEAsClient(t *testing.T) {
 			require.ErrorIs(t, err, spiffe.ErrTenantIsClusterTrustDomain)
 		})
 	}
+}
+
+
+// TestTLSPeer_RefusesExtKeyUsageOverride checks that a caller-supplied
+// extended key usage extension, which crypto/x509 would sign in place of the
+// profile's, is refused through Issuer.Issue, and that a template missing one
+// of the two usages is refused.
+func TestTLSPeer_RefusesExtKeyUsageOverride(t *testing.T) {
+	key := newECKey(t, elliptic.P256())
+	clientOnly, err := asn1.Marshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 2}})
+	require.NoError(t, err)
+
+	cert, err := (&Issuer{Signer: key}).Issue(rand.Reader, &CertificateSpec{
+		Serial:          big.NewInt(1),
+		Subject:         pkix.Name{CommonName: "agent-01"},
+		NotBefore:       time.Now(),
+		NotAfter:        time.Now().Add(time.Hour),
+		PublicKey:       key.Public(),
+		Profile:         NewTLSPeerProfile(),
+		ExtraExtensions: []pkix.Extension{{Id: oidExtKeyUsageExt, Value: clientOnly}},
+	})
+	assert.Nil(t, cert)
+	require.ErrorIs(t, err, ErrExtKeyUsageNotPermitted)
+
+	validator := NewTLSPeerProfile().(TemplateValidator)
+	err = validator.ValidateTemplate(&x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	require.ErrorIs(t, err, ErrExtKeyUsageNotPermitted)
 }

@@ -17,6 +17,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"math/big"
+	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -95,7 +96,10 @@ func (p *tlsPeerProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 }
 
 // ValidateTemplate implements TemplateValidator: the finished certificate
-// must not be a CA, whatever the issuing caller added.
+// must not be a CA and must keep both serverAuth and clientAuth, whatever the
+// issuing caller added. crypto/x509 lets a supplied extension take the place
+// of the one it generates, so an extended key usage or basic constraints
+// extension of the caller's own is refused.
 func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
 	if template.IsCA {
 		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate asserts cA"}
@@ -104,6 +108,12 @@ func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
 		if ext.Id.Equal(oidBasicConstraintsExt) {
 			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate carries its own basic constraints extension"}
 		}
+		if ext.Id.Equal(oidExtKeyUsageExt) {
+			return &errs.Detail{Err: ErrExtKeyUsageNotPermitted, Detail: p.name + ": the certificate carries its own extended key usage extension"}
+		}
+	}
+	if !slices.Contains(template.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || !slices.Contains(template.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		return &errs.Detail{Err: ErrExtKeyUsageNotPermitted, Detail: p.name + ": the certificate must carry both serverAuth and clientAuth"}
 	}
 	return nil
 }
