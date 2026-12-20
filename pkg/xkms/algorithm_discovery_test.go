@@ -920,6 +920,51 @@ func TestAlgorithms_CertificateKeyDefaultIsASubjectKey(t *testing.T) {
 	assert.Empty(t, out.Uses[1].Default)
 }
 
+
+// TestAlgorithms_CertificateKeyAllowedListsOnlySubjectKeys: an ML-KEM key a
+// backend declares cannot sign a CSR or be certified by the unit
+// certificate profile, so it is no unit-certificate-key a client may pick,
+// and a curve no listed key fits is no unit-certificate-curve.
+func TestAlgorithms_CertificateKeyAllowedListsOnlySubjectKeys(t *testing.T) {
+	const mlkem = "ML-KEM-768"
+	resp := &types.AlgorithmsResponse{
+		Signing: []types.AlgorithmInfo{
+			{Algorithm: string(types.AlgorithmECDSA), Curves: []string{string(types.CurveP256)}, Backends: []string{"tpm2"}},
+			{Algorithm: string(types.AlgorithmRSA), KeySizes: []int{types.RSAKeySize3072}, Backends: []string{"tpm2"}},
+		},
+		KeyEncapsulation: []types.AlgorithmInfo{{Algorithm: mlkem, Backends: []string{"software"}}},
+	}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
+	require.NoError(t, err)
+	var keyAllowed, curveAllowed []string
+	for _, u := range got.Uses {
+		switch cryptoagility.Use(u.Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			keyAllowed = u.Allowed
+		case cryptoagility.UseUnitCertificateCurve:
+			curveAllowed = u.Allowed
+		}
+	}
+	assert.NotContains(t, keyAllowed, mlkem, "ML-KEM is no certificate subject key")
+	assert.Contains(t, keyAllowed, string(types.AlgorithmECDSA))
+	assert.Contains(t, keyAllowed, string(types.AlgorithmRSA))
+	assert.Equal(t, []string{string(types.CurveP256)}, curveAllowed)
+
+	// An RSA-only key list leaves no curve to publish.
+	rsaOnly := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseUnitCertificateKey,
+		Allowed: []cryptoagility.Name{cryptoagility.Name(types.AlgorithmRSA)}}}}
+	got, err = allowedAlgorithms(resp, "tenant-a", rsaOnly, nil, nil, nil)
+	require.NoError(t, err)
+	for _, u := range got.Uses {
+		switch cryptoagility.Use(u.Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			assert.Equal(t, []string{string(types.AlgorithmRSA)}, u.Allowed)
+		case cryptoagility.UseUnitCertificateCurve:
+			assert.Empty(t, u.Allowed, "no listed key takes a curve")
+		}
+	}
+}
+
 // A service built with NewService, the embedded entry point, discovers
 // from its own backends, not the process-wide service's: with no global
 // service it still advertises its CA key's issuer signature and default.

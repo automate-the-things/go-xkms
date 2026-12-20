@@ -562,6 +562,26 @@ func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenan
 		}
 		return string(chosen)
 	}
+	// The profile's limits bound what is published, not only the default:
+	// a key the CSR cannot carry, or an on-curve key with no admitted
+	// curve, leaves the key list, and a curve no remaining key fits leaves
+	// the curve list.
+	keys := make([]string, 0, len(keyUse.Allowed))
+	for _, a := range keyUse.Allowed {
+		if certificateSubjectKeys[a] && (!onCurve(a) || len(curvesFor(a)) > 0) {
+			keys = append(keys, a)
+		}
+	}
+	curves := make([]string, 0, len(curveUse.Allowed))
+	for _, c := range curveUse.Allowed {
+		for _, a := range keys {
+			if onCurve(a) && fits(a, c) {
+				curves = append(curves, c)
+				break
+			}
+		}
+	}
+	keyUse.Allowed, curveUse.Allowed = keys, curves
 	alg, curve := keyUse.Default, curveUse.Default
 	if alg == "" {
 		curveUse.Default = ""
