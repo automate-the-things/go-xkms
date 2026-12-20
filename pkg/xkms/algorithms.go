@@ -203,6 +203,7 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		au.Default = useDefault(use, supported, allowed, operator, tenantPolicy, signer)
 		out.Uses = append(out.Uses, au)
 	}
+	compatibleLUKS2Defaults(out, operator, tenantPolicy)
 	return out, nil
 }
 
@@ -286,6 +287,53 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 		}
 	}
 	return out, nil
+}
+
+// luks2CipherKeySizes are the volume key sizes go-luks2 formats each
+// LUKS2 cipher with (cryptoagility.LUKS2Identifiers): AES-XTS with a 256-
+// or 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key.
+var luks2CipherKeySizes = map[string][]string{
+	"aes-xts-plain64":      {"256", "512"},
+	"aes-cbc-essiv:sha256": {"256"},
+}
+
+// compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
+// of out together, so the advertised pair can be formatted: a key size
+// default the cipher default does not take is replaced by the choice
+// among the allowed key sizes the cipher takes, and with none such
+// neither default is reported.
+func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
+	var cipher, size *types.AllowedUse
+	for i := range out.Uses {
+		switch cryptoagility.Use(out.Uses[i].Use) {
+		case cryptoagility.UseLUKS2Cipher:
+			cipher = &out.Uses[i]
+		case cryptoagility.UseLUKS2KeySize:
+			size = &out.Uses[i]
+		}
+	}
+	if cipher == nil || size == nil || cipher.Default == "" || size.Default == "" {
+		return
+	}
+	takes := luks2CipherKeySizes[cipher.Default]
+	if slices.Contains(takes, size.Default) {
+		return
+	}
+	compatible := make(cryptoagility.Set)
+	for _, n := range size.Allowed {
+		if slices.Contains(takes, n) {
+			compatible[cryptoagility.Name(n)] = struct{}{}
+		}
+	}
+	chosen, err := cryptoagility.Choose(cryptoagility.UseLUKS2KeySize, compatible, operator, tenantPolicy, nil)
+	switch {
+	case errors.Is(err, cryptoagility.ErrFormatDefault) && slices.Contains(takes, cryptoagility.UseLUKS2KeySize.FormatDefault()):
+		size.Default = cryptoagility.UseLUKS2KeySize.FormatDefault()
+	case err == nil:
+		size.Default = string(chosen)
+	default:
+		cipher.Default, size.Default = "", ""
+	}
 }
 
 // useDefault is the default a call of the use would select, "" when it
