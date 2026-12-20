@@ -117,6 +117,18 @@ func (m *MockKeyVaultClient) CreateKeyCallCount(name string) int {
 	return m.createCalls[name]
 }
 
+// TotalCreateKeyCalls reports how many times CreateKey has been called for
+// any name, so a test can assert no key was created under any vault name.
+func (m *MockKeyVaultClient) TotalCreateKeyCalls() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	total := 0
+	for _, n := range m.createCalls {
+		total += n
+	}
+	return total
+}
+
 // LastImportKey returns the key name and JSON Web Key from the most recent
 // ImportKey call, letting tests assert exactly what was sent to Azure Key
 // Vault without reaching into the mock's internal placeholder key state.
