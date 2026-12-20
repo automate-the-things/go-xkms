@@ -570,11 +570,11 @@ type Option func(*Appraiser)
 //	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
 //
 // is read as one snapshot, and the result names the signed trust-root
-// lists it was judged by. Any other PlatformRootLister is read as before,
-// its quarantine and removals apart (see listedWithdrawals), and the
-// result names no list. A store whose roots can move back and forth
-// between quarantine and removal while an appraisal reads them, or that
-// holds signed lists, adds the PlatformRootSnapshot method.
+// lists it was judged by. A truststore.RootListPositioner (an adapter
+// embedding a DAOStore) is read with its positions on both sides of its
+// withdrawals; an unreadable or unsettled position fails the appraisal.
+// Any other PlatformRootLister is read apart (see listedWithdrawals) and
+// names no list. A store whose roots move, or that holds lists, adds it.
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
@@ -1506,7 +1506,8 @@ func init() {
 // apart from the withdrawals could report a list the verdict was not
 // judged by. A store that can is read once, as one snapshot (the
 // trust-root store's own reader through rootsnapshot, or a store's own
-// PlatformRootSnapshot method). A plain PlatformRootLister is read by
+// PlatformRootSnapshot method). A list-aware store without one is read by
+// positionedWithdrawals; a plain PlatformRootLister is read by
 // listedWithdrawals and reports no positions.
 func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
@@ -1530,6 +1531,12 @@ func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]stru
 		quarantined, removed, positions = snap.Quarantined, snap.Removed, snap.Positions
 	case platformRootSnapshotter:
 		quarantined, removed, positions, err = roots.PlatformRootSnapshot(ctx)
+	case truststore.RootListPositioner:
+		// A list-aware store without a snapshot method (an adapter
+		// embedding *truststore.DAOStore): its withdrawals are judged by
+		// its lists, so the verdict reports their positions, read on both
+		// sides of the withdrawals.
+		quarantined, removed, positions, err = positionedWithdrawals(ctx, a.platformRoots, roots)
 	default:
 		quarantined, removed, err = listedWithdrawals(roots)
 	}
@@ -1557,6 +1564,59 @@ type platformRootSnapshotter interface {
 // it moves. A root moving back and forth during one read can still be
 // missed: a store whose roots can is read through PlatformRootSnapshot
 // instead.
+// maxPositionedReads bounds the reads of positionedWithdrawals.
+const maxPositionedReads = 5
+
+// positionedWithdrawals reads the withdrawals of a list-aware store that has
+// no snapshot method, and the positions of the lists they are judged by:
+// the positions are read before and after the withdrawals, and the read is
+// made again until they are the same, so the positions reported name the
+// lists held throughout the read. An error reading them, or lists that
+// change during every read, fails the appraisal: a list-governed verdict
+// is never reported without its position (docs/SPEC.md
+// trust-root-list-sync).
+func positionedWithdrawals(ctx context.Context, roots truststore.PlatformRootLister, lists truststore.RootListPositioner) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	for attempt := 0; attempt < maxPositionedReads; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		before, err := lists.RootListPositions()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		quarantined, removed, err = listedWithdrawals(roots)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		after, err := lists.RootListPositions()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if slices.EqualFunc(before, after, sameRootListPosition) {
+			return quarantined, removed, judgedPositions(after), nil
+		}
+	}
+	return nil, nil, nil, errors.New("trust-root lists changed during every read")
+}
+
+// sameRootListPosition reports whether a and b name the same list.
+func sameRootListPosition(a, b truststore.RootListPosition) bool {
+	return a.Purpose == b.Purpose && a.Authority == b.Authority && a.Sequence == b.Sequence && a.Digest == b.Digest && a.IssuedAt.Equal(b.IssuedAt)
+}
+
+// judgedPositions returns the positions of the lists an attestation-key
+// judgement reads, the quarantine list and the tpm-manufacturer list, as a
+// trust-root store snapshot reports them; nil when none is held.
+func judgedPositions(positions []truststore.RootListPosition) []truststore.RootListPosition {
+	var judged []truststore.RootListPosition
+	for _, position := range positions {
+		if position.Purpose == truststore.PurposeSynced || position.Purpose == truststore.PurposeTPMManufacturer {
+			judged = append(judged, position)
+		}
+	}
+	return judged
+}
+
 func listedWithdrawals(roots truststore.PlatformRootLister) (quarantined, removed []string, err error) {
 	before, err := roots.CertificatesByPurpose(truststore.PurposeSynced)
 	if err != nil {
