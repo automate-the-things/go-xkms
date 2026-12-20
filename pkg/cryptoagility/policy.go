@@ -137,8 +137,10 @@ func (p *Policy) forUse(u Use) *UsePolicy {
 // permits reports whether the use policy lets a name of the kind into new
 // use under the key, nil for a call that names no key. The name's
 // strength is bounded by the key's (keyBits, used when key is not nil)
-// and an RSA name's modulus is the key's. A nil use policy permits
-// everything.
+// and an RSA name's modulus is the key's. With no key an RSA name is held
+// to a minimum strength at what a supported modulus can reach
+// (achievableRSAStrength), not at the smallest one. A nil use policy
+// permits everything.
 func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	if up == nil {
 		return true
@@ -153,6 +155,9 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	}
 	if up.MinStrength > 0 {
 		bits, err := effectiveStrength(kind, name, key, keyBits)
+		if key == nil && usesRSA(kind, name) {
+			bits, err = achievableRSAStrength(kind, name)
+		}
 		if err != nil || bits < up.MinStrength {
 			return false
 		}
@@ -320,6 +325,17 @@ func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
 		return min(keyBits, out/2), nil
 	}
 	return keyBits, nil
+}
+
+// achievableRSAStrength rates a name that uses an RSA key for a call that
+// names no key (the policy set: policystore.Within, discovery): the
+// strength it reaches under the largest modulus Key.Strength rates (SP
+// 800-57 Table 2, 15360 bits), as rsaKeyedStrength rates it under a key.
+// The policy set holds every RSA name some supported key size can bring
+// to a minimum, and the call's key narrows it (contract §4): a keyed
+// Allowed never admits an RSA name the keyless one leaves out.
+func achievableRSAStrength(kind Kind, name Name) (int, error) {
+	return rsaKeyedStrength(kind, name, rsaStrength[0].bits)
 }
 
 // RSAModulusPermitted reports whether an RSA key of modulus bits may be

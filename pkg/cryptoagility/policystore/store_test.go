@@ -214,6 +214,23 @@ func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
 	assert.NoError(t, Within(tenant, operator))
 }
 
+// TestWithin_RSANamesUnderAMinimumStrength: an operator strength minimum
+// does not refuse a tenant allow-list of RSA names a supported modulus
+// brings to it (a 3072-bit key reaches 128 bits), while a name its digest
+// keeps below the minimum stays refused.
+func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
+	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinStrength: 128},
+	}}
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
+	}}
+	assert.NoError(t, Within(tenant, operator))
+	operator.Uses[0].MinStrength = 192
+	assert.ErrorIs(t, Within(tenant, operator), ErrWiderThanOperator)
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
