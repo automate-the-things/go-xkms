@@ -368,7 +368,8 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	// AES-XTS is as strong as its key size: a 192-bit minimum on both the
 	// cipher and the key size keeps AES-XTS with its 512-bit key (256
 	// bits), and a cipher minimum the only allowed key size cannot reach
-	// with AES-XTS reports no pair.
+	// with AES-XTS switches to aes-cbc-essiv:sha256, which reaches it with
+	// that key size, and reports no pair when that cipher is retired too.
 	strong := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
 		{Use: cryptoagility.UseLUKS2Cipher, MinStrength: 192},
 		{Use: cryptoagility.UseLUKS2KeySize, MinStrength: 192}}}
@@ -379,7 +380,12 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	only256 := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 		Use: cryptoagility.UseLUKS2KeySize, Allowed: []cryptoagility.Name{"256"}}}}
 	cipher, size = defaults(cipherOnly, only256)
-	assert.Empty(t, cipher, "AES-XTS with a 256-bit key is 128 bits, under the cipher minimum")
+	assert.Equal(t, "aes-cbc-essiv:sha256", cipher, "AES-XTS with a 256-bit key is 128 bits, under the cipher minimum")
+	assert.Equal(t, "256", size)
+	noESSIV := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseLUKS2Cipher, MinStrength: 192, Retired: []cryptoagility.Retirement{{Name: "aes-cbc-essiv:sha256"}}}}}
+	cipher, size = defaults(noESSIV, only256)
+	assert.Empty(t, cipher, "no allowed cipher reaches the minimum with a 256-bit key")
 	assert.Empty(t, size)
 	assert.Equal(t, 256, luks2PairStrength("aes-xts-plain64", "512"))
 	assert.Equal(t, 128, luks2PairStrength("aes-xts-plain64", "256"))

@@ -366,6 +366,14 @@ func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
 // default that does not fit the cipher default is replaced by the choice
 // among the allowed key sizes that do, and with none such neither default
 // is reported.
+// compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
+// of out together, from the allowed cipher and key size pairs that can be
+// formatted and meet the cipher's minimum strength as configured
+// (luks2PairStrength): a cipher default no allowed key size fits is
+// replaced by the choice among the allowed ciphers some allowed key size
+// fits, a key size default that does not fit the cipher is replaced by the
+// choice among the allowed key sizes that do, and with no such pair
+// neither default is reported.
 func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var cipher, size *types.AllowedUse
 	for i := range out.Uses {
@@ -379,28 +387,53 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 	if cipher == nil || size == nil || cipher.Default == "" || size.Default == "" {
 		return
 	}
-	takes, minimum := luks2CipherKeySizes[cipher.Default], luks2CipherMinimum(operator, tenantPolicy)
-	fits := func(n string) bool {
-		return slices.Contains(takes, n) && luks2PairStrength(cipher.Default, n) >= minimum
+	minimum := luks2CipherMinimum(operator, tenantPolicy)
+	fits := func(c, n string) bool {
+		return slices.Contains(luks2CipherKeySizes[c], n) && luks2PairStrength(c, n) >= minimum
 	}
-	if fits(size.Default) {
+	if fits(cipher.Default, size.Default) {
 		return
 	}
-	compatible := make(cryptoagility.Set)
-	for _, n := range size.Allowed {
-		if fits(n) {
-			compatible[cryptoagility.Name(n)] = struct{}{}
+	sizesFor := func(c string) cryptoagility.Set {
+		set := make(cryptoagility.Set)
+		for _, n := range size.Allowed {
+			if fits(c, n) {
+				set[cryptoagility.Name(n)] = struct{}{}
+			}
 		}
+		return set
 	}
-	chosen, err := cryptoagility.Choose(cryptoagility.UseLUKS2KeySize, compatible, operator, tenantPolicy, nil)
-	switch {
-	case errors.Is(err, cryptoagility.ErrFormatDefault) && fits(cryptoagility.UseLUKS2KeySize.FormatDefault()):
-		size.Default = cryptoagility.UseLUKS2KeySize.FormatDefault()
-	case err == nil:
-		size.Default = string(chosen)
-	default:
+	// choose is the default a use takes among the names of set, "" with
+	// none (Choose, the format's own value when it defers to it).
+	choose := func(use cryptoagility.Use, set cryptoagility.Set) string {
+		chosen, err := cryptoagility.Choose(use, set, operator, tenantPolicy, nil)
+		switch {
+		case errors.Is(err, cryptoagility.ErrFormatDefault) && set.Contains(cryptoagility.Name(use.FormatDefault())):
+			return use.FormatDefault()
+		case err == nil:
+			return string(chosen)
+		}
+		return ""
+	}
+	c := cipher.Default
+	if len(sizesFor(c)) == 0 {
+		ciphers := make(cryptoagility.Set)
+		for _, a := range cipher.Allowed {
+			if len(sizesFor(a)) > 0 {
+				ciphers[cryptoagility.Name(a)] = struct{}{}
+			}
+		}
+		c = choose(cryptoagility.UseLUKS2Cipher, ciphers)
+	}
+	n := size.Default
+	if c != "" && !fits(c, n) {
+		n = choose(cryptoagility.UseLUKS2KeySize, sizesFor(c))
+	}
+	if c == "" || n == "" {
 		cipher.Default, size.Default = "", ""
+		return
 	}
+	cipher.Default, size.Default = c, n
 }
 
 // useDefault is the default a call of the use would select, "" when it
