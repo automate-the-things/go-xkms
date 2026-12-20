@@ -457,6 +457,8 @@ func TestPolicyValidate(t *testing.T) {
 		{"negative strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: -1}}}, ErrInvalidPolicy},
 		{"negative RSA modulus", &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinRSAModulus: -1}}}, ErrInvalidPolicy},
 		{"negative hash output", &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: -1}}}, ErrInvalidPolicy},
+		{"strength above the largest minimum", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: MaxPolicyBits + 1}}}, ErrInvalidPolicy},
+		{"largest strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: MaxPolicyBits}}}, nil},
 		{"unknown class", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, RequiredClass: Class(9)}}}, ErrInvalidPolicy},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
