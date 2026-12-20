@@ -169,44 +169,65 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 // declaredSymmetricKeys returns the AES keys the configured backends
 // declare (Capabilities.KeyAlgorithms.Symmetric), one per key size, so a
 // key-service wrap under an AES key is offered only where a backend holds
-// one. A ChaCha20 key wraps nothing and is left out. WrapKeyByID performs
-// AES-KW and AES-KWP with the wrapping key's raw material
-// (rawSymmetricWrappingKey), which only some backends release
-// (rawSymmetricBackends): an AES key of any other backend carries the
-// names it can be used with, every name less those wraps
-// (rawMaterialWraps), so discovery never offers AES_256_KWP on an AWS KMS
-// key whose Raw always fails. A key size some backend holds with raw
-// material keeps every wrap.
+// one. A ChaCha20 key wraps nothing and is left out. What a backend can
+// wrap is decided by its provider's type (KeyProvider().Type()), never by
+// the instance name it is registered under. WrapKeyByID performs AES-KW
+// and AES-KWP with the wrapping key's raw material
+// (rawSymmetricWrappingKey), which only some providers release
+// (rawSymmetricBackends), and AES-GCM through the key's encrypter, whose
+// nonce and tag only some providers return apart from the ciphertext
+// (framedAEADBackends). An AES key carries the names it can be used with:
+// every name less the wraps no backend holding that key size can perform
+// (rawMaterialWraps, framedAEADWraps), so discovery never offers
+// AES_256_KWP or AES_GCM on an AWS KMS key whose Raw always fails and
+// whose ciphertext is one opaque blob. A key size some backend holds with
+// raw material, or with a framed AEAD, keeps those wraps.
 func (s *XKMSService) declaredSymmetricKeys() []*cryptoagility.Key {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	raw := make(map[int]bool)
+	framed := make(map[int]bool)
 	sizes := make(map[int]bool)
-	for name, b := range s.backends {
-		for _, alg := range b.KeyProvider().Capabilities().KeyAlgorithms.Symmetric {
+	for _, b := range s.backends {
+		if b == nil {
+			continue
+		}
+		provider := b.KeyProvider()
+		if provider == nil {
+			continue
+		}
+		// The provider's own type, never the configurable instance name
+		// the backend is registered under.
+		kind := provider.Type()
+		for _, alg := range provider.Capabilities().KeyAlgorithms.Symmetric {
 			switch alg {
 			case types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM:
 			default:
 				continue
 			}
 			sizes[alg.KeySize()] = true
-			if rawSymmetricBackends[types.BackendType(name)] {
+			if rawSymmetricBackends[kind] {
 				raw[alg.KeySize()] = true
+			}
+			if framedAEADBackends[kind] {
+				framed[alg.KeySize()] = true
 			}
 		}
 	}
 	var keys []*cryptoagility.Key
 	for _, bits := range slices.Sorted(maps.Keys(sizes)) {
 		key := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: bits}
-		if !raw[bits] {
-			key.Names = withoutRawMaterialWraps()
+		if !raw[bits] || !framed[bits] {
+			key.Names = withoutWraps(func(name cryptoagility.Name) bool {
+				return (!raw[bits] && rawMaterialWraps(name)) || (!framed[bits] && framedAEADWraps(name))
+			})
 		}
 		keys = append(keys, key)
 	}
 	return keys
 }
 
-// rawSymmetricBackends are the backends whose symmetric keys release their
+// rawSymmetricBackends are the providers whose symmetric keys release their
 // raw material in-process (types.SymmetricKey.Raw), the only ones
 // WrapKeyByID can run AES-KW and AES-KWP under: the software backends and
 // Azure Key Vault's local symmetric keys. AWS KMS, GCP KMS, Vault Transit,
@@ -225,16 +246,37 @@ func rawMaterialWraps(name cryptoagility.Name) bool {
 	return ok && (mech.kind == kindAESKW || mech.kind == kindAESKWP)
 }
 
-// withoutRawMaterialWraps is every name of the identifier tables (the
-// registry's, LUKS2's and the formats') less the wraps WrapKeyByID
-// performs with raw material (rawMaterialWraps): the names an AES key that
-// never releases its material can be used with.
-func withoutRawMaterialWraps() cryptoagility.Set {
+// framedAEADBackends are the providers whose AES-GCM encrypter returns the
+// 12-byte nonce and the tag apart from the ciphertext
+// (types.EncryptedData.Nonce and Tag), the framing wrapAESGCM needs: the
+// software backends, Azure Key Vault's local symmetric keys, PKCS#11
+// tokens and TPM 2.0. AWS KMS, GCP KMS, Vault Transit and the phone return
+// one opaque ciphertext blob and no nonce or tag.
+var framedAEADBackends = map[types.BackendType]bool{
+	types.BackendTypeSoftware:  true,
+	types.BackendTypeSymmetric: true,
+	types.BackendTypeAzureKV:   true,
+	types.BackendTypePKCS11:    true,
+	types.BackendTypeSoftHSM:   true,
+	types.BackendTypeTPM2:      true,
+}
+
+// framedAEADWraps reports whether WrapKeyByID performs the wrap through
+// the wrapping key's encrypter and frames its nonce and tag (AES-GCM).
+func framedAEADWraps(name cryptoagility.Name) bool {
+	mech, ok := wrapMechanisms[types.KeyWrapAlgorithm(name)]
+	return ok && mech.kind == kindAESGCM
+}
+
+// withoutWraps is every name of the identifier tables (the registry's,
+// LUKS2's and the formats') less the ones excluded reports: the names an
+// AES key can be used with when some wraps cannot run under it.
+func withoutWraps(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
 	set := make(cryptoagility.Set)
 	for _, ids := range [][]cryptoagility.Identifier{cryptoagility.Identifiers(),
 		cryptoagility.LUKS2Identifiers(), cryptoagility.FormatIdentifiers()} {
 		for _, id := range ids {
-			if !rawMaterialWraps(id.Name) {
+			if !excluded(id.Name) {
 				set[id.Name] = struct{}{}
 			}
 		}

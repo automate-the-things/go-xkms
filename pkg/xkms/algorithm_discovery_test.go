@@ -259,28 +259,37 @@ func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
 
-// symCapsBackend is a backend that declares the given capabilities and
-// nothing else: discovery reads only KeyProvider().Capabilities().
+// symCapsBackend is a backend whose provider is of the given type and
+// declares the given capabilities, and nothing else: discovery reads only
+// KeyProvider().Type() and KeyProvider().Capabilities().
 type symCapsBackend struct {
 	Backend
+	typ  types.BackendType
 	caps types.Capabilities
 }
 
-func (b symCapsBackend) KeyProvider() types.KeyProvider { return symCapsProvider{caps: b.caps} }
+func (b symCapsBackend) KeyProvider() types.KeyProvider {
+	return symCapsProvider{typ: b.typ, caps: b.caps}
+}
 
 type symCapsProvider struct {
 	types.KeyProvider
+	typ  types.BackendType
 	caps types.Capabilities
 }
 
+func (p symCapsProvider) Type() types.BackendType          { return p.typ }
 func (p symCapsProvider) Capabilities() types.Capabilities { return p.caps }
 
 // TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP: on an AWS
-// KMS-only deployment, whose AES key never releases its raw material,
-// discovery offers the AES-GCM wrap WrapKeyByID runs through the backend's
-// encrypter but not AES_256_KWP or AES_KWP, which it runs with the raw
-// key; a software backend's AES-256 key brings them back (finding 5 of
-// #3319 round 13).
+// KMS-only deployment, whose AES key never releases its raw material and
+// whose encrypter returns one opaque blob with no nonce or tag, discovery
+// offers no key-service wrap: not AES_256_KWP or AES_KWP, which
+// WrapKeyByID runs with the raw key, nor AES_GCM, whose framing needs the
+// nonce and tag apart; a software backend's AES-256 key brings them all
+// back (finding 5 of #3319 round 13, finding 5 of round 14). The backends
+// are registered under their own type names here; the alias test below
+// renames them.
 func TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP(t *testing.T) {
 	aes := types.Capabilities{KeyAlgorithms: types.KeyAlgorithms{Symmetric: []types.SymmetricAlgorithm{types.SymmetricAES256GCM}}}
 	resp := &types.AlgorithmsResponse{
@@ -300,16 +309,30 @@ func TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP(t *testing.T) {
 		t.Fatal("no key-service-wrap use")
 		return types.AllowedUse{}
 	}
-	u := wrapUse(map[string]Backend{string(types.BackendTypeAWSKMS): symCapsBackend{caps: aes}})
-	assert.Equal(t, []string{string(types.WrapAESGCM)}, u.Allowed)
-	assert.Equal(t, string(types.WrapAESGCM), u.Default)
+	aws := symCapsBackend{typ: types.BackendTypeAWSKMS, caps: aes}
+	software := symCapsBackend{typ: types.BackendTypeSoftware, caps: aes}
+	u := wrapUse(map[string]Backend{string(types.BackendTypeAWSKMS): aws})
+	assert.Empty(t, u.Allowed, "an AWS KMS AES key can perform no key-service wrap")
+	assert.Empty(t, u.Default)
 
 	u = wrapUse(map[string]Backend{
-		string(types.BackendTypeAWSKMS):   symCapsBackend{caps: aes},
-		string(types.BackendTypeSoftware): symCapsBackend{caps: aes},
+		string(types.BackendTypeAWSKMS):   aws,
+		string(types.BackendTypeSoftware): software,
 	})
 	assert.Equal(t, []string{string(types.WrapAES256KWP), string(types.WrapAESGCM), string(types.WrapAESKWP)}, u.Allowed)
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
+
+	// A PKCS#11 key frames its GCM nonce and tag but keeps its material.
+	u = wrapUse(map[string]Backend{"hsm": symCapsBackend{typ: types.BackendTypePKCS11, caps: aes}})
+	assert.Equal(t, []string{string(types.WrapAESGCM)}, u.Allowed)
+
+	// The registered name is a configurable alias: a software backend
+	// registered as tenant-store keeps every wrap, and an AWS KMS backend
+	// registered as software gains none (finding 6 of #3319 round 14).
+	u = wrapUse(map[string]Backend{"tenant-store": software})
+	assert.Equal(t, []string{string(types.WrapAES256KWP), string(types.WrapAESGCM), string(types.WrapAESKWP)}, u.Allowed)
+	u = wrapUse(map[string]Backend{string(types.BackendTypeSoftware): aws})
+	assert.Empty(t, u.Allowed, "an AWS KMS backend named software is still AWS KMS")
 }
 
 // TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
