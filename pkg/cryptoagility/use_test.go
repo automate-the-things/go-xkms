@@ -612,7 +612,6 @@ func TestAllowed_LUKS2CipherKeyedByVolumeKeySize(t *testing.T) {
 	}
 }
 
-
 // The default LUKS2 volume, aes-xts-plain64 with a 512-bit volume key, is
 // rated under that key: the two-key XTS shape is a LUKS2 volume key, so a
 // keyed cipher and key size check admits it and reports the format

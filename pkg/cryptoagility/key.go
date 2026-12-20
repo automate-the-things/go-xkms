@@ -95,7 +95,6 @@ func (k *Key) Strength() (int, error) {
 	return 0, fmt.Errorf("%w: key algorithm %q", ErrUnknownAlgorithm, string(k.Algorithm))
 }
 
-
 // strengthFor rates the key for the use, as Allowed and Choose do before
 // anything else: Strength, except that a LUKS2 cipher or key size check
 // takes a volume key of the two-key AES-XTS shape, 512 bits split into
