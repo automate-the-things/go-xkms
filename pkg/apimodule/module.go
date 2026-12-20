@@ -49,6 +49,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
@@ -326,6 +327,17 @@ func WithCA(cfg *ca.MultiIdentityCAConfig) Option {
 	}
 }
 
+// WithCAIssuanceLog gives the Certificate Authority enabled by WithCA its
+// transparency log: every certificate it issues has its cert-issued entry
+// written to log before it is stored or returned, and a failed append
+// refuses the issuance. Without it, the CA issues with no log entry and
+// compose.BuildCA logs a warning saying so on the default logger.
+func WithCAIssuanceLog(log ca.IssuanceLog) Option {
+	return func(m *Module) {
+		m.caIssuanceLog = log
+	}
+}
+
 // WithVTPM makes vtpm mode available to the TPM policy service a self-built
 // module composes when its XKMSService has a TPM2 backend: each vtpm-mode
 // tenant's objects live in a virtual TPM (swtpm) the module's process
@@ -380,6 +392,7 @@ type Module struct {
 	platformSealer         *compose.PlatformSealer
 	credentialStrategy     string
 	caConfig               *ca.MultiIdentityCAConfig
+	caIssuanceLog          ca.IssuanceLog
 	vtpm                   *vtpm.Config
 
 	uiPrefix       string
@@ -503,7 +516,7 @@ func (m *Module) Name() string { return ModuleName }
 // resolver yields a service, every RPC answers codes.Unavailable — fail-safe,
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(lazyServiceDesc(&pb.KeystoreService_ServiceDesc, m.keystore), nil)
+	reg.RegisterService(lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore), nil)
 }
 
 // PublicGRPCMethods declares the KeystoreService RPCs that must be reachable

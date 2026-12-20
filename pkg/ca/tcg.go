@@ -65,8 +65,14 @@ var tcgNotAfter = func() time.Time {
 // the CA's TPM endorsement intermediate signs it, never the TLS issuer: a CA
 // without one refuses with ErrEndorsementIssuerNotConfigured.
 func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// The CA's endorsement issuer is held to its own chain's expiry, never
+	// to the selected TLS issuer's (#3413); a tenant signer has its own.
+	issuerCN := ""
+	if request == nil || request.Signer == nil {
+		issuerCN = ca.endorsementIssuerCN()
+	}
+	if err := ca.resumeAwaitingFor(ctx, true, issuerCN); err != nil {
+		return nil, err
 	}
 	if ekPubKey == nil {
 		return nil, ErrTCGInvalidPublicKey
@@ -86,6 +92,11 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
+
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
@@ -237,6 +248,20 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	return cert, nil
 }
 
+// endorsementIssuerCN is the common name of the configured TPM endorsement
+// issuer, "" when none is configured.
+func (ca *CA) endorsementIssuerCN() string {
+	if ca.config == nil {
+		return ""
+	}
+	for i := range ca.config.Identity {
+		if ca.config.Identity[i].IsEndorsementIssuer() {
+			return ca.config.Identity[i].Subject.CommonName
+		}
+	}
+	return ""
+}
+
 // validateEKTPMIdentity refuses an EK certificate request that does not name
 // the TPM: TCG EK Credential Profile v2.6 §3.2.9 makes the TPM manufacturer,
 // model and firmware version mandatory in the subjectAltName. The
@@ -359,6 +384,11 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	}
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
+
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
@@ -583,6 +613,11 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, err
 	}
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, nil, err
+	}
+
 	// Generate IAK serial number
 	iakSerial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
@@ -715,6 +750,11 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest,
 	// by the TLS issuer: a CA without one refuses.
 	if purpose == tcgPurposeEndorsement {
 		return ca.resolveEndorsementSigner(ctx)
+	}
+
+	// The CA's own issuer is held to its offline chain's expiry (#3339).
+	if err := ca.resumeAwaitingFor(ctx, true, ""); err != nil {
+		return nil, nil, "", err
 	}
 
 	// Use internal CA signer
@@ -854,12 +894,18 @@ func (ca *CA) issueTCGCertificate(
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
-	if !ownSigner {
-		return cert, nil
-	}
 	tenantID := ""
 	if spec.Request != nil {
 		tenantID = spec.Request.TenantID
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned, whichever signer issued it: a certificate whose entry could
+	// not be written is refused.
+	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+	if !ownSigner {
+		return cert, nil
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err

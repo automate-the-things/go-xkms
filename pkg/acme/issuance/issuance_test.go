@@ -148,9 +148,10 @@ func newTestCA(t *testing.T) ca.TrustedCA {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: storage.NewMemory(),
-		CertStore:       certStore,
-		Profiles:        ca.NewDefaultProfileRegistry(),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
+		Profiles:         ca.NewDefaultProfileRegistry(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, trustedCA.Init(context.Background()))
