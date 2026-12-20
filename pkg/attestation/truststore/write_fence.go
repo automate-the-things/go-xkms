@@ -18,9 +18,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -41,14 +44,113 @@ type fencedStore struct {
 	qrdbsdk.MultiGuardedBatchKVStore
 	fence  qrdbsdk.KVGuard
 	judged []qrdbsdk.KVGuard
+	// known names the JSON fields of the records written (jsonFieldNames):
+	// a field of a judged record's stored bytes it does not name is kept
+	// in the record written over it (keepUnknownFields).
+	known map[string]bool
 }
 
 // PutAllIfAllUnchanged applies writes only while every guard, every
-// judged record and the holder's guard record hold.
+// judged record and the holder's guard record hold. A write over a judged
+// record keeps the fields of the stored bytes this build does not know.
 func (f *fencedStore) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	all := make([]qrdbsdk.KVGuard, 0, len(guards)+len(f.judged)+1)
 	all = append(append(append(all, guards...), f.judged...), f.fence)
-	return f.MultiGuardedBatchKVStore.PutAllIfAllUnchanged(ctx, all, writes)
+	kept, err := keepUnknownFields(f.judged, f.known, writes)
+	if err != nil {
+		return false, err
+	}
+	return f.MultiGuardedBatchKVStore.PutAllIfAllUnchanged(ctx, all, kept)
+}
+
+// keepUnknownFields returns writes with each write over a judged record
+// carrying the top-level fields of the record's stored bytes that known
+// does not name: a field a newer node wrote survives a change by this one
+// (a reclassification, a removal) instead of being dropped by the
+// re-encoding. Fields this build knows are written as this build encodes
+// them, so a field it cleared stays cleared.
+func keepUnknownFields(judged []qrdbsdk.KVGuard, known map[string]bool, writes []qrdbsdk.KVWrite) ([]qrdbsdk.KVWrite, error) {
+	stored := make(map[string][]byte, len(judged))
+	for _, guard := range judged {
+		if guard.Value != nil {
+			stored[guard.Key] = guard.Value
+		}
+	}
+	if len(stored) == 0 || known == nil {
+		return writes, nil
+	}
+	kept := slices.Clone(writes)
+	for i, write := range kept {
+		previous, ok := stored[write.Key]
+		if !ok {
+			continue
+		}
+		var old map[string]json.RawMessage
+		if err := json.Unmarshal(previous, &old); err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: fmt.Errorf("trust-root record %s: %w", write.Key, err)}
+		}
+		var next map[string]json.RawMessage
+		if err := json.Unmarshal(write.Value, &next); err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root record %s: %w", write.Key, err)}
+		}
+		added := false
+		for name, value := range old {
+			if _, written := next[name]; written || known[strings.ToLower(name)] {
+				continue
+			}
+			next[name] = value
+			added = true
+		}
+		if !added {
+			continue
+		}
+		value, err := json.Marshal(next)
+		if err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root record %s: %w", write.Key, err)}
+		}
+		kept[i].Value = value
+	}
+	return kept, nil
+}
+
+// jsonFieldNames returns the lower-cased JSON names of the fields of the
+// struct t (or the struct t points to) encodes, the fields of embedded
+// structs included: the decoder matches names without regard to case, so
+// a stored field any of them matches is a field this build knows.
+func jsonFieldNames(t reflect.Type) map[string]bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	names := make(map[string]bool)
+	if t.Kind() != reflect.Struct {
+		return names
+	}
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		tag := field.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		embedded := field.Type
+		for embedded.Kind() == reflect.Pointer {
+			embedded = embedded.Elem()
+		}
+		if field.Anonymous && name == "" && embedded.Kind() == reflect.Struct {
+			for embedded := range jsonFieldNames(field.Type) {
+				names[embedded] = true
+			}
+			continue
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		names[strings.ToLower(name)] = true
+	}
+	return names
 }
 
 // PutAllIfUnchanged applies writes only while guardKey holds guardValue
@@ -168,7 +270,7 @@ func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.G
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root store revision: %w", err)}
 	}
-	uow := qrdbsdk.NewDAOUnitOfWork(&fencedStore{MultiGuardedBatchKVStore: s.batch, fence: fence, judged: judged})
+	uow := qrdbsdk.NewDAOUnitOfWork(&fencedStore{MultiGuardedBatchKVStore: s.batch, fence: fence, judged: judged, known: jsonFieldNames(reflect.TypeOf(entities[0]))})
 	for _, entity := range entities {
 		if err := qrdbsdk.RegisterDAOSave(uow, d, entity); err != nil {
 			uow.Rollback()

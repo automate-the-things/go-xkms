@@ -21,6 +21,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -100,14 +101,35 @@ func TestExpectStored_GuardsOnTheStoredBytesNotTheReencoding(t *testing.T) {
 		require.NotEqual(t, reencoded.Value, extended, "the stored bytes must differ from the re-encoding")
 	}
 
+	// stored reads the record's fields as stored.
+	stored := func() map[string]any {
+		t.Helper()
+		entity, err := store.dao.Get(ctx, store.computeID(fp))
+		require.NoError(t, err)
+		key, err := entityKey(store.dao, entity)
+		require.NoError(t, err)
+		raw, err := store.batch.Get(ctx, key)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		return fields
+	}
+
 	extend()
 	meta, err := store.SetPurpose(ctx, fp, PurposeUserCA)
 	require.NoError(t, err)
 	require.Equal(t, PurposeUserCA, meta.Purpose)
+	// Finding 6: the reclassification keeps the newer node's field.
+	fields := stored()
+	assert.Equal(t, "kept", fields["fieldOfANewerNode"], "the reclassification dropped a field a newer node wrote")
+	record, err := store.dao.Get(ctx, store.computeID(fp))
+	require.NoError(t, err)
+	assert.Equal(t, string(PurposeUserCA), record.Purpose)
 
 	extend()
 	require.NoError(t, store.Delete(ctx, fp))
-	record, err := store.dao.Get(ctx, store.computeID(fp))
+	record, err = store.dao.Get(ctx, store.computeID(fp))
 	require.NoError(t, err)
 	require.True(t, isTombstone(record))
+	assert.Equal(t, "kept", stored()["fieldOfANewerNode"], "the removal dropped a field a newer node wrote")
 }
