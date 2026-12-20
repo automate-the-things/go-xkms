@@ -350,7 +350,7 @@ func TestAllowed_KeyParameters(t *testing.T) {
 			&Key{Names: NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384),
 				Name(types.QuantumAlgorithmMLDSA65)),
 				Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)},
-			[]Name{Name(types.SigECDSAWithSHA384), Name(types.QuantumAlgorithmMLDSA65)}},
+			[]Name{Name(types.SigECDSAWithSHA384)}},
 		{"minimum hash output holds a suite's KDF", UseKeyReleaseWrap,
 			&Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, MinHashOutput: 384}}}, nil, nil,
 			[]Name{suiteP384}},
@@ -403,6 +403,38 @@ func TestAllowed_RSANameNeedsRSAKey(t *testing.T) {
 	}
 	if !allowed.Contains(Name(types.SigECDSAWithSHA384)) {
 		t.Errorf("ECDSA-SHA384 not allowed under an ECDSA key: %v", sortedNames(allowed))
+	}
+}
+
+
+// TestAllowed_KeyCompatibleEveryUse: under a key, a signature, key wrap or
+// suite name is allowed only when it is used with the key's algorithm, for
+// a use whose default is a name as for one whose default is the key's.
+func TestAllowed_KeyCompatibleEveryUse(t *testing.T) {
+	ecdsa384 := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
+	aes256 := &Key{Algorithm: Name(types.AlgorithmAES), Bits: 256}
+	for _, tc := range []struct {
+		desc string
+		use  Use
+		key  *Key
+		want []Name
+	}{
+		{"signed document under ECDSA", UseSignedDocument, ecdsa384, []Name{
+			Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)}},
+		{"service-account token under ML-DSA-65", UseServiceAccountToken,
+			&Key{Algorithm: Name(types.QuantumAlgorithmMLDSA65)}, []Name{Name(types.QuantumAlgorithmMLDSA65)}},
+		{"key-service wrap under AES", UseKeyServiceWrap, aes256, []Name{
+			Name(types.WrapAESKWP), Name(types.WrapAES256KWP), Name(types.WrapAESGCM)}},
+		{"key-release suite under ECDSA P-384", UseKeyReleaseWrap, ecdsa384, []Name{suiteP384}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := mustAllowed(t, tc.use, supportedAll(), nil, nil, tc.key)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(sortedNames(got), want) {
+				t.Fatalf("allowed = %v, want %v", sortedNames(got), want)
+			}
+		})
 	}
 }
 

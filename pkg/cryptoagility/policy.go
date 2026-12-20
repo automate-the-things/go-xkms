@@ -246,10 +246,9 @@ func RSAModulusPermitted(use Use, bits int, operator, tenant *Policy) (bool, err
 // operator policy, then by the tenant policy, then by the key's own
 // algorithm. supported is what the build and its backends report. key is
 // the call's key, or nil for a call that names no key: a name outside its
-// Names is not allowed, nor a name that uses an RSA key under another
-// key, nor, for a use whose default is the key's algorithm
-// (DefaultFromKey), a name that signs with another algorithm than the
-// key's; the policies' minimums apply to the key's own
+// Names is not allowed, nor a signature, key wrap or suite name used
+// with another key algorithm than the key's, for every use; the
+// policies' minimums apply to the key's own
 // parameters (Key.Strength, its RSA modulus), not only to the name. A key
 // that cannot be rated is an error wrapping ErrInvalidKey or
 // ErrUnknownAlgorithm. A nil policy limits nothing. Both policies are

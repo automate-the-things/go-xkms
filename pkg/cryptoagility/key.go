@@ -123,18 +123,64 @@ func usesRSA(kind Kind, name Name) bool {
 // the use: the name is in Names (nil filters none), a name that uses an
 // RSA key has an RSA key, and for a use whose default is the key's
 // algorithm (DefaultFromKey) the name signs with the key's algorithm.
+// canUse reports whether the key can be used with a name of the kind for
+// the use: the name is in Names (nil filters none), and a name that signs
+// or wraps with a key (a signature, a key wrap or a suite) does so with
+// the key's own algorithm, for every use and not only one whose default
+// is the key's algorithm. A name that needs two keys (a hybrid pair or a
+// hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
+// under a single key. The RSA key algorithm needs an RSA key.
 func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	if k.Names != nil && !k.Names.Contains(name) {
 		return false
 	}
+	switch kind {
+	case KindSignature, KindKeyWrap, KindSuite:
+		alg, curve, ok := keyAlgorithmOf(kind, name)
+		if !ok || alg != k.Algorithm {
+			return false
+		}
+		return curve == "" || curve == k.Curve
+	}
 	if usesRSA(kind, name) && k.Algorithm != Name(types.AlgorithmRSA) {
 		return false
 	}
-	if use.DefaultSource() == DefaultFromKey {
-		alg, ok := signatureKeyAlgorithm(name)
-		return ok && alg == k.Algorithm
-	}
 	return true
+}
+
+// keyAlgorithmOf returns the key algorithm, and for a DHKEM suite the
+// curve, a signature, key wrap or suite name is used with: RSA or AES for
+// a key wrap, the signing algorithm for a signature
+// (signatureKeyAlgorithm), ECDSA on the KEM's curve for a DHKEM suite and
+// the ML-KEM name for an ML-KEM suite. A name no single key algorithm
+// serves returns false.
+func keyAlgorithmOf(kind Kind, name Name) (alg, curve Name, ok bool) {
+	switch kind {
+	case KindSignature:
+		alg, ok = signatureKeyAlgorithm(name)
+		return alg, "", ok
+	case KindKeyWrap:
+		if rsaNames[name] {
+			return Name(types.AlgorithmRSA), "", true
+		}
+		if strings.HasPrefix(string(name), "AES_") {
+			return Name(types.AlgorithmAES), "", true
+		}
+		return "", "", false
+	case KindSuite:
+		s, err := ParseSuite(string(name))
+		if err != nil || s.PostQuantumKEM != "" {
+			return "", "", false
+		}
+		if c, found := strings.CutPrefix(string(s.KEM), dhkemPrefix); found {
+			if c == string(types.CurveX25519) {
+				return "", "", false
+			}
+			return Name(types.AlgorithmECDSA), Name(c), true
+		}
+		return s.KEM, "", true
+	}
+	return "", "", false
 }
 
 // signatureKeyAlgorithm returns the key algorithm a signature name signs
