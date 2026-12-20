@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -23,14 +25,20 @@ const defaultKeyUseAuditLog = "/var/run/xkms/key-use-audit.ndjson"
 
 // The suite's every transport authenticates with the init ceremony's admin
 // credential (KEYSTORE_TLS_CERT, issued by `xkmsd init --admin-factor mtls`),
-// which go-qrdb binds to the user "administrator" in the system tenant
-// (cmd/xkmsd/init_ceremony.go). Each test key is freshly generated, so every
-// use selects its first version.
+// which go-qrdb binds to the admin user in the system tenant
+// (cmd/xkmsd/init_ceremony.go). go-qrdb names that caller in its audit
+// records by the identity's subject, the user's ID, which each init assigns
+// anew; the test reads it from go-qrdb's own authorization record of the same
+// request (authorizedActorBefore). Each test key is freshly generated, so
+// every use selects its first version.
 const (
-	keyUseAuditCaller           = "administrator"
 	keyUseAuditTenant           = "system"
 	keyUseAuditGeneratedVersion = "1"
 	keyUseAuditSettle           = 500 * time.Millisecond
+	// qrdbServiceActorPrefix marks go-qrdb's records of xkms's own service
+	// calls, which are never the client's.
+	qrdbServiceActorPrefix = "qrdb-service:"
+	qrdbAuthorizeAction    = "auth.authorize"
 )
 
 func keyUseAuditLogPath() string {
@@ -105,10 +113,55 @@ func attrString(ev qrdbsdk.NodeAuditEvent, key string) string {
 	return s
 }
 
-func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, keyID string, op keypolicy.Operation, outcome, reason string) {
+// authorizedActorBefore returns the actor of go-qrdb's last successful
+// authorization record for resource (for example "keys:sign") at or before
+// the time before: the authenticated caller of that request as go-qrdb itself
+// names it. Records of xkms's own service calls are skipped. It fails when
+// there is none, or when the actor is empty or the local-service placeholder,
+// so an event can never match an unauthenticated caller.
+func authorizedActorBefore(t *testing.T, resource string, before time.Time) string {
 	t.Helper()
-	if ev.Actor != keyUseAuditCaller {
-		t.Errorf("principal = %q, want the authenticated caller %q", ev.Actor, keyUseAuditCaller)
+	path := keyUseAuditLogPath()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open audit log %s: %v", path, err)
+	}
+	defer f.Close()
+	actor := ""
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var ev qrdbsdk.NodeAuditEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		if ev.Action != qrdbAuthorizeAction || ev.Resource != resource || ev.Outcome != "success" {
+			continue
+		}
+		if strings.HasPrefix(ev.Actor, qrdbServiceActorPrefix) || ev.Timestamp.After(before) {
+			continue
+		}
+		actor = ev.Actor
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read audit log %s: %v", path, err)
+	}
+	if actor == "" {
+		t.Fatalf("no %s record for %q at or before %s in %s", qrdbAuthorizeAction, resource, before.Format(time.RFC3339Nano), path)
+	}
+	if actor == xkmsauth.LocalServiceSubject {
+		t.Fatalf("%s record for %q names the local-service placeholder, not an authenticated caller", qrdbAuthorizeAction, resource)
+	}
+	return actor
+}
+
+func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, wantActor, keyID string, op keypolicy.Operation, outcome, reason string) {
+	t.Helper()
+	if wantActor == "" || wantActor == xkmsauth.LocalServiceSubject {
+		t.Fatalf("expected actor %q is not an authenticated caller", wantActor)
+	}
+	if ev.Actor != wantActor {
+		t.Errorf("principal = %q, want the authenticated caller %q", ev.Actor, wantActor)
 	}
 	if ev.TenantID != keyUseAuditTenant {
 		t.Errorf("tenant_id = %q, want the caller's tenant %q", ev.TenantID, keyUseAuditTenant)
@@ -145,6 +198,10 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 	}
 
 	keyDir := t.TempDir()
+	// cliActor is the caller go-qrdb authorized on the CLI transports; MCP
+	// authenticates with the same credential and has no per-operation
+	// authorization record of its own.
+	cliActor := ""
 	// The CLI's key verbs run on the four CLI transports; MCP is not one of
 	// them (SDK transport / server protocol mismatch, commands.CLIProtocols),
 	// so the mcp subtest drives the daemon's MCP endpoint directly.
@@ -177,7 +234,13 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] allowed sign failed: %v\nstdout: %s\nstderr: %s", proto, err, stdout, stderr)
 			}
 			allowed := readKeyUseEvent(t, keyID, keypolicy.OpSign)
-			assertKeyUseEvent(t, allowed, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
+			signActor := authorizedActorBefore(t, "keys:sign", allowed.Timestamp)
+			if cliActor == "" {
+				cliActor = signActor
+			} else if signActor != cliActor {
+				t.Errorf("[%s] go-qrdb authorized %q, want the suite's one caller %q", proto, signActor, cliActor)
+			}
+			assertKeyUseEvent(t, allowed, signActor, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
 
 			// The key was generated without --exportable, so its policy refuses export.
 			exportArgs := []string{
@@ -189,19 +252,22 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] export of a non-exportable key succeeded: %s", proto, stdout)
 			}
 			denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
-			assertKeyUseEvent(t, denied, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
+			assertKeyUseEvent(t, denied, authorizedActorBefore(t, "keys:export", denied.Timestamp), keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
 			if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
 				t.Errorf("[%s] denied event principal/tenant %q/%q differ from allowed %q/%q", proto, denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
 			}
 		})
 	}
-	t.Run(string(ProtocolMCP), func(t *testing.T) { keyUseAuditMCP(t, cfg) })
+	t.Run(string(ProtocolMCP), func(t *testing.T) { keyUseAuditMCP(t, cfg, cliActor) })
 }
 
 // keyUseAuditMCP makes the same allowed and denied key use over MCP, through
 // the suite's MCP client on the daemon's MCP endpoint (the CLI's key verbs do
 // not run over MCP), and reads both events back from the daemon's audit file.
-func keyUseAuditMCP(t *testing.T, cfg *TestConfig) {
+func keyUseAuditMCP(t *testing.T, cfg *TestConfig, cliActor string) {
+	if cliActor == "" {
+		t.Fatal("no CLI transport established the authenticated caller's audit actor")
+	}
 	if !isMCPServerAvailable(t, cfg) {
 		t.Fatal("MCP server required for integration tests. Run: make integration-test (uses Docker)")
 	}
@@ -230,7 +296,7 @@ func keyUseAuditMCP(t *testing.T, cfg *TestConfig) {
 	})
 	assertNoError(t, err, "[mcp] allowed sign failed")
 	allowed := readKeyUseEvent(t, keyID, keypolicy.OpSign)
-	assertKeyUseEvent(t, allowed, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
+	assertKeyUseEvent(t, allowed, cliActor, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
 
 	// The key was generated without exportable, so its policy refuses export.
 	if resp, err := client.Call("xkms.exportKeyMaterial", map[string]interface{}{
@@ -240,7 +306,7 @@ func keyUseAuditMCP(t *testing.T, cfg *TestConfig) {
 		t.Fatalf("[mcp] export of a non-exportable key succeeded: %v", resp)
 	}
 	denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
-	assertKeyUseEvent(t, denied, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
+	assertKeyUseEvent(t, denied, cliActor, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
 	if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
 		t.Errorf("[mcp] denied event principal/tenant %q/%q differ from allowed %q/%q", denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
 	}
