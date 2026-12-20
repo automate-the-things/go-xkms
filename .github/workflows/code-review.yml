@@ -3970,11 +3970,14 @@ jobs:
           # limit, none under 600 s) and the last pass read at least one of
           # them. Only paths of the change count, so the list is the diff's
           # own, each path once; a pass's unread list counts only the files
-          # it was given.
+          # it was given. A pass leaves lock_margin seconds of the job beyond
+          # its limit and codex_pass's reserve, so lock_wait always has time
+          # to take the lock.
           unread=$(jq -r '(.unread // [])[]' "$WORK/findings.json" | grep -Fxf <(printf '%s\n' "$files") | awk '!s[$0]++' || true)
           passes=1
+          lock_margin=60
           while [ -n "$unread" ]; do
-            more=$(( $(cat "$WORK/job-start") + JOB_BUDGET - $(date +%s) - 30 - 440 ))
+            more=$(( $(cat "$WORK/job-start") + JOB_BUDGET - $(date +%s) - 30 - 440 - lock_margin ))
             [ "$more" -le "$limit" ] || more=$limit
             if [ "$more" -lt 600 ]; then
               echo "No time left for a continuation pass ($more s); $(grep -c . <<<"$unread") changed files stay unread after codex pass $passes."

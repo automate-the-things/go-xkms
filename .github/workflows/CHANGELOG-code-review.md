@@ -20,7 +20,9 @@ reader needs to act. The text of each entry is as it was in the header.
 # de-duplicated; a path codex invents, or one it was not given, never counts
 # as unread. Stopped with files still unread and none of the blocking set,
 # the round posts no verdict and fails, naming the files and the last pass
-# ("still unread after codex pass <n>").
+# ("still unread after codex pass <n>"). A continuation pass leaves 60 s
+# (lock_margin) beyond its limit and the reserve, so lock_wait has time to
+# take the review lock even when the pass takes the rest of the job.
 # Tests: code-review-v5211-tests.py.
 # v5.21.0 (Tenant order, owner ruling 2029): THE REVIEW GUARDS.
 # Code only: NON_CODE_PATHS, one extended regex (CI configuration, build and
