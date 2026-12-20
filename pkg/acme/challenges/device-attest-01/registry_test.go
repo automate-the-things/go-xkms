@@ -245,7 +245,6 @@ func TestVerifyRegisteredDeviceRawKey(t *testing.T) {
 	})
 }
 
-
 // mintDeviceIDCertificate is a CN=tfw DeviceID certificate for key, the
 // issuer of the two-tier chain trusted-firmware's TF-M partition path emits
 // (issue #2673). The raw-key record never holds it; it only names the

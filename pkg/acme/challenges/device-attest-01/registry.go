@@ -476,7 +476,6 @@ func provisionedKey(spki []byte) (*ecdsa.PublicKey, error) {
 	return key, nil
 }
 
-
 // rawKeyAnchor anchors leaf in a raw DeviceIDKey record and returns the key
 // the record vouches for, the attested SPKI, with the provisioned key. The
 // leaf is anchored when the provisioned DeviceID key signed it (ECDSA with
