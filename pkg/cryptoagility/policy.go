@@ -271,8 +271,25 @@ func validatedCall(use Use, operator, tenant *Policy, key *Key) (op, tn *UsePoli
 // strength. A name that uses the RSA key is rated by the key and not at
 // the smallest modulus (an RSA signature by the weaker of the key and its
 // digest's collision resistance); a name that does not is bounded by it.
+// A hybrid signature pair with an RSA classical half rates each half on
+// its own, the RSA half as above and the post-quantum half at its
+// Strength, and keeps the stronger, as Strength rates a hybrid.
 func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
-	if !usesRSA(kind, name) || strings.Contains(string(name), hybridSeparator) {
+	if usesRSA(kind, name) && strings.Contains(string(name), hybridSeparator) {
+		if _, err := Strength(kind, name); err != nil {
+			return 0, err
+		}
+		h, err := ParseHybrid(string(name))
+		if err != nil {
+			return 0, err
+		}
+		classical, err := rsaKeyedStrength(kind, h.Classical, keyBits)
+		if err != nil {
+			return 0, err
+		}
+		return max(classical, strengthTable[KindSignature][h.PostQuantum]), nil
+	}
+	if !usesRSA(kind, name) {
 		bits, err := Strength(kind, name)
 		return min(bits, keyBits), err
 	}

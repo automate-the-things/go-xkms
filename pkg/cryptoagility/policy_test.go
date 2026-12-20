@@ -16,6 +16,7 @@ package cryptoagility
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -433,7 +434,7 @@ func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
 			}
 			if minimum > 128 {
 				for n := range keyless {
-					if kind, err := u.KindOf(n); err == nil && usesRSA(kind, n) {
+					if kind, err := u.KindOf(n); err == nil && usesRSA(kind, n) && !strings.Contains(string(n), hybridSeparator) {
 						t.Errorf("%s at %d bits: the policy set admits %s, no supported RSA key reaches it", u, minimum, n)
 					}
 				}
@@ -444,6 +445,33 @@ func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
 	keyless := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil)
 	if !keyless.Contains(Name(types.SigSHA256WithRSAPSS)) || !keyless.Contains(Name(types.SigSHA384WithRSAPSS)) {
 		t.Errorf("no key at 128 bits: allowed %v", sortedNames(keyless))
+	}
+}
+
+// TestAllowed_RSAHybridRatedByStrongerHalf: a hybrid signature pair with
+// an RSA classical half is rated half by half and keeps the stronger, as
+// Strength rates it: RSA-PSS with ML-DSA-65 meets a 192-bit minimum the
+// RSA half alone cannot, and RSA-PSS with ML-DSA-44 does not.
+func TestAllowed_RSAHybridRatedByStrongerHalf(t *testing.T) {
+	mldsa65 := Name("SHA256-RSA-PSS+ML-DSA-65")
+	mldsa44 := Name("SHA256-RSA-PSS+ML-DSA-44")
+	for _, n := range []Name{mldsa65, mldsa44} {
+		if bits, err := achievableRSAStrength(KindSignature, n); err != nil {
+			t.Fatalf("achievableRSAStrength(%s): %v", n, err)
+		} else if want, _ := Strength(KindSignature, n); bits != want {
+			t.Errorf("achievableRSAStrength(%s) = %d, want %d", n, bits, want)
+		}
+	}
+	supported := NewSet(mldsa65, mldsa44, Name(types.SigSHA256WithRSAPSS))
+	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 192}}}
+	allowed := mustAllowed(t, UseSignedDocument, supported, op, nil, nil)
+	if !allowed.Contains(mldsa65) || allowed.Contains(mldsa44) || allowed.Contains(Name(types.SigSHA256WithRSAPSS)) {
+		t.Errorf("no key at 192 bits: allowed %v, want only %s", sortedNames(allowed), mldsa65)
+	}
+	// The RSA half is still rated by the key: under a 2048-bit key the
+	// ML-DSA-44 pair keeps ML-DSA-44's 128 bits.
+	if bits, err := rsaKeyedStrength(KindSignature, mldsa44, 112); err != nil || bits != 128 {
+		t.Errorf("rsaKeyedStrength(%s, 112) = %d, %v, want 128", mldsa44, bits, err)
 	}
 }
 
