@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
@@ -688,13 +689,43 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
 	if ca.certStore != nil {
-		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
+		if err := ca.deleteStoredCertificate(cert); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
 	if len(cleanupErrs) > 0 {
 		return errors.Join(cleanupErrs...)
+	}
+	return nil
+}
+
+// deleteStoredCertificate removes cert from the certificate store, which
+// keeps one certificate per common name, only when the certificate stored
+// under its name is cert itself. A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster, or a
+// certificate with no common name) leaves the store as it is, and so does
+// another certificate that shares the name: revoking one certificate never
+// deletes another.
+func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
+	name := cert.Subject.CommonName
+	if name == "" {
+		return nil
+	}
+	stored, err := ca.certStore.GetCertificate(name)
+	if errors.Is(err, certstore.ErrCertNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: certstore get certificate failed", Err: err}
+	}
+	if stored == nil || !stored.Equal(cert) {
+		slog.Info("ca: revoke delete-keys: the certificate stored under this name is another one; leaving it",
+			"serial", cert.SerialNumber.Text(10), "cn", name)
+		return nil
+	}
+	if err := ca.certStore.DeleteCertificate(name); err != nil && !errors.Is(err, certstore.ErrCertNotFound) {
+		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
 	}
 	return nil
 }
