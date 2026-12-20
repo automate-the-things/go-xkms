@@ -180,7 +180,7 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		}
 		slices.Sort(names)
 		au := types.AllowedUse{Use: string(use), Allowed: names}
-		if chosen, err := cryptoagility.Choose(use, allowed, operator, tenantPolicy); err == nil {
+		if chosen, err := cryptoagility.Choose(use, allowed, operator, tenantPolicy, nil); err == nil {
 			au.Default = string(chosen)
 		}
 		out.Uses = append(out.Uses, au)

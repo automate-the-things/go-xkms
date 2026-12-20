@@ -46,7 +46,7 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 			if len(defaults) != 0 {
 				t.Errorf("%s: format default with names %v", u, defaults)
 			}
-			if _, err := Choose(u, NewSet(), nil, nil); !errors.Is(err, ErrFormatDefault) {
+			if _, err := Choose(u, NewSet(), nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
 				t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 			}
 			continue
@@ -83,7 +83,7 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 			t.Errorf("%s: Allowed: %v", u, err)
 			continue
 		}
-		got, err := Choose(u, allowed, nil, nil)
+		got, err := Choose(u, allowed, nil, nil, nil)
 		if err != nil || got != defaults[0] {
 			t.Errorf("%s: Choose = %q, %v; want the default %q", u, got, err, defaults[0])
 		}
@@ -236,7 +236,7 @@ func TestKeyDerivedDefault(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Allowed: %v", u, err)
 		}
-		if got, err := Choose(u, allowed, nil, nil); err != nil || got != Name(types.SigEd25519) {
+		if got, err := Choose(u, allowed, nil, nil, key); err != nil || got != Name(types.SigEd25519) {
 			t.Errorf("%s: Choose = %q, %v; want the key's %q", u, got, err, types.SigEd25519)
 		}
 	}
@@ -309,7 +309,7 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Allowed: %v", err)
 			}
-			got, err := Choose(u, allowed, tc.operator, tc.tenant)
+			got, err := Choose(u, allowed, tc.operator, tc.tenant, nil)
 			if tc.err != nil {
 				if !errors.Is(err, tc.err) {
 					t.Fatalf("Choose = %q, %v; want %v", got, err, tc.err)
@@ -322,7 +322,7 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 		})
 	}
 	bad := &Policy{Uses: []UsePolicy{{Use: u}, {Use: u}}}
-	if _, err := Choose(u, NewSet(), bad, nil); !errors.Is(err, ErrInvalidPolicy) {
+	if _, err := Choose(u, NewSet(), bad, nil, nil); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("invalid operator policy: err = %v, want ErrInvalidPolicy", err)
 	}
 }
@@ -343,7 +343,7 @@ func TestPolicyValidate_LUKS2TakesNoMinimum(t *testing.T) {
 				t.Errorf("%+v: err = %v, want ErrInvalidPolicy", up, err)
 			}
 		}
-		if _, err := Choose(u, NewSet(), &Policy{Uses: []UsePolicy{{Use: u}}}, nil); !errors.Is(err, ErrFormatDefault) {
+		if _, err := Choose(u, NewSet(), &Policy{Uses: []UsePolicy{{Use: u}}}, nil, nil); !errors.Is(err, ErrFormatDefault) {
 			t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 		}
 	}

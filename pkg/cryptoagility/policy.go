@@ -151,13 +151,7 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 		return false
 	}
 	if up.MinStrength > 0 {
-		bits, err := Strength(kind, name)
-		if key != nil {
-			bits = min(bits, keyBits)
-			if key.Algorithm == Name(types.AlgorithmRSA) {
-				bits, err = rsaKeyedStrength(kind, name, keyBits)
-			}
-		}
+		bits, err := effectiveStrength(kind, name, key, keyBits)
 		if err != nil || bits < up.MinStrength {
 			return false
 		}
@@ -211,6 +205,83 @@ func (up *UsePolicy) permitsFormat(u Use) bool {
 // strength. A name that uses the RSA key is rated by the key and not at
 // the smallest modulus (an RSA signature by the weaker of the key and its
 // digest's collision resistance); a name that does not is bounded by it.
+// effectiveStrength rates a name of the kind under the key, nil for a call
+// that names no key: the name's Strength, bounded by the key's (keyBits),
+// and for an RSA key rated by its modulus and the name's digest
+// (rsaKeyedStrength). Allowed holds a minimum strength to it and Choose
+// ranks by it.
+func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error) {
+	if key == nil {
+		return Strength(kind, name)
+	}
+	if key.Algorithm == Name(types.AlgorithmRSA) {
+		return rsaKeyedStrength(kind, name, keyBits)
+	}
+	bits, err := Strength(kind, name)
+	return min(bits, keyBits), err
+}
+
+// formatPermitted reports whether the format's own default of a
+// DefaultFromFormat use is in the set Allowed computes for the call: each
+// policy permits it (permitsFormat) and, under a key, the key's Names (when
+// set) list it and its rating bounded by the key's strength (keyBits)
+// still meets each policy's minimum strength.
+func formatPermitted(use Use, op, tn *UsePolicy, key *Key, keyBits int) bool {
+	if use.DefaultSource() != DefaultFromFormat || !op.permitsFormat(use) || !tn.permitsFormat(use) {
+		return false
+	}
+	if key == nil {
+		return true
+	}
+	if key.Names != nil && !key.Names.Contains(Name(use.FormatDefault())) {
+		return false
+	}
+	bits := min(useIndex[use].formatStrength, keyBits)
+	for _, up := range []*UsePolicy{op, tn} {
+		if up != nil && up.MinStrength > 0 && bits < up.MinStrength {
+			return false
+		}
+	}
+	return true
+}
+
+// admits reports whether a supported name is in the allowed set of the
+// call (Allowed), and its kind: a name of the use's kinds that both use
+// policies permit and, under a key, the key can be used with.
+func admits(use Use, name Name, op, tn *UsePolicy, key *Key, keyBits int) (Kind, bool) {
+	kind, err := use.KindOf(name)
+	if err != nil {
+		return 0, false
+	}
+	if !op.permits(kind, name, key, keyBits) || !tn.permits(kind, name, key, keyBits) {
+		return 0, false
+	}
+	if key != nil && !key.canUse(use, kind, name) {
+		return 0, false
+	}
+	return kind, true
+}
+
+// validatedCall parses the use, validates both policies and rates the key
+// (nil for none), as Allowed and Choose do before anything else.
+func validatedCall(use Use, operator, tenant *Policy, key *Key) (op, tn *UsePolicy, keyBits int, err error) {
+	if _, err := ParseUse(string(use)); err != nil {
+		return nil, nil, 0, err
+	}
+	if err := operator.Validate(); err != nil {
+		return nil, nil, 0, fmt.Errorf("operator policy: %w", err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return nil, nil, 0, fmt.Errorf("tenant policy: %w", err)
+	}
+	if key != nil {
+		if keyBits, err = key.Strength(); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	return operator.forUse(use), tenant.forUse(use), keyBits, nil
+}
+
 func rsaKeyedStrength(kind Kind, name Name, keyBits int) (int, error) {
 	if !usesRSA(kind, name) || strings.Contains(string(name), hybridSeparator) {
 		bits, err := Strength(kind, name)
@@ -256,81 +327,61 @@ func RSAModulusPermitted(use Use, bits int, operator, tenant *Policy) (bool, err
 // is an error wrapping ErrInvalidPolicy or the name's parse error, never
 // a set computed from part of it.
 func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, error) {
-	if _, err := ParseUse(string(use)); err != nil {
+	op, tn, keyBits, err := validatedCall(use, operator, tenant, key)
+	if err != nil {
 		return nil, err
 	}
-	if err := operator.Validate(); err != nil {
-		return nil, fmt.Errorf("operator policy: %w", err)
-	}
-	if err := tenant.Validate(); err != nil {
-		return nil, fmt.Errorf("tenant policy: %w", err)
-	}
-	var keyBits int
-	if key != nil {
-		bits, err := key.Strength()
-		if err != nil {
-			return nil, err
-		}
-		keyBits = bits
-	}
-	op, tn := operator.forUse(use), tenant.forUse(use)
 	out := make(Set)
 	for name := range supported {
-		kind, err := use.KindOf(name)
-		if err != nil {
-			continue
+		if _, ok := admits(use, name, op, tn, key, keyBits); ok {
+			out[name] = struct{}{}
 		}
-		if !op.permits(kind, name, key, keyBits) || !tn.permits(kind, name, key, keyBits) {
-			continue
-		}
-		if key != nil && !key.canUse(use, kind, name) {
-			continue
-		}
-		out[name] = struct{}{}
 	}
 	return out, nil
 }
 
 // Choose returns the name a use takes when no offer states a preference
 // (contract §4): the first default of the use in the allowed set, else the
-// strongest allowed name, ties broken by the lower name. With nothing
-// allowed it returns ErrNoAllowedAlgorithm, never a weaker choice outside
-// the set. A use whose default is the format's own value
-// (DefaultFromFormat) returns ErrFormatDefault when the operator and
-// tenant policies, the ones allowed was computed under, permit that value:
-// the caller takes Use.FormatDefault. When one of them leaves it out (an
-// Allowed list, which cannot name it, a minimum or a class it misses), the
-// use takes the strongest allowed name as any other does. A use whose
-// default is the key's algorithm (DefaultFromKey) takes the strongest
-// name of an allowed set computed under that key. An invalid policy is an
-// error, as in Allowed.
-func Choose(use Use, allowed Set, operator, tenant *Policy) (Name, error) {
-	if _, err := ParseUse(string(use)); err != nil {
+// strongest allowed name, ties broken by the lower name. allowed is the
+// set Allowed computed under the same policies and key (nil for a call
+// that names no key); a name of it that Allowed would not admit under
+// them is not chosen, and names are ranked by the strength Allowed rates
+// them at under the key (an RSA key's modulus and the name's digest, an
+// AES key's size), not by the name alone. With nothing allowed it returns
+// ErrNoAllowedAlgorithm, never a weaker choice outside the set. A use
+// whose default is the format's own value (DefaultFromFormat) returns
+// ErrFormatDefault only when that value is in the set Allowed computes:
+// both policies permit it and, under a key, it meets their minimums at
+// the key's strength. The caller then takes Use.FormatDefault. When it is
+// left out (an Allowed list, which cannot name it, a minimum or a class
+// it misses), the use takes the strongest allowed name as any other does.
+// A use whose default is the key's algorithm (DefaultFromKey) takes the
+// strongest name allowed under that key. An invalid policy or an unrated
+// key is an error, as in Allowed.
+func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, error) {
+	op, tn, keyBits, err := validatedCall(use, operator, tenant, key)
+	if err != nil {
 		return "", err
 	}
-	if err := operator.Validate(); err != nil {
-		return "", fmt.Errorf("operator policy: %w", err)
-	}
-	if err := tenant.Validate(); err != nil {
-		return "", fmt.Errorf("tenant policy: %w", err)
-	}
-	if use.DefaultSource() == DefaultFromFormat &&
-		operator.forUse(use).permitsFormat(use) && tenant.forUse(use).permitsFormat(use) {
+	if formatPermitted(use, op, tn, key, keyBits) {
 		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
 	}
 	for _, d := range use.Defaults() {
-		if allowed.Contains(d) {
+		if !allowed.Contains(d) {
+			continue
+		}
+		if _, ok := admits(use, d, op, tn, key, keyBits); ok {
 			return d, nil
 		}
 	}
 	var best Name
 	bestBits := -1
 	for name := range allowed {
-		kind, err := use.KindOf(name)
-		if err != nil {
+		kind, ok := admits(use, name, op, tn, key, keyBits)
+		if !ok {
 			continue
 		}
-		bits, err := Strength(kind, name)
+		bits, err := effectiveStrength(kind, name, key, keyBits)
 		if err != nil {
 			continue
 		}

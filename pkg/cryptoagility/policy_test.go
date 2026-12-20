@@ -437,6 +437,48 @@ func TestAllowed_KeyCompatibleEveryUse(t *testing.T) {
 	}
 }
 
+// TestChoose_FormatDefaultOnlyWhenAllowed: the format's own default is
+// taken only when it is in the set Allowed computes, key parameters
+// included: under a 128-bit AES key it misses a 192-bit minimum, though
+// its own rating (256 bits) meets it.
+func TestChoose_FormatDefaultOnlyWhenAllowed(t *testing.T) {
+	op := &Policy{Uses: []UsePolicy{{Use: UseImageLayerCipher, MinStrength: 192}}}
+	if _, err := Choose(UseImageLayerCipher, mustAllowed(t, UseImageLayerCipher, supportedAll(), op, nil, nil),
+		op, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Fatalf("no key: Choose error %v, want ErrFormatDefault", err)
+	}
+	key := &Key{Algorithm: Name(types.AlgorithmAES), Bits: 128}
+	allowed := mustAllowed(t, UseImageLayerCipher, supportedAll(), op, nil, key)
+	got, err := Choose(UseImageLayerCipher, allowed, op, nil, key)
+	if errors.Is(err, ErrFormatDefault) || !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Fatalf("128-bit key: Choose = %q, %v; want ErrNoAllowedAlgorithm", got, err)
+	}
+	// A name of the given set that Allowed would not admit is not chosen.
+	listed := &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, Allowed: []Name{Name(types.AEADAES128GCM)}}}}
+	got, err = Choose(UseStoredSecret, supportedAll(), listed, nil, nil)
+	if err != nil || got != Name(types.AEADAES128GCM) {
+		t.Fatalf("Choose = %q, %v; want %s", got, err, types.AEADAES128GCM)
+	}
+}
+
+// TestChoose_RanksByEffectiveStrength: under a 7680-bit RSA key a
+// signature is rated by the key and its digest, so one with a SHA-384 or
+// SHA-512 digest (192 bits) outranks one with SHA-256 (128 bits), which
+// the names' own ratings do not tell apart.
+func TestChoose_RanksByEffectiveStrength(t *testing.T) {
+	key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 7680}
+	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), nil, nil, key)
+	got, err := Choose(UseSignedDocument, allowed, nil, nil, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strong := NewSet(Name(types.SigSHA384WithRSA), Name(types.SigSHA384WithRSAPSS),
+		Name(types.SigSHA512WithRSA), Name(types.SigSHA512WithRSAPSS))
+	if !strong.Contains(got) {
+		t.Fatalf("Choose = %q, want a SHA-384 or SHA-512 RSA signature", got)
+	}
+}
+
 // TestAllowed_KeyUnrated: a key whose parameters cannot be rated is an
 // error, never a set that ignores the key.
 func TestAllowed_KeyUnrated(t *testing.T) {
@@ -458,7 +500,7 @@ func TestAllowed_KeyUnrated(t *testing.T) {
 }
 
 func TestChoose_DefaultWhenAllowed(t *testing.T) {
-	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil), nil, nil)
+	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil), nil, nil, nil)
 	if err != nil || got != suiteP256 {
 		t.Fatalf("Choose = %q, %v; want the default %q", got, err, suiteP256)
 	}
@@ -483,7 +525,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 			NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA512)), Name(types.WrapRSAOAEPSHA256)},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
-			got, err := Choose(tc.use, tc.allowed, nil, nil)
+			got, err := Choose(tc.use, tc.allowed, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("Choose: %v", err)
 			}
@@ -496,7 +538,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 
 func TestChoose_NothingAllowed(t *testing.T) {
 	for _, allowed := range []Set{nil, NewSet(), NewSet(Name(types.HashSHA256))} {
-		got, err := Choose(UseKeyReleaseWrap, allowed, nil, nil)
+		got, err := Choose(UseKeyReleaseWrap, allowed, nil, nil, nil)
 		if !errors.Is(err, ErrNoAllowedAlgorithm) || got != "" {
 			t.Fatalf("Choose(%v) = %q, %v; want ErrNoAllowedAlgorithm", allowed, got, err)
 		}
@@ -504,10 +546,10 @@ func TestChoose_NothingAllowed(t *testing.T) {
 	operator := &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, Allowed: []Name{suiteP384}}}}
 	tenant := &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, Allowed: []Name{suiteP256}}}}
 	allowed := mustAllowed(t, UseKeyReleaseWrap, supportedAll(), operator, tenant, nil)
-	if _, err := Choose(UseKeyReleaseWrap, allowed, operator, tenant); !errors.Is(err, ErrNoAllowedAlgorithm) {
+	if _, err := Choose(UseKeyReleaseWrap, allowed, operator, tenant, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
 		t.Fatalf("disjoint operator and tenant: err = %v, want ErrNoAllowedAlgorithm", err)
 	}
-	if _, err := Choose(Use("no-such-use"), supportedAll(), nil, nil); !errors.Is(err, ErrUnknownUse) {
+	if _, err := Choose(Use("no-such-use"), supportedAll(), nil, nil, nil); !errors.Is(err, ErrUnknownUse) {
 		t.Fatalf("unknown use: err = %v, want ErrUnknownUse", err)
 	}
 }
