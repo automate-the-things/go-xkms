@@ -117,17 +117,16 @@ func TestBackendDeleteKeyCtx(t *testing.T) {
 	if _, err := b.CreateKey(attrs); err != nil {
 		t.Fatalf("CreateKey() error = %v", err)
 	}
+	if exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, vaultName(attrs)); err != nil || !exists {
+		t.Fatalf("CreateKey() wrote no record %q (exists=%v, err=%v)", vaultName(attrs), exists, err)
+	}
 
 	if err := b.DeleteKey(context.Background(), attrs); err != nil {
 		t.Fatalf("DeleteKey() error = %v", err)
 	}
 
-	exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, attrs.CN)
-	if err != nil {
-		t.Fatalf("storage.KeyExists() error = %v", err)
-	}
-	if exists {
-		t.Error("DeleteKey() did not remove metadata")
+	if exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, vaultName(attrs)); err != nil || exists {
+		t.Errorf("DeleteKey() did not remove the record %q (exists=%v, err=%v)", vaultName(attrs), exists, err)
 	}
 }
 
