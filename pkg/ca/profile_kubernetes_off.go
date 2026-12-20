@@ -25,6 +25,10 @@ import (
 // compiled only under the kubernetes build tag (docs/kubernetes-pki).
 func buildTagProfiles() []ProfileProvider { return nil }
 
+// refuseKubernetesKeypairIssuance refuses nothing: without the kubernetes
+// build tag no Kubernetes profile exists.
+func refuseKubernetesKeypairIssuance(ProfileProvider) error { return nil }
+
 // checkKubernetesCARoleUse refuses every issuance under a Kubernetes CA
 // (hasKubernetesCARole): without the kubernetes build tag no profile checks
 // a Kubernetes CA's role, so none may issue under one.

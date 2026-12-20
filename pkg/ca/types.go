@@ -404,6 +404,16 @@ type CertificateRequest struct {
 	// under the kubernetes build tag).
 	KubernetesReservedIdentity bool `yaml:"-" json:"-"`
 
+	// KubernetesTenantCA is the tenant CA certificate (the tenant's root from
+	// the tenant CA service) that the issuing code has authorized as the
+	// parent of the issuing tenant's Kubernetes CAs. When set, a Kubernetes
+	// profile accepts a cluster, front-proxy or serving CA signed by it,
+	// instead of only one this CA issued and recorded for the tenant. It must
+	// itself be a CA naming the issuing tenant as its one OU. It is never
+	// read from a request body or a configuration file: only the issuing
+	// code sets it.
+	KubernetesTenantCA *x509.Certificate `json:"-" yaml:"-"`
+
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or "svc".
 	// Defaults to "user" when empty (and a SPIFFE SAN is requested).
 	// Runtime-only; not serialized.
@@ -638,6 +648,16 @@ type SignOptions struct {
 	// under the kubernetes build tag). It is never read from a request body or
 	// a configuration file: only the issuing code sets it.
 	KubernetesReservedIdentity bool `json:"-" yaml:"-"`
+
+	// KubernetesTenantCA is the tenant CA certificate (the tenant's root from
+	// the tenant CA service) that the issuing code has authorized as the
+	// parent of the issuing tenant's Kubernetes CAs. When set, a Kubernetes
+	// profile accepts a cluster, front-proxy or serving CA signed by it,
+	// instead of only one this CA issued and recorded for the tenant. It must
+	// itself be a CA naming the issuing tenant as its one OU. It is never
+	// read from a request body or a configuration file: only the issuing
+	// code sets it.
+	KubernetesTenantCA *x509.Certificate `json:"-" yaml:"-"`
 
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or
 	// "svc". Defaults to "user" when empty (and a SPIFFE SAN is requested).

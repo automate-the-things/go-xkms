@@ -226,14 +226,38 @@ func checkKubernetesCARoleUse(profile ProfileProvider, issuer *x509.Certificate)
 	if !hasKubernetesCARole(issuer) {
 		return nil
 	}
+	if isKubernetesProfile(profile) {
+		return nil
+	}
 	name := ""
 	if profile != nil {
 		name = profile.Name()
 	}
-	if name == ProfileNameKubernetesClient || name == ProfileNameKubernetesServing {
+	return &errs.Detail{Err: ErrKubernetesIssuer, Detail: "profile " + strconv.Quote(name) + ": a Kubernetes CA issues only the kubernetes-client and kubernetes-serving profiles"}
+}
+
+// isKubernetesProfile reports whether profile is one of this package's own
+// Kubernetes profiles. It checks the concrete type, never the name: a
+// registry may replace the profile registered under a Kubernetes profile's
+// name, and only these types enforce the issuer, identity, key and lifetime
+// policy a Kubernetes CA requires.
+func isKubernetesProfile(profile ProfileProvider) bool {
+	switch profile.(type) {
+	case *kubernetesClientProfile, *kubernetesServingProfile:
+		return true
+	}
+	return false
+}
+
+// refuseKubernetesKeypairIssuance refuses the Kubernetes profiles on the
+// keypair-issuance path (IssueCertificateWithProfile) before any key is
+// generated: that path signs with the CA's own key, which never issues a
+// Kubernetes certificate.
+func refuseKubernetesKeypairIssuance(profile ProfileProvider) error {
+	if !isKubernetesProfile(profile) {
 		return nil
 	}
-	return &errs.Detail{Err: ErrKubernetesIssuer, Detail: "profile " + strconv.Quote(name) + ": a Kubernetes CA issues only the kubernetes-client and kubernetes-serving profiles"}
+	return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile.Name() + ": issued only by signing a CSR with the tenant's Kubernetes CA, never on the keypair path"}
 }
 
 // checkKubernetesIssuer refuses a Kubernetes issuance unless it is signed by
@@ -281,17 +305,30 @@ func checkKubernetesIssuer(profile string, request *CertificateRequest) (kuberne
 // is issued through: issued by the CA's issuing certificate, within its
 // validity, not revoked, and recorded as issued to the issuing tenant. A
 // caller-made CA certificate with the tenant's OU fails it, and so does a
-// Kubernetes CA of another tenant.
+// Kubernetes CA of another tenant. When the issuing code authorized a tenant
+// CA (SignOptions.KubernetesTenantCA), the signing certificate must instead
+// be issued by that tenant CA, which must name the issuing tenant; it is
+// still checked for validity and revocation.
 func checkKubernetesIssuerRecord(profile, name string, request *CertificateRequest) error {
 	ca, issuer := request.issuingCA, request.issuingCert
 	if ca == nil {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no CA to check issuer " + name + " against"}
 	}
-	ca.mu.RLock()
-	parent := ca.getIssuingCertificate()
-	ca.mu.RUnlock()
-	if parent == nil || issuer.Equal(parent) || issuer.CheckSignatureFrom(parent) != nil {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by this CA"}
+	tenantCA := request.KubernetesTenantCA
+	if tenantCA != nil {
+		if err := checkKubernetesTenantCA(profile, request.issuingTenant, tenantCA); err != nil {
+			return err
+		}
+		if issuer.Equal(tenantCA) || issuer.CheckSignatureFrom(tenantCA) != nil {
+			return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by the tenant CA"}
+		}
+	} else {
+		ca.mu.RLock()
+		parent := ca.getIssuingCertificate()
+		ca.mu.RUnlock()
+		if parent == nil || issuer.Equal(parent) || issuer.CheckSignatureFrom(parent) != nil {
+			return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by this CA"}
+		}
 	}
 	if now := time.Now(); now.Before(issuer.NotBefore) || now.After(issuer.NotAfter) {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is outside its validity"}
@@ -303,12 +340,39 @@ func checkKubernetesIssuerRecord(profile, name string, request *CertificateReque
 	if revoked {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is revoked"}
 	}
+	if tenantCA != nil {
+		// The tenant CA, not this CA, issued the issuer: its tenant is the
+		// tenant CA's, checked above, and the issuer's own OU, checked by
+		// checkKubernetesIssuer.
+		return nil
+	}
 	tenant, err := ca.CertificateTenant(context.Background(), issuer.SerialNumber)
 	if err != nil {
 		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": tenant of issuer " + name, Cause: err}
 	}
 	if tenant != request.issuingTenant {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued to the issuing tenant"}
+	}
+	return nil
+}
+
+// checkKubernetesTenantCA checks the tenant CA the issuing code authorized
+// as the parent of tenant's Kubernetes CAs (SignOptions.KubernetesTenantCA):
+// a CA allowed to sign certificates, within its validity, naming tenant as
+// its one OU and carrying no Kubernetes CA role of its own.
+func checkKubernetesTenantCA(profile, tenant string, tenantCA *x509.Certificate) error {
+	name := strconv.Quote(tenantCA.Subject.CommonName)
+	if !tenantCA.BasicConstraintsValid || !tenantCA.IsCA || tenantCA.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": tenant CA " + name + " is not a CA allowed to sign certificates"}
+	}
+	if tenant == "" || len(tenantCA.Subject.OrganizationalUnit) != 1 || tenantCA.Subject.OrganizationalUnit[0] != tenant {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": tenant CA " + name + " does not name the issuing tenant as its one OU"}
+	}
+	if now := time.Now(); now.Before(tenantCA.NotBefore) || now.After(tenantCA.NotAfter) {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": tenant CA " + name + " is outside its validity"}
+	}
+	if hasKubernetesCARole(tenantCA) {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": tenant CA " + name + " is itself a Kubernetes CA"}
 	}
 	return nil
 }

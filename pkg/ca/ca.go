@@ -3106,6 +3106,11 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if err != nil {
 		return nil, err
 	}
+	// A Kubernetes profile issues only under a tenant's Kubernetes CA, which
+	// this path never signs with: refused before any key is generated.
+	if err := refuseKubernetesKeypairIssuance(resolvedProfile); err != nil {
+		return nil, err
+	}
 
 	if err := request.Validate(); err != nil {
 		return nil, err
