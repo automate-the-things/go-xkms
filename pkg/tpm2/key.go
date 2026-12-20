@@ -124,7 +124,8 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		// come from applyIAKConfig, the same function the provisioning path
 		// runs, so a restarted process describes and authorizes the key
 		// exactly as the process that provisioned it did.
-		if err := tpm.applyIAKConfig(iakAttrs); err != nil {
+		iakAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIAK, iakAttrs, tpm.applyIAKConfig)
+		if err != nil {
 			return nil, err
 		}
 
@@ -136,9 +137,6 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		iakAttrs.Parent = ekAttrs
 
 		tpm.iakAttrs = iakAttrs
-		// The rebuilt attributes and their enclave-backed password belong
-		// to the cache, which releases the password when it drops them.
-		tpm.cacheOwnedIAK = iakAttrs
 	}
 	return tpm.iakAttrs, nil
 }
@@ -246,11 +244,11 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 		}
 		// See the IAK rebuild above: the configuration-derived fields come
 		// from the one function the provisioning path also runs.
-		if err := tpm.applyIDevIDConfig(idevidAttrs); err != nil {
+		idevidAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIDevID, idevidAttrs, tpm.applyIDevIDConfig)
+		if err != nil {
 			return nil, err
 		}
 		tpm.idevidAttrs = idevidAttrs
-		tpm.cacheOwnedIDevID = idevidAttrs
 	}
 	return tpm.idevidAttrs, nil
 }

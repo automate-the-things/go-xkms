@@ -291,9 +291,11 @@ func TestReopen_InFlightCapabilityQueryIsNotServedForTheNewTPM(t *testing.T) {
 }
 
 // TestReopen_ReleasesCacheOwnedPasswords: the IAK and IDevID attributes the
-// cache rebuilt from configuration own an enclave-backed password. Dropping
-// the hierarchy cache on reopen must clear it, not strand the locked buffer
-// (#3348). Attributes a caller supplied stay the caller's to release.
+// cache rebuilt from configuration own an enclave-backed password. A
+// reconnect keeps it while the key is the same (a retained signer still
+// uses it, and the rebuild reuses it), and releases it once the handle
+// holds another key, so reopens never strand locked memory (#3348).
+// Attributes a caller supplied stay the caller's to release.
 func TestReopen_ReleasesCacheOwnedPasswords(t *testing.T) {
 	h := newDelegationHarness(t, func(c *Config) {
 		c.IAK.Password = secrettest.Literal(t, []byte("iak-auth"))
@@ -308,11 +310,30 @@ func TestReopen_ReleasesCacheOwnedPasswords(t *testing.T) {
 	require.Equal(t, []byte("iak-auth"), iak.Password.Bytes())
 	require.Equal(t, []byte("idevid-auth"), idevid.Password.Bytes())
 
+	// A signer built from the IDevID before a reconnect to the same TPM
+	// keeps a working password, and the rebuild reuses it rather than
+	// allocate another.
+	for range 3 {
+		reconnect(h.simHarness)
+		require.Equal(t, []byte("idevid-auth"), idevid.Password.Bytes(),
+			"a reconnect cleared the password a retained signer uses")
+		again, err := h.TPM.IDevIDAttributes()
+		require.NoError(t, err)
+		require.Same(t, idevid, again, "the rebuild allocated another password for the same key")
+		againIAK, err := h.TPM.IAKAttributes()
+		require.NoError(t, err)
+		require.Same(t, iak, againIAK)
+	}
+
+	// When the handle holds another key the old password is released.
+	idevid.TPMAttributes.Name = tpm2.TPM2BName{Buffer: []byte("another-key")}
 	reconnect(h.simHarness)
-	require.Nil(t, h.TPM.cacheOwnedIAK)
-	require.Nil(t, h.TPM.cacheOwnedIDevID)
-	require.Empty(t, iak.Password.Bytes(), "the rebuilt IAK password is released")
-	require.Empty(t, idevid.Password.Bytes(), "the rebuilt IDevID password is released")
+	rebuilt, err := h.TPM.IDevIDAttributes()
+	require.NoError(t, err)
+	require.NotSame(t, idevid, rebuilt)
+	require.Empty(t, idevid.Password.Bytes(), "the password of a key the TPM no longer holds is kept")
+	require.Equal(t, []byte("idevid-auth"), rebuilt.Password.Bytes())
+	require.Same(t, rebuilt, h.TPM.cacheOwnedIDevID)
 
 	// A caller's attributes installed in the cache are not the cache's.
 	callerPW, err := types.NewPassword([]byte("caller-auth"))
@@ -321,4 +342,34 @@ func TestReopen_ReleasesCacheOwnedPasswords(t *testing.T) {
 	h.TPM.iakAttrs = &types.KeyAttributes{Password: callerPW}
 	reconnect(h.simHarness)
 	require.Equal(t, []byte("caller-auth"), callerPW.Bytes(), "a caller-owned password is left alone")
+}
+
+// TestReopen_LAKPasswordIsNotStranded: the LAK attributes LAKAttributes
+// rebuilds own the password applyLAKConfig allocates; repeated reconnects
+// reuse it for the same key rather than allocate another each time, and a
+// different key at the handle releases it (#3348).
+func TestReopen_LAKPasswordIsNotStranded(t *testing.T) {
+	h := newLAKHarness(t)
+	_, err := h.TPM.CreateLAK(nil, h.Backend, false)
+	require.NoError(t, err)
+	h.TPM.config.LAK.Password = secrettest.Literal(t, []byte("lak-auth"))
+
+	reconnect(h)
+	lak, err := h.TPM.LAKAttributes()
+	require.NoError(t, err)
+	require.Equal(t, []byte("lak-auth"), lak.Password.Bytes())
+	require.Same(t, lak, h.TPM.cacheOwnedLAK)
+	for range 3 {
+		reconnect(h)
+		again, err := h.TPM.LAKAttributes()
+		require.NoError(t, err)
+		require.Same(t, lak, again, "a reconnect allocated another LAK password")
+	}
+
+	lak.TPMAttributes.Name = tpm2.TPM2BName{Buffer: []byte("another-key")}
+	reconnect(h)
+	rebuilt, err := h.TPM.LAKAttributes()
+	require.NoError(t, err)
+	require.NotSame(t, lak, rebuilt)
+	require.Empty(t, lak.Password.Bytes(), "the replaced LAK's password is stranded")
 }

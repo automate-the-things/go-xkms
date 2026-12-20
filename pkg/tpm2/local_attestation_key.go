@@ -174,7 +174,10 @@ func (tpm *TPM2) LAKAttributes() (*types.KeyAttributes, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := tpm.applyLAKConfig(lakAttrs); err != nil {
+		// The rebuilt attributes own the password applyLAKConfig allocates;
+		// see rebuildCacheOwned.
+		lakAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedLAK, lakAttrs, tpm.applyLAKConfig)
+		if err != nil {
 			return nil, err
 		}
 

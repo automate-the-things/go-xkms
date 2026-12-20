@@ -365,11 +365,14 @@ type TPM2 struct {
 	httpClient  *http.Client
 	iakAttrs    *types.KeyAttributes
 	idevidAttrs *types.KeyAttributes
-	// cacheOwnedIAK and cacheOwnedIDevID are the attributes IAKAttributes
-	// and IDevIDAttributes rebuilt, whose passwords the cache allocated
-	// and dropHierarchyCache releases.
+	// cacheOwnedIAK, cacheOwnedIDevID and cacheOwnedLAK are the attributes
+	// IAKAttributes, IDevIDAttributes and LAKAttributes rebuilt, whose
+	// passwords the cache allocated. They outlive dropHierarchyCache, since
+	// signers may still hold them, and rebuildCacheOwned reuses or releases
+	// them.
 	cacheOwnedIAK    *types.KeyAttributes
 	cacheOwnedIDevID *types.KeyAttributes
+	cacheOwnedLAK    *types.KeyAttributes
 	lakAttrs         *types.KeyAttributes
 	logger           *slog.Logger
 	policyDigest     tpm2.TPM2BDigest
