@@ -46,7 +46,21 @@ func (tpm *TPM2) Clear(lockoutAuth []byte) error {
 // Platform SRK attributes and the EK public keys. TPM2_Clear (TCG TPM 2.0
 // Part 3, section 24.6) flushes those hierarchies' objects and resets their
 // authorizations, so each accessor re-derives its value on the next call.
+//
+// The IAK and IDevID attributes IAKAttributes and IDevIDAttributes rebuilt
+// hold enclave-backed passwords the cache allocated: their buffers are
+// released here, or repeated reopens would strand locked memory until the
+// process's allowance runs out. Attributes a caller provisioned and handed
+// to the cache (CreateIAK, CreateIDevID) are the caller's, and their
+// passwords are left alone.
 func (tpm *TPM2) dropHierarchyCache() {
+	for _, owned := range []*types.KeyAttributes{tpm.cacheOwnedIAK, tpm.cacheOwnedIDevID} {
+		if owned != nil && owned.Password != nil {
+			owned.Password.Clear()
+		}
+	}
+	tpm.cacheOwnedIAK = nil
+	tpm.cacheOwnedIDevID = nil
 	tpm.ekAttrs = nil
 	tpm.ekECCPubKey = nil
 	tpm.ekRSAPubKey = nil

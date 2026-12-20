@@ -22,6 +22,8 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,4 +170,37 @@ func TestReopen_InFlightCapabilityQueryIsNotServedForTheNewTPM(t *testing.T) {
 				"the answer read from the replaced TPM was served for the new one")
 		})
 	}
+}
+
+// TestReopen_ReleasesCacheOwnedPasswords: the IAK and IDevID attributes the
+// cache rebuilt from configuration own an enclave-backed password. Dropping
+// the hierarchy cache on reopen must clear it, not strand the locked buffer
+// (#3348). Attributes a caller supplied stay the caller's to release.
+func TestReopen_ReleasesCacheOwnedPasswords(t *testing.T) {
+	h := newDelegationHarness(t, func(c *Config) {
+		c.IAK.Password = secrettest.Literal(t, []byte("iak-auth"))
+		c.IDevID.Password = secrettest.Literal(t, []byte("idevid-auth"))
+	})
+
+	h.TPM.iakAttrs, h.TPM.idevidAttrs = nil, nil
+	iak, err := h.TPM.IAKAttributes()
+	require.NoError(t, err)
+	idevid, err := h.TPM.IDevIDAttributes()
+	require.NoError(t, err)
+	require.Equal(t, []byte("iak-auth"), iak.Password.Bytes())
+	require.Equal(t, []byte("idevid-auth"), idevid.Password.Bytes())
+
+	reconnect(h.simHarness)
+	require.Nil(t, h.TPM.cacheOwnedIAK)
+	require.Nil(t, h.TPM.cacheOwnedIDevID)
+	require.Empty(t, iak.Password.Bytes(), "the rebuilt IAK password is released")
+	require.Empty(t, idevid.Password.Bytes(), "the rebuilt IDevID password is released")
+
+	// A caller's attributes installed in the cache are not the cache's.
+	callerPW, err := types.NewPassword([]byte("caller-auth"))
+	require.NoError(t, err)
+	t.Cleanup(callerPW.Clear)
+	h.TPM.iakAttrs = &types.KeyAttributes{Password: callerPW}
+	reconnect(h.simHarness)
+	require.Equal(t, []byte("caller-auth"), callerPW.Bytes(), "a caller-owned password is left alone")
 }

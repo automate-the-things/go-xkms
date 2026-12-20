@@ -349,7 +349,7 @@ type TPM2 struct {
 	// transportGen counts the transports Open installed; the capability
 	// caches are bound to it.
 	transportGen atomic.Uint64
-	device     *os.File
+	device       *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
 	// closed by Close.
 	conn        io.Closer
@@ -362,9 +362,14 @@ type TPM2 struct {
 	// certificate service request. Set from Params.HTTPClient; nil in
 	// production, where downloadEKCertFromManufacturer falls back to
 	// http.DefaultClient. See Params.HTTPClient.
-	httpClient       *http.Client
-	iakAttrs         *types.KeyAttributes
-	idevidAttrs      *types.KeyAttributes
+	httpClient  *http.Client
+	iakAttrs    *types.KeyAttributes
+	idevidAttrs *types.KeyAttributes
+	// cacheOwnedIAK and cacheOwnedIDevID are the attributes IAKAttributes
+	// and IDevIDAttributes rebuilt, whose passwords the cache allocated
+	// and dropHierarchyCache releases.
+	cacheOwnedIAK    *types.KeyAttributes
+	cacheOwnedIDevID *types.KeyAttributes
 	lakAttrs         *types.KeyAttributes
 	logger           *slog.Logger
 	policyDigest     tpm2.TPM2BDigest

@@ -136,6 +136,9 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		iakAttrs.Parent = ekAttrs
 
 		tpm.iakAttrs = iakAttrs
+		// The rebuilt attributes and their enclave-backed password belong
+		// to the cache, which releases the password when it drops them.
+		tpm.cacheOwnedIAK = iakAttrs
 	}
 	return tpm.iakAttrs, nil
 }
@@ -247,6 +250,7 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 			return nil, err
 		}
 		tpm.idevidAttrs = idevidAttrs
+		tpm.cacheOwnedIDevID = idevidAttrs
 	}
 	return tpm.idevidAttrs, nil
 }
