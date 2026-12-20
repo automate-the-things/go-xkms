@@ -80,11 +80,12 @@ func TestNewParentCA_EmptyCN_B13(t *testing.T) {
 				Keys:    DefaultKeyConfig(),
 			},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	_, err := NewParentCA(params)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -115,11 +116,12 @@ func TestNewParentCA_NoKeyType_B13(t *testing.T) {
 				Keys:    keys,
 			},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -143,24 +145,26 @@ func TestNewIntermediateCA_EmptyIntermediateCN_B13(t *testing.T) {
 	config.Identity[1].Keys[0].KeyType = "CA"
 
 	rootParams := &Params{
-		Identity:        []Identity{config.Identity[0]},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         []Identity{config.Identity[0]},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, err := NewParentCA(rootParams)
 	require.NoError(t, err)
 	require.NoError(t, root.Init(context.Background()))
 
 	intParams := &Params{
-		Identity:        config.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         config.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	_, err = NewIntermediateCA(context.Background(), intParams, root)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -184,24 +188,26 @@ func TestNewIntermediateCA_NoKeyType_B13(t *testing.T) {
 	config.Identity[1].Keys[0].KeyType = ""
 
 	rootParams := &Params{
-		Identity:        []Identity{config.Identity[0]},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         []Identity{config.Identity[0]},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, err := NewParentCA(rootParams)
 	require.NoError(t, err)
 	require.NoError(t, root.Init(context.Background()))
 
 	intParams := &Params{
-		Identity:        config.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         config.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	intermediate, err := NewIntermediateCA(context.Background(), intParams, root)
 	require.NoError(t, err)
@@ -261,6 +267,7 @@ func TestRootCertificate_SwitchFallback_B13(t *testing.T) {
 	require.NoError(t, err)
 
 	ca := &CA{
+		unloggedIssuance: true,
 		rootCert:         rootCert,
 		intermediateCert: intCert,
 		certStore:        cs, // certStore exists but has NO certs stored
@@ -299,11 +306,12 @@ func TestNewCA_SingleIdentity_B13(t *testing.T) {
 				Keys:    DefaultKeyConfig(),
 			},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, intermediate, err := NewCA(context.Background(), params)
 	require.NoError(t, err)
