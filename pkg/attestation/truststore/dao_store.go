@@ -191,15 +191,19 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		return err
 	}
 	fingerprint := Fingerprint(cert)
-	// A quarantine is never refused (changeRecord): a root a list carries
-	// is quarantined by a record of its own, and a held quarantine list
-	// does not replace the roots quarantined one by one.
-	quarantine := purpose == PurposeSynced
+	// A root a held list carries is present, whatever purpose the import
+	// names: an import never reclassifies it, and a quarantine of it is the
+	// reclassification of SetPurpose, which the update permission
+	// authorises (changeRecord). An import into PurposeSynced is refused
+	// for it too, so the import permission never withdraws an anchor.
 	for _, root := range listed {
-		if root.Fingerprint == fingerprint && !quarantine {
+		if root.Fingerprint == fingerprint {
 			return ErrCertificateExists
 		}
 	}
+	// A held quarantine list does not replace the roots quarantined one by
+	// one: a root no list carries may still be imported into quarantine.
+	quarantine := purpose == PurposeSynced
 	entity := newTrustCertEntity(cert, purpose, source)
 	entity.SetEntityID(s.computeID(entity.Fingerprint))
 	if list, replaced := managed[purpose]; replaced && !quarantine {

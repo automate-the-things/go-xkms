@@ -166,8 +166,10 @@ func TestSetPurpose_QuarantineOfAListCarriedRootSucceedsAndAnchorsNothing(t *tes
 	assert.Subset(t, fingerprints(quarantined), []string{Fingerprint(akRoot), Fingerprint(signer), Fingerprint(other)})
 }
 
-// A root imported straight into quarantine is not refused because a list
-// carries it or a quarantine list is held.
+// A root no list carries, imported straight into quarantine, is not
+// refused because a quarantine list is held. A root a list carries is
+// present to an import, whatever its purpose: it is quarantined by the
+// reclassification (SetPurpose), never by an import.
 func TestAdd_QuarantineIsNotRefusedBesideHeldLists(t *testing.T) {
 	store, _ := newSharedTrustStores(t)
 	ctx := context.Background()
@@ -179,7 +181,9 @@ func TestAdd_QuarantineIsNotRefusedBesideHeldLists(t *testing.T) {
 	require.NoError(t, err)
 	holdQuarantineList(t, store, other)
 
-	require.NoError(t, store.Add(ctx, signer, purposeOpts(PurposeSynced)))
+	require.ErrorIs(t, store.Add(ctx, signer, purposeOpts(PurposeSynced)), ErrCertificateExists)
+	_, err = store.SetPurpose(ctx, Fingerprint(signer), PurposeSynced)
+	require.NoError(t, err)
 	require.NoError(t, store.Add(ctx, fresh, purposeOpts(PurposeSynced)))
 
 	images, err := store.Anchors(ctx, PurposeImageSigner)
