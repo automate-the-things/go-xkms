@@ -75,6 +75,22 @@ func TestEmit_NoIdentityFoldsOntoSystemTenant(t *testing.T) {
 	}
 }
 
+// An event emitted with no identity is recorded under its TenantID when it
+// names one; an identity's tenant always wins over it.
+func TestEmit_EventTenantWithoutIdentity(t *testing.T) {
+	rec := &audittest.Recorder{}
+
+	require.NoError(t, audit.Emit(context.Background(), rec, &audit.Event{Subject: "scheduler", Action: "rotate", TenantID: "acme"}))
+	require.NoError(t, audit.Emit(
+		auth.WithIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: "globex"}), rec,
+		&audit.Event{Subject: "bob", Action: "rotate", TenantID: "acme"}))
+
+	records := rec.Records()
+	require.Len(t, records, 2)
+	assert.Equal(t, "acme", records[0].TenantID)
+	assert.Equal(t, "globex", records[1].TenantID)
+}
+
 func TestEmit_SinkFailureIsTypedGateError(t *testing.T) {
 	cause := errors.New("disk full")
 

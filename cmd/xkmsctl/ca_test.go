@@ -49,6 +49,13 @@ type mockCAClient struct {
 	isRevokedResp *transport.IsRevokedResponse
 	isRevokedErr  error
 
+	// Offline root operations
+	offlineResp   *transport.OfflineSigningRequestsResponse
+	offlineErr    error
+	importResp    *transport.ImportIssuedCAResponse
+	importErr     error
+	gotImportCert []byte
+
 	// TCG CA operations
 	issueEKResp *transport.IssueEKCertificateResponse
 	issueEKErr  error
@@ -263,6 +270,21 @@ func (m *mockCAClient) GenerateCRL(_ context.Context, _ *transport.GenerateCRLRe
 		return nil, m.crlErr
 	}
 	return m.crlResp, nil
+}
+
+func (m *mockCAClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if m.offlineErr != nil {
+		return nil, m.offlineErr
+	}
+	return m.offlineResp, nil
+}
+
+func (m *mockCAClient) ImportIssuedCA(_ context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	m.gotImportCert = req.CertificatePEM
+	if m.importErr != nil {
+		return nil, m.importErr
+	}
+	return m.importResp, nil
 }
 func (m *mockCAClient) IsRevoked(_ context.Context, _ *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if m.isRevokedErr != nil {
@@ -535,6 +557,12 @@ func (*mockCAClient) OIDCCredentialGet(context.Context, *transport.OIDCCredentia
 	return nil, nil
 }
 func (*mockCAClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
+	return nil, nil
+}
+func (*mockCAClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockCAClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
 	return nil, nil
 }
 func (*mockCAClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
