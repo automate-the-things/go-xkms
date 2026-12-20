@@ -259,6 +259,37 @@ func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 // (pkg/ca/tlog) produces: ECDSA with SHA-256 under a P-256 key, none
 // under a P-384 or RSA key, while the certificate issuer's default is
 // the signature pkg/ca selects for the key.
+// TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey: the image
+// layer key is wrapped under a named tenant image key go-xkms holds, so
+// on an ECDSA-only deployment AES_256_KWP is neither offered nor the
+// default; a declared AES-256 key brings it back (finding 7 of #3319
+// round 12).
+func TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey(t *testing.T) {
+	resp := &types.AlgorithmsResponse{
+		Signing:  []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
+		KeyWraps: []string{string(types.WrapAES256KWP)},
+	}
+	imageUse := func(keys []*cryptoagility.Key) types.AllowedUse {
+		t.Helper()
+		got, err := allowedAlgorithmsUnder(resp, keys, "tenant-a", nil, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseImageLayerKeyWrap) {
+				return u
+			}
+		}
+		t.Fatal("no image-layer-key-wrap use")
+		return types.AllowedUse{}
+	}
+	u := imageUse(declaredKeys(resp))
+	assert.NotContains(t, u.Allowed, string(types.WrapAES256KWP), "no declared key wraps an image layer key")
+	assert.Empty(t, u.Default)
+
+	u = imageUse(append(declaredKeys(resp), &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
+	assert.Contains(t, u.Allowed, string(types.WrapAES256KWP))
+	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
+}
+
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	// The backends declare every signer key shape the cases use.
 	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{

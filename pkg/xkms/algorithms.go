@@ -324,8 +324,10 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 			}
 		}
 		// A service-account token is signed by a declared key, and a
-		// key-service wrap wraps one service key under another: a token
-		// signature or service wrap none of them can make is never offered.
+		// key-service wrap wraps one service key under another, and an image
+		// layer key is wrapped under a held tenant image key: a token
+		// signature, service wrap or image wrap none of them can make is
+		// never offered.
 		if admitted || (!usable && !declaredKeyOnly(use, kind)) {
 			out[name] = struct{}{}
 		}
@@ -336,13 +338,16 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 // declaredKeyOnly reports whether a name of the kind runs for the use only
 // under a key a backend declares, so discovery drops it when no declared
 // key can be used with it: a service-account token signature (the token
-// signer signs with a service key) and a key-service wrap (both keys are
-// the key service's).
+// signer signs with a service key), a key-service wrap (both keys are
+// the key service's) and an image layer key wrap or suite (the layer key
+// is wrapped under a named tenant image key go-xkms holds, image-key-wrap).
 func declaredKeyOnly(use cryptoagility.Use, kind cryptoagility.Kind) bool {
 	switch {
 	case use == cryptoagility.UseServiceAccountToken && kind == cryptoagility.KindSignature:
 		return true
 	case use == cryptoagility.UseKeyServiceWrap && kind == cryptoagility.KindKeyWrap:
+		return true
+	case use == cryptoagility.UseImageLayerKeyWrap && (kind == cryptoagility.KindKeyWrap || kind == cryptoagility.KindSuite):
 		return true
 	}
 	return false
