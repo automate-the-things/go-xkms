@@ -1119,6 +1119,11 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if err != nil {
 		return nil, &ErrKeyOperation{Operation: "parse wrapping public key", Err: err}
 	}
+	if rsaPub, isRSA := wrappingPubKey.(*rsa.PublicKey); isRSA {
+		if err := s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, rsaPub.N.BitLen()); err != nil {
+			return nil, err
+		}
+	}
 
 	// KeySpec comes back from GetImportParameters and names the kind of key
 	// the ceremony is for. A backend whose wrapping is key-spec aware -- AWS
@@ -1330,8 +1335,12 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 			if err != nil {
 				return roleLookupError("wrapping key", req.WrappingKeyID, err)
 			}
-			if _, err := rsaOAEPWrappingPublicKey(ctx, wrappingBackend, v.attrs); err != nil {
+			pub, err := rsaOAEPWrappingPublicKey(ctx, wrappingBackend, v.attrs)
+			if err != nil {
 				return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
+			}
+			if err := s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, pub.N.BitLen()); err != nil {
+				return err
 			}
 			wrappingVersion, admitted = v, true
 			return nil
@@ -1368,7 +1377,8 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 
 // checkRSAOAEPWrappingKey refuses, before WrapKeyByID charges or exports
 // anything, an RSA-OAEP wrapping key its policy does not admit for wrapping
-// or whose modulus is outside the RSA size range. The policy is checked,
+// or whose modulus is outside the RSA size range or below the crypto
+// policy's minimum RSA modulus for key-service-wrap. The policy is checked,
 // without charging a use, before the wrapping key is read. A request that is
 // not an RSA-OAEP wrap passes; one naming an unknown algorithm is left to the
 // wrap, which reports it.
@@ -1392,10 +1402,11 @@ func (s *XKMSService) checkRSAOAEPWrappingKey(ctx context.Context, req *transpor
 	if err != nil {
 		return roleLookupError("wrapping key", req.WrappingKeyID, err)
 	}
-	if _, err := rsaOAEPWrappingPublicKey(ctx, b, version.attrs); err != nil {
+	pub, err := rsaOAEPWrappingPublicKey(ctx, b, version.attrs)
+	if err != nil {
 		return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
 	}
-	return nil
+	return s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, pub.N.BitLen())
 }
 
 // wrapTargetKeyMaterial resolves the plaintext a WrapKeyByID request names.

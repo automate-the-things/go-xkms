@@ -515,6 +515,78 @@ func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key is below a 192-bit minimum")
 }
 
+
+// putOperatorPolicy writes an operator policy as it is, for the limits the
+// transport document does not name.
+func (e *policyEnforcer) putOperatorPolicy(t *testing.T, policy *cryptoagility.Policy) {
+	t.Helper()
+	rec, err := e.store.PutOperator(systemCtx(), e.revisions[transport.CryptoPolicyScopeOperator], policy)
+	require.NoError(t, err)
+	e.revisions[transport.CryptoPolicyScopeOperator] = rec.Revision
+	e.svc.cryptoPolicyCache.clear()
+}
+
+// TestEnforce_ECDSARatedByTheCurveTable: an ECDSA key rates at its curve's
+// strength, so a P-224 key (112 bits) is below a 128-bit minimum although
+// the SHA-256 it signs with rates at 128.
+func TestEnforce_ECDSARatedByTheCurveTable(t *testing.T) {
+	for _, tc := range []struct {
+		curve elliptic.Curve
+		bits  int
+	}{
+		{elliptic.P224(), 112},
+		{elliptic.P256(), 128},
+		{elliptic.P384(), 192},
+		{elliptic.P521(), 256},
+	} {
+		attrs := &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: tc.curve}}
+		bits, rated := keyStrength(attrs)
+		require.True(t, rated)
+		require.Equal(t, tc.bits, bits, tc.curve.Params().Name)
+	}
+
+	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: 128}}}
+	p224 := &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, KeyType: types.KeyTypeSigning, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P224()}}
+	require.ErrorIs(t, keyStrengthRefusal(cryptoagility.UseSignedDocument, p224, policy, nil), cryptoagility.ErrNoAllowedAlgorithm)
+
+	e := newPolicyEnforcer(t)
+	e.putOperatorPolicy(t, policy)
+	require.ErrorIs(t, e.svc.permitKeyCreation(context.Background(), e.svc.backends["software"], p224), cryptoagility.ErrNoAllowedAlgorithm,
+		"a P-224 key is not created under a 128-bit minimum")
+}
+
+// TestEnforce_MinRSAModulusLimitsKeyVerbs: a policy's minimum RSA modulus
+// refuses a smaller RSA key on GenerateKey, Sign, Verify and an RSA-OAEP
+// WrapKeyByID, not only its minimum strength.
+func TestEnforce_MinRSAModulusLimitsKeyVerbs(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	ctx := context.Background()
+	genKey(t, e.svc, "", "rsa2048", "rsa", 2048)
+	sig, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa2048", Data: []byte("d"), Hash: "SHA-256"})
+	require.NoError(t, err)
+	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: 2048})
+	require.NoError(t, err)
+	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true})
+	require.NoError(t, err)
+
+	e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinRSAModulus: 3072},
+		{Use: cryptoagility.UseKeyServiceWrap, MinRSAModulus: 3072},
+	}})
+
+	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "rsa2048b", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "GenerateKey")
+	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa2048", Data: []byte("d"), Hash: "SHA-256"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "Sign")
+	_, err = e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "rsa2048", Data: []byte("d"), Hash: "SHA-256", Signature: sig.Signature})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "Verify")
+	_, err = peWrap(e.svc, types.WrapRSAOAEPSHA256)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "WrapKeyByID")
+
+	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "rsa3072", KeyType: "signing", Algorithm: "rsa", KeySize: 3072})
+	require.NoError(t, err, "a modulus at the minimum is created")
+}
+
 // TestEnforce_SignOmittedHashTakesThePolicyChoice: a sign request that
 // names no hash takes the scheme the policies allow the key, not a fixed
 // SHA-256 they exclude.

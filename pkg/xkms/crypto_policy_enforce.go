@@ -428,13 +428,20 @@ func ecdsaCurveHash(attrs *types.KeyAttributes) crypto.Hash {
 }
 
 // keyStrengthRefusal refuses a key weaker than a minimum strength a policy
-// sets for the use. A signature is named by its hash, and the name does not
-// carry the key's strength, so the key is rated on its own (keyStrength):
-// an ECDSA key by its curve, an RSA key by its modulus.
+// sets for the use, and a classical RSA key whose modulus is below a
+// minimum RSA modulus a policy sets for it (contract §4). A signature is
+// named by its hash, and the name does not carry the key's strength, so the
+// key is rated on its own (keyStrength): an ECDSA key by its curve, an RSA
+// key by its modulus.
 func keyStrengthRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, operator, tenant *cryptoagility.Policy) error {
-	bits, rated := keyStrength(use, attrs)
+	bits, rated := keyStrength(attrs)
 	if !rated {
 		return nil
+	}
+	if attrs.KeyAlgorithm == x509.RSA {
+		if err := rsaModulusRefusal(use, keyModulusBits(attrs), operator, tenant); err != nil {
+			return err
+		}
 	}
 	for _, p := range []*cryptoagility.Policy{operator, tenant} {
 		if p == nil {
@@ -449,30 +456,67 @@ func keyStrengthRefusal(use cryptoagility.Use, attrs *types.KeyAttributes, opera
 	return nil
 }
 
-// keyStrength rates a classical ECDSA or RSA key for a use. An ECDSA key is
-// rated as the signature its curve names. An RSA key is rated by its modulus
+// rsaModulusRefusal refuses an RSA modulus of bits below the minimum RSA
+// modulus the operator or tenant policy sets for the use.
+func rsaModulusRefusal(use cryptoagility.Use, bits int, operator, tenant *cryptoagility.Policy) error {
+	ok, err := cryptoagility.RSAModulusPermitted(use, bits, operator, tenant)
+	if err != nil {
+		return policyRefusal(err)
+	}
+	if !ok {
+		return &ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm, Detail: fmt.Sprintf("%s: the key's %d-bit RSA modulus is below the policy's minimum RSA modulus", use, bits)}
+	}
+	return nil
+}
+
+
+// permitRSAModulus refuses an RSA key of modulus bits below the minimum RSA
+// modulus the caller's policies set for the use.
+func (s *XKMSService) permitRSAModulus(ctx context.Context, use cryptoagility.Use, bits int) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	return rsaModulusRefusal(use, bits, operator, tenant)
+}
+
+// keyStrength rates a classical ECDSA or RSA key. An ECDSA key is
+// rated by its curve's strength. An RSA key is rated by its modulus
 // (rsaModulusStrength); a key that names no size is rated as RSA-2048, the
 // smallest size a key is created with (types.ValidateRSAKeySize). rated is
 // false for any other key, which its names alone rate.
-func keyStrength(use cryptoagility.Use, attrs *types.KeyAttributes) (bits int, rated bool) {
+func keyStrength(attrs *types.KeyAttributes) (bits int, rated bool) {
 	if attrs == nil || (attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != "") {
 		return 0, false
 	}
 	switch attrs.KeyAlgorithm {
 	case x509.ECDSA:
-		name := cryptoagility.Name(ecdsaSignatureNames[ecdsaCurveHash(attrs)])
-		if kind, err := use.KindOf(name); err == nil {
-			bits, _ = cryptoagility.Strength(kind, name)
-		}
+		// The curve's own rating, not the signature its hash pairs with:
+		// P-224 pairs with SHA-256 but rates at 112 bits, not 128.
+		bits, _ = cryptoagility.Strength(cryptoagility.KindCurve, cryptoagility.Name(keyCurveName(attrs)))
 		return bits, true
 	case x509.RSA:
-		size := types.RSAKeySize2048
-		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
-			size = attrs.RSAAttributes.KeySize
-		}
-		return rsaModulusStrength(size), true
+		return rsaModulusStrength(keyModulusBits(attrs)), true
 	}
 	return 0, false
+}
+
+// keyCurveName names an ECDSA key's curve; a key that names none is rated
+// as P-256, the curve a key is created on when the request names none.
+func keyCurveName(attrs *types.KeyAttributes) string {
+	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
+		return attrs.ECCAttributes.Curve.Params().Name
+	}
+	return string(types.CurveP256)
+}
+
+// keyModulusBits is an RSA key's modulus size; a key that names none is
+// rated as RSA-2048, the smallest size a key is created with.
+func keyModulusBits(attrs *types.KeyAttributes) int {
+	if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0 {
+		return attrs.RSAAttributes.KeySize
+	}
+	return types.RSAKeySize2048
 }
 
 // keyStrengthBasis names what keyStrength rates a key by.
