@@ -2525,10 +2525,11 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 // the public key of the stored certificate cert (go-xkms#3292). Any other
 // lookup result is left to getSignerFor.
 func (ca *CA) adoptEndorsementKey(ctx context.Context, identity *Identity, cert *x509.Certificate) error {
-	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
 	if err != nil {
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to get tpm endorsement intermediate %q key attributes", identity.Subject.CommonName), Err: err}
 	}
+	defer owned.clear()
 	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
 		return err
