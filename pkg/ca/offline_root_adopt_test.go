@@ -19,9 +19,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"fmt"
+	"math/big"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -186,6 +189,34 @@ func TestOfflineRoot_LoadAdoptsUnownedKeys(t *testing.T) {
 		assert.NotContains(t, model.adopted, offlineIssuingCN)
 	})
 
+	// Trust before ownership (go-xkms#3292 review round 8): a stored
+	// certificate that Load refuses (here issued by another root, current
+	// or expired) leaves the key unclaimed.
+	for name, edit := range map[string]func(*x509.Certificate){
+		"certificate from another root adopts nothing":         nil,
+		"expired certificate from another root adopts nothing": expireCert,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := importedOfflineHierarchy(t)
+			model := newModel(t, f)
+			stored, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+			require.NoError(t, err)
+			stranger := newOfflineRoot(t, offlineRootCN)
+			planted := stranger.reissue(t, stored, edit)
+			require.NoError(t, f.stores.certs.StoreCertificate(planted))
+			// The store refuses an expired certificate: one stored while
+			// valid expires in place.
+			if edit != nil {
+				time.Sleep(time.Until(planted.NotAfter) + 100*time.Millisecond)
+			}
+
+			err = f.newUnownedCA(t, model).Load(ctx)
+			require.ErrorIs(t, err, ErrIssuedCARefused)
+			assert.True(t, model.isUnowned(offlineIssuingCN), "a refused certificate's key keeps no owner")
+			assert.NotContains(t, model.adopted, offlineIssuingCN)
+		})
+	}
+
 	t.Run("read-only walk claims nothing", func(t *testing.T) {
 		f := importedOfflineHierarchy(t)
 		model := newModel(t, f)
@@ -198,4 +229,36 @@ func TestOfflineRoot_LoadAdoptsUnownedKeys(t *testing.T) {
 		assert.Empty(t, model.adopted)
 		assert.True(t, model.isUnowned(offlineIssuingCN))
 	})
+}
+
+// expireCert makes a certificate expire a moment after it is stored.
+func expireCert(c *x509.Certificate) {
+	c.NotBefore = time.Now().Add(-48 * time.Hour)
+	c.NotAfter = time.Now().Add(time.Second)
+}
+
+// reissue signs a copy of cert's subject and public key with r, after edit
+// adjusts the template.
+func (r *offlineRoot) reissue(t *testing.T, cert *x509.Certificate, edit func(*x509.Certificate)) *x509.Certificate {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               cert.Subject,
+		NotBefore:             cert.NotBefore,
+		NotAfter:              cert.NotAfter,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		KeyUsage:              cert.KeyUsage,
+		UnknownExtKeyUsage:    cert.UnknownExtKeyUsage,
+		SubjectKeyId:          cert.SubjectKeyId,
+	}
+	if edit != nil {
+		edit(template)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, r.cert, cert.PublicKey, r.key)
+	require.NoError(t, err)
+	out, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return out
 }
