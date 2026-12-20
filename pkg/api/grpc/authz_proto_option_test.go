@@ -23,7 +23,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // keystoreServiceFullName is the proto full name of the service whose method
@@ -48,6 +51,61 @@ func goldenProtoPermissions(t *testing.T) map[string]string {
 		expanded[method] = perm
 	}
 	return expanded
+}
+
+// TestInterceptorOnlyRPCs_EachHoldsItsOwnPermission pins the review finding on
+// PR #3446: each interceptor-only RPC names its own xkms-owned keys:*
+// permission (the pkg/xkms constant), shared with no other RPC and with no
+// go-qrdb permission, so a role granted keys:create, keys:get, keys:verify,
+// keys:derive or keys:delete reaches none of them, and granting one of them
+// grants no key operation.
+func TestInterceptorOnlyRPCs_EachHoldsItsOwnPermission(t *testing.T) {
+	want := map[string]qrdbsdk.Permission{
+		"Health":                   xkms.PermissionKeysHealth,
+		"Algorithms":               xkms.PermissionKeysAlgorithms,
+		"DeriveKeyECDHSecure":      xkms.PermissionKeysDeriveECDHSecure,
+		"UseResidentKey":           xkms.PermissionKeysUseResident,
+		"DestroyResidentKey":       xkms.PermissionKeysDestroyResident,
+		"GenerateEphemeralECDH":    xkms.PermissionKeysGenerateEphemeralECDH,
+		"BeginRegistration":        xkms.PermissionKeysWebAuthnBeginRegistration,
+		"FinishRegistration":       xkms.PermissionKeysWebAuthnFinishRegistration,
+		"BeginAuthentication":      xkms.PermissionKeysWebAuthnBeginAuthentication,
+		"FinishAuthentication":     xkms.PermissionKeysWebAuthnFinishAuthentication,
+		"GetInvite":                xkms.PermissionKeysInviteGet,
+		"BeginInviteRegistration":  xkms.PermissionKeysInviteBeginRegistration,
+		"FinishInviteRegistration": xkms.PermissionKeysInviteFinishRegistration,
+		"ActivateInvitePIV":        xkms.PermissionKeysInviteActivatePIV,
+	}
+	require.Len(t, interceptorOnlyRPCs, len(want))
+
+	qrdbOwned := make(map[qrdbsdk.Permission]bool)
+	for _, p := range qrdbsdk.AllPermissions() {
+		qrdbOwned[p] = true
+	}
+	annotated := make(map[string]string)
+	methods := keystoreMethodDescriptors(t)
+	for i := 0; i < methods.Len(); i++ {
+		if perm, ok := methodPermissionOption(t, methods.Get(i)); ok {
+			annotated[string(methods.Get(i).Name())] = perm
+		}
+	}
+
+	seen := make(map[qrdbsdk.Permission]string, len(want))
+	for method, perm := range want {
+		assert.Equal(t, string(perm), interceptorOnlyRPCs[method], "%s: golden entry", method)
+		assert.Equal(t, string(perm), annotated[method], "%s: proto option", method)
+		assert.Equal(t, "keys", qrdbsdk.PermissionResource(perm), "%s: keys family", method)
+		assert.False(t, qrdbOwned[perm], "%s: %s must not be a go-qrdb permission", method, perm)
+		if other, dup := seen[perm]; dup {
+			t.Errorf("%s and %s share %s", method, other, perm)
+		}
+		seen[perm] = method
+		for other, otherPerm := range annotated {
+			if other != method {
+				assert.NotEqual(t, string(perm), otherPerm, "%s's permission is also held by %s", method, other)
+			}
+		}
+	}
 }
 
 // keystoreMethodDescriptors returns every RPC method descriptor of the

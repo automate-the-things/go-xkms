@@ -33248,9 +33248,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x13RESIDENT_KEY_OP_MAC\x10\x02\x12\x1e\n" +
 	"\x1aRESIDENT_KEY_OP_VERIFY_MAC\x10\x03\x12\x18\n" +
 	"\x14RESIDENT_KEY_OP_WRAP\x10\x04\x12\x1a\n" +
-	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\xbb\xbf\x01\n" +
-	"\x0fKeystoreService\x12G\n" +
-	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\"\f\xc2\xf3\x18\bkeys:get\x12^\n" +
+	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\x8c\xc1\x01\n" +
+	"\x0fKeystoreService\x12J\n" +
+	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\"\x0f\xc2\xf3\x18\vkeys:health\x12^\n" +
 	"\fListBackends\x12\x1c.xkms.v1.ListBackendsRequest\x1a\x1d.xkms.v1.ListBackendsResponse\"\x11\xc2\xf3\x18\rbackends:list\x12d\n" +
 	"\x0eGetBackendInfo\x12\x1e.xkms.v1.GetBackendInfoRequest\x1a\x1f.xkms.v1.GetBackendInfoResponse\"\x11\xc2\xf3\x18\rbackends:read\x12Y\n" +
 	"\vGenerateKey\x12\x1b.xkms.v1.GenerateKeyRequest\x1a\x1c.xkms.v1.GenerateKeyResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12N\n" +
@@ -33311,11 +33311,11 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vSafetyCheck\x12\x1b.xkms.v1.SafetyCheckRequest\x1a\x1c.xkms.v1.SafetyCheckResponse\"\f\xc2\xf3\x18\bkeys:get\x12Y\n" +
 	"\fSafetyReport\x12\x1c.xkms.v1.SafetyReportRequest\x1a\x1d.xkms.v1.SafetyReportResponse\"\f\xc2\xf3\x18\bkeys:get\x12S\n" +
 	"\tDeriveKey\x12\x19.xkms.v1.DeriveKeyRequest\x1a\x1a.xkms.v1.DeriveKeyResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12_\n" +
-	"\rDeriveKeyECDH\x12\x1d.xkms.v1.DeriveKeyECDHRequest\x1a\x1e.xkms.v1.DeriveKeyECDHResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12q\n" +
-	"\x13DeriveKeyECDHSecure\x12#.xkms.v1.DeriveKeyECDHSecureRequest\x1a$.xkms.v1.DeriveKeyECDHSecureResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12b\n" +
-	"\x0eUseResidentKey\x12\x1e.xkms.v1.UseResidentKeyRequest\x1a\x1f.xkms.v1.UseResidentKeyResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12n\n" +
-	"\x12DestroyResidentKey\x12\".xkms.v1.DestroyResidentKeyRequest\x1a#.xkms.v1.DestroyResidentKeyResponse\"\x0f\xc2\xf3\x18\vkeys:delete\x12w\n" +
-	"\x15GenerateEphemeralECDH\x12%.xkms.v1.GenerateEphemeralECDHRequest\x1a&.xkms.v1.GenerateEphemeralECDHResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12Q\n" +
+	"\rDeriveKeyECDH\x12\x1d.xkms.v1.DeriveKeyECDHRequest\x1a\x1e.xkms.v1.DeriveKeyECDHResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12}\n" +
+	"\x13DeriveKeyECDHSecure\x12#.xkms.v1.DeriveKeyECDHSecureRequest\x1a$.xkms.v1.DeriveKeyECDHSecureResponse\"\x1b\xc2\xf3\x18\x17keys:derive_ecdh_secure\x12h\n" +
+	"\x0eUseResidentKey\x12\x1e.xkms.v1.UseResidentKeyRequest\x1a\x1f.xkms.v1.UseResidentKeyResponse\"\x15\xc2\xf3\x18\x11keys:use_resident\x12x\n" +
+	"\x12DestroyResidentKey\x12\".xkms.v1.DestroyResidentKeyRequest\x1a#.xkms.v1.DestroyResidentKeyResponse\"\x19\xc2\xf3\x18\x15keys:destroy_resident\x12\x88\x01\n" +
+	"\x15GenerateEphemeralECDH\x12%.xkms.v1.GenerateEphemeralECDHRequest\x1a&.xkms.v1.GenerateEphemeralECDHResponse\" \xc2\xf3\x18\x1ckeys:generate_ephemeral_ecdh\x12Q\n" +
 	"\bSaveCert\x12\x18.xkms.v1.SaveCertRequest\x1a\x19.xkms.v1.SaveCertResponse\"\x10\xc2\xf3\x18\fcerts:enroll\x12L\n" +
 	"\aGetCert\x12\x17.xkms.v1.GetCertRequest\x1a\x18.xkms.v1.GetCertResponse\"\x0e\xc2\xf3\x18\n" +
 	"certs:read\x12W\n" +
@@ -33392,9 +33392,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eGeneratePIVKey\x12\x1e.xkms.v1.GeneratePIVKeyRequest\x1a\x1f.xkms.v1.GeneratePIVKeyResponse\"\r\xc2\xf3\x18\tpiv:write\x12b\n" +
 	"\x14ImportPIVCertificate\x12#.xkms.v1.StorePIVCertificateRequest\x1a\x16.google.protobuf.Empty\"\r\xc2\xf3\x18\tpiv:write\x12k\n" +
 	"\x14ExportPIVCertificate\x12!.xkms.v1.GetPIVCertificateRequest\x1a\".xkms.v1.GetPIVCertificateResponse\"\f\xc2\xf3\x18\bpiv:read\x12^\n" +
-	"\x0eGeneratePIVCSR\x12\x1e.xkms.v1.GeneratePIVCSRRequest\x1a\x1f.xkms.v1.GeneratePIVCSRResponse\"\v\xc2\xf3\x18\apiv:use\x12T\n" +
+	"\x0eGeneratePIVCSR\x12\x1e.xkms.v1.GeneratePIVCSRRequest\x1a\x1f.xkms.v1.GeneratePIVCSRResponse\"\v\xc2\xf3\x18\apiv:use\x12Z\n" +
 	"\n" +
-	"Algorithms\x12\x1a.xkms.v1.AlgorithmsRequest\x1a\x1b.xkms.v1.AlgorithmsResponse\"\r\xc2\xf3\x18\tkeys:list\x12_\n" +
+	"Algorithms\x12\x1a.xkms.v1.AlgorithmsRequest\x1a\x1b.xkms.v1.AlgorithmsResponse\"\x13\xc2\xf3\x18\x0fkeys:algorithms\x12_\n" +
 	"\fCreateTenant\x12\x1c.xkms.v1.CreateTenantRequest\x1a\x1d.xkms.v1.CreateTenantResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12T\n" +
 	"\tGetTenant\x12\x19.xkms.v1.GetTenantRequest\x1a\x1a.xkms.v1.GetTenantResponse\"\x10\xc2\xf3\x18\ftenants:read\x12Z\n" +
 	"\vListTenants\x12\x1b.xkms.v1.ListTenantsRequest\x1a\x1c.xkms.v1.ListTenantsResponse\"\x10\xc2\xf3\x18\ftenants:list\x12X\n" +
@@ -33492,15 +33492,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\fBindUserCert\x12\x1c.xkms.v1.BindUserCertRequest\x1a\x15.xkms.v1.UserResponse\"\x10\xc2\xf3\x18\fusers:update\x12p\n" +
 	"\x13ListUserCredentials\x12#.xkms.v1.ListUserCredentialsRequest\x1a$.xkms.v1.ListUserCredentialsResponse\"\x0e\xc2\xf3\x18\n" +
 	"users:read\x12}\n" +
-	"\x15GetCredentialStrategy\x12%.xkms.v1.GetCredentialStrategyRequest\x1a#.xkms.v1.CredentialStrategyResponse\"\x18\xc2\xf3\x18\x14credentials:strategy\x12k\n" +
-	"\x11BeginRegistration\x12!.xkms.v1.BeginRegistrationRequest\x1a\".xkms.v1.BeginRegistrationResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12n\n" +
-	"\x12FinishRegistration\x12\".xkms.v1.FinishRegistrationRequest\x1a#.xkms.v1.FinishRegistrationResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12q\n" +
-	"\x13BeginAuthentication\x12#.xkms.v1.BeginAuthenticationRequest\x1a$.xkms.v1.BeginAuthenticationResponse\"\x0f\xc2\xf3\x18\vkeys:verify\x12t\n" +
-	"\x14FinishAuthentication\x12$.xkms.v1.FinishAuthenticationRequest\x1a%.xkms.v1.FinishAuthenticationResponse\"\x0f\xc2\xf3\x18\vkeys:verify\x12P\n" +
-	"\tGetInvite\x12\x19.xkms.v1.GetInviteRequest\x1a\x1a.xkms.v1.GetInviteResponse\"\f\xc2\xf3\x18\bkeys:get\x12}\n" +
-	"\x17BeginInviteRegistration\x12'.xkms.v1.BeginInviteRegistrationRequest\x1a(.xkms.v1.BeginInviteRegistrationResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12\x80\x01\n" +
-	"\x18FinishInviteRegistration\x12(.xkms.v1.FinishInviteRegistrationRequest\x1a).xkms.v1.FinishInviteRegistrationResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12k\n" +
-	"\x11ActivateInvitePIV\x12!.xkms.v1.ActivateInvitePIVRequest\x1a\".xkms.v1.ActivateInvitePIVResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12X\n" +
+	"\x15GetCredentialStrategy\x12%.xkms.v1.GetCredentialStrategyRequest\x1a#.xkms.v1.CredentialStrategyResponse\"\x18\xc2\xf3\x18\x14credentials:strategy\x12\x80\x01\n" +
+	"\x11BeginRegistration\x12!.xkms.v1.BeginRegistrationRequest\x1a\".xkms.v1.BeginRegistrationResponse\"$\xc2\xf3\x18 keys:webauthn_begin_registration\x12\x84\x01\n" +
+	"\x12FinishRegistration\x12\".xkms.v1.FinishRegistrationRequest\x1a#.xkms.v1.FinishRegistrationResponse\"%\xc2\xf3\x18!keys:webauthn_finish_registration\x12\x88\x01\n" +
+	"\x13BeginAuthentication\x12#.xkms.v1.BeginAuthenticationRequest\x1a$.xkms.v1.BeginAuthenticationResponse\"&\xc2\xf3\x18\"keys:webauthn_begin_authentication\x12\x8c\x01\n" +
+	"\x14FinishAuthentication\x12$.xkms.v1.FinishAuthenticationRequest\x1a%.xkms.v1.FinishAuthenticationResponse\"'\xc2\xf3\x18#keys:webauthn_finish_authentication\x12W\n" +
+	"\tGetInvite\x12\x19.xkms.v1.GetInviteRequest\x1a\x1a.xkms.v1.GetInviteResponse\"\x13\xc2\xf3\x18\x0fkeys:invite_get\x12\x90\x01\n" +
+	"\x17BeginInviteRegistration\x12'.xkms.v1.BeginInviteRegistrationRequest\x1a(.xkms.v1.BeginInviteRegistrationResponse\"\"\xc2\xf3\x18\x1ekeys:invite_begin_registration\x12\x94\x01\n" +
+	"\x18FinishInviteRegistration\x12(.xkms.v1.FinishInviteRegistrationRequest\x1a).xkms.v1.FinishInviteRegistrationResponse\"#\xc2\xf3\x18\x1fkeys:invite_finish_registration\x12x\n" +
+	"\x11ActivateInvitePIV\x12!.xkms.v1.ActivateInvitePIVRequest\x1a\".xkms.v1.ActivateInvitePIVResponse\"\x1c\xc2\xf3\x18\x18keys:invite_activate_piv\x12X\n" +
 	"\x0eSSHGenerateKey\x12\x1e.xkms.v1.SSHGenerateKeyRequest\x1a\x17.xkms.v1.SSHKeyResponse\"\r\xc2\xf3\x18\tssh:write\x12T\n" +
 	"\fSSHImportKey\x12\x1c.xkms.v1.SSHImportKeyRequest\x1a\x17.xkms.v1.SSHKeyResponse\"\r\xc2\xf3\x18\tssh:write\x12V\n" +
 	"\vSSHListKeys\x12\x1b.xkms.v1.SSHListKeysRequest\x1a\x1c.xkms.v1.SSHListKeysResponse\"\f\xc2\xf3\x18\bssh:read\x12F\n" +

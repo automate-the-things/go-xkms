@@ -751,7 +751,8 @@ func TestCertificateExists_ServerError(t *testing.T) {
 
 	exists, err := tr.CertificateExists(context.Background(), "software", "k1")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cert exists failed")
+	assert.Contains(t, err.Error(), "certificate exists failed", "the transport names the failed call")
+	assert.Contains(t, err.Error(), "cert exists failed", "the server's error is kept, not read as \"no certificate\"")
 	assert.False(t, exists)
 }
 
