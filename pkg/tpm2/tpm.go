@@ -589,6 +589,11 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	tpm.transport = t
 	tpm.dropHierarchyCache()
+	// An attached platform key store describes the old TPM's SRK, which
+	// PlatformSRKAttributes would restore over the new TPM's: rebind it.
+	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
+		pks.rebind(tpm)
+	}
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
 }

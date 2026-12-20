@@ -14,6 +14,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -534,6 +535,34 @@ func (pks *PlatformKeyStore) InitializeWithDefaults() error {
 		slog.Bool("platform_policy", pks.PlatformPolicyEnabled()))
 
 	return nil
+}
+
+// rebind re-reads the SRK at the store's handle from t, the TPM the store
+// is attached to, after t replaced its transport (TPM2.Open): the TPM on
+// the new transport may hold a different SRK at that handle, and the store
+// must not restore the old one's name to PlatformSRKAttributes. The name
+// and public area are the new TPM's; an SRK whose name changed leaves the
+// auth unconfirmed (IsAuthReady false), and a handle the new TPM leaves
+// empty leaves the store uninitialized with no name.
+func (pks *PlatformKeyStore) rebind(t TrustedPlatformModule) {
+	if pks.srkAttrs == nil || pks.srkAttrs.TPMAttributes == nil {
+		return
+	}
+	ta := pks.srkAttrs.TPMAttributes
+	name, pub, err := t.ReadHandle(ta.Handle)
+	if err != nil {
+		ta.Name = tpm2.TPM2BName{}
+		ta.Public = tpm2.TPMTPublic{}
+		pks.initialized.Store(false)
+		pks.authReady.Store(false)
+		return
+	}
+	if !bytes.Equal(name.Buffer, ta.Name.Buffer) {
+		pks.authReady.Store(false)
+	}
+	ta.Name = name
+	ta.Public = pub
+	pks.initialized.Store(true)
 }
 
 // SRKAttributes returns the Storage Root Key attributes.
