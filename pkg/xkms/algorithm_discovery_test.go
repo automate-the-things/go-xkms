@@ -205,7 +205,13 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 	resp := &types.AlgorithmsResponse{Signatures: []string{
 		string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS),
-		string(types.SigSHA384WithRSA), string(types.QuantumAlgorithmMLDSA87)}}
+		string(types.SigSHA384WithRSA), string(types.QuantumAlgorithmMLDSA87)},
+		Signing: []types.AlgorithmInfo{
+			{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{
+				string(types.CurveP256), string(types.CurveP384), string(types.CurveP521)}},
+			{Algorithm: types.AlgorithmEd25519.String()},
+			{Algorithm: types.AlgorithmRSA.String(), KeySizes: []int{types.RSAKeySize3072}},
+		}}
 	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil)
 	require.NoError(t, err)
 	byUse := make(map[string][]string)
@@ -219,6 +225,41 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 		byUse[string(cryptoagility.UseCertificateIssuerSignature)], "certificate issuer")
 	assert.Contains(t, byUse[string(cryptoagility.UseSignedDocument)], string(types.SigSHA256WithRSAPSS),
 		"a use whose default is a name keeps the whole inventory")
+}
+
+// TestAlgorithms_IssuerSignaturesFollowTheDeclaredKeys: pkg/ca holds the
+// CA key on a configured backend, so the certificate-issuer set lists only
+// the signature the issuer selects for a key shape a backend declares,
+// admitted by the policies under that key: a backend declaring only P-256
+// gives ECDSA with SHA-256 alone, and an RSA signature meets a 128-bit
+// minimum only when a backend declares a modulus that reaches it.
+func TestAlgorithms_IssuerSignaturesFollowTheDeclaredKeys(t *testing.T) {
+	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
+	issuer := func(op *cryptoagility.Policy, signing ...types.AlgorithmInfo) []string {
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", op, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+				return u.Allowed
+			}
+		}
+		return nil
+	}
+	p256 := types.AlgorithmInfo{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA256)}, issuer(nil, p256), "P-256 only")
+
+	op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseCertificateIssuerSignature, MinStrength: 128}}}
+	rsa := func(bits ...int) types.AlgorithmInfo {
+		return types.AlgorithmInfo{Algorithm: types.AlgorithmRSA.String(), KeySizes: bits}
+	}
+	assert.Empty(t, issuer(op, rsa(types.RSAKeySize2048)), "RSA 2048 does not reach 128 bits")
+	assert.Equal(t, []string{string(types.SigSHA256WithRSA)}, issuer(op, rsa(types.RSAKeySize2048, types.RSAKeySize3072)),
+		"RSA 3072 reaches 128 bits")
+	op.Uses[0].MinStrength = 192
+	p384 := types.AlgorithmInfo{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256), string(types.CurveP384)}}
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, issuer(op, p384), "192 bits: the P-384 selection alone")
 }
 
 // TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone: the

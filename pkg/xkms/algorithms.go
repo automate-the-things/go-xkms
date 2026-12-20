@@ -189,10 +189,14 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		if err != nil {
 			return nil, err
 		}
-		if use.DefaultSource() != cryptoagility.DefaultFromKey {
-			if allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys); err != nil {
-				return nil, err
-			}
+		switch {
+		case use.DefaultSource() != cryptoagility.DefaultFromKey:
+			allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys)
+		case use == cryptoagility.UseCertificateIssuerSignature:
+			allowed, err = declaredIssuerSignatures(allowed, operator, tenantPolicy, keys)
+		}
+		if err != nil {
+			return nil, err
 		}
 		names := make([]string, 0, len(allowed))
 		for n := range allowed {
@@ -283,6 +287,32 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 			}
 		}
 		if !usable || admitted {
+			out[name] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+
+// declaredIssuerSignatures narrows the allowed certificate-issuer names to
+// those the issuer signs with under a key shape a backend declares, each
+// admitted by both policies under that key. pkg/ca generates and holds the
+// CA key on a configured backend, so only a declared shape can be the CA
+// key, and the issuer signs with the one name it selects for that shape
+// (CertificateIssuerSignature: ECDSA with SHA-256 for a P-256 key).
+func declaredIssuerSignatures(allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
+	use := cryptoagility.UseCertificateIssuerSignature
+	out := make(cryptoagility.Set)
+	for _, key := range keys {
+		name := CertificateIssuerSignature(key)
+		if name == "" || !allowed.Contains(name) {
+			continue
+		}
+		ok, err := cryptoagility.Allowed(use, cryptoagility.NewSet(name), operator, tenantPolicy, key)
+		if err != nil {
+			return nil, err
+		}
+		if ok.Contains(name) {
 			out[name] = struct{}{}
 		}
 	}
