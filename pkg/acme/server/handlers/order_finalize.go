@@ -996,7 +996,9 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		// publish a permanent, correlatable device identifier that TCG
 		// DevID v1.1 §11 keeps private. CT exists to audit Web PKI
 		// certificates (RFC 6962 §1), not private device identities.
-		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey)
+		// wip(#2875): the endorse-01 verifier does not yet run credential
+		// activation, so there is no token and the CA refuses (fail closed).
+		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey, "")
 		if err != nil {
 			s.logger.Error("Failed to issue EK certificate", "error", err)
 			s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to issue EK certificate"))
