@@ -16,31 +16,19 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
 // This file covers pkg/api/transport/mcp client methods (go-xkms #705, batch
 // A) that shipped without a test: Algorithms, GetShare/DeleteShare/
 // shareParams, QueryAudit, TenantBarrierStatus, UpdateTenantEntitlements/
-// Quotas, BarrierEnableEncryption, ClaimShareComplete, and
-// WrappingPublicKeyError.
-
-// --- WrappingPublicKeyError ---
-
-func TestWrappingPublicKeyError(t *testing.T) {
-	cause := errors.New("asn1: syntax error")
-	err := &WrappingPublicKeyError{Err: cause}
-	assert.Contains(t, err.Error(), ErrWrappingPublicKeyNotPEM.Error())
-	assert.Contains(t, err.Error(), "asn1: syntax error")
-	assert.Equal(t, cause, errors.Unwrap(err))
-	assert.ErrorIs(t, err, ErrWrappingPublicKeyNotPEM)
-}
+// Quotas, BarrierEnableEncryption and ClaimShareComplete.
 
 // --- shareParams ---
 
@@ -74,11 +62,10 @@ func TestAlgorithms_Connected(t *testing.T) {
 
 func TestUpdateTenantEntitlements_Connected(t *testing.T) {
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if req.Method != "xkms.updateTenantEntitlements" {
+		if req.Method != "UpdateTenantEntitlements" {
 			return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 		}
-		d, _ := json.Marshal(transport.UpdateTenantEntitlementsResponse{Tenant: transport.TenantInfo{ID: "acme"}})
-		return jsonrpcResponse{Result: d}
+		return protoResult(&pb.UpdateTenantEntitlementsResponse{Tenant: &pb.TenantInfo{Id: "acme"}})
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
@@ -91,11 +78,10 @@ func TestUpdateTenantEntitlements_Connected(t *testing.T) {
 
 func TestUpdateTenantQuotas_Connected(t *testing.T) {
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if req.Method != "xkms.updateTenantQuotas" {
+		if req.Method != "UpdateTenantQuotas" {
 			return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 		}
-		d, _ := json.Marshal(transport.UpdateTenantQuotasResponse{Tenant: transport.TenantInfo{ID: "acme"}})
-		return jsonrpcResponse{Result: d}
+		return protoResult(&pb.UpdateTenantQuotasResponse{Tenant: &pb.TenantInfo{Id: "acme"}})
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
