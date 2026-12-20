@@ -425,6 +425,32 @@ func TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic(t *testing.T) {
 	}
 }
 
+// imaRefusal reports whether err is one of the refusals ParseIMA
+// documents: anything else is a parser defect.
+func imaRefusal(err error) bool {
+	for _, class := range []error{ErrIMAMalformed, ErrIMATemplate, ErrIMALimit, ErrIMAUnavailable} {
+		if errors.Is(err, class) {
+			return true
+		}
+	}
+	return false
+}
+
+// The fuzz target accepts every refusal ParseIMA documents, its limits
+// among them.
+func TestIMA_FuzzAcceptsEveryDocumentedRefusal(t *testing.T) {
+	_, err := parseIMA(encodeIMA(imaTestList()...), MaxIMASize, 1)
+	if !errors.Is(err, ErrIMALimit) {
+		t.Fatalf("parse over one entry: err = %v, want ErrIMALimit", err)
+	}
+	if !imaRefusal(err) {
+		t.Fatalf("the fuzz target refuses the limit error %v", err)
+	}
+	if imaRefusal(errors.New("other")) {
+		t.Fatal("the fuzz target accepts an undocumented error")
+	}
+}
+
 func FuzzParseIMA(f *testing.F) {
 	list := imaTestList()
 	f.Add(encodeIMA(list...))
@@ -436,7 +462,7 @@ func FuzzParseIMA(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		log, err := ParseIMA(data)
 		if err != nil {
-			if !errors.Is(err, ErrIMAMalformed) && !errors.Is(err, ErrIMATemplate) && !errors.Is(err, ErrIMAUnavailable) {
+			if !imaRefusal(err) {
 				t.Fatalf("unexpected error class: %v", err)
 			}
 			return
