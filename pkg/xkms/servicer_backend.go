@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -271,13 +272,18 @@ func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *crypt
 
 // tenantIssuer is the certificate of the CA that signs the tenant's
 // certificates, the one issuer algorithm discovery (tenantIssuerKey) and
-// SignCSR (refuseOtherIssuer) both read. With tenant records that read a
-// tenant's issuer certificate it is the one they resolve; without them
-// every certificate is signed by the service-wide CA. A positively absent
-// issuer is an error wrapping ErrCertNotFound.
+// SignCSR and IssueCertificate (refuseOtherIssuer) all read. With tenant
+// records that read a tenant's issuer certificate it is the one they
+// resolve; without them, or when they select no issuer of their own (an
+// error wrapping ErrNotConfigured: ACME disabled, or the system tenant
+// with no record), every certificate is signed by the service-wide CA. A
+// positively absent issuer is an error wrapping ErrCertNotFound.
 func (s *XKMSService) tenantIssuer(ctx context.Context, tenant string) (*x509.Certificate, error) {
 	if records, ok := s.tenantRecords.load().(tenantIssuerCertificates); ok {
-		return records.TenantIssuerCertificate(ctx, tenant)
+		cert, err := records.TenantIssuerCertificate(ctx, tenant)
+		if !errors.Is(err, ErrNotConfigured) {
+			return cert, err
+		}
 	}
 	ca := s.ca.load()
 	if ca == nil || !ca.IsInitialized() {

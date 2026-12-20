@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 )
 
@@ -187,7 +188,7 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseOtherIssuer(ctx, ca); err != nil {
+	if err := s.refuseOtherIssuer(ctx, ca, "sign csr"); err != nil {
 		return nil, err
 	}
 
@@ -238,27 +239,68 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 // (tenantIssuerKey): a tenant whose certificates another CA issues, or
 // whose issuer cannot be resolved, gets no certificate from a CA discovery
 // does not name.
-func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA) error {
-	if _, ok := s.tenantRecords.load().(tenantIssuerCertificates); !ok {
-		// Without tenant records tenantIssuer is the service-wide CA,
-		// which is ca.
-		return nil
+// refuseOtherIssuer refuses to issue a certificate of the caller's tenant
+// (op names the verb: SignCSR and IssueCertificate both call it) unless
+// ca, the one CA either verb signs with, is the tenant's issuer and its
+// signature is one the policies still allow. The issuer is the one
+// tenantIssuer resolves, whose algorithm discovery reports
+// (tenantIssuerKey): a tenant whose certificates another CA issues, or
+// whose issuer cannot be resolved, gets no certificate from a CA discovery
+// does not name. Its key is then rated under the operator policy and the
+// tenant's for the certificate-issuer use, so a signature either retires
+// is out of new use even when the issuer is the service-wide CA. Without
+// tenant records, and with no policy restricting that use, there is
+// nothing to check: tenantIssuer is ca.
+func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op string) error {
+	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
+	operator, tenantPolicy, err := s.CryptoPolicies(ctx)
+	switch {
+	case errors.Is(err, ErrNotConfigured):
+		// No policy store: no policy retires anything.
+		operator, tenantPolicy = nil, nil
+	case err != nil:
+		return &ErrCAOperation{Operation: "read the crypto policies", Err: err}
 	}
-	tenant := callerTenant(ctx)
-	issuer, err := s.tenantIssuer(ctx, tenant)
-	if err != nil {
-		return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: err}
+	restricted := restrictsIssuerSignature(operator) || restrictsIssuerSignature(tenantPolicy)
+	if !records && !restricted {
+		return nil
 	}
 	own, err := ca.CACertificate()
 	if err != nil {
 		return &ErrCAOperation{Operation: "get certificate", Err: err}
 	}
-	if issuer == nil || own == nil {
-		return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: ErrCertNotFound}
+	if own == nil {
+		return &ErrCAOperation{Operation: "get certificate", Err: ErrCertNotFound}
 	}
-	if pub, ok := issuer.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(own.PublicKey) {
-		return fmt.Errorf("%w: sign csr: the certificates of tenant %q are issued by CA %q, not by this service's CA %q",
-			ErrNotConfigured, tenant, issuer.Subject.CommonName, own.Subject.CommonName)
+	tenant := callerTenant(ctx)
+	issuer := own
+	if records {
+		issuer, err = s.tenantIssuer(ctx, tenant)
+		if err != nil {
+			return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: err}
+		}
+		if issuer == nil {
+			return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: ErrCertNotFound}
+		}
+		if pub, ok := issuer.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(own.PublicKey) {
+			return fmt.Errorf("%w: %s: the certificates of tenant %q are issued by CA %q, not by this service's CA %q",
+				ErrNotConfigured, op, tenant, issuer.Subject.CommonName, own.Subject.CommonName)
+		}
+	}
+	if !restricted {
+		return nil
+	}
+	key, err := cryptoagility.KeyFromPublic(issuer.PublicKey)
+	if err != nil {
+		return fmt.Errorf("%w: %s: the key of issuer %q cannot be rated: %w", ErrNotConfigured, op, issuer.Subject.CommonName, err)
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenantPolicy, key)
+	if err != nil {
+		return &ErrCAOperation{Operation: "rate the issuer signature", Err: err}
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("%w: %s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
+			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
 	}
 	return nil
 }
@@ -484,6 +526,9 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 
 	ca, err := s.getCA()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.refuseOtherIssuer(ctx, ca, "issue certificate"); err != nil {
 		return nil, err
 	}
 

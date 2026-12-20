@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -137,6 +138,15 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoSigningCAAvailable, "no global CA in this service")
 	assert.NotErrorIs(t, err, ErrTenantNotFound)
 
+	_, err = svc.TenantIssuerCertificate(ctx, qrdbsdk.SystemTenantID)
+	require.ErrorIs(t, err, xkms.ErrNotConfigured, "the system tenant with no record: the service-wide CA signs")
+	assert.NotErrorIs(t, err, xkms.ErrCertNotFound)
+
+	// xkmsd with ACME disabled installs an admin service with no tenant
+	// records: it selects no issuer, so the core CA keeps signing (finding
+	// 1 of #3319 round 14).
 	_, err = (&TenantAwareAdminService{}).TenantIssuerCertificate(ctx, "t")
 	assert.ErrorIs(t, err, ErrNoSigningCAAvailable)
+	assert.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.NotErrorIs(t, err, xkms.ErrCertNotFound)
 }

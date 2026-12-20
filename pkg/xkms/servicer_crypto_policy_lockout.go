@@ -215,6 +215,23 @@ func issuerPermitted(cert *x509.Certificate, what string, policy *cryptoagility.
 	return nil
 }
 
+// restrictsIssuerSignature reports whether policy limits the
+// certificate-issuer use at all: an allow-list, a minimum, a class or a
+// retirement. A policy that does not can exclude no issuer signature.
+func restrictsIssuerSignature(policy *cryptoagility.Policy) bool {
+	if policy == nil {
+		return false
+	}
+	for _, up := range policy.Uses {
+		if up.Use != cryptoagility.UseCertificateIssuerSignature {
+			continue
+		}
+		return len(up.Allowed) > 0 || up.MinStrength > 0 || up.MinRSAModulus > 0 ||
+			up.MinHashOutput > 0 || up.RequiredClass != cryptoagility.ClassNone || len(up.Retired) > 0
+	}
+	return false
+}
+
 // tenantIssuersPermitted refuses policy when the certificate-issuer use
 // would not allow the signature of a tenant's own issuer: the CA that
 // signs each listed tenant's certificates, resolved as algorithm
@@ -237,7 +254,9 @@ func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *crypto
 	for i := range infos {
 		cert, err := records.TenantIssuerCertificate(ctx, infos[i].ID)
 		switch {
-		case errors.Is(err, ErrCertNotFound):
+		case errors.Is(err, ErrCertNotFound), errors.Is(err, ErrNotConfigured):
+			// No issuer, or no record of one: the service-wide CA
+			// signs, which caKeyPermitted checks.
 			continue
 		case err != nil:
 			return fmt.Errorf("check the issuer of tenant %q against the crypto policy: %w", infos[i].ID, err)

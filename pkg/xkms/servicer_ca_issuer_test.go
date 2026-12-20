@@ -19,13 +19,18 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // TestSignCSR_IssuerIsTheOneDiscoveryReports: SignCSR signs a tenant's
@@ -79,4 +84,140 @@ func TestSignCSR_IssuerIsTheOneDiscoveryReports(t *testing.T) {
 	assert.Nil(t, svc.tenantIssuerKey(ctx, tenant))
 	_, err = svc.SignCSR(ctx, req)
 	require.ErrorIs(t, err, ErrCertNotFound)
+}
+
+// newIssuanceService returns the service singleton with a P-256 mock CA
+// (an ECDSA-with-SHA-256 issuer) that both issuance verbs can call, over
+// an in-memory crypto policy store, and the CA's certificate.
+func newIssuanceService(t *testing.T) (*XKMSService, *x509.Certificate) {
+	t.Helper()
+	caCert := createSelfSignedCert(t)
+	svc := setupServiceWithCA(t, &mockCA{
+		signCSRCert:  createSelfSignedCert(t),
+		cert:         caCert,
+		bundlePEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}),
+		issueCertPEM: []byte("cert"),
+		issueSerial:  "01",
+		initialized:  true,
+	})
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	return svc, caCert
+}
+
+// issuanceVerbs are the two verbs that issue a certificate under the
+// caller's tenant's issuer (refuseOtherIssuer): SignCSR and
+// IssueCertificate.
+func issuanceVerbs(svc *XKMSService) map[string]func(context.Context) error {
+	return map[string]func(context.Context) error{
+		"SignCSR": func(ctx context.Context) error {
+			_, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
+				CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
+				Profile:      "server",
+				ValidityDays: 365,
+			})
+			return err
+		},
+		"IssueCertificate": func(ctx context.Context) error {
+			_, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
+				CommonName: "unit.example", Profile: "server", ValidityDays: 30,
+			})
+			return err
+		},
+	}
+}
+
+// retireIssuerSignature is a policy retiring name for the
+// certificate-issuer use.
+func retireIssuerSignature(name types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+	return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(name)}},
+	}}}
+}
+
+// TestCAIssuance_RecordsThatSelectNoIssuerLeaveTheServiceCA: tenant
+// records that select no issuer of their own (xkmsd with ACME disabled:
+// the admin service has no tenant records; the system tenant with no
+// record) answer ErrNotConfigured, and the service-wide CA signs as
+// before: both verbs issue, discovery rates the service CA's key, and an
+// operator policy write is not refused for the tenant (finding 1 of #3319
+// round 14).
+func TestCAIssuance_RecordsThatSelectNoIssuerLeaveTheServiceCA(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	notConfigured := fmt.Errorf("no tenant records: %w", ErrNotConfigured)
+	system := context.Background()
+	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{
+		callerTenant(system): notConfigured, "tenant-a": notConfigured,
+	}})
+	want, err := cryptoagility.KeyFromPublic(caCert.PublicKey)
+	require.NoError(t, err)
+	assert.Equal(t, want, svc.tenantIssuerKey(system, callerTenant(system)))
+	assert.Equal(t, want, svc.tenantIssuerKey(system, "tenant-a"))
+	for name, issue := range issuanceVerbs(svc) {
+		assert.NoError(t, issue(system), name)
+		assert.NoError(t, issue(tenantCtx("tenant-a")), name)
+	}
+
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-a"}}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retireIssuerSignature(types.SigEd25519))
+	assert.NoError(t, err, "a tenant whose records select no issuer is the service CA's, checked as the CA key")
+}
+
+// TestCAIssuance_BothVerbsIssueOnlyUnderTheTenantsIssuer: IssueCertificate
+// applies the issuer check SignCSR does (refuseOtherIssuer): with a P-256
+// service-wide CA and an Ed25519 tenant CA neither verb issues for the
+// tenant, and with the service CA as the tenant's issuer both do (finding
+// 2 of #3319 round 14).
+func TestCAIssuance_BothVerbsIssueOnlyUnderTheTenantsIssuer(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	_, tenantKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	ctx := tenantCtx("tenant-a")
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{
+		"tenant-a": selfSignedCA(t, "Tenant Root", tenantKey),
+	}})
+	for name, issue := range issuanceVerbs(svc) {
+		err := issue(ctx)
+		require.ErrorIs(t, err, ErrNotConfigured, name)
+		assert.Contains(t, err.Error(), "Tenant Root", name)
+	}
+
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": caCert}})
+	for name, issue := range issuanceVerbs(svc) {
+		assert.NoError(t, issue(ctx), name)
+	}
+}
+
+// TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses: a tenant
+// policy retiring the signature its issuer signs with (ECDSA with SHA-256
+// under the P-256 service CA) refuses both verbs for that tenant even
+// though the issuer is the service-wide CA, with or without tenant
+// records, and discovery reports no issuer default; another tenant still
+// gets its certificates (finding 3 of #3319 round 14).
+func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	ctx := tenantCtx("tenant-a")
+	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+
+	check := func(label string) {
+		t.Helper()
+		for name, issue := range issuanceVerbs(svc) {
+			err := issue(ctx)
+			require.ErrorIs(t, err, ErrNotConfigured, label+": "+name)
+			assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature), label+": "+name)
+			assert.NoError(t, issue(tenantCtx("tenant-b")), label+": "+name+": another tenant")
+		}
+		operator, tenantPolicy, err := svc.CryptoPolicies(ctx)
+		require.NoError(t, err)
+		issuer := svc.tenantIssuerKey(ctx, "tenant-a")
+		require.NotNil(t, issuer, label)
+		assert.Empty(t, useDefault(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenantPolicy, issuer),
+			label+": discovery reports no issuer default")
+	}
+	check("no tenant records")
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": caCert, "tenant-b": caCert}})
+	check("matching issuer")
 }
