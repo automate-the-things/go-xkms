@@ -18,6 +18,7 @@ package integration
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -128,32 +130,65 @@ func (t *testKeyVaultClient) GetPublicKey(ctx context.Context, name, version str
 		return nil, &errs.Message{Msg: "key type is nil"}
 	}
 
-	switch *resp.Key.Kty {
+	pub, err := jwkPublicKey(resp.Key)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("key %q version %q", name, version), Err: err}
+	}
+	pubKeyBytes, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to marshal public key", Err: err}
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyBytes}), nil
+}
+
+// jwkPublicKey converts the public part of a Key Vault JSON Web Key (RFC
+// 7518 §6.2 for EC, §6.3 for RSA) to a crypto public key.
+func jwkPublicKey(jwk *azkeys.JSONWebKey) (crypto.PublicKey, error) {
+	if jwk == nil || jwk.Kty == nil {
+		return nil, &errs.Message{Msg: "key type is nil"}
+	}
+	switch *jwk.Kty {
 	case azkeys.KeyTypeRSA, azkeys.KeyTypeRSAHSM:
-		// Extract RSA public key from JWK
-		if resp.Key.N == nil || resp.Key.E == nil {
+		if len(jwk.N) == 0 || len(jwk.E) == 0 {
 			return nil, &errs.Message{Msg: "invalid RSA key: missing N or E"}
 		}
-
-		pubKey := &x509.Certificate{}
-		pubKeyBytes, err := x509.MarshalPKIXPublicKey(pubKey.PublicKey)
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to marshal public key", Err: err}
+		e := new(big.Int).SetBytes(jwk.E)
+		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > math.MaxInt32 {
+			return nil, &errs.Message{Msg: "invalid RSA key: exponent out of range"}
 		}
-
-		pemBlock := &pem.Block{
-			Type:  "PUBLIC KEY",
-			Bytes: pubKeyBytes,
-		}
-
-		return pem.EncodeToMemory(pemBlock), nil
+		return &rsa.PublicKey{N: new(big.Int).SetBytes(jwk.N), E: int(e.Int64())}, nil
 
 	case azkeys.KeyTypeEC, azkeys.KeyTypeECHSM:
-		// For ECDSA, similar approach
-		return nil, &errs.Message{Msg: "ECDSA public key extraction not yet implemented"}
+		if jwk.Crv == nil || len(jwk.X) == 0 || len(jwk.Y) == 0 {
+			return nil, &errs.Message{Msg: "invalid EC key: missing crv, x or y"}
+		}
+		var curve elliptic.Curve
+		switch *jwk.Crv {
+		case azkeys.CurveNameP256:
+			curve = elliptic.P256()
+		case azkeys.CurveNameP384:
+			curve = elliptic.P384()
+		case azkeys.CurveNameP521:
+			curve = elliptic.P521()
+		default:
+			return nil, &errs.Message{Msg: fmt.Sprintf("unsupported curve: %v", *jwk.Crv)}
+		}
+		size := (curve.Params().BitSize + 7) / 8
+		if len(jwk.X) > size || len(jwk.Y) > size {
+			return nil, &errs.Message{Msg: "invalid EC key: coordinate longer than the curve"}
+		}
+		point := make([]byte, 1+2*size)
+		point[0] = 4
+		copy(point[1+size-len(jwk.X):1+size], jwk.X)
+		copy(point[1+2*size-len(jwk.Y):], jwk.Y)
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, point)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "invalid EC key", Err: err}
+		}
+		return pub, nil
 
 	default:
-		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported key type: %v", *resp.Key.Kty)}
+		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported key type: %v", *jwk.Kty)}
 	}
 }
 
