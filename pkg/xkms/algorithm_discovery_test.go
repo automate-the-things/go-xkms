@@ -146,7 +146,11 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	require.NotNil(t, signer)
 	assert.Equal(t, cryptoagility.Name(types.AlgorithmEd25519), signer.Algorithm)
 
-	resp := &types.AlgorithmsResponse{Signatures: []string{
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmEd25519.String()},
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}},
+		{Algorithm: string(types.QuantumAlgorithmMLDSA87), PostQuantum: true},
+	}, Signatures: []string{
 		string(types.SigEd25519), string(types.SigECDSAWithSHA384), string(types.QuantumAlgorithmMLDSA87)}}
 	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer)
 	require.NoError(t, err)
@@ -165,7 +169,12 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 // under a P-384 or RSA key, while the certificate issuer's default is
 // the signature pkg/ca selects for the key.
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
-	resp := &types.AlgorithmsResponse{Signatures: []string{
+	// The backends declare every signer key shape the cases use.
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{
+			string(types.CurveP256), string(types.CurveP384), string(types.CurveP521)}},
+		{Algorithm: types.AlgorithmRSA.String(), KeySizes: []int{3072}},
+	}, Signatures: []string{
 		string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS),
 		string(types.SigSHA384WithRSA)}}
@@ -262,12 +271,75 @@ func TestAlgorithms_IssuerSignaturesFollowTheDeclaredKeys(t *testing.T) {
 	assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, issuer(op, p384), "192 bits: the P-384 selection alone")
 }
 
+func TestAlgorithms_LogSignaturesFollowTheDeclaredKeys(t *testing.T) {
+	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
+	logUse := func(signing ...types.AlgorithmInfo) []string {
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseTransparencyLogSignature) {
+				return u.Allowed
+			}
+		}
+		return nil
+	}
+	ecdsa := func(curves ...types.EllipticCurve) types.AlgorithmInfo {
+		names := make([]string, 0, len(curves))
+		for _, c := range curves {
+			names = append(names, string(c))
+		}
+		return types.AlgorithmInfo{Algorithm: types.AlgorithmECDSA.String(), Curves: names}
+	}
+	ed25519 := types.AlgorithmInfo{Algorithm: types.AlgorithmEd25519.String()}
+	rsa := types.AlgorithmInfo{Algorithm: types.AlgorithmRSA.String(), KeySizes: []int{types.RSAKeySize3072}}
+	assert.Empty(t, logUse(ecdsa(types.CurveP384)), "the log head signer takes no P-384 key")
+	assert.Empty(t, logUse(ecdsa(types.CurveP384, types.CurveP521), rsa), "nor a P-521 or an RSA key")
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA256)}, logUse(ecdsa(types.CurveP256, types.CurveP384)), "P-256")
+	assert.Equal(t, []string{string(types.SigEd25519)}, logUse(ed25519, rsa), "Ed25519")
+}
+
+func TestAlgorithms_KeyDerivedDefaultIsInTheAllowedList(t *testing.T) {
+	// The serving instance's backends declare only P-384; a CA key of
+	// another shape gives no default outside the advertised Allowed list.
+	resp := &types.AlgorithmsResponse{
+		Signing: []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}}},
+		Signatures: []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+			string(types.SigSHA256WithRSA)}}
+	for _, signer := range []*cryptoagility.Key{
+		{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)},
+		{Algorithm: cryptoagility.Name(types.AlgorithmEd25519)},
+		{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize3072},
+		{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
+	} {
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if cryptoagility.Use(u.Use).DefaultSource() != cryptoagility.DefaultFromKey || u.Default == "" {
+				continue
+			}
+			assert.Contains(t, u.Allowed, u.Default, "%s under %s %s", u.Use, signer.Algorithm, signer.Curve)
+		}
+	}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil,
+		&cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)})
+	require.NoError(t, err)
+	for _, u := range got.Uses {
+		if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+			assert.Empty(t, u.Default, "an undeclared P-256 CA key: no default")
+			assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, u.Allowed)
+		}
+	}
+}
+
 // TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone: the
 // certificate-issuer default is the one signature pkg/ca signs with for
 // the CA key, never another name the inventory or the policy admits; when
 // a policy excludes that name the use has no default.
 func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
-	resp := &types.AlgorithmsResponse{Signatures: []string{
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmRSA.String(), KeySizes: []int{3072}},
+	}, Signatures: []string{
 		string(types.SigSHA256WithRSA), string(types.SigSHA256WithRSAPSS), string(types.SigSHA384WithRSA),
 		string(types.SigSHA512WithRSA)}}
 	rsaKey := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072}

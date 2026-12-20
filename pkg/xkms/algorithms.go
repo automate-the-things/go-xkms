@@ -173,8 +173,10 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 }
 
 // allowedAlgorithms returns, per use, the supported names of resp that the
-// use can run with (useSupported) and the operator and tenant policies
-// allow, and the default each use would really
+// operator and tenant policies allow under a key the backends of resp
+// declare (withinDeclaredKeys; for a key-derived use, the names its own
+// signer makes under such a key: declaredSignerSignatures), and the
+// default each use would really
 // select: the format's own value of a use whose default it is, when the
 // policies permit it (cryptoagility.ErrFormatDefault), and for a use whose
 // default is the signing key's algorithm the name chosen under signer, the
@@ -185,15 +187,15 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 	keys := declaredKeys(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
-		allowed, err := cryptoagility.Allowed(use, useSupported(use, supported), operator, tenantPolicy, nil)
+		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
 		if err != nil {
 			return nil, err
 		}
 		switch {
 		case use.DefaultSource() != cryptoagility.DefaultFromKey:
 			allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys)
-		case use == cryptoagility.UseCertificateIssuerSignature:
-			allowed, err = declaredIssuerSignatures(allowed, operator, tenantPolicy, keys)
+		default:
+			allowed, err = declaredSignerSignatures(use, allowed, operator, tenantPolicy, keys)
 		}
 		if err != nil {
 			return nil, err
@@ -204,7 +206,7 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		}
 		slices.Sort(names)
 		au := types.AllowedUse{Use: string(use), Allowed: names}
-		au.Default = useDefault(use, supported, allowed, operator, tenantPolicy, signer)
+		au.Default = useDefault(use, allowed, operator, tenantPolicy, signer)
 		out.Uses = append(out.Uses, au)
 	}
 	compatibleLUKS2Defaults(out, operator, tenantPolicy)
@@ -299,20 +301,30 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 // CA key on a configured backend, so only a declared shape can be the CA
 // key, and the issuer signs with the one name it selects for that shape
 // (CertificateIssuerSignature: ECDSA with SHA-256 for a P-256 key).
-func declaredIssuerSignatures(allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
-	use := cryptoagility.UseCertificateIssuerSignature
+// declaredSignerSignatures narrows the allowed names of a key-derived use
+// (the certificate issuer's, the transparency-log head's) to those the
+// use's own signer makes under a key shape a backend declares
+// (signerCapable), each admitted by both policies under that key. pkg/ca
+// generates and holds the CA key, which signs certificates and log heads,
+// on a configured backend, so only a declared shape can be that key: the
+// issuer signs with the one name it selects for the shape
+// (CertificateIssuerSignature: ECDSA with SHA-256 for a P-256 key), and
+// the log head signer (pkg/ca/tlog) only with an Ed25519 or an ECDSA
+// P-256 key, so a backend declaring only P-384 ECDSA gives the log no
+// name.
+func declaredSignerSignatures(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
 	out := make(cryptoagility.Set)
 	for _, key := range keys {
-		name := CertificateIssuerSignature(key)
-		if name == "" || !allowed.Contains(name) {
+		capable := signerCapable(use, allowed, key)
+		if len(capable) == 0 {
 			continue
 		}
-		ok, err := cryptoagility.Allowed(use, cryptoagility.NewSet(name), operator, tenantPolicy, key)
+		ok, err := cryptoagility.Allowed(use, capable, operator, tenantPolicy, key)
 		if err != nil {
 			return nil, err
 		}
-		if ok.Contains(name) {
-			out[name] = struct{}{}
+		for n := range ok {
+			out[n] = struct{}{}
 		}
 	}
 	return out, nil
@@ -436,17 +448,19 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 	cipher.Default, size.Default = c, n
 }
 
-// useDefault is the default a call of the use would select, "" when it
-// would select none: the format's own value when Choose defers to it, and
-// for a key-derived use the choice under signer among the names the use's
-// own signer can produce (signerCapable; no default without a signer).
-func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) string {
+// useDefault is the default a call of the use would select among allowed,
+// the use's advertised allowed set, "" when it would select none: the
+// format's own value when Choose defers to it, and for a key-derived use
+// the choice under signer among the allowed names the use's own signer
+// can produce (signerCapable; no default without a signer), so a default
+// is never outside the Allowed list of the same response.
+func useDefault(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) string {
 	var key *cryptoagility.Key
 	if use.DefaultSource() == cryptoagility.DefaultFromKey {
 		if signer == nil {
 			return ""
 		}
-		keyed, err := cryptoagility.Allowed(use, signerCapable(use, supported, signer), operator, tenantPolicy, signer)
+		keyed, err := cryptoagility.Allowed(use, signerCapable(use, allowed, signer), operator, tenantPolicy, signer)
 		if err != nil {
 			return ""
 		}
@@ -462,40 +476,13 @@ func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, ope
 	return string(chosen)
 }
 
-// signerCapable returns the supported names of a key-derived use that the
-// use's own signer can produce under key. The transparency-log head signer
+// signerCapable returns the names of supported that a key-derived use's
+// own signer can produce under key. The transparency-log head signer
 // (pkg/ca/tlog) signs only with an Ed25519 key (Ed25519) or an ECDSA P-256
 // key (ECDSA with SHA-256), so any other key gives that use no name. The
 // certificate issuer signs with the one name pkg/ca selects for its key
-// (CertificateIssuerSignature), whatever else the inventory lists.
-// signerKeys are the CA key kinds pkg/ca and pkg/ca/tlog sign with, one
-// per name signerCapable can give: Ed25519, ECDSA on each NIST curve, RSA.
-var signerKeys = []*cryptoagility.Key{
-	{Algorithm: cryptoagility.Name(types.AlgorithmEd25519)},
-	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)},
-	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
-	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP521)},
-	{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize2048},
-}
-
-// useSupported returns the supported names the use can run with before
-// any policy filters them (contract §2): for a key-derived use, the names
-// its own signer can produce under some key (signerCapable), so the
-// transparency-log set lists no signature its head signer cannot make;
-// for any other use, supported itself.
-func useSupported(use cryptoagility.Use, supported cryptoagility.Set) cryptoagility.Set {
-	if use.DefaultSource() != cryptoagility.DefaultFromKey {
-		return supported
-	}
-	out := make(cryptoagility.Set)
-	for _, key := range signerKeys {
-		for n := range signerCapable(use, supported, key) {
-			out[n] = struct{}{}
-		}
-	}
-	return out
-}
-
+// (CertificateIssuerSignature), whatever else the inventory lists. Any
+// other use gets supported itself.
 func signerCapable(use cryptoagility.Use, supported cryptoagility.Set, key *cryptoagility.Key) cryptoagility.Set {
 	var name cryptoagility.Name
 	switch use {
