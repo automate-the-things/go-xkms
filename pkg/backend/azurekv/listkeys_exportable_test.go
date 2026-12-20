@@ -44,7 +44,7 @@ func TestListKeys_ReportsExportableFalseAndSensitiveTrue(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -99,7 +99,7 @@ func TestListKeys_ExportKeyRefusesEvenWhenCallerAssertsExportable(t *testing.T) 
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
 	}
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}

@@ -68,11 +68,11 @@ func TestRawECDSAAlgorithm(t *testing.T) {
 // signs and verifies over exactly the supplied bytes, and any other length is
 // refused with the typed error before a request is sent.
 func TestSigner_RawECDSA(t *testing.T) {
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{

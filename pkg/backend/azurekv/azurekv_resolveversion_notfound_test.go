@@ -43,7 +43,7 @@ func TestBackend_Signer_ResolveKeyVersion_NotFound(t *testing.T) {
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
 	}
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{
@@ -74,7 +74,7 @@ func TestBackend_Signer_ResolveKeyVersion_RetrievalError(t *testing.T) {
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
 	}
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{

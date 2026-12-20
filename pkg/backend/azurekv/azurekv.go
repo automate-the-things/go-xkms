@@ -232,6 +232,12 @@ func NewBackend(config *Config) (*Backend, error) {
 
 // NewBackendWithClient creates a new Azure Key Vault backend with a custom client.
 // This is primarily used for testing with mock clients.
+//
+// The backend has no secrets client, so it cannot check the secrets
+// namespace that shares each name with the Keys API. Every operation that
+// needs that check (a create, an import, a metadata record read or write)
+// is refused with ErrUnsupportedOperation (go-xkms#3292); use
+// NewBackendWithClients to inject both clients.
 func NewBackendWithClient(config *Config, client KeyVaultClient) (*Backend, error) {
 	if err := config.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "config validation failed", Err: err}
@@ -537,11 +543,11 @@ func (b *Backend) checkRecordOwner(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil || found {
 		return err
 	}
-	b.mu.RLock()
-	keysOnly := b.keysOnly && b.secretsClient == nil
-	b.mu.RUnlock()
-	if keysOnly {
-		return nil
+	// A backend over an injected keys client alone cannot check the
+	// secrets namespace: it refuses the record rather than skip the
+	// lookup (go-xkms#3292).
+	if err := b.secretsCheckable(); err != nil {
+		return err
 	}
 	_, _, _, err = b.ownedSecret(ctx, attrs)
 	return err

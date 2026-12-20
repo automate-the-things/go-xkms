@@ -130,11 +130,11 @@ func TestBackend_CreateSecretKey_Failures(t *testing.T) {
 		keyStorage := storage.New()
 		mockClient := NewMockKeyVaultClient()
 		mockClient.SetCreateError(errCreateRejected)
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  keyStorage,
 			CertStorage: storage.New(),
-		}, mockClient)
+		}, mockClient, NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keyID, err := b.CreateSecretKey(attrs, 32)
@@ -146,11 +146,11 @@ func TestBackend_CreateSecretKey_Failures(t *testing.T) {
 	})
 
 	t.Run("metadata write fails", func(t *testing.T) {
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  &failingStorage{Backend: storage.New(), putErr: errMetadataWrite},
 			CertStorage: storage.New(),
-		}, NewMockKeyVaultClient())
+		}, NewMockKeyVaultClient(), NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keyID, err := b.CreateSecretKey(attrs, 32)
@@ -193,11 +193,11 @@ func TestBackend_Verify_Results(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &verifyFaultClient{MockKeyVaultClient: NewMockKeyVaultClient(), valid: tt.valid, err: tt.err}
-			b, err := NewBackendWithClient(&Config{
+			b, err := NewBackendWithClients(&Config{
 				VaultURL:    "https://test-vault.vault.azure.net/",
 				KeyStorage:  storage.New(),
 				CertStorage: storage.New(),
-			}, client)
+			}, client, NewMockSecretsClient())
 			require.NoError(t, err)
 
 			attrs := &types.KeyAttributes{
@@ -234,11 +234,11 @@ func TestBackend_Get_PublicKeyFetchFails(t *testing.T) {
 // returned and yields no signature.
 func TestBackend_Sign_ClientFails(t *testing.T) {
 	mockClient := NewMockKeyVaultClient()
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, mockClient)
+	}, mockClient, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{CN: "sign-fault", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_AZUREKV, KeyAlgorithm: x509.RSA}

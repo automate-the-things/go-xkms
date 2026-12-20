@@ -99,11 +99,11 @@ func TestSigner_HonorsSuppliedHash(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &algorithmRecorder{KeyVaultClient: NewMockKeyVaultClient()}
-			b, err := NewBackendWithClient(&Config{
+			b, err := NewBackendWithClients(&Config{
 				VaultURL:    "https://test-vault.vault.azure.net/",
 				KeyStorage:  storage.New(),
 				CertStorage: storage.New(),
-			}, rec)
+			}, rec, NewMockSecretsClient())
 			require.NoError(t, err)
 
 			tc.attrs.CN = "hash-" + string(tc.want)
@@ -173,11 +173,11 @@ func (c *recordingKeyVaultClient) take() []azkeys.SignatureAlgorithm {
 // backend.ErrInvalidAlgorithm before a request is sent.
 func TestSigner_HonoursRequestedHash(t *testing.T) {
 	client := &recordingKeyVaultClient{MockKeyVaultClient: NewMockKeyVaultClient()}
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, client)
+	}, client, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{

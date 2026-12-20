@@ -52,6 +52,55 @@ func TestGenerateSymmetricKey_KeysOnlyRefusesTheSecretWrite(t *testing.T) {
 	}
 }
 
+// TestKeysOnly_RefusesWhatItCannotCheck: a backend over an injected keys
+// client alone cannot look a name up in the secrets namespace. A key create,
+// a secret-key create, an import and a metadata read each need that lookup,
+// so each is refused with ErrUnsupportedOperation before anything is written
+// or read, never run as if no secret held the name (go-xkms#3292).
+func TestKeysOnly_RefusesWhatItCannotCheck(t *testing.T) {
+	ctx := context.Background()
+	mock := NewMockKeyVaultClient()
+	b, err := NewBackendWithClient(&Config{
+		VaultURL:    "https://test-vault.vault.azure.net/",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, mock)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+	key := tenantAttrs("keys-only-key", "tenant-a")
+	if _, err := b.CreateKey(key); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Errorf("CreateKey() on a keys-only backend error = %v, want ErrUnsupportedOperation", err)
+	}
+	oct := symmetricTenantAttrs("keys-only-oct", "tenant-a")
+	if _, err := b.CreateSecretKey(oct, 32); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Errorf("CreateSecretKey() on a keys-only backend error = %v, want ErrUnsupportedOperation", err)
+	}
+	imported := tenantAttrs("keys-only-import", "tenant-a")
+	if err := b.ImportKey(ctx, imported, wrapForImport(t, b, imported)); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Errorf("ImportKey() on a keys-only backend error = %v, want ErrUnsupportedOperation", err)
+	}
+	for _, a := range []*types.KeyAttributes{key, oct} {
+		if n := mock.CreateKeyCallCount(vaultName(a)); n != 0 {
+			t.Errorf("CreateKey of %q reached the vault %d times, want 0", a.CN, n)
+		}
+	}
+	if name, _ := mock.LastImportKey(); name != "" {
+		t.Errorf("ImportKey reached the vault for %q", name)
+	}
+	for _, a := range []*types.KeyAttributes{key, oct, imported} {
+		if _, err := storage.GetKey(ctx, b.config.KeyStorage, vaultName(a)); err == nil {
+			t.Errorf("a refused write left a metadata record for %q", a.CN)
+		}
+	}
+	if _, err := b.Get(key, backend.FSEXT_PRIVATE_BLOB); !errors.Is(err, ErrUnsupportedOperation) {
+		t.Errorf("Get(metadata) on a keys-only backend error = %v, want ErrUnsupportedOperation", err)
+	}
+	if b.secretsClient != nil {
+		t.Error("a secrets client was built for an unchecked lookup")
+	}
+}
+
 // TestRotateKey_OctKeyRotatesThroughTheKeysAPI: a symmetric key held by an
 // oct key in the Keys API (CreateSecretKey, or adopted) rotates through the
 // Keys API with the owner tags, not through a secret lookup that finds

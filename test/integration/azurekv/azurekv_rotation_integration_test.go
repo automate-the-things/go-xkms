@@ -18,7 +18,9 @@ package integration
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
@@ -30,6 +32,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -95,7 +98,15 @@ func TestAzureKVKeyRotation(t *testing.T) {
 
 		// Wrap client to match KeyVaultClient interface
 		wrappedClient := &testKeyVaultClient{Client: client}
-		b, err = azurekv.NewBackendWithClient(cfg, wrappedClient)
+		// The secrets client lets the backend check the secrets namespace
+		// that shares each name with the Keys API: a keys-only backend
+		// refuses every create, import and metadata read (go-xkms#3292).
+		secretsClient, err := azsecrets.NewClient(endpoint, cred, &azsecrets.ClientOptions{
+			ClientOptions:                        clientOptions.ClientOptions,
+			DisableChallengeResourceVerification: true,
+		})
+		require.NoError(t, err, "Failed to create Azure Key Vault secrets client")
+		b, err = azurekv.NewBackendWithClients(cfg, wrappedClient, secretsClient)
 		require.NoError(t, err, "Failed to create backend with emulator")
 	} else {
 		// Use mock
@@ -112,7 +123,7 @@ func TestAzureKVKeyRotation(t *testing.T) {
 			CertStorage: certStorage,
 		}
 
-		b, err = azurekv.NewBackendWithClient(cfg, mockClient)
+		b, err = azurekv.NewBackendWithClients(cfg, mockClient, azurekv.NewMockSecretsClient())
 		require.NoError(t, err, "Failed to create backend with mock")
 	}
 
@@ -167,6 +178,9 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		// Wait a bit before rotation
 		time.Sleep(100 * time.Millisecond)
 
+		// The v1 public key, to check the v1 signature after rotation.
+		pub1 := currentPublicKey(t, b, attrs)
+
 		// Step 4: Rotate the key
 		t.Log("Step 4: Rotating key to create new version...")
 		err = b.RotateKey(context.Background(), attrs)
@@ -184,8 +198,10 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		// Step 5: Verify old signature is still valid after rotation
 		// This is critical - old signatures must remain valid even after rotation
 		t.Log("Step 5: Verifying old signature is still valid after rotation...")
-		err = b.Verify(attrs, digest1, signature1)
-		require.NoError(t, err, "Old signature should still be valid after rotation")
+		// Verify uses the current version, whose owner tags it checked
+		// (go-xkms#3292): the v1 signature is checked against the v1
+		// public key.
+		verifyWithPublicKey(t, pub1, digest1, signature1)
 		t.Logf("✓ Old signature (v1) is still valid after rotation")
 
 		// Step 6: Create new signature with rotated key (version 2)
@@ -207,8 +223,7 @@ func TestAzureKVKeyRotation(t *testing.T) {
 
 		// Step 8: Verify old signature is STILL valid (double-check)
 		t.Log("Step 8: Re-verifying old signature is still valid...")
-		err = b.Verify(attrs, digest1, signature1)
-		require.NoError(t, err, "Old signature should still be valid")
+		verifyWithPublicKey(t, pub1, digest1, signature1)
 		t.Logf("✓ Old signature (v1) remains valid")
 
 		// Step 9: Verify both signatures are different (sanity check)
@@ -275,6 +290,9 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		require.NoError(t, err, "Failed to sign with original ECDSA key")
 		t.Logf("✓ Created ECDSA signature with original key: %d bytes", len(signature1))
 
+		// The original public key, to check its signature after rotation.
+		pub1 := currentPublicKey(t, b, attrs)
+
 		// Rotate the key
 		t.Log("Rotating ECDSA key...")
 		err = b.RotateKey(context.Background(), attrs)
@@ -286,8 +304,7 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		t.Logf("✓ Successfully rotated ECDSA key")
 
 		// Verify old signature still works
-		err = b.Verify(attrs, digest1, signature1)
-		require.NoError(t, err, "Old ECDSA signature should still be valid after rotation")
+		verifyWithPublicKey(t, pub1, digest1, signature1)
 		t.Logf("✓ Old ECDSA signature is still valid after rotation")
 
 		// Create new signature with rotated key
@@ -337,6 +354,7 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		const numRotations = 3
 		signatures := make([][]byte, numRotations+1) // +1 for initial version
 		digests := make([][]byte, numRotations+1)
+		publicKeys := make([]crypto.PublicKey, numRotations+1)
 
 		// Sign with initial version
 		t.Logf("Signing with initial key version (v0)...")
@@ -345,6 +363,7 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		digests[0] = hash0[:]
 		signatures[0], err = b.Sign(attrs, digests[0])
 		require.NoError(t, err, "Failed to sign with initial key")
+		publicKeys[0] = currentPublicKey(t, b, attrs)
 		t.Logf("✓ Signed with v0: %d bytes", len(signatures[0]))
 
 		// Perform multiple rotations
@@ -369,14 +388,17 @@ func TestAzureKVKeyRotation(t *testing.T) {
 			digests[i+1] = hash[:]
 			signatures[i+1], err = b.Sign(attrs, digests[i+1])
 			require.NoError(t, err, "Failed to sign with version %d", i+1)
+			publicKeys[i+1] = currentPublicKey(t, b, attrs)
 			t.Logf("✓ Signed with v%d: %d bytes", i+1, len(signatures[i+1]))
 		}
 
 		// Verify ALL signatures are still valid
 		t.Log("Verifying all signatures from all versions are still valid...")
 		for i := 0; i <= numRotations; i++ {
-			err = b.Verify(attrs, digests[i], signatures[i])
-			require.NoError(t, err, "Signature from version %d should still be valid", i)
+			// Each version's signature checks against that version's
+			// public key; Verify itself uses the current version
+			// (go-xkms#3292).
+			verifyWithPublicKey(t, publicKeys[i], digests[i], signatures[i])
 			t.Logf("✓ Signature from v%d is still valid", i)
 		}
 
@@ -469,8 +491,10 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		t.Logf("✓ Signed via Signer interface after rotation: %d bytes", len(signature2))
 
 		// Verify both signatures are valid
-		err = b.Verify(attrs, digest1, signature1)
-		require.NoError(t, err, "Original signature should be valid")
+		// The original signature checks against the v1 public key the
+		// pinned signer reported; Verify uses the current version
+		// (go-xkms#3292).
+		verifyWithPublicKey(t, pubKey1, digest1, signature1)
 		t.Logf("✓ Original signature is still valid")
 
 		err = b.Verify(attrs, digest2, signature2)
@@ -511,4 +535,27 @@ func TestAzureKVKeyRotation(t *testing.T) {
 		require.Error(t, err, "Rotating with nil attributes should return error")
 		t.Logf("✓ Correctly rejected nil attributes: %v", err)
 	})
+}
+
+// currentPublicKey returns the public key of the key's current version, read
+// through a Signer pinned to that version.
+func currentPublicKey(t *testing.T, b *azurekv.Backend, attrs *types.KeyAttributes) crypto.PublicKey {
+	t.Helper()
+	signer, err := b.Signer(context.Background(), attrs)
+	require.NoError(t, err, "Failed to get the current version's signer")
+	return signer.Public()
+}
+
+// verifyWithPublicKey checks a SHA-256 digest's signature (RSA PKCS#1 v1.5
+// or ASN.1 ECDSA, as Sign returns them) against one version's public key.
+func verifyWithPublicKey(t *testing.T, pub crypto.PublicKey, digest, signature []byte) {
+	t.Helper()
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		require.NoError(t, rsa.VerifyPKCS1v15(k, crypto.SHA256, digest, signature), "signature does not verify with its version's public key")
+	case *ecdsa.PublicKey:
+		require.True(t, ecdsa.VerifyASN1(k, digest, signature), "signature does not verify with its version's public key")
+	default:
+		t.Fatalf("unexpected public key type %T", pub)
+	}
 }

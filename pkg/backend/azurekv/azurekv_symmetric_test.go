@@ -38,7 +38,7 @@ func testBackend(t *testing.T) (*Backend, *MockKeyVaultClient) {
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
 	}
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("Failed to create backend: %v", err)
 	}
