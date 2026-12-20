@@ -34,6 +34,7 @@ type mockCryptoPolicyClient struct {
 	mockBackendsClient
 
 	fail   bool
+	reply  *client.CryptoPolicy
 	calls  int
 	getReq *client.CryptoPolicyRequest
 	setReq *client.CryptoPolicySetRequest
@@ -44,6 +45,9 @@ func (m *mockCryptoPolicyClient) CryptoPolicyGet(_ context.Context, req *client.
 	m.getReq = req
 	if m.fail {
 		return nil, errCryptoPolicyStore
+	}
+	if m.reply != nil {
+		return m.reply, nil
 	}
 	return &client.CryptoPolicy{Scope: req.Scope, Tenant: "acme", Revision: 3, Policy: &client.CryptoPolicyDocument{
 		Uses: []client.CryptoPolicyUse{{Use: "measurement-log-digest", Allowed: []string{"SHA-384", "SHA-512"}}},
@@ -92,6 +96,24 @@ func TestCryptoPolicyGetCmd(t *testing.T) {
 	var got client.CryptoPolicy
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, uint64(3), got.Revision)
+}
+
+// TestCryptoPolicyGetCmd_EscapesServerText proves every string the server
+// sends, the scope included, reaches the terminal with its control
+// characters escaped: a server cannot inject a terminal escape sequence.
+func TestCryptoPolicyGetCmd_EscapesServerText(t *testing.T) {
+	const esc = "\x1b[2J\x1b]0;owned\a"
+	mock := &mockCryptoPolicyClient{reply: &client.CryptoPolicy{
+		Scope: "operator" + esc, Tenant: "acme" + esc, Revision: 1,
+		Policy: &client.CryptoPolicyDocument{Uses: []client.CryptoPolicyUse{
+			{Use: "measurement-log-digest" + esc, Allowed: []string{"SHA-512" + esc}},
+		}},
+	}}
+	out, _, code := runEndorsementCmd(t, mock, cryptoPolicyGetCmd, "text", nil, map[string]string{"scope": "operator"})
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "crypto policy")
+	assert.NotContains(t, out, "\x1b", "no raw escape byte reaches the terminal")
+	assert.NotContains(t, out, "\a", "no raw bell byte reaches the terminal")
 }
 
 func TestCryptoPolicySetCmd(t *testing.T) {
