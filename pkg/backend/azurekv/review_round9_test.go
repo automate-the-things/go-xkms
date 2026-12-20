@@ -16,6 +16,7 @@ package azurekv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"testing"
 
@@ -57,4 +58,32 @@ func TestAdoptKey_SecretOfTheNameRefused(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A symmetric adoption tags the secret version whose material it checked,
+// named by its identifier, and leaves every other version as it was: Key
+// Vault tags belong to a version (go-xkms#3292 review round 9).
+func TestAdoptKey_TagsTheCheckedSecretVersion(t *testing.T) {
+	ctx := context.Background()
+	b, _, secrets := tenantCheckBackend(t)
+	attrs := symmetricTenantAttrs("legacy-versioned", "")
+	first := base64.StdEncoding.EncodeToString([]byte("first-version-key-material-32byt"))
+	second := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	secrets.SetSecretValue(attrs.CN, &first)
+	older := secrets.CurrentSecretVersion(attrs.CN)
+	secrets.SetSecretValue(attrs.CN, &second)
+	checked := secrets.CurrentSecretVersion(attrs.CN)
+	require.NotEqual(t, older, checked, "the mock keeps distinct versions")
+
+	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
+	require.Equal(t, []string{attrs.CN + "/" + checked}, secrets.SecretTagUpdates(),
+		"adoption tags exactly the version it read, by its identifier")
+	require.NotNil(t, secrets.SecretVersionTags(attrs.CN, checked)[ownerTag], "the checked version carries the owner")
+	require.Nil(t, secrets.SecretVersionTags(attrs.CN, older)[ownerTag], "an older version is left untagged")
+
+	key, err := b.GetSymmetricKey(ctx, attrs)
+	require.NoError(t, err)
+	raw, err := key.Raw()
+	require.NoError(t, err)
+	require.Equal(t, "0123456789abcdef0123456789abcdef", string(raw), "the adopted key is the checked version's material")
 }
