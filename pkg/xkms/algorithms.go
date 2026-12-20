@@ -498,7 +498,9 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 // is replaced by the choice among the allowed curves it can; a key default
 // no allowed curve fits by the choice among the allowed key algorithms
 // that take no curve or have one that fits; with no such pair neither
-// default is reported.
+// default is reported. A key default that takes no curve (RSA), as given
+// or as chosen, reports no curve default, so RSA is never paired with an
+// ECDSA curve.
 func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var keyUse, curveUse *types.AllowedUse
 	for i := range out.Uses {
@@ -544,7 +546,14 @@ func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenan
 		return string(chosen)
 	}
 	alg, curve := keyUse.Default, curveUse.Default
-	if alg == "" || !onCurve(alg) || (curve != "" && fits(alg, curve)) {
+	if alg == "" {
+		return
+	}
+	if !onCurve(alg) {
+		curveUse.Default = ""
+		return
+	}
+	if curve != "" && fits(alg, curve) {
 		return
 	}
 	if len(curvesFor(alg)) == 0 {
@@ -556,7 +565,10 @@ func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenan
 		}
 		alg = choose(cryptoagility.UseUnitCertificateKey, algs)
 	}
-	if onCurve(alg) && !fits(alg, curve) {
+	switch {
+	case !onCurve(alg):
+		curve = ""
+	case !fits(alg, curve):
 		curve = choose(cryptoagility.UseUnitCertificateCurve, curvesFor(alg))
 	}
 	if alg == "" || (onCurve(alg) && curve == "") {

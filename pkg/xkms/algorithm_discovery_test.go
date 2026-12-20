@@ -719,6 +719,44 @@ func TestAlgorithms_CertificateKeyAndCurveDefaultsAreOneKey(t *testing.T) {
 	}
 }
 
+// A unit certificate key default that takes no curve reports no curve
+// default (finding 8 of #3319 round 11), so RSA is never paired with an
+// ECDSA curve: both when RSA is the key default as selected and when it
+// replaces an on-curve default no allowed curve fits.
+func TestAlgorithms_RSACertificateKeyHasNoCurveDefault(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: string(types.AlgorithmECDSA), Curves: []string{string(types.CurveP256)}, Backends: []string{"tpm2"}},
+		{Algorithm: string(types.AlgorithmRSA), KeySizes: []int{types.RSAKeySize3072}, Backends: []string{"tpm2"}},
+	}}
+	rsaOnly := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseUnitCertificateKey,
+		Allowed: []cryptoagility.Name{cryptoagility.Name(types.AlgorithmRSA)}}}}
+	got, err := allowedAlgorithms(resp, "tenant-a", rsaOnly, nil, nil, nil)
+	require.NoError(t, err)
+	var alg, curve string
+	for _, u := range got.Uses {
+		switch cryptoagility.Use(u.Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			alg = u.Default
+		case cryptoagility.UseUnitCertificateCurve:
+			curve = u.Default
+		}
+	}
+	assert.Equal(t, string(types.AlgorithmRSA), alg)
+	assert.Empty(t, curve, "an RSA key default reports no curve")
+
+	// The fallback: the Ed25519 key default fits no allowed curve, so the
+	// key default becomes RSA and the P-256 curve default goes with it.
+	out := &types.AllowedAlgorithms{Uses: []types.AllowedUse{
+		{Use: string(cryptoagility.UseUnitCertificateKey), Default: string(types.AlgorithmEd25519),
+			Allowed: []string{string(types.AlgorithmEd25519), string(types.AlgorithmRSA)}},
+		{Use: string(cryptoagility.UseUnitCertificateCurve), Default: string(types.CurveP256),
+			Allowed: []string{string(types.CurveP256)}},
+	}}
+	compatibleCertificateDefaults(out, nil, nil)
+	assert.Equal(t, string(types.AlgorithmRSA), out.Uses[0].Default)
+	assert.Empty(t, out.Uses[1].Default, "the RSA fallback reports no curve")
+}
+
 // A service built with NewService, the embedded entry point, discovers
 // from its own backends, not the process-wide service's: with no global
 // service it still advertises its CA key's issuer signature and default.
