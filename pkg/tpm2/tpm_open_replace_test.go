@@ -24,7 +24,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2/transport"
 
@@ -224,5 +226,70 @@ func TestOpen_ReplacesTheDeviceWithTheTransport(t *testing.T) {
 	}
 	if _, err := device.Write([]byte{0}); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("write to the replaced device = %v, want os.ErrClosed", err)
+	}
+}
+
+// TestPlatformAddressFor_IPv6: the control endpoint of a TCP TPM is the
+// command endpoint's host on the next port, and a bracketed IPv6 host is
+// split at its last colon and kept in brackets, not split at its first.
+func TestPlatformAddressFor_IPv6(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"127.0.0.1:2321":       "127.0.0.1:2322",
+		"tpm:2321":             "tpm:2322",
+		"[::1]:2321":           "[::1]:2322",
+		"[fe80::1%eth0]:2421":  "[fe80::1%eth0]:2422",
+		"not-a-host-port-pair": "not-a-host-port-pair",
+	} {
+		if got := platformAddressFor(cmd); got != want {
+			t.Errorf("platformAddressFor(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+// TestOpen_TCPIPv6DerivesTheControlPort: Open on a bracketed IPv6 command
+// address with no PlatformAddress dials the control channel on the next
+// port, not on the command port.
+func TestOpen_TCPIPv6DerivesTheControlPort(t *testing.T) {
+	var cmd, plat net.Listener
+	for range 20 {
+		c, err := net.Listen("tcp", "[::1]:0")
+		if err != nil {
+			t.Skipf("no IPv6 loopback: %v", err)
+		}
+		port := c.Addr().(*net.TCPAddr).Port
+		p, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(port+1)))
+		if err != nil {
+			_ = c.Close()
+			continue
+		}
+		cmd, plat = c, p
+		break
+	}
+	if cmd == nil {
+		t.Skip("no two consecutive free IPv6 loopback ports")
+	}
+	acceptAll(t, cmd)
+	platConns := make(chan struct{}, 4)
+	t.Cleanup(func() { _ = plat.Close() })
+	go func() {
+		for {
+			c, err := plat.Accept()
+			if err != nil {
+				return
+			}
+			platConns <- struct{}{}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+
+	tpm := &TPM2{config: &Config{CommandAddress: cmd.Addr().String()}, logger: slog.Default()}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open on %s: %v", cmd.Addr(), err)
+	}
+	t.Cleanup(func() { _ = tpm.conn.Close() })
+	select {
+	case <-platConns:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open did not dial the control channel on the next port")
 	}
 }

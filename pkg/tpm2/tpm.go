@@ -22,11 +22,13 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -595,11 +597,7 @@ func openConfiguredTransport(cfg *Config, logger *slog.Logger) (t transport.TPM,
 		if platAddr == "" {
 			// Derive platform address from command address by incrementing the port.
 			// swtpm convention: command=2321, platform(ctrl)=2322.
-			if host, port, splitErr := splitHostPort(cfg.CommandAddress); splitErr == nil {
-				platAddr = fmt.Sprintf("%s:%d", host, port+1)
-			} else {
-				platAddr = cfg.CommandAddress
-			}
+			platAddr = platformAddressFor(cfg.CommandAddress)
 		}
 		logger.Info(infoOpeningPlatformAddress,
 			slog.String("command", cfg.CommandAddress),
@@ -722,11 +720,7 @@ func (tpm *TPM2) noResponse(err error) error {
 // when empty it defaults to commandAddress with port incremented by one.
 func OpenTCPTransport(commandAddress, platformAddress string) (transport.TPM, error) {
 	if platformAddress == "" {
-		if host, port, err := splitHostPort(commandAddress); err == nil {
-			platformAddress = fmt.Sprintf("%s:%d", host, port+1)
-		} else {
-			platformAddress = commandAddress
-		}
+		platformAddress = platformAddressFor(commandAddress)
 	}
 	return tcptpm.Open(tcptpm.Config{
 		CommandAddress:  commandAddress,
@@ -736,16 +730,31 @@ func OpenTCPTransport(commandAddress, platformAddress string) (transport.TPM, er
 
 // splitHostPort splits a "host:port" string into its components, returning
 // an error when the address is malformed or the port is not numeric.
+// A bracketed IPv6 address ("[::1]:2321") is split at its last colon, as
+// net.SplitHostPort splits it, and its host is returned without brackets.
 func splitHostPort(addr string) (host string, port int, err error) {
-	h, p, splitErr := strings.Cut(addr, ":")
-	if !splitErr {
-		return "", 0, &errs.Message{Msg: fmt.Sprintf("tpm2: malformed address %q (no colon)", addr)}
+	h, p, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: malformed address %q", addr), Err: splitErr}
 	}
-	var portN int
-	if _, scanErr := fmt.Sscanf(p, "%d", &portN); scanErr != nil {
-		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: non-numeric port in %q", addr), Err: scanErr}
+	portN, convErr := strconv.ParseUint(p, 10, 16)
+	if convErr != nil {
+		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: non-numeric port in %q", addr), Err: convErr}
 	}
-	return h, portN, nil
+	return h, int(portN), nil
+}
+
+// platformAddressFor derives the platform (control) channel address of a
+// TCP TPM from its command address: the same host, the next port (swtpm's
+// convention, command=2321 and control=2322). An IPv6 host keeps its
+// brackets (net.JoinHostPort). A command address that does not parse is
+// returned as is, and dialing it fails.
+func platformAddressFor(commandAddress string) string {
+	host, port, err := splitHostPort(commandAddress)
+	if err != nil {
+		return commandAddress
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port+1))
 }
 
 // Parses a tpm2.TPM2BPublic byte array and returns the crypto.PublicKey
