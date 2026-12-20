@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -186,6 +187,9 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if err != nil {
 		return nil, err
 	}
+	if err := s.refuseOtherIssuer(ctx, ca); err != nil {
+		return nil, err
+	}
 
 	// Every issued certificate carries the caller's tenant (which a named
 	// tenant was bound to above) as the subject's first organizational unit.
@@ -226,6 +230,37 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 		ChainPEM:       chainPEM,
 		SerialNumber:   cert.SerialNumber.Text(16),
 	}, nil
+}
+
+// refuseOtherIssuer refuses a CSR of the caller's tenant unless ca, the
+// one CA SignCSR signs with, holds the key of the tenant's issuer as
+// tenantIssuer resolves it, the issuer algorithm discovery reports
+// (tenantIssuerKey): a tenant whose certificates another CA issues, or
+// whose issuer cannot be resolved, gets no certificate from a CA discovery
+// does not name.
+func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA) error {
+	if _, ok := s.tenantRecords.load().(tenantIssuerCertificates); !ok {
+		// Without tenant records tenantIssuer is the service-wide CA,
+		// which is ca.
+		return nil
+	}
+	tenant := callerTenant(ctx)
+	issuer, err := s.tenantIssuer(ctx, tenant)
+	if err != nil {
+		return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: err}
+	}
+	own, err := ca.CACertificate()
+	if err != nil {
+		return &ErrCAOperation{Operation: "get certificate", Err: err}
+	}
+	if issuer == nil || own == nil {
+		return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: ErrCertNotFound}
+	}
+	if pub, ok := issuer.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(own.PublicKey) {
+		return fmt.Errorf("%w: sign csr: the certificates of tenant %q are issued by CA %q, not by this service's CA %q",
+			ErrNotConfigured, tenant, issuer.Subject.CommonName, own.Subject.CommonName)
+	}
+	return nil
 }
 
 // loginProfiles are the CA profiles of TLS client (login) certificates: the

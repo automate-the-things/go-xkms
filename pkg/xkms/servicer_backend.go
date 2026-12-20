@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -254,15 +255,10 @@ type tenantIssuerCertificates interface {
 
 // tenantIssuerKey is the key of the CA that signs the tenant's
 // certificates, as the policies rate it, for the certificate-issuer
-// default. With tenant records that read a tenant's issuer certificate it
-// is that CA's key, and nil when it cannot be read; without them every
-// certificate is signed by the service-wide CA (signerKey).
+// default: the key of the certificate tenantIssuer resolves, which SignCSR
+// signs under too, and nil when it cannot be read.
 func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *cryptoagility.Key {
-	records, ok := s.tenantRecords.load().(tenantIssuerCertificates)
-	if !ok {
-		return s.signerKey()
-	}
-	cert, err := records.TenantIssuerCertificate(ctx, tenant)
+	cert, err := s.tenantIssuer(ctx, tenant)
 	if err != nil || cert == nil {
 		return nil
 	}
@@ -271,6 +267,23 @@ func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *crypt
 		return nil
 	}
 	return key
+}
+
+// tenantIssuer is the certificate of the CA that signs the tenant's
+// certificates, the one issuer algorithm discovery (tenantIssuerKey) and
+// SignCSR (refuseOtherIssuer) both read. With tenant records that read a
+// tenant's issuer certificate it is the one they resolve; without them
+// every certificate is signed by the service-wide CA. A positively absent
+// issuer is an error wrapping ErrCertNotFound.
+func (s *XKMSService) tenantIssuer(ctx context.Context, tenant string) (*x509.Certificate, error) {
+	if records, ok := s.tenantRecords.load().(tenantIssuerCertificates); ok {
+		return records.TenantIssuerCertificate(ctx, tenant)
+	}
+	ca := s.ca.load()
+	if ca == nil || !ca.IsInitialized() {
+		return nil, fmt.Errorf("no CA is initialized: %w", ErrCertNotFound)
+	}
+	return ca.CACertificate()
 }
 
 // signerKey is the service-wide CA key, as the policies rate it: the key
