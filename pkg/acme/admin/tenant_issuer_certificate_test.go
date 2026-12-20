@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // issuerKMS holds one tenant CA signer and certificate per key purpose, as
@@ -93,6 +94,7 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	_, err := svc.TenantIssuerCertificate(ctx, "missing")
 	require.ErrorIs(t, err, ErrNoSigningCAAvailable)
 	assert.ErrorIs(t, err, ErrTenantNotFound)
+	assert.ErrorIs(t, err, xkms.ErrCertNotFound, "no record is a positively absent issuer")
 
 	recordPEM, recordCert := endorsementCAPEM(t, "record root")
 	kmsSigner, kmsCert := ed25519CA(t, "kms root")
@@ -104,6 +106,7 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	_, err = svc.TenantIssuerCertificate(ctx, "suspended")
 	require.ErrorIs(t, err, ErrNoSigningCAAvailable)
 	assert.ErrorIs(t, err, ErrTenantSuspended)
+	assert.ErrorIs(t, err, xkms.ErrCertNotFound, "an inactive record is a positively absent issuer")
 
 	saveIssuerTenant(t, svc, &entities.Tenant{
 		ID: "active", Status: entities.TenantStatusActive,
@@ -111,6 +114,7 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	})
 	_, err = svc.TenantIssuerCertificate(ctx, "active")
 	require.ErrorIs(t, err, ErrNoSigningCAAvailable, "no KMS: finalization refuses the tenant CA")
+	assert.NotErrorIs(t, err, xkms.ErrCertNotFound, "a KMS failure is no proof the issuer is absent")
 
 	svc.kmsService = &issuerKMS{
 		signers: map[kms.KeyPurpose]crypto.Signer{kms.KeyPurposeTenantRootCA: kmsSigner},

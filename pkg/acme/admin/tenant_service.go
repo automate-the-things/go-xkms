@@ -45,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -2056,7 +2057,11 @@ func (s *TenantAwareAdminService) tenantCASigner(tenantID string) (crypto.Signer
 // the general purpose (entities.Tenant.GetSigningCA), whose certificate
 // is read from KMS by tenant and key purpose and must match the KMS
 // signer; only a record that selects the global default, or no tenant,
-// takes the global CA's intermediate or root. Algorithm discovery reads
+// takes the global CA's intermediate or root. Only an issuer positively
+// absent (no record, an inactive record, or no global CA) is also an
+// xkms.ErrCertNotFound; a storage or KMS failure is not, so the crypto
+// policy lockout check refuses on it rather than skipping the tenant.
+// Algorithm discovery reads
 // the issuer's key from it, so neither the in-memory CA cache nor a
 // record's stale certificate decides the issuer.
 func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error) {
@@ -2072,9 +2077,9 @@ func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, t
 		case err != nil && !isNotFoundError(err):
 			return nil, caerrors.StorageFailureError("admin: failed to load tenant record: %s", err)
 		case err != nil || tenant == nil:
-			return nil, fmt.Errorf("%w: %w: %s", ErrNoSigningCAAvailable, ErrTenantNotFound, tenantID)
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantNotFound, xkms.ErrCertNotFound, tenantID)
 		case !tenant.IsActive():
-			return nil, fmt.Errorf("%w: %w: %s", ErrNoSigningCAAvailable, ErrTenantSuspended, tenantID)
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantSuspended, xkms.ErrCertNotFound, tenantID)
 		}
 		info := tenant.GetSigningCA(entities.CAPurposeGeneral)
 		if !info.UseGlobalDefault {
@@ -2082,7 +2087,7 @@ func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, t
 		}
 	}
 	if s.AdminService == nil || s.ca == nil {
-		return nil, ErrNoSigningCAAvailable
+		return nil, fmt.Errorf("%w: %w: no global CA", ErrNoSigningCAAvailable, xkms.ErrCertNotFound)
 	}
 	if intermediate, err := s.ca.TrustedIntermediate(); err == nil && intermediate != nil {
 		return intermediate, nil

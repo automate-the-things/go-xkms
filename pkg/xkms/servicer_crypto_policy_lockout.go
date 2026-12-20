@@ -174,8 +174,10 @@ func issuerPermitted(cert *x509.Certificate, what string, policy *cryptoagility.
 // would not allow the signature of a tenant's own issuer: the CA that
 // signs each listed tenant's certificates, resolved as algorithm
 // discovery resolves it (tenantIssuerCertificates), which may differ from
-// the service-wide CA. A tenant with no resolvable issuer issues nothing
-// the policy could lock out. Without a tenant service or tenant records
+// the service-wide CA. A tenant whose issuer is positively absent (an
+// error wrapping ErrCertNotFound) issues nothing the policy could lock
+// out; any other lookup failure refuses the policy, since the issuer it
+// hides could be locked out. Without a tenant service or tenant records
 // that resolve issuers, every certificate is signed by the service-wide
 // CA, checked by caKeyPermitted.
 func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *cryptoagility.Policy) error {
@@ -189,7 +191,12 @@ func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *crypto
 	}
 	for i := range infos {
 		cert, err := records.TenantIssuerCertificate(ctx, infos[i].ID)
-		if err != nil || cert == nil {
+		switch {
+		case errors.Is(err, ErrCertNotFound):
+			continue
+		case err != nil:
+			return fmt.Errorf("check the issuer of tenant %q against the crypto policy: %w", infos[i].ID, err)
+		case cert == nil:
 			continue
 		}
 		what := fmt.Sprintf("issuer %q of tenant %q", cert.Subject.CommonName, infos[i].ID)

@@ -21,7 +21,7 @@ import (
 	"crypto/fips140"
 	"crypto/rand"
 	"crypto/x509"
-	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -169,17 +169,22 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 }
 
-// issuerRecordsFake resolves each tenant's signing CA certificate, or
-// fails for a tenant it has none for.
+// issuerRecordsFake resolves each tenant's signing CA certificate, fails
+// with the error errs holds for a tenant, or reports a tenant it has
+// neither for as having no issuer (ErrCertNotFound).
 type issuerRecordsFake struct {
 	TenantRecords
 	certs map[string]*x509.Certificate
+	errs  map[string]error
 }
 
 func (f *issuerRecordsFake) TenantIssuerCertificate(_ context.Context, tenantID string) (*x509.Certificate, error) {
+	if err := f.errs[tenantID]; err != nil {
+		return nil, err
+	}
 	cert, ok := f.certs[tenantID]
 	if !ok {
-		return nil, errors.New("no signing CA")
+		return nil, fmt.Errorf("no signing CA: %w", ErrCertNotFound)
 	}
 	return cert, nil
 }

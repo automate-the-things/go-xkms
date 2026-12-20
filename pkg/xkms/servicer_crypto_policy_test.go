@@ -433,6 +433,31 @@ func TestCryptoPolicy_OperatorCannotLockOutATenantIssuer(t *testing.T) {
 	assert.NoError(t, err, "a policy that leaves every issuer signature allowed is written")
 }
 
+// TestCryptoPolicy_IssuerLookupFailureRefuses: a tenant issuer lookup that
+// fails on storage or KMS, rather than finding no issuer, refuses the
+// policy, since the issuer it hides could be locked out (finding 1 of
+// #3319 round 13).
+func TestCryptoPolicy_IssuerLookupFailureRefuses(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-kms"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{"tenant-kms": errors.New("kms unavailable")}})
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tenant-kms")
+	assert.Contains(t, err.Error(), "kms unavailable")
+
+	svc.SetTenantRecords(&issuerRecordsFake{})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	assert.NoError(t, err, "a tenant with no issuer is skipped")
+}
+
 func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)

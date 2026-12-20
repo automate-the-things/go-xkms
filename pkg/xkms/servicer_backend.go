@@ -245,7 +245,9 @@ func withoutRawMaterialWraps() cryptoagility.Set {
 // resolved as ACME finalization resolves it: none for a tenant it would
 // refuse, the tenant CA's KMS certificate, or the global CA only when an
 // active record selects it (pkg/acme/admin
-// TenantAwareAdminService.TenantIssuerCertificate).
+// TenantAwareAdminService.TenantIssuerCertificate). A positively absent
+// issuer is an error wrapping ErrCertNotFound; any other error is a
+// failed lookup.
 type tenantIssuerCertificates interface {
 	TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error)
 }
