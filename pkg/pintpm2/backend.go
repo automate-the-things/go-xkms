@@ -184,11 +184,38 @@ func (b *TPM2Backend) VerifyUserPIN(p string) error {
 	// now known so UserPINSet reports the confirmed state rather than a
 	// guess derived from SRK presence.
 	b.userPINSet.Store(true)
-	enc := b.fido2Enclave.Load()
-	if enc == nil || !enc.IsAlive() {
-		return b.cacheFIDO2Hash([]byte(p))
+	// A live cached hash is kept only when it is this PIN's: it may hold the
+	// hash of a PIN another SRK accepted (a TPM reopened onto a different
+	// device), and keeping that would let VerifyFIDO2Hash accept it.
+	if b.cachedHashIs(p) {
+		return nil
 	}
-	return nil
+	return b.cacheFIDO2Hash([]byte(p))
+}
+
+// cachedHashIs reports whether the cached FIDO2 hash is the hash of p.
+func (b *TPM2Backend) cachedHashIs(p string) bool {
+	enc := b.fido2Enclave.Load()
+	if enc == nil {
+		return false
+	}
+	digest := sha256.Sum256([]byte(p))
+	defer enclave.Wipe(digest[:])
+	match, err := enc.EqualTo(digest[:qrdbsdk.FIDO2PINHashSize])
+	return err == nil && match
+}
+
+// Invalidate forgets every credential the backend has confirmed: the user
+// PIN is reported unset and the cached FIDO2 hash is destroyed, so
+// VerifyFIDO2Hash refuses every hash until SetUserPIN or VerifyUserPIN
+// confirms a PIN against the SRK again. The platform key store calls it
+// when its TPM's transport is replaced, since the SRK now reached may hold
+// another auth value even under the same Name (the Name covers only the
+// public area). It returns ErrFIDO2HashDestroyFailed when the cached hash
+// cannot be wiped; the hash is discarded either way.
+func (b *TPM2Backend) Invalidate() error {
+	b.userPINSet.Store(false)
+	return b.dropFIDO2Hash()
 }
 
 // IsInitialized returns true when the TPM is provisioned with a

@@ -501,7 +501,7 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		// hash:         hash,
 		simulator: sim,
 		tracker:   tracker,
-		transport: tpmTransport,
+		transport: liveTransportFor(tpmTransport),
 		// A transport the caller supplied is the caller's: Open never
 		// replaces it with one its Config names (a tenant vTPM's Config
 		// copies the system TPM's).
@@ -556,10 +556,10 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	return tpm, nil
 }
 
-// ErrCallerSuppliedTransport is returned by Open for a TPM built on a
+// errCallerSuppliedTransport is returned by Open for a TPM built on a
 // transport the caller supplied: only the caller can supply its
 // replacement, and Open never dials the endpoint its Config names instead.
-var ErrCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplied by the caller; build the TPM again on its replacement transport")
+var errCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplied by the caller; build the TPM again on its replacement transport")
 
 // Opens a new logical connection with the underlying TPM
 // using an instance of this TPM2 object that's already been
@@ -568,11 +568,11 @@ var ErrCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplie
 // A TPM whose transport the caller supplied (Params.Transport) is not
 // reopened: its Config may name another TPM's endpoint (a tenant vTPM's
 // Config copies the system TPM's), so Open refuses with
-// ErrCallerSuppliedTransport rather than install that endpoint, and the
+// errCallerSuppliedTransport rather than install that endpoint, and the
 // caller builds the TPM again on its replacement transport.
 func (tpm *TPM2) Open() error {
 	if tpm.callerTransport {
-		return ErrCallerSuppliedTransport
+		return errCallerSuppliedTransport
 	}
 
 	// The simulator is process-wide: a second one cannot open while this
@@ -585,33 +585,108 @@ func (tpm *TPM2) Open() error {
 	if err != nil {
 		return err
 	}
-	tpm.installTransport(t, sim, conn, device)
-	return nil
+	return tpm.installTransport(t, sim, conn, device)
 }
 
 // installTransport makes t, held by sim, conn or device, this TPM's
 // transport in place of the one it had.
-func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File) {
+func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File) error {
 	// The transport and what states its provenance (the simulator, the
 	// socket connection or the device file) are replaced together: a TPM
 	// reopened on a socket must not keep the device or simulator of the
 	// transport it replaces, nor leave them open. What was read from the
 	// TPM on the replaced transport (its keys, its capabilities) may not
 	// hold for the one on the new transport and is dropped.
-	tpm.releaseReplaced(sim, conn, device)
-	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
-	tpm.transport = t
-	// The generation moves after the transport is installed: a query that
-	// reads the new generation reads the new transport too.
-	tpm.transportGen.Add(1)
-	tpm.dropHierarchyCache()
-	// An attached platform key store describes the old TPM's SRK, which
-	// PlatformSRKAttributes would restore over the new TPM's: rebind it.
-	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
-		pks.rebind(tpm)
+	//
+	// Commands reach the TPM through one liveTransport whose inner
+	// transport is swapped under its write lock: the swap waits for every
+	// command in flight and every operation that pinned the old transport
+	// (pinTransport), and the old connection is closed only after they
+	// finished, so none of them loses its connection mid-command or mixes
+	// answers from two TPMs.
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		// No transport yet (Close released it), or a test installed its
+		// own: the new one is wrapped and installed in its place.
+		live = &liveTransport{}
+		tpm.transport = live
 	}
+	live.mu.Lock()
+	if t == live {
+		// Reinstalling the TPM's own transport reconnects its inner one.
+		t = live.inner
+	}
+	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
+	live.inner = t
+	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
+	// The generation moves with the transport, under the same lock: an
+	// operation that pinned a transport reads the generation of that one.
+	tpm.transportGen.Add(1)
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
+	live.mu.Unlock()
+
+	tpm.releaseReplaced(old, sim, conn, device)
+	tpm.dropHierarchyCache()
+	// An attached platform key store describes the old TPM's SRK and holds
+	// credentials confirmed against it: rebind it to the new TPM.
+	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
+		if err := pks.rebind(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// liveTransport is the transport every command of a TPM2 goes through: Open
+// swaps the inner transport under mu's write lock (installTransport), and a
+// command holds the read lock while it runs, so the swap and the close of
+// the replaced connection wait for the commands in flight.
+type liveTransport struct {
+	mu    sync.RWMutex
+	inner transport.TPM
+}
+
+// Send sends cmd on the current inner transport.
+func (l *liveTransport) Send(cmd []byte) ([]byte, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.inner == nil {
+		return nil, ErrTransportNotInitialized
+	}
+	return l.inner.Send(cmd)
+}
+
+// liveTransportFor wraps t, or returns nil when there is no transport.
+func liveTransportFor(t transport.TPM) transport.TPM {
+	if t == nil {
+		return nil
+	}
+	return &liveTransport{inner: t}
+}
+
+// pinTransport returns the transport an operation of several commands
+// uses from start to end, and the function that ends the pin. While the pin
+// is held Open cannot replace the transport, so the operation's commands
+// all reach one TPM and none loses its connection. The operation must send
+// on the returned transport only: a command sent through tpm.transport
+// while the pin is held can deadlock against a waiting Open.
+func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
+	t := tpm.transport
+	live, ok := t.(*liveTransport)
+	if !ok {
+		return t, func() {}
+	}
+	live.mu.RLock()
+	return live.inner, live.mu.RUnlock
+}
+
+// replacedResources are the simulator, connection and device of a
+// transport installTransport replaced.
+type replacedResources struct {
+	simulator SimulatorInterface
+	conn      io.Closer
+	device    *os.File
 }
 
 // simulatorClosed reports whether sim says it is closed.
@@ -686,21 +761,21 @@ func openConfiguredTransport(cfg *Config, logger *slog.Logger) (t transport.TPM,
 	return nil, nil, nil, nil, ErrInvalidTPMTransport
 }
 
-// releaseReplaced closes the simulator, connection and device of the
-// transport Open replaces, other than the ones the new transport uses.
-func (tpm *TPM2) releaseReplaced(sim SimulatorInterface, conn io.Closer, device *os.File) {
-	if tpm.device != nil && tpm.device != device {
-		if err := tpm.device.Close(); err != nil {
+// releaseReplaced closes old, the simulator, connection and device of the
+// transport Open replaced, other than the ones the new transport uses.
+func (tpm *TPM2) releaseReplaced(old replacedResources, sim SimulatorInterface, conn io.Closer, device *os.File) {
+	if old.device != nil && old.device != device {
+		if err := old.device.Close(); err != nil {
 			tpm.logger.Error("failed to close replaced device", slog.String("error", err.Error()))
 		}
 	}
-	if tpm.conn != nil && tpm.conn != conn {
-		if err := tpm.conn.Close(); err != nil {
+	if old.conn != nil && old.conn != conn {
+		if err := old.conn.Close(); err != nil {
 			tpm.logger.Error("failed to close replaced TPM connection", slog.String("error", err.Error()))
 		}
 	}
-	if tpm.simulator != nil && tpm.simulator != sim && !simulatorClosed(tpm.simulator) {
-		if err := tpm.simulator.Close(); err != nil {
+	if old.simulator != nil && old.simulator != sim && !simulatorClosed(old.simulator) {
+		if err := old.simulator.Close(); err != nil {
 			tpm.logger.Error("failed to close replaced simulator", slog.String("error", err.Error()))
 		}
 	}

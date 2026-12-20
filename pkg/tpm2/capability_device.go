@@ -103,11 +103,14 @@ func curveName(curve tpm2.TPMECCCurve) string {
 // answer read from a TPM that Open replaced while the query ran is not
 // served for the new one.
 func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
+	// The transport is pinned for the whole query: its commands all reach
+	// one TPM, and the generation read under the pin is that TPM's.
+	t, release := tpm.pinTransport()
+	defer release()
 	gen := tpm.transportGen.Load()
 	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
 		return cached.caps, nil
 	}
-	t := tpm.transport
 	if t == nil {
 		return nil, ErrTransportNotInitialized
 	}
@@ -220,10 +223,15 @@ const capabilityPageSize = 100
 // anything (TCG TPM 2.0 Library Part 3, section 30.3). Asking it is how a
 // modulus size is learned from the device instead of assumed.
 func (tpm *TPM2) SupportsParameters(parms tpm2.TPMTPublicParms) bool {
-	if tpm.transport == nil {
+	return supportsParameters(tpm.transport, parms)
+}
+
+// supportsParameters asks the TPM on t whether it accepts parms.
+func supportsParameters(t transport.TPM, parms tpm2.TPMTPublicParms) bool {
+	if t == nil {
 		return false
 	}
-	_, err := tpm2.TestParms{Parameters: parms}.Execute(tpm.transport)
+	_, err := tpm2.TestParms{Parameters: parms}.Execute(t)
 	return err == nil
 }
 
@@ -238,6 +246,10 @@ func (tpm *TPM2) SupportsParameters(parms tpm2.TPMTPublicParms) bool {
 // Like Capabilities, the cache is bound to the transport generation the
 // sizes were read under.
 func (tpm *TPM2) SupportedRSAKeyBits() []int {
+	// Every size is probed on one pinned transport: the answer never
+	// combines sizes from two TPMs.
+	t, release := tpm.pinTransport()
+	defer release()
 	gen := tpm.transportGen.Load()
 	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
 		return cached.bits
@@ -256,7 +268,7 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 				},
 			),
 		}
-		if tpm.SupportsParameters(parms) {
+		if supportsParameters(t, parms) {
 			supported = append(supported, keyBits)
 		}
 	}

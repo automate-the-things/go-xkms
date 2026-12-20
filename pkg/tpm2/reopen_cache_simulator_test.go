@@ -17,11 +17,13 @@
 package tpm2
 
 import (
+	"crypto/sha256"
 	"errors"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/pintpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -112,6 +114,122 @@ func replaceSRK(t *testing.T, h *simHarness, handle tpm2.TPMHandle) {
 	require.NoError(t, err)
 }
 
+// enrolledStore attaches to h's TPM a platform key store whose SRK is
+// enrolled under pin.
+func enrolledStore(t *testing.T, h *simHarness, pin string) *PlatformKeyStore {
+	t.Helper()
+	pks := newPlatformKeyStore(t, h)
+	require.NoError(t, pks.EnrollPlatformSRK("", pin))
+	h.TPM.SetPlatformKeyStore(pks)
+	return pks
+}
+
+func fido2PINHash(pin string) []byte {
+	d := sha256.Sum256([]byte(pin))
+	return d[:16]
+}
+
+// TestReopen_VoidsThePINCredentials: a reconnect, even to the same TPM,
+// voids the PIN the store's PIN backend confirmed and its cached FIDO2
+// hash: the Name of the SRK covers only its public area, so the old PIN
+// proves nothing for the SRK now reached. The PIN verifies again against
+// the TPM (#3348).
+func TestReopen_VoidsThePINCredentials(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := enrolledStore(t, h, "operator-pin")
+	pin := pks.PINBackend().(*pintpm2.TPM2Backend)
+	require.True(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")), "precondition")
+
+	reconnect(h)
+	require.False(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
+		"the FIDO2 hash confirmed against the old transport's SRK is still accepted")
+	require.False(t, pin.UserPINSet())
+	require.False(t, pks.IsAuthReady())
+
+	require.NoError(t, pin.VerifyUserPIN("operator-pin"))
+	require.True(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")))
+	require.True(t, pks.IsAuthReady())
+}
+
+// TestReopen_RebuildsTheSRKAttributes: the store's SRK attributes after a
+// rebind carry nothing of the old SRK but what the TPM and configuration
+// give: no encoded public key, auth value or hierarchy auth of the old
+// one. The pointer is kept, so its holders see the rebuilt fields (#3348).
+func TestReopen_RebuildsTheSRKAttributes(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := enrolledStore(t, h, "operator-pin")
+	attrs := pks.SRKAttributes()
+	soAuth, err := types.NewPassword([]byte("so-pin"))
+	require.NoError(t, err)
+	attrs.TPMAttributes.HierarchyAuth = soAuth
+	oldPW := attrs.Password
+	require.NotNil(t, oldPW, "precondition: the enrolled SRK carries its auth value")
+	attrs.TPMAttributes.PublicKeyBytes = []byte("old-srk-public-key")
+
+	srkHandle := tpm2.TPMHandle(h.TPM.config.PlatformSRK.SRKHandle)
+	replaceSRK(t, h, srkHandle)
+	newName, _, err := h.TPM.ReadHandle(srkHandle)
+	require.NoError(t, err)
+	reconnect(h)
+
+	require.Same(t, attrs, pks.SRKAttributes())
+	require.Nil(t, attrs.Password, "the old SRK's auth value is offered for the new one")
+	require.Empty(t, oldPW.Bytes(), "the old SRK's auth value is not wiped")
+	require.Nil(t, attrs.TPMAttributes.HierarchyAuth, "the old hierarchy auth is kept")
+	require.Empty(t, soAuth.Bytes(), "the old hierarchy auth is not wiped")
+	require.Nil(t, attrs.TPMAttributes.PublicKeyBytes, "the old SRK's encoded public key is kept")
+	require.Equal(t, newName.Buffer, attrs.TPMAttributes.Name.Buffer)
+	srk, err := h.TPM.PlatformSRKAttributes()
+	require.NoError(t, err)
+	require.Nil(t, srk.Password)
+}
+
+// failingSend fails the next fails commands with an I/O error, then
+// forwards to inner.
+type failingSend struct {
+	inner transport.TPM
+	fails int
+}
+
+func (f *failingSend) Send(cmd []byte) ([]byte, error) {
+	if f.fails > 0 {
+		f.fails--
+		return nil, errors.New("tpm i/o fault")
+	}
+	return f.inner.Send(cmd)
+}
+
+// TestReopen_SRKReadFaultIsNotAbsence: a rebind whose SRK read fails on an
+// I/O fault reports it through Open and leaves the store's provisioning
+// standing; PIN verification reports the fault rather than "no PIN", and
+// the store recovers once the SRK reads again (#3348).
+func TestReopen_SRKReadFaultIsNotAbsence(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := enrolledStore(t, h, "operator-pin")
+	sim := currentTransport(h.TPM)
+
+	err := h.TPM.installTransport(&failingSend{inner: sim, fails: 1}, h.TPM.simulator, h.TPM.conn, h.TPM.device)
+	require.ErrorContains(t, err, "tpm i/o fault", "the SRK read fault is not reported")
+	require.True(t, pks.IsProvisioned(), "an unread SRK is reported absent")
+
+	require.NoError(t, pks.VerifyAuth("operator-pin"), "the store does not recover once the SRK reads")
+	require.True(t, pks.IsProvisioned())
+	require.True(t, pks.IsAuthReady())
+
+	// Only a TPM answering that the handle is empty makes the SRK absent.
+	srkHandle := tpm2.TPMHandle(h.TPM.config.PlatformSRK.SRKHandle)
+	name, _, err := h.TPM.ReadHandle(srkHandle)
+	require.NoError(t, err)
+	_, err = tpm2.EvictControl{
+		Auth:             tpm2.TPMRHOwner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: srkHandle, Name: name},
+		PersistentHandle: srkHandle,
+	}.Execute(sim)
+	require.NoError(t, err)
+	require.NoError(t, h.TPM.installTransport(sim, h.TPM.simulator, h.TPM.conn, h.TPM.device))
+	require.False(t, pks.IsProvisioned())
+}
+
 // reopenMidQuery runs reopen before the first command it forwards, so a
 // query that began on the old transport finishes after Open replaced it.
 type reopenMidQuery struct {
@@ -162,7 +280,7 @@ func TestReopen_InFlightCapabilityQueryIsNotServedForTheNewTPM(t *testing.T) {
 				h.TPM.installTransport(replacement, h.TPM.simulator, h.TPM.conn, h.TPM.device)
 			}}
 			require.NoError(t, query(), "the in-flight query")
-			require.Same(t, replacement, h.TPM.transport, "precondition: the transport was replaced mid-query")
+			require.Same(t, replacement, currentTransport(h.TPM), "precondition: the transport was replaced mid-query")
 
 			replacement.sends = 0
 			require.NoError(t, query())

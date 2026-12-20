@@ -14,15 +14,16 @@
 package tpm2
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/google/go-tpm/tpm2"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pintpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -131,6 +132,13 @@ type PlatformKeyStore struct {
 	srkAttrs    *types.KeyAttributes
 	initialized atomic.Bool
 	authReady   atomic.Bool
+	// srkMu serialises the SRK probes of rebind and settleSRK.
+	srkMu sync.Mutex
+	// srkUnread is set while the SRK at the handle could not be read after
+	// a transport replacement: neither its presence nor its absence is
+	// known, VerifyAuth reports the read failure, and IsProvisioned keeps
+	// its last known answer until a probe succeeds.
+	srkUnread atomic.Bool
 }
 
 // Compile-time interface check: PlatformKeyStore implements PlatformAuthProvider.
@@ -537,32 +545,81 @@ func (pks *PlatformKeyStore) InitializeWithDefaults() error {
 	return nil
 }
 
-// rebind re-reads the SRK at the store's handle from t, the TPM the store
-// is attached to, after t replaced its transport (TPM2.Open): the TPM on
-// the new transport may hold a different SRK at that handle, and the store
-// must not restore the old one's name to PlatformSRKAttributes. The name
-// and public area are the new TPM's; an SRK whose name changed leaves the
-// auth unconfirmed (IsAuthReady false), and a handle the new TPM leaves
-// empty leaves the store uninitialized with no name.
-func (pks *PlatformKeyStore) rebind(t TrustedPlatformModule) {
+// rebind attaches the store to the TPM its TPM2 now reaches, after Open
+// replaced the transport (installTransport): it voids every credential
+// confirmed against the old TPM, rebuilds the SRK attributes and reads the
+// SRK at the handle again (see probeSRKLocked). The error is the SRK read
+// failure, or a failure to wipe the PIN backend's cached hash.
+func (pks *PlatformKeyStore) rebind() error {
+	// Nothing confirmed against the SRK the old transport reached holds for
+	// the one the new transport reaches, even under an equal Name: the Name
+	// covers only the public area, not the auth value. The store's auth
+	// readiness and the PIN backend's confirmed PIN and FIDO2 hash are
+	// dropped, so every credential is verified again against this TPM.
+	pks.authReady.Store(false)
+	var dropErr error
+	if pks.pinBackend != nil {
+		dropErr = pks.pinBackend.Invalidate()
+	}
 	if pks.srkAttrs == nil || pks.srkAttrs.TPMAttributes == nil {
-		return
+		return dropErr
 	}
-	ta := pks.srkAttrs.TPMAttributes
-	name, pub, err := t.ReadHandle(ta.Handle)
+	fresh, err := PlatformSRKAttributesFromConfig(pks.config)
 	if err != nil {
-		ta.Name = tpm2.TPM2BName{}
-		ta.Public = tpm2.TPMTPublic{}
 		pks.initialized.Store(false)
-		pks.authReady.Store(false)
-		return
+		return errors.Join(ErrPlatformKeyStoreSRKConfig, err, dropErr)
 	}
-	if !bytes.Equal(name.Buffer, ta.Name.Buffer) {
-		pks.authReady.Store(false)
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	// The SRK's object-derived fields (encoded public key, algorithm
+	// metadata) and its credentials (auth value, hierarchy auth) are the old
+	// SRK's: the attributes are rebuilt from the configuration, as a store
+	// opened on this TPM would build them, and the old credentials are
+	// wiped. The pointer is kept, so a holder of it sees the rebuilt ones.
+	if old := pks.srkAttrs.TPMAttributes.HierarchyAuth; old != nil {
+		old.Clear()
 	}
-	ta.Name = name
-	ta.Public = pub
-	pks.initialized.Store(true)
+	pks.cacheSRKAttrs(*fresh)
+	pks.srkUnread.Store(true)
+	return errors.Join(pks.probeSRKLocked(), dropErr)
+}
+
+// probeSRKLocked reads the SRK at the store's handle and records what it
+// found: its Name and public area when present, an unprovisioned store
+// when the TPM answers that the handle is empty (TPM_RC_HANDLE). Any other
+// failure leaves the SRK unread and is returned: an I/O fault proves
+// nothing about the handle, and the store stays unavailable (see
+// settleSRK) rather than report an enrolled SRK as absent. pks.srkMu must
+// be held.
+func (pks *PlatformKeyStore) probeSRKLocked() error {
+	ta := pks.srkAttrs.TPMAttributes
+	name, pub, err := pks.tpm.ReadHandle(ta.Handle)
+	switch {
+	case err == nil:
+		ta.Name, ta.Public = name, pub
+		pks.initialized.Store(true)
+	case errors.Is(err, tpmRCHandle):
+		pks.initialized.Store(false)
+	default:
+		return &errs.Wrapped{Msg: fmt.Sprintf("tpm2: read the platform SRK at handle 0x%x", uint32(ta.Handle)), Err: err}
+	}
+	pks.srkUnread.Store(false)
+	return nil
+}
+
+// settleSRK reads the SRK again when the last probe could not, so a store
+// whose rebind met a transient fault recovers on the next use. It returns
+// the probe's error while the SRK still cannot be read.
+func (pks *PlatformKeyStore) settleSRK() error {
+	if !pks.srkUnread.Load() {
+		return nil
+	}
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	if !pks.srkUnread.Load() {
+		return nil
+	}
+	return pks.probeSRKLocked()
 }
 
 // SRKAttributes returns the Storage Root Key attributes.
@@ -610,6 +667,9 @@ func platformPolicyEnabled(config *Config) bool {
 // verbatim so it is NOT misreported as an invalid PIN — masking such errors
 // previously hid the invalid auth-probe template bug.
 func (pks *PlatformKeyStore) VerifyAuth(userPIN string) error {
+	if err := pks.settleSRK(); err != nil {
+		return err
+	}
 	if !pks.initialized.Load() {
 		return ErrPlatformKeyStoreNotInitialized
 	}
@@ -717,6 +777,9 @@ func (pks *PlatformKeyStore) DictionaryAttackLockoutReset(lockoutAuth []byte) er
 // IsProvisioned returns true if the TPM has been provisioned. Determined by
 // checking whether the SRK handle is readable.
 func (pks *PlatformKeyStore) IsProvisioned() bool {
+	// A probe that fails again leaves the last known answer standing; the
+	// failure itself is reported by VerifyAuth.
+	_ = pks.settleSRK()
 	return pks.initialized.Load()
 }
 

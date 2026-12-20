@@ -333,8 +333,8 @@ func TestOpen_KeepsTheCallersTransport(t *testing.T) {
 		transport:       tenantTransport,
 		callerTransport: true,
 	}
-	if err := tpm.Open(); !errors.Is(err, ErrCallerSuppliedTransport) {
-		t.Fatalf("Open on a caller-supplied transport = %v, want ErrCallerSuppliedTransport", err)
+	if err := tpm.Open(); !errors.Is(err, errCallerSuppliedTransport) {
+		t.Fatalf("Open on a caller-supplied transport = %v, want errCallerSuppliedTransport", err)
 	}
 	if tpm.transport != tenantTransport || tpm.conn != nil {
 		t.Fatal("Open replaced the caller's tenant transport")

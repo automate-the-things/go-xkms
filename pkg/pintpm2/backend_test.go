@@ -14,6 +14,7 @@
 package pintpm2
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 
 	"errors"
@@ -424,6 +425,52 @@ func TestTPM2Backend_VerifyUserPIN_FIDO2HashNotRecachedIfPresent(t *testing.T) {
 	if enc1 != enc2 {
 		t.Fatal("FIDO2 enclave should not be replaced when already cached")
 	}
+}
+
+// TestTPM2Backend_VerifyUserPIN_ReplacesAnotherPINsHash: a live cached hash
+// of another PIN (one an earlier SRK accepted) is replaced by the hash of
+// the PIN just verified, so VerifyFIDO2Hash stops accepting the old one
+// (#3348).
+func TestTPM2Backend_VerifyUserPIN_ReplacesAnotherPINsHash(t *testing.T) {
+	b, mock := newProvisionedTPM2Backend(t, "old-srk-pin")
+	mock.mu.Lock()
+	mock.authValue = "new-srk-pin"
+	mock.mu.Unlock()
+	if err := b.VerifyUserPIN("new-srk-pin"); err != nil {
+		t.Fatalf("VerifyUserPIN: %v", err)
+	}
+	if b.VerifyFIDO2Hash(fido2HashOf("old-srk-pin")) {
+		t.Fatal("the old PIN's FIDO2 hash is still accepted")
+	}
+	if !b.VerifyFIDO2Hash(fido2HashOf("new-srk-pin")) {
+		t.Fatal("the verified PIN's FIDO2 hash is not accepted")
+	}
+}
+
+// TestTPM2Backend_Invalidate: Invalidate forgets the confirmed PIN and its
+// FIDO2 hash until a PIN is verified again (#3348).
+func TestTPM2Backend_Invalidate(t *testing.T) {
+	b, _ := newProvisionedTPM2Backend(t, "user-pin")
+	if err := b.Invalidate(); err != nil {
+		t.Fatalf("Invalidate: %v", err)
+	}
+	if b.UserPINSet() {
+		t.Fatal("UserPINSet after Invalidate")
+	}
+	if b.VerifyFIDO2Hash(fido2HashOf("user-pin")) {
+		t.Fatal("the FIDO2 hash is accepted after Invalidate")
+	}
+	if err := b.VerifyUserPIN("user-pin"); err != nil {
+		t.Fatalf("VerifyUserPIN: %v", err)
+	}
+	if !b.UserPINSet() || !b.VerifyFIDO2Hash(fido2HashOf("user-pin")) {
+		t.Fatal("a verified PIN is not confirmed again after Invalidate")
+	}
+}
+
+func fido2HashOf(pin string) []byte {
+	d := sha256.Sum256([]byte(pin))
+	return d[:qrdbsdk.FIDO2PINHashSize]
 }
 
 func TestTPM2Backend_ChangeUserPIN_Success(t *testing.T) {
