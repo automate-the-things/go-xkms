@@ -359,7 +359,6 @@ func TestEnforce_OpaqueMLDSAKeyVerifiesThroughItsBackend(t *testing.T) {
 	assert.False(t, resp.Valid, "a changed signature does not verify")
 }
 
-
 // TestEnforce_OpaqueKeyVerifierFaultIsAnError: a backend verifier fault
 // that kept the check from completing (a device or session error) is an
 // error, never a Valid=false verdict on a signature nobody checked.
@@ -543,7 +542,6 @@ func TestEnforce_ECDSARatedByItsCurve(t *testing.T) {
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a P-256 key is below a 192-bit minimum")
 }
 
-
 // putOperatorPolicy writes an operator policy as it is, for the limits the
 // transport document does not name.
 func (e *policyEnforcer) putOperatorPolicy(t *testing.T, policy *cryptoagility.Policy) {
@@ -628,8 +626,54 @@ func TestEnforce_SignOmittedHashTakesThePolicyChoice(t *testing.T) {
 
 	resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: []byte("d")})
 	require.NoError(t, err)
-	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Hash: "SHA-384", Signature: resp.Signature})
+	require.Equal(t, "SHA-384", resp.Hash, "the response names the hash the policy chose")
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Hash: resp.Hash, Signature: resp.Signature})
 	require.NoError(t, err, "the omitted hash was signed as SHA-384")
+	require.True(t, got.Valid, "the omitted hash was signed as SHA-384")
+
+	// A Verify that omits the hash too takes the same default, so the
+	// signature an omitted-hash Sign made verifies.
+	got, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Signature: resp.Signature})
+	require.NoError(t, err)
+	require.True(t, got.Valid, "an omitted-hash Verify takes the default an omitted-hash Sign took")
+}
+
+// TestEnforce_SignOmittedHashKeepsSHA256WhenAllowed: an omitted hash stays
+// SHA-256, the default every caller verifies with, when the policies allow
+// it beside stronger hashes.
+func TestEnforce_SignOmittedHashKeepsSHA256WhenAllowed(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+	})
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigECDSAWithSHA512)})
+
+	resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: []byte("d")})
+	require.NoError(t, err)
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Hash: "SHA-256", Signature: resp.Signature})
+	require.NoError(t, err)
+	require.True(t, got.Valid, "the omitted hash was signed as SHA-256")
+}
+
+// TestEnforce_SignOmittedHashIsOneTheBackendSigns: Azure Key Vault signs a
+// P-256 key only with SHA-256, so a policy that limits strength but names
+// no scheme defaults an omitted hash to SHA-256, not to a stronger hash the
+// backend cannot sign with.
+func TestEnforce_SignOmittedHashIsOneTheBackendSigns(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = azureBackend{e.svc.backends["software"]}
+	_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "p256", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP256),
+	})
+	require.NoError(t, err)
+	e.peMinStrength(t, cryptoagility.UseSignedDocument, 128)
+
+	resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p256", Data: []byte("d")})
+	require.NoError(t, err)
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-256", Signature: resp.Signature})
+	require.NoError(t, err)
+	require.True(t, got.Valid, "the omitted hash was signed as SHA-256")
 }
 
 // TestEnforce_FailedStoreReplacementRefuses: a store that fails to open

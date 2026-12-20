@@ -221,7 +221,6 @@ func TestErrorInSwitch(t *testing.T) {
 	}
 }
 
-
 // TestRejectSignature: a marked rejection keeps the verifier's own error
 // and message, for errors.Is and errors.As, and adds ErrSignatureInvalid.
 func TestRejectSignature(t *testing.T) {

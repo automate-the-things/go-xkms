@@ -1693,7 +1693,6 @@ func isSignatureRejection(err error) bool {
 	return signatureRejections[ckr]
 }
 
-
 // signatureRejected is the error of a check that completed and found the
 // signature wrong, marked backend.ErrSignatureInvalid so a caller does not
 // read a device or session fault as an invalid signature.

@@ -245,20 +245,9 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	if !ok {
 		return nil
 	}
-	if use == cryptoagility.UseSignedDocument && b != nil {
-		if kp := b.KeyProvider(); kp != nil {
-			switch kp.Type() {
-			case types.BackendTypeGCPKMS:
-				if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
-					names = templateSignatureNames(attrs, algorithms)
-				}
-			case types.BackendTypeAzureKV:
-				// Azure Key Vault signs an ECDSA key only under the
-				// hash its curve names (ES256, ES384, ES512).
-				if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
-					names = []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}
-				}
-			}
+	if use == cryptoagility.UseSignedDocument {
+		if limited, ok := backendSignatureNames(b, attrs); ok {
+			names = limited
 		}
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
@@ -274,6 +263,29 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 
 // backendType is the type of a backend's key provider; empty when it has
 // none.
+// backendSignatureNames returns the only signature names a key attrs
+// describes can sign with on b, when b signs it with fewer than the key's
+// algorithm allows: GCP KMS signs with its creation template's single
+// scheme (gcpKMSSignatureTemplate), Azure Key Vault signs an ECDSA key only
+// under the hash its curve names (ES256, ES384, ES512). ok is false when b
+// does not limit the key's schemes.
+func backendSignatureNames(b Backend, attrs *types.KeyAttributes) (names []cryptoagility.Name, ok bool) {
+	if attrs == nil {
+		return nil, false
+	}
+	switch backendType(b) {
+	case types.BackendTypeGCPKMS:
+		if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
+			return templateSignatureNames(attrs, algorithms), true
+		}
+	case types.BackendTypeAzureKV:
+		if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
+			return []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}, true
+		}
+	}
+	return nil, false
+}
+
 func backendType(b Backend) types.BackendType {
 	if b == nil {
 		return ""
@@ -469,7 +481,6 @@ func rsaModulusRefusal(use cryptoagility.Use, bits int, operator, tenant *crypto
 	return nil
 }
 
-
 // permitRSAModulus refuses an RSA key of modulus bits below the minimum RSA
 // modulus the caller's policies set for the use.
 func (s *XKMSService) permitRSAModulus(ctx context.Context, use cryptoagility.Use, bits int) error {
@@ -578,18 +589,30 @@ func withoutMinStrength(p *cryptoagility.Policy, use cryptoagility.Use) *cryptoa
 	return &cp
 }
 
-// chooseSignatureHash picks the hash of a sign request that names none
-// (contract §4): the name Choose takes from the key's signatures the
-// policies allow, so an omitted hash is not refused while the policies
-// allow the key another. ok is false when the policies allow none.
-func chooseSignatureHash(attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
+// defaultSignatureHash is the hash an RSA or ECDSA signature request that
+// names none is made and verified under (contract §4), among the SHA-2
+// schemes the key can sign with on b (backendSignatureNames): SHA-256, the
+// default with no policy, while the policies permit it, so a governed and
+// an ungoverned call agree whenever they can; otherwise the name Choose
+// takes from the schemes the policies allow, so an omitted hash is not
+// refused while the policies allow the key another. Sign and Verify both
+// resolve an omitted hash here, and Sign reports the hash it signed under.
+// ok is false when the policies allow none.
+func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
+	runs, limited := backendSignatureNames(b, attrs)
 	byName := make(map[cryptoagility.Name]crypto.Hash)
 	var names []cryptoagility.Name
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
-		if name := signatureName(attrs, h, pss); name != "" {
-			byName[name] = h
-			names = append(names, name)
+		name := signatureName(attrs, h, pss)
+		if name == "" || (limited && !slices.Contains(runs, name)) {
+			continue
 		}
+		byName[name] = h
+		names = append(names, name)
+	}
+	if def := signatureName(attrs, crypto.SHA256, pss); byName[def] == crypto.SHA256 &&
+		cryptoagility.Permit(cryptoagility.UseSignedDocument, def, operator, tenant) == nil {
+		return crypto.SHA256, true
 	}
 	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, cryptoagility.NewSet(names...), operator, tenant, nil)
 	if err != nil {
@@ -708,10 +731,11 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
 	var chosen string
 	if r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
-		// An omitted hash takes the policies' choice for the key, not a
-		// fixed default the policies may exclude.
+		// An omitted hash takes the default the policies permit for the
+		// key on its backend (defaultSignatureHash), not a fixed default
+		// the policies may exclude or the backend cannot sign with.
 		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
-			if h, ok := chooseSignatureHash(attrs, pss, nameOperator, nameTenant); ok {
+			if h, ok := defaultSignatureHash(k.backend, attrs, pss, nameOperator, nameTenant); ok {
 				chosen = h.String()
 				r.hash = chosen
 			}
@@ -754,6 +778,44 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
 	return policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseSignedDocument, name, nameOperator, nameTenant, cryptoPolicyNow()))
+}
+
+// verifyHashes returns the hashes Verify tries req's signature under with
+// the key version attrs describes, whose public key is pub: the request's
+// own hash when it names one. An RSA or ECDSA request that names none is
+// tried under SHA-256, the default a signature made before the policies
+// changed was made under, and, when the policies govern the call and their
+// default for the key differs (defaultSignatureHash), under that default
+// too, so a signature Sign made with an omitted hash verifies with an
+// omitted hash. "" is the SHA-256 default.
+func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey, req *transport.VerifyRequest) []string {
+	plain := []string{req.Hash}
+	if req.Hash != "" || req.DataIsDigest || attrs == nil {
+		// A caller-built digest has the length of the hash that made it;
+		// only SHA-256 is its default.
+		return plain
+	}
+	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
+		return plain
+	}
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+		return plain
+	}
+	keyAttrs, err := publicKeyAttributes(attrs, pub)
+	if err != nil || (keyAttrs.KeyAlgorithm != x509.ECDSA && keyAttrs.KeyAlgorithm != x509.RSA) {
+		return plain
+	}
+	pss, err := parseSignaturePadding(req.Padding, keyAttrs.KeyAlgorithm)
+	if err != nil {
+		return plain
+	}
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, keyAttrs, operator, tenant)
+	h, ok := defaultSignatureHash(b, keyAttrs, pss, nameOperator, nameTenant)
+	if !ok || h == crypto.SHA256 {
+		return plain
+	}
+	return []string{"", h.String()}
 }
 
 // signerAttributes returns the attributes of the key the backend's signer

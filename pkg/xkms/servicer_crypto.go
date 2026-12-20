@@ -738,10 +738,16 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
 
-	return &transport.SignResponse{
+	resp := &transport.SignResponse{
 		Signature: sig,
 		Algorithm: algorithmString(attrs),
-	}, nil
+	}
+	if h != 0 {
+		// The digest the signature covers, which a policy may have chosen
+		// for an omitted hash: a verifier needs it.
+		resp.Hash = h.String()
+	}
+	return resp, nil
 }
 
 // signEd25519Variant signs message under the Ed25519ctx or Ed25519ph
@@ -839,7 +845,6 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 
 	var first *transport.VerifyResponse
 	var refused error
-	judged := signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}
 	for _, v := range versions {
 		// Each version is judged by the public key it verifies with. A
 		// version the policies refuse is not tried, so a signature by a
@@ -849,31 +854,54 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		if err != nil {
 			return nil, err
 		}
-		if err := s.permitVerifyKey(ctx, v.attrs, pubKey, judged); err != nil {
-			if !isPolicyRefusal(err) {
+		for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+			tried := withVerifyHash(req, hash)
+			if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
+				if !isPolicyRefusal(err) {
+					return nil, err
+				}
+				if refused == nil {
+					refused = err
+				}
+				continue
+			}
+			result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
+			if err != nil {
 				return nil, err
 			}
-			if refused == nil {
-				refused = err
+			if result.Valid {
+				result.KeyVersion = v.number
+				return result, nil
 			}
-			continue
-		}
-		result, err := verifyWith(k.backend, v.attrs, pubKey, req)
-		if err != nil {
-			return nil, err
-		}
-		if result.Valid {
-			result.KeyVersion = v.number
-			return result, nil
-		}
-		if first == nil {
-			first = result
+			// The policy default an omitted hash also tries
+			// (verifyHashes) answers only when it verifies: a signature
+			// it does not verify keeps the answer of the request's own
+			// hash, a refusal included.
+			if first == nil && hash == req.Hash {
+				first = result
+			}
 		}
 	}
 	if first == nil && refused != nil {
 		return nil, refused
 	}
 	return first, nil
+}
+
+// withVerifyHash is req tried under hash; req itself when it names hash.
+func withVerifyHash(req *transport.VerifyRequest, hash string) *transport.VerifyRequest {
+	if hash == req.Hash {
+		return req
+	}
+	tried := *req
+	tried.Hash = hash
+	return &tried
+}
+
+// verifySignatureRequest is the signature a verify request names, as the
+// policy judges it.
+func verifySignatureRequest(req *transport.VerifyRequest) signatureRequest {
+	return signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0}
 }
 
 // verificationKey returns the public key of the key attrs describes in b.
