@@ -20,11 +20,13 @@ import (
 	"crypto"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -132,6 +134,40 @@ func TestAdoptKey_DisabledKeyRefused(t *testing.T) {
 
 	require.True(t, client.SetKeyEnabled(attrs.CN, true))
 	require.NoError(t, b.AdoptKey(ctx, attrs, nil), "the key is adopted once it is enabled again")
+}
+
+// TestAdoptKey_SecretOfTheNameRefused checks that an asymmetric adoption
+// checks the secrets namespace as create and symmetric adoption do: a secret
+// under the bare CN or under the tenant's owner-hash name shares the key's
+// name and metadata record, so the key is refused untagged and no record is
+// written (go-xkms#3292 review round 9, finding 6).
+func TestAdoptKey_SecretOfTheNameRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, secretName := range map[string]func(*types.KeyAttributes) string{
+		"bare name":       func(a *types.KeyAttributes) string { return a.CN },
+		"owner-hash name": vaultName,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := NewMockKeyVaultClient()
+			secrets := NewMockSecretsClient()
+			attrs := adoptRSAAttrs("adopt-shared-name")
+			plantKey(t, client, attrs.CN, nil)
+			value := base64.StdEncoding.EncodeToString(make([]byte, 32))
+			_, err := secrets.SetSecret(ctx, secretName(attrs), azsecrets.SetSecretParameters{Value: &value}, nil)
+			require.NoError(t, err)
+			b, err := NewBackendWithClients(&Config{
+				VaultURL:    "https://test-vault.vault.azure.net/",
+				KeyStorage:  storage.New(),
+				CertStorage: storage.New(),
+			}, client, secrets)
+			require.NoError(t, err)
+
+			err = b.AdoptKey(ctx, attrs, nil)
+			require.True(t, errors.Is(err, ErrKeyAlreadyExists), "got %v", err)
+			_, err = b.GetKey(ctx, attrs)
+			require.True(t, errors.Is(err, ErrKeyTenantMismatch), "a refused key must stay untagged, got %v", err)
+		})
+	}
 }
 
 // TestAdoptKey_NoRemoteKey checks that AdoptKey reports ErrKeyNotFound when

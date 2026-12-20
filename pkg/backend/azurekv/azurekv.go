@@ -2071,6 +2071,18 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	} else if found {
 		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
 	}
+	// A key and a secret share one name and one metadata record, as on
+	// create and on symmetric adoption: a secret under either name refuses
+	// the adoption before any tag is written. A backend over a keys client
+	// alone cannot check that and refuses (go-xkms#3292).
+	if err := b.secretsCheckable(); err != nil {
+		return err
+	}
+	if name, _, found, err := b.findSecret(ctx, attrs); err != nil {
+		return err
+	} else if found {
+		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("a secret %q holds the name of key %q", name, attrs.CN)}
+	}
 
 	resp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
 	if err != nil {
