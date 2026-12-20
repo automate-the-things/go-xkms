@@ -285,7 +285,6 @@ func TestWithin_VerificationOnlyNameUnderOperatorRules(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, hash), ErrWiderThanOperator)
 }
 
-
 // TestWithin_VerificationOnlyRSANameAtTheAchievableStrength: under a
 // 128-bit operator minimum, a tenant allow-list of RS256 and the
 // historical PS256 is within the operator policy: the keyless PS256 name

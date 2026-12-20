@@ -152,7 +152,6 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 	assert.NotErrorIs(t, err, xkms.ErrCertNotFound)
 }
 
-
 // plainACMEFactory is an ACME storage factory that keeps no tenant
 // records, as objstore.NewFactory, which xkmsd's ACME listener uses.
 type plainACMEFactory struct{ storage.Factory }
