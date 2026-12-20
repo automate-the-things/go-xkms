@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -160,7 +161,13 @@ func TestImportKey_RefusesExpiredHandle(t *testing.T) {
 	if !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("ImportKey() error = %v, want backend.ErrKeyNotFound", err)
 	}
-	if _, exists := mockClient.keys[attrs.CN]; exists {
-		t.Error("ImportKey() with an expired handle must not import anything")
+	if _, exists := mockClient.keys[vaultName(attrs)]; exists {
+		t.Errorf("ImportKey() with an expired handle created key %q", vaultName(attrs))
+	}
+	if mockClient.lastImportName != "" {
+		t.Errorf("ImportKey() with an expired handle reached Key Vault's import for %q", mockClient.lastImportName)
+	}
+	if exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, vaultName(attrs)); err != nil || exists {
+		t.Errorf("ImportKey() with an expired handle left a record %q (exists=%v, err=%v)", vaultName(attrs), exists, err)
 	}
 }

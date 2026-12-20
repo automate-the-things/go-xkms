@@ -141,8 +141,8 @@ func TestBackend_CreateSecretKey_Failures(t *testing.T) {
 		require.ErrorIs(t, err, errCreateRejected)
 		assert.Empty(t, keyID)
 
-		_, err = storage.GetKey(context.Background(), keyStorage, attrs.CN)
-		assert.Error(t, err, "no metadata may be stored for a key Key Vault did not create")
+		_, err = storage.GetKey(context.Background(), keyStorage, vaultName(attrs))
+		assert.ErrorIs(t, err, storage.ErrNotFound, "no metadata may be stored for a key Key Vault did not create")
 	})
 
 	t.Run("metadata write fails", func(t *testing.T) {
