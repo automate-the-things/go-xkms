@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -835,6 +836,11 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// A call the policies refuse for every version is refused before
+	// admission, so it counts no use and spends none of MaxUsageCount.
+	if err := s.verifyRefusal(ctx, k, req); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
 		return nil, err
 	}
@@ -886,6 +892,40 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, refused
 	}
 	return first, nil
+}
+
+// verifyRefusal returns the policy refusal of a Verify call the caller's
+// policies refuse for every version and hash it would try, judged as
+// Verify judges them, before the call is admitted and a use counted. It is
+// nil when some trial is permitted, when the policies do not govern the
+// call, and on any error that is not a refusal, which Verify reports after
+// admission as it always has.
+func (s *XKMSService) verifyRefusal(ctx context.Context, k *versionedKey, req *transport.VerifyRequest) error {
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+		return nil
+	}
+	versions, err := k.trialVersions(req.KeyVersion)
+	if err != nil {
+		return nil
+	}
+	var refused error
+	for _, v := range versions {
+		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
+		if err != nil {
+			return nil
+		}
+		for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+			err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(withVerifyHash(req, hash)))
+			if err == nil || !isPolicyRefusal(err) {
+				return nil
+			}
+			if refused == nil {
+				refused = err
+			}
+		}
+	}
+	return refused
 }
 
 // withVerifyHash is req tried under hash; req itself when it names hash.

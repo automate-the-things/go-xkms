@@ -483,6 +483,36 @@ func TestEnforce_DecryptBatchRetiredAfterGrace(t *testing.T) {
 	require.Equal(t, mid, peSafetyOperations(t, e.svc, "aead"), "a refused batch counts no use")
 }
 
+// TestEnforce_RefusedVerifyCountsNoUse: a Verify the policies refuse for
+// every version is refused before admission, so it counts no use (and so
+// spends none of a MaxUsageCount); a permitted Verify still counts.
+func TestEnforce_RefusedVerifyCountsNoUse(t *testing.T) {
+	e := peMetered(t)
+	genKey(t, e.svc, "", "metered-signer", "ecdsa", 0)
+	uses := func() uint64 {
+		t.Helper()
+		got, err := e.svc.GetKeyMetadata(ctxFor(""), keyRequest("metered-signer"))
+		require.NoError(t, err)
+		return got.Metadata.UsageStats.Uses
+	}
+	sig := sign(t, e.svc, "metered-signer", []byte("d"))
+	signed := uses()
+	require.NotZero(t, signed, "the sign counted its use")
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	for _, hash := range []string{"", "SHA-256"} {
+		_, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "metered-signer", Data: []byte("d"), Hash: hash, Signature: sig.Signature})
+		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "hash %q", hash)
+	}
+	require.Equal(t, signed, uses(), "a refused verify counts no use")
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "metered-signer", Data: []byte("d"), Hash: "SHA-256", Signature: sig.Signature})
+	require.NoError(t, err)
+	require.True(t, got.Valid)
+	require.Equal(t, signed+1, uses(), "a permitted verify counts its use")
+}
+
 func TestEnforce_UnidentifiedECDSADigestRefusedToVerify(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	genKey(t, e.svc, "", "signer", "ecdsa", 0)
