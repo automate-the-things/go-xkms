@@ -389,7 +389,6 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 	}
 }
 
-
 // formatDefaultSet is the allowed set holding a use's format default when
 // that default is a name, empty otherwise.
 func formatDefaultSet(u Use) Set {

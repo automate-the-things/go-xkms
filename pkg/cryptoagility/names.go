@@ -248,7 +248,6 @@ func Identifiers() []Identifier {
 	return append([]Identifier(nil), identifierTable...)
 }
 
-
 // LUKS2Identifiers returns the LUKS2 header values pkg/luks implements,
 // as names of their LUKS2 kinds (cipher, key size, KDF, integrity), so
 // discovery can list them as supported (contract §4). An entry with

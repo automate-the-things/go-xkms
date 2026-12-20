@@ -159,7 +159,6 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 }
 
-
 // TestAlgorithms_LUKS2UsesListTheImplementedValues: discovery lists the
 // LUKS2 header values pkg/luks implements for each LUKS2 use (less a KDF
 // outside the FIPS module in FIPS mode), filtered by the policies, and a

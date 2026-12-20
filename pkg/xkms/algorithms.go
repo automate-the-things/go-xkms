@@ -141,7 +141,6 @@ func implementedSuites() []string {
 	return []string{string(keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM)}
 }
 
-
 // supportedSet returns every name a discovery response lists, and the
 // LUKS2 header values pkg/luks implements (less a KDF outside the Go
 // Cryptographic Module in FIPS mode, which go-luks2 refuses): the supported
