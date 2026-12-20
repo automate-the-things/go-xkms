@@ -372,26 +372,36 @@ var ErrCAIssuanceLogUnavailable = errors.New("server: the CA's transparency log 
 // the node's go-qrdb client, each entry written in its tenant's log under
 // the node's service context bound to that tenant.
 // Without the node it returns ErrCAIssuanceLogUnavailable, unless a test
-// set s.caIssuanceLogOverride.
-func (s *Server) caIssuanceLog() (ca.IssuanceLog, error) {
+// set s.caIssuanceLogOverride. In a build without the qrdb_vlog tag, which
+// has no verifiable-log service, it reports unlogged: the CA's internal
+// opt-out from the log.
+func (s *Server) caIssuanceLog() (log ca.IssuanceLog, unlogged bool, err error) {
 	if s.caIssuanceLogOverride != nil {
-		return s.caIssuanceLogOverride, nil
+		return s.caIssuanceLogOverride, false, nil
 	}
 	if s.qrdbClient == nil || s.qrdbNode == nil {
-		return nil, ErrCAIssuanceLogUnavailable
+		return nil, false, ErrCAIssuanceLogUnavailable
+	}
+	if !vlogServiceCompiledIn {
+		// go-qrdb builds its verifiable-log service only under the
+		// qrdb_vlog tag: a binary without it has no log to write to, and
+		// its CA issues through the internal opt-out, which compose.BuildCA
+		// names in a start-up warning. The Makefile's server builds carry
+		// the tag.
+		return nil, true, nil
 	}
 	client, err := s.qrdbClient.DatabaseScoped(certstore.DatabaseName)
 	if err != nil {
-		return nil, fmt.Errorf("scope the CA database: %w", err)
+		return nil, false, fmt.Errorf("scope the CA database: %w", err)
 	}
 	bind := s.qrdbNode.ServiceContext
-	log, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
+	issuanceLog, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
 		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, fmt.Errorf("open the CA issuance log: %w", err)
 	}
-	return log, nil
+	return issuanceLog, false, nil
 }
 
 // tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the

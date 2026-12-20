@@ -77,8 +77,11 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   and `vlog:get`.
 - go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
   Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`
-  carry it; a build without it has no log service, and its CA refuses to
-  issue.
+  carry it. A build without it has no log service
+  (`server.vlogServiceCompiledIn` is false): the node's CA issues through
+  the internal `UnloggedIssuance` opt-out, and `compose.BuildCA` logs the
+  start-up warning naming the `transparency-log` row. No configuration
+  setting reaches the opt-out.
 - A server without a go-qrdb node has no log: `initializeCA` refuses with
   `server.ErrCAIssuanceLogUnavailable`. The bootstrap CAs that run before
   the node exists (the init ceremony, cluster ACME first-node provisioning)

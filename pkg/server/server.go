@@ -2686,7 +2686,7 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA database", Err: err}
 	}
-	issuanceLog, err := s.caIssuanceLog()
+	issuanceLog, unlogged, err := s.caIssuanceLog()
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA issuance log", Err: err}
 	}
@@ -2699,8 +2699,11 @@ func (s *Server) initializeCA() error {
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
 		// Every certificate the node's CA issues has its cert-issued
-		// entry in the CA database's verifiable log (#2661).
-		IssuanceLog: issuanceLog,
+		// entry in the CA database's verifiable log (#2661); a build
+		// without the qrdb_vlog tag has none and issues through the
+		// internal opt-out, which BuildCA warns of.
+		IssuanceLog:      issuanceLog,
+		UnloggedIssuance: unlogged,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}
