@@ -341,3 +341,21 @@ func TestPendingDeletionKey_RevokeThenCancelLeavesRevoked(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusRevoked, rec.EffectiveStatus())
 	assert.Zero(t, rec.DeletionDate)
 }
+
+// A window too large for a time.Duration is refused, not wrapped: 2^62
+// seconds in nanoseconds wraps to zero, the default window.
+func TestScheduleKeyDeletion_WindowOverflowRefused(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+
+	_, err := svc.ScheduleKeyDeletion(ctx, &transport.ScheduleKeyDeletionRequest{Backend: "software", KeyID: "signer", WindowSeconds: int64(1) << 62})
+	var policyErr *InvalidKeyPolicyError
+	require.ErrorAs(t, err, &policyErr)
+	assert.Equal(t, "window_seconds", policyErr.Field)
+
+	rec, found, err := svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+	require.NoError(t, err)
+	if found {
+		assert.NotEqual(t, keypolicy.StatusPendingDeletion, rec.EffectiveStatus())
+	}
+}
