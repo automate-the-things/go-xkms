@@ -249,6 +249,13 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 		kdfs = []string{"pbkdf2"}
 	}
 	assert.Equal(t, kdfs, uses[string(cryptoagility.UseLUKS2KDF)].Allowed)
+	// The key size and KDF defaults are the values go-luks2 writes.
+	assert.Equal(t, "512", uses[string(cryptoagility.UseLUKS2KeySize)].Default)
+	kdfDefault := "argon2id"
+	if fips140.Enabled() {
+		kdfDefault = "pbkdf2"
+	}
+	assert.Equal(t, kdfDefault, uses[string(cryptoagility.UseLUKS2KDF)].Default)
 
 	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 		Use: cryptoagility.UseLUKS2Cipher, Retired: []cryptoagility.Retirement{{Name: "aes-xts-plain64"}}}}}

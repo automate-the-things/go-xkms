@@ -212,33 +212,22 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 
 // formatPermitted reports whether the format's own default of a
 // DefaultFromFormat use is in the set of the call, so Choose may report
-// it (ErrFormatDefault). Every concrete default is a name of the use's
+// it (ErrFormatDefault). Every default is a name of the use's
 // kinds (a LUKS2 header value, the ocicrypt cipher: FormatIdentifiers),
 // judged as any name is: it must be in allowed, the set Allowed computed
 // from what is supported, and admitted under both policies (Allowed
-// lists, retirements, minimums, class) and the key. A default the format leaves to
-// its implementation (empty) is reported only when neither policy limits
-// the use and the key filters no name, since nothing tells what it is.
+// lists, retirements, minimums, class) and the key. With an empty set no
+// default is permitted, and Choose returns ErrNoAllowedAlgorithm.
 func formatPermitted(use Use, allowed Set, op, tn *UsePolicy, key *Key, keyBits int) bool {
 	if use.DefaultSource() != DefaultFromFormat {
 		return false
 	}
 	fd := Name(use.FormatDefault())
-	if fd == "" {
-		return op.limitsNothing() && tn.limitsNothing() && (key == nil || key.Names == nil)
-	}
-	if !allowed.Contains(fd) {
+	if fd == "" || !allowed.Contains(fd) {
 		return false
 	}
 	_, ok := admits(use, fd, op, tn, key, keyBits)
 	return ok
-}
-
-// limitsNothing reports whether the use policy lets every name into new
-// use: nil, or no allow-list, retirement, minimum or class.
-func (up *UsePolicy) limitsNothing() bool {
-	return up == nil || (len(up.Allowed) == 0 && len(up.Retired) == 0 && up.MinStrength == 0 &&
-		up.MinRSAModulus == 0 && up.MinHashOutput == 0 && up.RequiredClass == ClassNone)
 }
 
 // admits reports whether a supported name is in the allowed set of the

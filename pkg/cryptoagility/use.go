@@ -14,6 +14,7 @@
 package cryptoagility
 
 import (
+	"crypto/fips140"
 	"errors"
 	"fmt"
 
@@ -170,7 +171,9 @@ var useTable = []useInfo{
 	fromKey(UseTransparencyLogSignature, []Kind{KindSignature}),
 	// The LUKS2 format defaults are rated as their names are (strength.go).
 	fromFormat(UseLUKS2Cipher, []Kind{KindLUKS2Cipher}, "aes-xts-plain64"),
-	fromFormat(UseLUKS2KeySize, []Kind{KindLUKS2KeySize}, ""),
+	// go-luks2's DefaultKeySize; the KDF default depends on FIPS mode
+	// (FormatDefault).
+	fromFormat(UseLUKS2KeySize, []Kind{KindLUKS2KeySize}, "512"),
 	fromFormat(UseLUKS2KDF, []Kind{KindLUKS2KDF}, ""),
 	fromFormat(UseLUKS2Integrity, []Kind{KindLUKS2Integrity}, "none"),
 	fromName(UseStoredSecret, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
@@ -229,10 +232,17 @@ func (u Use) DefaultSource() DefaultSource {
 }
 
 // FormatDefault returns the format's own default value of a
-// DefaultFromFormat use ("aes-xts-plain64" for a LUKS2 cipher); empty for
-// another source, or when §3 leaves the value to the format's
-// implementation.
+// DefaultFromFormat use, the value the format writes when the call names
+// none: "aes-xts-plain64" for a LUKS2 cipher, "512" for its key size
+// (go-luks2 DefaultKeySize) and, for its KDF, "pbkdf2" in FIPS 140 mode and
+// "argon2id" otherwise (go-luks2 DefaultKDFType). Empty for another source.
 func (u Use) FormatDefault() string {
+	if u == UseLUKS2KDF {
+		if fips140.Enabled() {
+			return "pbkdf2"
+		}
+		return "argon2id"
+	}
 	return useIndex[u].formatDefault
 }
 

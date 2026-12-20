@@ -14,6 +14,7 @@
 package cryptoagility
 
 import (
+	"crypto/fips140"
 	"errors"
 	"slices"
 	"testing"
@@ -115,8 +116,8 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{"service-account-token", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
 		{"transparency-log-signature", DefaultFromKey, nil, ""},
 		{"luks2-cipher", DefaultFromFormat, nil, "aes-xts-plain64"},
-		{"luks2-key-size", DefaultFromFormat, nil, ""},
-		{"luks2-kdf", DefaultFromFormat, nil, ""},
+		{"luks2-key-size", DefaultFromFormat, nil, "512"},
+		{"luks2-kdf", DefaultFromFormat, nil, luks2KDFDefault()},
 		{"luks2-integrity", DefaultFromFormat, nil, "none"},
 		{"stored-secret", DefaultFromName, []Name{"AES-256-GCM"}, ""},
 		{"key-service-wrap", DefaultFromName, []Name{"AES_256_KWP", "RSAES_OAEP_SHA_256"}, ""},
@@ -334,7 +335,7 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 	}
 }
 
-// TestFormatDefaultsAreRegisteredNames: every concrete format default is
+// TestFormatDefaultsAreRegisteredNames: every format default is concrete,
 // a name of one of its use's kinds and an entry of FormatIdentifiers, so
 // a policy addresses it by name and discovery lists it as supported.
 func TestFormatDefaultsAreRegisteredNames(t *testing.T) {
@@ -344,7 +345,7 @@ func TestFormatDefaultsAreRegisteredNames(t *testing.T) {
 	}
 	for _, u := range Uses() {
 		fd := Name(u.FormatDefault())
-		if u.DefaultSource() != DefaultFromFormat || fd == "" {
+		if u.DefaultSource() != DefaultFromFormat {
 			continue
 		}
 		kind, err := u.KindOf(fd)
@@ -357,6 +358,50 @@ func TestFormatDefaultsAreRegisteredNames(t *testing.T) {
 		}
 		if _, err := Strength(kind, fd); err != nil {
 			t.Errorf("%s: format default %q is not rated: %v", u, fd, err)
+		}
+	}
+}
+
+// luks2KDFDefault is the KDF go-luks2 formats a keyslot with when the call
+// names none: PBKDF2 in FIPS 140 mode, Argon2id otherwise.
+func luks2KDFDefault() string {
+	if fips140.Enabled() {
+		return "pbkdf2"
+	}
+	return "argon2id"
+}
+
+// TestChoose_LUKS2KeySizeAndKDFDefaults: the LUKS2 key size and KDF
+// defaults are the values go-luks2 writes, judged against the allowed set
+// as any name is: in the set they are the format default, left out the
+// strongest allowed name is chosen, and an empty set allows nothing.
+func TestChoose_LUKS2KeySizeAndKDFDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		use   Use
+		all   Set
+		other Name
+	}{
+		{UseLUKS2KeySize, NewSet("256", "512"), "256"},
+		{UseLUKS2KDF, NewSet("argon2id", "argon2i", "pbkdf2"), ""},
+	} {
+		fd := Name(tc.use.FormatDefault())
+		if _, err := Choose(tc.use, tc.all, nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
+			t.Errorf("%s: Choose with %q supported: %v, want ErrFormatDefault", tc.use, fd, err)
+		}
+		if _, err := Choose(tc.use, NewSet(), nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("%s: Choose with nothing allowed: %v, want ErrNoAllowedAlgorithm", tc.use, err)
+		}
+		retired := &Policy{Uses: []UsePolicy{{Use: tc.use, Retired: []Retirement{{Name: fd}}}}}
+		allowed, err := Allowed(tc.use, tc.all, retired, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Choose(tc.use, allowed, retired, nil, nil)
+		if err != nil || got == fd || !allowed.Contains(got) {
+			t.Errorf("%s: Choose with %q retired = %q, %v, want another allowed name", tc.use, fd, got, err)
+		}
+		if tc.other != "" && got != tc.other {
+			t.Errorf("%s: Choose with %q retired = %q, want %q", tc.use, fd, got, tc.other)
 		}
 	}
 }
@@ -413,8 +458,12 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 		t.Errorf("Choose cipher under 192 = %q, %v", got, err)
 	}
 	pol = &Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, MinStrength: 192}}}
-	if got, err := Choose(UseLUKS2KeySize, NewSet("256", "512"), pol, nil, nil); err != nil || got != "512" {
-		t.Errorf("Choose key size under 192 = %q, %v", got, err)
+	// 512 bits (AES-256 in XTS) meets it and is go-luks2's default.
+	if got, err := Choose(UseLUKS2KeySize, NewSet("256", "512"), pol, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose key size under 192 = %q, %v, want ErrFormatDefault (512)", got, err)
+	}
+	if got, err := Allowed(UseLUKS2KeySize, NewSet("256", "512"), pol, nil, nil); err != nil || got.Contains("256") || !got.Contains("512") {
+		t.Errorf("Allowed key size under 192 = %v, %v", got, err)
 	}
 	pol = &Policy{Uses: []UsePolicy{{Use: UseLUKS2KDF, Retired: []Retirement{{Name: "pbkdf2"}}}}}
 	if got, err := Allowed(UseLUKS2KDF, NewSet("pbkdf2", "argon2id"), pol, nil, nil); err != nil ||
