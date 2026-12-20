@@ -262,5 +262,30 @@ func resolveLifetime(profile ProfileProvider, requested time.Duration, requested
 	return lifetime, nil
 }
 
+// profileRefusals are the errors a profile refuses a request with because of
+// what the requester asked for: the caller's error, never the server's.
+var profileRefusals = []error{
+	ErrSubjectNotCommonNameOnly,
+	ErrSubjectAltNameNotPermitted,
+	ErrCARequestNotPermitted,
+	ErrKeyUsageNotPermitted,
+	ErrExtKeyUsageNotPermitted,
+	ErrInvalidValidity,
+	ErrValidityExceedsProfile,
+}
+
+// IsProfileRefusal reports whether err is a profile's refusal of the request
+// it was given (a subject, name, CA flag, usage or lifetime the profile does
+// not permit). Every transport maps it to the caller's error: REST 400, gRPC
+// InvalidArgument, MCP Invalid params (docs/certificate-authority/api.md).
+func IsProfileRefusal(err error) bool {
+	for _, refusal := range profileRefusals {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
 // maxDurationDays is the longest day count a time.Duration holds.
 const maxDurationDays = int(math.MaxInt64 / int64(24*time.Hour))
