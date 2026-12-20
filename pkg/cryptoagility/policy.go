@@ -139,7 +139,9 @@ func (p *Policy) forUse(u Use) *UsePolicy {
 // strength is bounded by the key's (keyBits, used when key is not nil)
 // and an RSA name's modulus is the key's. With no key an RSA name is held
 // to a minimum strength at what a supported modulus can reach
-// (achievableRSAStrength), not at the smallest one. A nil use policy
+// (achievableRSAStrength), not at the smallest one, and an ECDSA or AES
+// key algorithm name at its strongest curve or size (achievableKeyStrength),
+// since a keyed call rates it by its key. A nil use policy
 // permits everything.
 func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	if up == nil {
@@ -155,8 +157,11 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 	}
 	if up.MinStrength > 0 {
 		bits, err := effectiveStrength(kind, name, key, keyBits)
-		if key == nil && usesRSA(kind, name) {
+		switch {
+		case key == nil && usesRSA(kind, name):
 			bits, err = achievableRSAStrength(kind, name)
+		case key == nil && kind == KindKeyAlgorithm:
+			bits, err = achievableKeyStrength(name)
 		}
 		if err != nil || bits < up.MinStrength {
 			return false
@@ -184,8 +189,9 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 }
 
 // effectiveStrength rates a name of the kind under the key, nil for a call
-// that names no key: the name's Strength, bounded by the key's (keyBits),
-// and for an RSA key rated by its modulus and the name's digest
+// that names no key: the name's Strength, bounded by the key's (keyBits);
+// the key's own algorithm name at the key's strength, so a P-384 ECDSA
+// key is rated at 192 bits and not at the weakest curve; and for an RSA key rated by its modulus and the name's digest
 // (rsaKeyedStrength). Allowed holds a minimum strength to it and Choose
 // ranks by it.
 func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error) {
@@ -196,6 +202,11 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 		return rsaKeyedStrength(kind, name, keyBits)
 	}
 	bits, err := Strength(kind, name)
+	if err == nil && kind == KindKeyAlgorithm && name == key.Algorithm {
+		// A parameterized key algorithm (ECDSA, AES) is rated at the
+		// weakest parameters it covers; the key's own are known.
+		return keyBits, nil
+	}
 	return min(bits, keyBits), err
 }
 
@@ -301,6 +312,21 @@ func achievableRSAStrength(kind Kind, name Name) (int, error) {
 		return 0, err
 	}
 	return rsaKeyedStrength(kind, name, bits)
+}
+
+// achievableKeyStrength rates a key algorithm name for a call that names
+// no key: an ECDSA name at P-521 and an AES name at a 256-bit key, the
+// strongest parameters it covers, as effectiveStrength rates it by a key
+// of them; any other at its Strength. A keyed Allowed then never admits a
+// key algorithm name the keyless one leaves out (contract §4).
+func achievableKeyStrength(name Name) (int, error) {
+	switch name {
+	case Name(types.AlgorithmECDSA):
+		return (&Key{Algorithm: name, Curve: Name(types.CurveP521)}).Strength()
+	case Name(types.AlgorithmAES):
+		return (&Key{Algorithm: name, Bits: types.AESKeySize256}).Strength()
+	}
+	return Strength(KindKeyAlgorithm, name)
 }
 
 // RSAModulusPermitted reports whether an RSA key of modulus bits may be

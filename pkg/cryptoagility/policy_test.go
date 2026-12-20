@@ -428,6 +428,35 @@ func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
 	}
 }
 
+// TestAllowed_KeyAlgorithmRatedByKey: a generic key algorithm name (ECDSA,
+// AES) is rated by the call's key of that algorithm, not at the weakest
+// parameters the name covers, so a P-384 ECDSA key meets a 192-bit minimum
+// and a P-256 one does not; Choose ranks it at the key's strength.
+func TestAllowed_KeyAlgorithmRatedByKey(t *testing.T) {
+	ecdsa := Name(types.AlgorithmECDSA)
+	op := &Policy{Uses: []UsePolicy{{Use: UseUnitCertificateKey, MinStrength: 192}}}
+	for _, tc := range []struct {
+		curve types.EllipticCurve
+		want  bool
+	}{{types.CurveP256, false}, {types.CurveP384, true}, {types.CurveP521, true}} {
+		key := &Key{Algorithm: ecdsa, Curve: Name(tc.curve)}
+		allowed := mustAllowed(t, UseUnitCertificateKey, supportedAll(), op, nil, key)
+		if allowed.Contains(ecdsa) != tc.want {
+			t.Errorf("ECDSA %s key at 192 bits: %s allowed = %v, want %v", tc.curve, ecdsa, allowed.Contains(ecdsa), tc.want)
+		}
+		if !tc.want {
+			continue
+		}
+		if got, err := Choose(UseUnitCertificateKey, allowed, op, nil, key); err != nil || got != ecdsa {
+			t.Errorf("ECDSA %s key at 192 bits: Choose = %q, %v, want %s", tc.curve, got, err, ecdsa)
+		}
+	}
+	// The policy set (no key) holds what a keyed call admits.
+	if keyless := mustAllowed(t, UseUnitCertificateKey, supportedAll(), op, nil, nil); !keyless.Contains(ecdsa) {
+		t.Errorf("no key at 192 bits: allowed %v lacks %s", sortedNames(keyless), ecdsa)
+	}
+}
+
 // TestAllowed_RSANameNeedsRSAKey: a name that uses an RSA key is not
 // allowed under a key of another algorithm.
 func TestAllowed_RSANameNeedsRSAKey(t *testing.T) {
