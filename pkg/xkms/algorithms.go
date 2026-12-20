@@ -200,14 +200,15 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 
 // useDefault is the default a call of the use would select, "" when it
 // would select none: the format's own value when Choose defers to it, and
-// for a key-derived use the choice under signer (no default without one).
+// for a key-derived use the choice under signer among the names the use's
+// own signer can produce (signerCapable; no default without a signer).
 func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) string {
 	var key *cryptoagility.Key
 	if use.DefaultSource() == cryptoagility.DefaultFromKey {
 		if signer == nil {
 			return ""
 		}
-		keyed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, signer)
+		keyed, err := cryptoagility.Allowed(use, signerCapable(use, supported, signer), operator, tenantPolicy, signer)
 		if err != nil {
 			return ""
 		}
@@ -221,6 +222,29 @@ func useDefault(use cryptoagility.Use, supported, allowed cryptoagility.Set, ope
 		return ""
 	}
 	return string(chosen)
+}
+
+// signerCapable returns the supported names of a key-derived use that the
+// use's own signer can produce under key. The transparency-log head signer
+// (pkg/ca/tlog) signs only with an Ed25519 key (Ed25519) or an ECDSA P-256
+// key (ECDSA with SHA-256), so any other key gives that use no name; the
+// certificate issuer takes the signature inventory.
+func signerCapable(use cryptoagility.Use, supported cryptoagility.Set, key *cryptoagility.Key) cryptoagility.Set {
+	if use != cryptoagility.UseTransparencyLogSignature {
+		return supported
+	}
+	var name cryptoagility.Name
+	switch {
+	case key.Algorithm == cryptoagility.Name(types.AlgorithmEd25519):
+		name = cryptoagility.Name(types.SigEd25519)
+	case key.Algorithm == cryptoagility.Name(types.AlgorithmECDSA) && key.Curve == cryptoagility.Name(types.CurveP256):
+		name = cryptoagility.Name(types.SigECDSAWithSHA256)
+	}
+	out := make(cryptoagility.Set)
+	if name != "" && supported.Contains(name) {
+		out[name] = struct{}{}
+	}
+	return out
 }
 
 // mergeAlgorithm adds the backend name, curves and key sizes to an existing

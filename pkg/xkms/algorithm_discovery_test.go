@@ -159,6 +159,38 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 }
 
+// TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
+// transparency-log default comes from the names the log head signer
+// (pkg/ca/tlog) produces: ECDSA with SHA-256 under a P-256 key, none
+// under a P-384 or RSA key, while the certificate issuer keeps the
+// signature inventory.
+func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signatures: []string{
+		string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSAPSS), string(types.SigSHA384WithRSA)}}
+	for _, c := range []struct {
+		desc    string
+		key     *cryptoagility.Key
+		logWant string
+	}{
+		{"P-256", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)},
+			string(types.SigECDSAWithSHA256)},
+		{"P-384", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
+			""},
+		{"RSA-3072", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072},
+			""},
+	} {
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, c.key)
+		require.NoError(t, err)
+		byUse := make(map[string]string)
+		for _, u := range got.Uses {
+			byUse[u.Use] = u.Default
+		}
+		assert.Equal(t, c.logWant, byUse[string(cryptoagility.UseTransparencyLogSignature)], "%s: log default", c.desc)
+		assert.NotEmpty(t, byUse[string(cryptoagility.UseCertificateIssuerSignature)], "%s: certificate default", c.desc)
+	}
+}
+
 // TestAlgorithms_LUKS2UsesListTheImplementedValues: discovery lists the
 // LUKS2 header values pkg/luks implements for each LUKS2 use (less a KDF
 // outside the FIPS module in FIPS mode), filtered by the policies, and a
