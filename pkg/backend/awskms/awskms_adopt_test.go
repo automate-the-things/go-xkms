@@ -18,6 +18,9 @@ package awskms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"testing"
@@ -141,6 +144,62 @@ func TestAdoptKey_NoRemoteKey(t *testing.T) {
 	b := newAliasReleaseBackend(t, fake)
 	if err := b.AdoptKey(context.Background(), adoptAttrs("never-created"), nil); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Fatalf("AdoptKey error = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// notComparable is a public key with no Equal method.
+type notComparable struct{}
+
+// TestAdoptKey_ExpectedPublicKey (go-xkms#3292 review round 8): AdoptKey
+// compares the KMS key's public key with expected before it writes the
+// record. The matching key is adopted; another key, or an expected key with
+// no Equal method, is refused with ErrAdoptedKeyMismatch and leaves the
+// metadata record absent.
+func TestAdoptKey_ExpectedPublicKey(t *testing.T) {
+	ctx := context.Background()
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := func(t *testing.T) (*Backend, *types.KeyAttributes, crypto.PublicKey) {
+		t.Helper()
+		fake := newAliasKMS(t)
+		describeAs(fake, awstypes.KeySpecEccNistP256, awstypes.KeyUsageTypeSignVerify)
+		attrs := adoptAttrs("expected-root")
+		before := newAliasReleaseBackend(t, fake)
+		if _, err := before.CreateKey(attrs); err != nil {
+			t.Fatalf("CreateKey: %v", err)
+		}
+		signer, err := before.Signer(ctx, attrs)
+		if err != nil {
+			t.Fatalf("Signer: %v", err)
+		}
+		return newAliasReleaseBackend(t, fake), attrs, signer.Public()
+	}
+
+	t.Run("matching key adopted", func(t *testing.T) {
+		after, attrs, pub := setup(t)
+		if err := after.AdoptKey(ctx, attrs, pub); err != nil {
+			t.Fatalf("AdoptKey with the matching key: %v", err)
+		}
+		if _, err := after.GetKey(ctx, attrs); err != nil {
+			t.Fatalf("GetKey() after AdoptKey: %v", err)
+		}
+	})
+
+	for name, expected := range map[string]crypto.PublicKey{
+		"other key refused":         other.Public(),
+		"key without Equal refused": notComparable{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			after, attrs, _ := setup(t)
+			if err := after.AdoptKey(ctx, attrs, expected); !errors.Is(err, ErrAdoptedKeyMismatch) {
+				t.Fatalf("AdoptKey error = %v, want ErrAdoptedKeyMismatch", err)
+			}
+			if _, err := after.GetKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Fatalf("GetKey() after a refused adoption error = %v, want ErrKeyNotFound: no record is written", err)
+			}
+		})
 	}
 }
 
