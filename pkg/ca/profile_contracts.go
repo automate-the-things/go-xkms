@@ -16,8 +16,10 @@ package ca
 import (
 	"crypto/x509"
 	"errors"
+	"math"
 	"net"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
@@ -226,12 +228,26 @@ func resolveLifetime(profile ProfileProvider, requested time.Duration, requested
 	if requested < 0 || requestedDays < 0 {
 		return 0, &errs.Detail{Err: ErrInvalidValidity, Detail: "validity must not be negative"}
 	}
+	bounded, isBounded := profile.(LifetimeBoundedProfile)
 	lifetime := requested
 	if lifetime == 0 && requestedDays > 0 {
+		// The day count is checked before it becomes a Duration: a count past
+		// maxDurationDays overflows the multiplication and would wrap to a
+		// short or negative lifetime that passes the maximum below.
+		if isBounded && requestedDays > int(bounded.MaxLifetime()/(24*time.Hour)) {
+			return 0, &errs.Detail{
+				Err:    ErrValidityExceedsProfile,
+				Detail: "profile " + profile.Name() + " issues at most " + bounded.MaxLifetime().String() + ", requested " + strconv.Itoa(requestedDays) + " days",
+			}
+		}
+		if requestedDays > maxDurationDays {
+			// No Duration holds it: the caller dates the certificate by the
+			// day count itself.
+			return 0, nil
+		}
 		lifetime = time.Duration(requestedDays) * 24 * time.Hour
 	}
-	bounded, ok := profile.(LifetimeBoundedProfile)
-	if !ok {
+	if !isBounded {
 		return lifetime, nil
 	}
 	if lifetime == 0 {
@@ -245,3 +261,6 @@ func resolveLifetime(profile ProfileProvider, requested time.Duration, requested
 	}
 	return lifetime, nil
 }
+
+// maxDurationDays is the longest day count a time.Duration holds.
+const maxDurationDays = int(math.MaxInt64 / int64(24*time.Hour))

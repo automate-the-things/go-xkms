@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -207,6 +208,52 @@ func TestTLSPeer_ValidityCap(t *testing.T) {
 		_, err = issue(maxDays)
 		require.NoError(t, err)
 	})
+}
+
+
+// TestResolveLifetime_DayCountOverflow checks that a day count is checked
+// before it becomes a Duration: 213504 days overflows int64 nanoseconds and
+// wraps to about 25 minutes, which a lifetime-bounded profile must refuse
+// and an unbounded one must leave to the day count rather than issue.
+func TestResolveLifetime_DayCountOverflow(t *testing.T) {
+	wrappingDays := 213504
+	wrapped := time.Duration(wrappingDays) * 24 * time.Hour
+	require.Positive(t, wrapped, "the day count wraps to a short positive lifetime")
+	require.Less(t, wrapped, tlsPeerMaxLifetime)
+
+	for _, days := range []int{wrappingDays, maxDurationDays + 1, math.MaxInt} {
+		_, err := resolveLifetime(NewTLSPeerProfile(), 0, days)
+		require.ErrorIs(t, err, ErrValidityExceedsProfile, "days %d", days)
+
+		lifetime, err := resolveLifetime(NewClientProfile(), 0, days)
+		require.NoError(t, err, "days %d", days)
+		assert.Zero(t, lifetime, "an unbounded profile dates %d days by the day count", days)
+	}
+
+	lifetime, err := resolveLifetime(NewClientProfile(), 0, maxDurationDays)
+	require.NoError(t, err)
+	assert.Equal(t, time.Duration(maxDurationDays)*24*time.Hour, lifetime)
+
+	t.Run("sign route", func(t *testing.T) {
+		c := setupTestCA(t)
+		csrPEM, _ := makeLeafCSR(t, "agent-01")
+		cert, err := c.SignCSR(context.Background(), csrPEM, &SignOptions{TenantID: testTenant, Profile: ProfileNameTLSPeer, ValidityDays: wrappingDays})
+		assert.Nil(t, cert)
+		require.ErrorIs(t, err, ErrValidityExceedsProfile)
+	})
+}
+
+// TestTLSPeer_RefusesBackwardsLifetime checks that ValidateTemplate refuses a
+// certificate whose NotAfter is before its NotBefore, as a wrapped day count
+// produces, rather than letting it under the maximum.
+func TestTLSPeer_RefusesBackwardsLifetime(t *testing.T) {
+	now := time.Now()
+	err := NewTLSPeerProfile().(TemplateValidator).ValidateTemplate(&x509.Certificate{
+		NotBefore:   now,
+		NotAfter:    now.Add(-time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	})
+	require.ErrorIs(t, err, ErrInvalidValidity)
 }
 
 // TestTLSPeer_RefusesBeforeKeyGeneration checks that IssueCertificateWithProfile

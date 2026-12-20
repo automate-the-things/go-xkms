@@ -135,7 +135,11 @@ func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
 	if template.IsCA {
 		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate asserts cA"}
 	}
-	if lifetime := template.NotAfter.Sub(template.NotBefore); lifetime > tlsPeerMaxLifetime {
+	lifetime := template.NotAfter.Sub(template.NotBefore)
+	if lifetime < 0 {
+		return &errs.Detail{Err: ErrInvalidValidity, Detail: p.name + ": the certificate ends before it begins"}
+	}
+	if lifetime > tlsPeerMaxLifetime {
 		return &errs.Detail{
 			Err:    ErrValidityExceedsProfile,
 			Detail: "profile " + p.name + " issues at most " + tlsPeerMaxLifetime.String() + ", requested " + lifetime.String(),
