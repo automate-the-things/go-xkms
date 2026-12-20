@@ -98,6 +98,21 @@ func TestCertIssueCmd_RefusesBadCAMaterial(t *testing.T) {
 	}
 }
 
+// TestCertIssueCmd_TLSPeerValidityCap checks that the CLI cannot issue a
+// tls-peer certificate longer than the profile's maximum (398 days) while the
+// maximum itself is issued.
+func TestCertIssueCmd_TLSPeerValidityCap(t *testing.T) {
+	certPath, keyPath, _, _ := writeCAFiles(t)
+
+	out, code, stderr := issueAs(t, "text", certPath, keyPath, verbFlag{"type", "tls-peer"}, verbFlag{"validity", "399"})
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "exceeds the profile maximum")
+	assert.NotContains(t, out, "PRIVATE KEY", "a refused issue prints no key")
+
+	_, code, stderr = issueAs(t, "text", certPath, keyPath, verbFlag{"type", "tls-peer"}, verbFlag{"validity", "398"})
+	assert.Equal(t, -1, code, stderr)
+}
+
 func TestCertIssueCmd_JSONWithSANsInline(t *testing.T) {
 	certPath, keyPath, _, _ := writeCAFiles(t)
 

@@ -74,7 +74,7 @@ func TestTLSPeer_RefusesACARequest(t *testing.T) {
 		"does not parse": {Id: oidBasicConstraintsExt, Value: []byte{0x01}},
 		// SEQUENCE { INTEGER -1 }: an explicitly encoded negative path
 		// length is invalid and still a path length.
-		"negative path length": {Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x03, 0x02, 0x01, 0xff}},
+		"negative path length":           {Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x03, 0x02, 0x01, 0xff}},
 		"cA false, negative path length": {Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x06, 0x01, 0x01, 0x00, 0x02, 0x01, 0xff}},
 	}
 	for name, ext := range csrs {
@@ -137,7 +137,6 @@ func TestTLSPeer_TenantSPIFFEAsClient(t *testing.T) {
 	}
 }
 
-
 // TestTLSPeer_RefusesExtKeyUsageOverride checks that a caller-supplied
 // extended key usage extension, which crypto/x509 would sign in place of the
 // profile's, is refused through Issuer.Issue, and that a template missing one
@@ -162,4 +161,48 @@ func TestTLSPeer_RefusesExtKeyUsageOverride(t *testing.T) {
 	validator := NewTLSPeerProfile().(TemplateValidator)
 	err = validator.ValidateTemplate(&x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 	require.ErrorIs(t, err, ErrExtKeyUsageNotPermitted)
+}
+
+// TestTLSPeer_ValidityCap checks that tls-peer issues at most
+// tlsPeerMaxLifetime on the sign route and through Issuer.Issue, refusing a
+// longer request with ErrValidityExceedsProfile, and defaults to the client
+// profile's validity.
+func TestTLSPeer_ValidityCap(t *testing.T) {
+	maxDays := int(tlsPeerMaxLifetime / (24 * time.Hour))
+	bounded, ok := NewTLSPeerProfile().(LifetimeBoundedProfile)
+	require.True(t, ok, "tls-peer is lifetime-bounded")
+	assert.Equal(t, time.Duration(NewClientProfile().DefaultValidity())*24*time.Hour, bounded.DefaultLifetime())
+
+	t.Run("sign route", func(t *testing.T) {
+		c := setupTestCA(t)
+		csrPEM, _ := makeLeafCSR(t, "agent-01")
+		cert, err := c.SignCSR(context.Background(), csrPEM, &SignOptions{TenantID: testTenant, Profile: ProfileNameTLSPeer, ValidityDays: maxDays + 1})
+		assert.Nil(t, cert)
+		require.ErrorIs(t, err, ErrValidityExceedsProfile)
+
+		cert, err = c.SignCSR(context.Background(), csrPEM, &SignOptions{TenantID: testTenant, Profile: ProfileNameTLSPeer, ValidityDays: maxDays})
+		require.NoError(t, err)
+		assert.Equal(t, tlsPeerMaxLifetime, cert.NotAfter.Sub(cert.NotBefore))
+	})
+
+	t.Run("issuer", func(t *testing.T) {
+		key := newECKey(t, elliptic.P256())
+		issue := func(days int) (*x509.Certificate, error) {
+			now := time.Now()
+			return (&Issuer{Signer: key}).Issue(rand.Reader, &CertificateSpec{
+				Serial:    big.NewInt(1),
+				Subject:   pkix.Name{CommonName: "agent-01"},
+				NotBefore: now,
+				NotAfter:  now.Add(time.Duration(days) * 24 * time.Hour),
+				PublicKey: key.Public(),
+				Profile:   NewTLSPeerProfile(),
+			})
+		}
+		cert, err := issue(maxDays + 1)
+		assert.Nil(t, cert)
+		require.ErrorIs(t, err, ErrValidityExceedsProfile)
+
+		_, err = issue(maxDays)
+		require.NoError(t, err)
+	})
 }

@@ -18,12 +18,27 @@ import (
 	"encoding/asn1"
 	"math/big"
 	"slices"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // ProfileNameTLSPeer is the registry name of the tls-peer profile.
 const ProfileNameTLSPeer = "tls-peer"
+
+const (
+	// tlsPeerDefaultLifetime is the lifetime of a tls-peer certificate whose
+	// request names none: the client profile's default validity.
+	tlsPeerDefaultLifetime = 365 * 24 * time.Hour
+
+	// tlsPeerMaxLifetime is the longest lifetime the profile issues, on
+	// every path: CSR signing refuses a longer request before anything is
+	// built, and ValidateTemplate refuses a longer template, so a caller of
+	// Issuer.Issue (the CLI included) cannot pass it either. 398 days is the
+	// TLS certificate maximum of the CA/Browser Forum Baseline Requirements
+	// §6.3.2 before ballot SC-081.
+	tlsPeerMaxLifetime = 398 * 24 * time.Hour
+)
 
 // tlsPeerProfile issues one certificate that authenticates as both TLS
 // server and TLS client, and is never a CA.
@@ -37,24 +52,30 @@ type tlsPeerProfile struct {
 //   - Key usage: digitalSignature, keyEncipherment.
 //   - Extended key usage: serverAuth, clientAuth.
 //   - Not a CA: basic constraints asserted with cA false.
-//   - Names and identity come from the request; the default validity is the
-//     client profile's.
+//   - Names and identity come from the request.
+//   - Lifetime: the client profile's 365 days by default, 398 days at most;
+//     a longer request or template is refused with ErrValidityExceedsProfile.
 //
 // A request for a CA certificate, in the CSR's basic constraints or in the
 // certificate request (IsCA or a path length), is refused with
 // ErrCARequestNotPermitted before anything is built from it.
 func NewTLSPeerProfile() ProfileProvider {
-	client := NewClientProfile()
 	return &tlsPeerProfile{
 		baseProfile: baseProfile{
 			name:                  ProfileNameTLSPeer,
 			keyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 			extKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-			defaultValidity:       client.DefaultValidity(),
+			defaultValidity:       int(tlsPeerDefaultLifetime / (24 * time.Hour)),
 			basicConstraintsValid: true,
 		},
 	}
 }
+
+// DefaultLifetime implements LifetimeBoundedProfile.
+func (p *tlsPeerProfile) DefaultLifetime() time.Duration { return tlsPeerDefaultLifetime }
+
+// MaxLifetime implements LifetimeBoundedProfile.
+func (p *tlsPeerProfile) MaxLifetime() time.Duration { return tlsPeerMaxLifetime }
 
 // Apply refuses a certificate request that asks for a CA, then applies the
 // profile's usages with cA false.
@@ -103,6 +124,12 @@ func (p *tlsPeerProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
 	if template.IsCA {
 		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate asserts cA"}
+	}
+	if lifetime := template.NotAfter.Sub(template.NotBefore); lifetime > tlsPeerMaxLifetime {
+		return &errs.Detail{
+			Err:    ErrValidityExceedsProfile,
+			Detail: "profile " + p.name + " issues at most " + tlsPeerMaxLifetime.String() + ", requested " + lifetime.String(),
+		}
 	}
 	for _, ext := range template.ExtraExtensions {
 		if ext.Id.Equal(oidBasicConstraintsExt) {
