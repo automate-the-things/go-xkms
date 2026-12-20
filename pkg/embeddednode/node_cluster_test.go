@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -313,8 +314,19 @@ func TestNewNode_FormsClusterOverRaftMTLS(t *testing.T) {
 		return false
 	}, clusterFormationBudget, 50*time.Millisecond, "the cluster never committed a write")
 
+	// A replica refuses service until it has read the cluster seal records
+	// once (go-qrdb v0.59): that refusal is retryable and is the only error
+	// waited out; any other error fails the read.
 	for i, res := range results {
-		got, err := res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
+		var (
+			got []byte
+			err error
+		)
+		require.Eventually(t, func() bool {
+			got, err = res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
+			var unconfirmed *clusterseal.SealStateUnconfirmedError
+			return !errors.As(err, &unconfirmed)
+		}, clusterFormationBudget, 50*time.Millisecond, "replica %d never confirmed the cluster seal state", replicas[i].id)
 		require.NoError(t, err, "replica %d read", replicas[i].id)
 		assert.Equal(t, "formed", string(got), "replica %d", replicas[i].id)
 	}
