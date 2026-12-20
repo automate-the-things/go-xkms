@@ -133,7 +133,7 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err := policy.Validate(); err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
-		if err := s.refuseCryptoPolicyLockout(policy); err != nil {
+		if err := s.refuseCryptoPolicyLockout(ctx, policy); err != nil {
 			return nil, err
 		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)

@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -34,9 +35,11 @@ const sealingAEAD = cryptoagility.Name(types.AEADAES256GCM)
 // refuseCryptoPolicyLockout refuses an operator policy under which a key
 // the service depends on could no longer be used (docs/plans/3211.md,
 // Risks): the CA key, which must keep a signed-document signature the
-// policy allows, and the sealing key of every backend that seals, whose
-// AEAD the stored-secret use must still allow. The error names the key.
-func (s *XKMSService) refuseCryptoPolicyLockout(policy *cryptoagility.Policy) error {
+// policy allows, the issuer of every tenant, whose certificate-issuer
+// signature it must still allow (tenantIssuersPermitted), and the sealing
+// key of every backend that seals, whose AEAD the stored-secret use must
+// still allow. The error names the key.
+func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cryptoagility.Policy) error {
 	if ca := s.ca.load(); ca != nil && ca.IsInitialized() {
 		cert, err := ca.CACertificate()
 		if err != nil {
@@ -45,6 +48,9 @@ func (s *XKMSService) refuseCryptoPolicyLockout(policy *cryptoagility.Policy) er
 		if err := caKeyPermitted(cert, policy); err != nil {
 			return err
 		}
+	}
+	if err := s.tenantIssuersPermitted(ctx, policy); err != nil {
+		return err
 	}
 	for _, name := range s.sealingBackendNames() {
 		allowed, err := cryptoagility.Allowed(cryptoagility.UseStoredSecret,
@@ -130,15 +136,66 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 		return fmt.Errorf("%w: the %s (%s) could sign with no signature use %s would allow",
 			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseSignedDocument)
 	}
-	// The CA issues certificates with the one signature pkg/ca selects
-	// for its key, which the certificate-issuer use must still allow.
-	issuer, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, supported, policy, nil, caKey)
+	return issuerPermitted(cert, key, policy)
+}
+
+// issuerSignatures are the signatures a CA issues certificates with, one
+// of which pkg/ca selects for the CA's key (cryptoagility's
+// issuerSignature).
+var issuerSignatures = cryptoagility.NewSet(
+	cryptoagility.Name(types.SigSHA256WithRSA), cryptoagility.Name(types.SigECDSAWithSHA256),
+	cryptoagility.Name(types.SigECDSAWithSHA384), cryptoagility.Name(types.SigECDSAWithSHA512),
+	cryptoagility.Name(types.SigEd25519),
+)
+
+// issuerPermitted refuses policy when the certificate-issuer use would not
+// allow the one signature pkg/ca selects for the key of the CA cert, which
+// what names in errors.
+func issuerPermitted(cert *x509.Certificate, what string, policy *cryptoagility.Policy) error {
+	caKey, err := cryptoagility.KeyFromPublic(cert.PublicKey)
 	if err != nil {
+		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, what, err)
+	}
+	issuer, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, policy, nil, caKey)
+	if err != nil {
+		if errors.Is(err, cryptoagility.ErrInvalidKey) {
+			return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, what, err)
+		}
 		return err
 	}
 	if len(issuer) == 0 {
 		return fmt.Errorf("%w: the %s (%s) issues certificates with a signature use %s would not allow",
-			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+			ErrInvalidCryptoPolicy, what, cert.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+	}
+	return nil
+}
+
+// tenantIssuersPermitted refuses policy when the certificate-issuer use
+// would not allow the signature of a tenant's own issuer: the CA that
+// signs each listed tenant's certificates, resolved as algorithm
+// discovery resolves it (tenantIssuerCertificates), which may differ from
+// the service-wide CA. A tenant with no resolvable issuer issues nothing
+// the policy could lock out. Without a tenant service or tenant records
+// that resolve issuers, every certificate is signed by the service-wide
+// CA, checked by caKeyPermitted.
+func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *cryptoagility.Policy) error {
+	records, ok := s.tenantRecords.load().(tenantIssuerCertificates)
+	if !ok || s.tenantService == nil {
+		return nil
+	}
+	infos, err := s.tenantService.ListTenants(ctx)
+	if err != nil {
+		return fmt.Errorf("check the tenant issuers against the crypto policy: %w", err)
+	}
+	for i := range infos {
+		cert, err := records.TenantIssuerCertificate(ctx, infos[i].ID)
+		if err != nil || cert == nil {
+			continue
+		}
+		what := fmt.Sprintf("issuer %q of tenant %q", cert.Subject.CommonName, infos[i].ID)
+		if err := issuerPermitted(cert, what, policy); err != nil {
+			return err
+		}
 	}
 	return nil
 }
