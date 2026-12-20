@@ -32,13 +32,14 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // newTrustRootService returns a service over an in-memory trust-root store.
 func newTrustRootService(t *testing.T) *XKMSService {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &XKMSService{}
 	svc.SetTrustRootStore(store)

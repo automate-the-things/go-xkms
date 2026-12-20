@@ -19,7 +19,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -163,7 +163,7 @@ func TestServer_AppraisalReadsReplacedTrustRootStore(t *testing.T) {
 	}
 	require.True(t, appraise().Verified)
 
-	replacement, err := truststore.NewDAOStore(testutil.NewGuardedMemoryDAOFactory(t))
+	replacement, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	require.NoError(t, replacement.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))
 	require.NoError(t, replacement.Delete(ctx, truststore.Fingerprint(akCA.Certificate)))
