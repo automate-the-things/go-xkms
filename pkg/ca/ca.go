@@ -2516,6 +2516,9 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 			return &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", cn), Err: err}
 		}
 	}
+	if err := verifyEndorsementIssuerCert(ca.rootCert, cert); err != nil {
+		return err
+	}
 	if err := ca.adoptEndorsementKey(ctx, identity, cert); err != nil {
 		return err
 	}
@@ -2560,6 +2563,22 @@ func (ca *CA) adoptEndorsementKey(ctx context.Context, identity *Identity, cert 
 // certifying pub. Any other certificate fails with
 // ErrEndorsementIssuerInvalid.
 func verifyEndorsementIssuer(root, cert *x509.Certificate, pub crypto.PublicKey) error {
+	if err := verifyEndorsementIssuerCert(root, cert); err != nil {
+		return err
+	}
+	key, ok := pub.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !key.Equal(cert.PublicKey) {
+		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("%q: certificate does not certify the intermediate's key", cert.Subject.CommonName)}
+	}
+	return nil
+}
+
+// verifyEndorsementIssuerCert checks the endorsement intermediate's
+// certificate on its own: an EK-issuing CA certificate of path length 0 that
+// may sign certificates and is signed by root. Load runs it before it adopts
+// the intermediate's key, so a certificate invalid for this hierarchy leaves
+// the cloud key's ownership unchanged.
+func verifyEndorsementIssuerCert(root, cert *x509.Certificate) error {
 	if cert == nil {
 		return &errs.Detail{Err: ErrEndorsementIssuerInvalid, Detail: "no certificate"}
 	}
@@ -2580,10 +2599,6 @@ func verifyEndorsementIssuer(root, cert *x509.Certificate, pub crypto.PublicKey)
 	}
 	if err := cert.CheckSignatureFrom(root); err != nil {
 		return &errs.Joined{Lead: ErrEndorsementIssuerInvalid, Detail: fmt.Sprintf("%q is not signed by the root", cert.Subject.CommonName), Cause: err}
-	}
-	key, ok := pub.(interface{ Equal(crypto.PublicKey) bool })
-	if !ok || !key.Equal(cert.PublicKey) {
-		return fail("certificate does not certify the intermediate's key")
 	}
 	return nil
 }
