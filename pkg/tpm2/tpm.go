@@ -572,7 +572,13 @@ func (tpm *TPM2) Open() error {
 	if err != nil {
 		return err
 	}
+	tpm.installTransport(t, sim, conn, device)
+	return nil
+}
 
+// installTransport makes t, held by sim, conn or device, this TPM's
+// transport in place of the one it had.
+func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File) {
 	// The transport and what states its provenance (the simulator, the
 	// socket connection or the device file) are replaced together: a TPM
 	// reopened on a socket must not keep the device or simulator of the
@@ -585,7 +591,6 @@ func (tpm *TPM2) Open() error {
 	tpm.dropHierarchyCache()
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
-	return nil
 }
 
 // simulatorClosed reports whether sim says it is closed.

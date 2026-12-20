@@ -87,10 +87,31 @@ func (tpm *TPM2) CertifyKey(
 	if tpm.transport == nil {
 		return nil, ErrNotInitialized
 	}
-	if tpm.iakAttrs == nil {
+	iak := tpm.resolvedIAK()
+	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}
-	return tpm.certifyKeyAs(tpm.iakAttrs, keyAttrs, nonce, backend)
+	return tpm.certifyKeyAs(iak, keyAttrs, nonce, backend)
+}
+
+// resolvedIAK returns the IAK's attributes: the cached ones or, on a cache
+// miss, the ones IAKAttributes rebuilds from the TPM and the configuration.
+// The cache is empty on a provisioned TPM after Open replaced its transport
+// or Clear dropped its hierarchy cache, and the IAK must not look absent
+// until some other caller happens to warm it. It returns nil when no IAK is
+// configured, the TPM has no transport, or the IAK cannot be read.
+func (tpm *TPM2) resolvedIAK() *types.KeyAttributes {
+	if tpm.iakAttrs != nil {
+		return tpm.iakAttrs
+	}
+	if tpm.transport == nil || tpm.config == nil || tpm.config.IAK == nil {
+		return nil
+	}
+	iak, err := tpm.IAKAttributes()
+	if err != nil {
+		return nil
+	}
+	return iak
 }
 
 // certifyKeyAs is the TPM2_Certify mechanics shared by CertifyKey (signer is
@@ -537,7 +558,13 @@ func (tpm *TPM2) ActivateCredential(
 
 	tpm.logger.Info("Activating Credential")
 
-	ekAttrs := tpm.iakAttrs.Parent
+	// The IAK is resolved, not read from the cache: a reopened TPM has
+	// dropped it (see resolvedIAK).
+	iak := tpm.resolvedIAK()
+	if iak == nil || iak.Parent == nil {
+		return nil, &errs.Message{Msg: "IAK attributes not initialized, TPM may not be properly provisioned"}
+	}
+	ekAttrs := iak.Parent
 
 	var hierarchyAuth []byte
 	if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
@@ -548,7 +575,7 @@ func (tpm *TPM2) ActivateCredential(
 	// the IAK Name (from AttestPub in the CSR), so activation must use the IAK
 	// regardless of the enrollment strategy. The strategy affects how the CSR
 	// is signed, but TPM2_MakeCredential always binds to the IAK.
-	keyAttrs := tpm.iakAttrs
+	keyAttrs := iak
 
 	// Validate that key attributes are properly initialized
 	if keyAttrs == nil || keyAttrs.TPMAttributes == nil {
@@ -670,11 +697,12 @@ func (tpm *TPM2) activateCredential(
 // state is optionally signed and saved to the CA blob store.
 func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 
-	if tpm.iakAttrs == nil {
+	iak := tpm.resolvedIAK()
+	if iak == nil {
 		return Quote{}, ErrNotInitialized
 	}
 
-	if tpm.iakAttrs.Parent == nil {
+	if iak.Parent == nil {
 		return Quote{}, ErrInvalidAKAttributes
 	}
 
@@ -684,8 +712,8 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	var akAuth []byte
 	var err error
 
-	if tpm.iakAttrs.Password != nil {
-		akAuth = tpm.iakAttrs.Password.Bytes()
+	if iak.Password != nil {
+		akAuth = iak.Password.Bytes()
 	}
 
 	// Create PCR selection(s)
@@ -693,7 +721,7 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	pcrSelect := tpm2.TPMLPCRSelection{
 		PCRSelections: []tpm2.TPMSPCRSelection{
 			{
-				Hash:      tpm.iakAttrs.TPMAttributes.HashAlg,
+				Hash:      iak.TPMAttributes.HashAlg,
 				PCRSelect: tpm2.PCClientCompatible.PCRs(pcrs...),
 			},
 		},
@@ -708,8 +736,8 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	// Create the quote
 	q, err := tpm2.Quote{
 		SignHandle: tpm2.AuthHandle{
-			Handle: tpm.iakAttrs.TPMAttributes.Handle,
-			Name:   tpm.iakAttrs.TPMAttributes.Name,
+			Handle: iak.TPMAttributes.Handle,
+			Name:   iak.TPMAttributes.Name,
 			Auth:   akSession,
 		},
 		QualifyingData: tpm2.TPM2BData{
@@ -725,9 +753,9 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	var signature []byte
 
 	var rsaSig *tpm2.TPMSSignatureRSA
-	if tpm.iakAttrs.KeyAlgorithm == x509.RSA { //nolint:staticcheck // QF1003: if-else preferred over switch
+	if iak.KeyAlgorithm == x509.RSA { //nolint:staticcheck // QF1003: if-else preferred over switch
 
-		if store.IsRSAPSS(tpm.iakAttrs.SignatureAlgorithm) {
+		if store.IsRSAPSS(iak.SignatureAlgorithm) {
 			rsaSig, err = q.Signature.Signature.RSAPSS()
 			if err != nil {
 				return quote, err
@@ -741,7 +769,7 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 		}
 		signature = rsaSig.Sig.Buffer
 
-	} else if tpm.iakAttrs.KeyAlgorithm == x509.ECDSA {
+	} else if iak.KeyAlgorithm == x509.ECDSA {
 		sig, err := q.Signature.Signature.ECDSA()
 		if err != nil {
 			return quote, err

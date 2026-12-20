@@ -230,14 +230,15 @@ func (tpm *TPM2) LAK() (crypto.PublicKey, error) {
 //
 // Returns ErrIAKNotProvisioned if the device's IAK has not been provisioned.
 func (tpm *TPM2) CertifyLAK(nonce []byte, backend store.KeyBackend) (*CertifyResult, error) {
-	if tpm.iakAttrs == nil {
+	iak := tpm.resolvedIAK()
+	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}
 	lakAttrs, err := tpm.LAKAttributes()
 	if err != nil {
 		return nil, err
 	}
-	return tpm.certifyKeyAs(tpm.iakAttrs, lakAttrs, nonce, backend)
+	return tpm.certifyKeyAs(iak, lakAttrs, nonce, backend)
 }
 
 // CertifyKeyWithLAK certifies keyAttrs under the device's Local Attestation
