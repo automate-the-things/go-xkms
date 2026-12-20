@@ -504,6 +504,11 @@ type Server struct {
 	// during Shutdown.
 	qrdbNode *qrdbnode.Node
 
+	// caIssuanceLogOverride, when set, is the CA's issuance log in place of
+	// the node's verifiable log: tests of a server without a go-qrdb node
+	// set it. Production code never sets it.
+	caIssuanceLogOverride ca.IssuanceLog
+
 	// raftClusterAdvertiser holds the running Noise NK bootstrap advertiser
 	// started by the first node of a clustered deployment when Raft mTLS is
 	// auto-provisioned (raft builds only), so Shutdown can stop it. It is nil

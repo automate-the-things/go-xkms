@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -32,6 +33,26 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// memoryIssuanceLog is the CA's issuance log for test servers without a
+// go-qrdb node (openInMemoryDatastore installs it).
+type memoryIssuanceLog struct {
+	mu      sync.Mutex
+	entries []ca.IssuedEntry
+}
+
+func (l *memoryIssuanceLog) AppendIssued(_ context.Context, e *ca.IssuedEntry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, *e)
+	return nil
+}
+
+func (l *memoryIssuanceLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.entries)
+}
 
 // TestInitializeCA_WritesIssuanceLogEntries (#2661): a node's CA writes the
 // cert-issued entry of the certificate it hands out to the system tenant's
@@ -89,6 +110,7 @@ func TestInitializeCA_RefusesWithoutIssuanceLog(t *testing.T) {
 	})
 	s.ctx = context.Background()
 	openInMemoryDatastore(t, s)
+	s.caIssuanceLogOverride = nil
 
 	err := s.initializeCA()
 	require.Error(t, err)

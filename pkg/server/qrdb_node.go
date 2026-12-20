@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
@@ -370,8 +371,12 @@ var ErrCAIssuanceLogUnavailable = errors.New("server: the CA's transparency log 
 // tlog.IssuanceLogName in the CA's database (certstore.DatabaseName), on
 // the node's go-qrdb client, each entry written in its tenant's log under
 // the node's service context bound to that tenant.
-// Without the node it returns ErrCAIssuanceLogUnavailable.
-func (s *Server) caIssuanceLog() (*tlog.IssuanceLog, error) {
+// Without the node it returns ErrCAIssuanceLogUnavailable, unless a test
+// set s.caIssuanceLogOverride.
+func (s *Server) caIssuanceLog() (ca.IssuanceLog, error) {
+	if s.caIssuanceLogOverride != nil {
+		return s.caIssuanceLogOverride, nil
+	}
 	if s.qrdbClient == nil || s.qrdbNode == nil {
 		return nil, ErrCAIssuanceLogUnavailable
 	}
@@ -380,9 +385,13 @@ func (s *Server) caIssuanceLog() (*tlog.IssuanceLog, error) {
 		return nil, fmt.Errorf("scope the CA database: %w", err)
 	}
 	bind := s.qrdbNode.ServiceContext
-	return tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
+	log, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
 		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	})
+	if err != nil {
+		return nil, err
+	}
+	return log, nil
 }
 
 // tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the
