@@ -1272,18 +1272,8 @@ func TestAzureKeyVault(t *testing.T) {
 // testAzureKVSymmetricEncryption tests symmetric encryption and decryption operations for Azure Key Vault
 // Azure Key Vault only supports AES-256-GCM for symmetric encryption
 func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
-	// Skip symmetric encryption tests when using mock client
-	// The mock client only implements the Keys API, not the Secrets API required for symmetric operations
-	if os.Getenv("AZURE_KEYVAULT_URL") == "" {
-		t.Log("Mock client doesn't support Azure Secrets API (required for symmetric keys) - testing capability detection only")
-		// Verify capability correctly reports no symmetric encryption support for mock
-		caps := b.Capabilities()
-		if caps.SupportsSymmetricEncryption() {
-			t.Log("Backend reports symmetric encryption support - would test if Secrets API available")
-		}
-		t.Log("✓ Symmetric encryption test handled correctly for mock client")
-		return
-	}
+	// Symmetric keys live in the Secrets API; the backend is built with a
+	// secrets client on both the live and the mock path, so these run on both.
 
 	// Check if backend supports symmetric encryption
 	caps := b.Capabilities()
@@ -1301,7 +1291,6 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 
 	t.Run("AES-256-GCM-BasicEncryptDecrypt", func(t *testing.T) {
 		// Test basic AES-256-GCM encryption/decryption
-		// Azure Key Vault only supports AES-256-GCM, not AES-128 or AES-192
 		attrs := &types.KeyAttributes{
 			CN:                 "test-azurekv-aes256-gcm-basic",
 			SymmetricAlgorithm: types.SymmetricAES256GCM,
@@ -1320,10 +1309,10 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 		assert.Equal(t, 256, symmetricKey.KeySize())
 		t.Logf("✓ Generated AES-256-GCM symmetric key")
 
-		// Verify that Raw() returns nil (key is not extractable from Azure KV)
-		rawKey, _ := symmetricKey.Raw()
-		assert.Nil(t, rawKey, "Raw key should be nil for Azure Key Vault (keys are not extractable)")
-		t.Logf("✓ Verified key is not extractable (Azure KV security)")
+		// The AES key is held as a Key Vault secret; Raw returns its 32 bytes.
+		rawKey, err := symmetricKey.Raw()
+		require.NoError(t, err)
+		assert.Len(t, rawKey, 32, "Raw key should be the 256-bit AES key held in the Secrets API")
 
 		// Get encrypter
 		encrypter, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
@@ -1503,7 +1492,7 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 
 			decrypted, err := encrypter.Decrypt(encrypted, nil)
 			require.NoError(t, err, "Should decrypt empty plaintext")
-			assert.Equal(t, plaintext, decrypted, "Empty plaintext should round-trip")
+			assert.Empty(t, decrypted, "Empty plaintext should round-trip")
 			t.Logf("✓ Empty plaintext handled correctly")
 		})
 
@@ -1577,8 +1566,8 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 	t.Run("ErrorHandling", func(t *testing.T) {
 		// Test error conditions
 
-		// Test 1: Invalid key size (Azure KV only supports AES-256)
-		t.Run("InvalidKeySize-AES128", func(t *testing.T) {
+		// Test 1: AES-128 and AES-192 keys are generated and used like AES-256
+		t.Run("KeySize-AES128", func(t *testing.T) {
 			attrs := &types.KeyAttributes{
 				CN:                 "test-azurekv-invalid-aes128",
 				SymmetricAlgorithm: types.SymmetricAES128GCM,
@@ -1586,12 +1575,21 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 				StoreType:          backend.STORE_AZUREKV,
 			}
 
-			_, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
-			assert.Error(t, err, "Should reject AES-128 (Azure KV only supports AES-256)")
-			t.Logf("✓ Correctly rejected unsupported AES-128 key size: %v", err)
+			_ = b.Delete(attrs)
+			key, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
+			require.NoError(t, err, "AES-128-GCM is a supported symmetric algorithm")
+			assert.Equal(t, 128, key.KeySize())
+			enc, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
+			require.NoError(t, err)
+			sealed, err := enc.Encrypt([]byte("aes-128"), nil)
+			require.NoError(t, err)
+			got, err := enc.Decrypt(sealed, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("aes-128"), got)
+			require.NoError(t, b.Delete(attrs))
 		})
 
-		t.Run("InvalidKeySize-AES192", func(t *testing.T) {
+		t.Run("KeySize-AES192", func(t *testing.T) {
 			attrs := &types.KeyAttributes{
 				CN:                 "test-azurekv-invalid-aes192",
 				SymmetricAlgorithm: types.SymmetricAES192GCM,
@@ -1599,9 +1597,18 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 				StoreType:          backend.STORE_AZUREKV,
 			}
 
-			_, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
-			assert.Error(t, err, "Should reject AES-192 (Azure KV only supports AES-256)")
-			t.Logf("✓ Correctly rejected unsupported AES-192 key size: %v", err)
+			_ = b.Delete(attrs)
+			key, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
+			require.NoError(t, err, "AES-192-GCM is a supported symmetric algorithm")
+			assert.Equal(t, 192, key.KeySize())
+			enc, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
+			require.NoError(t, err)
+			sealed, err := enc.Encrypt([]byte("aes-192"), nil)
+			require.NoError(t, err)
+			got, err := enc.Decrypt(sealed, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("aes-192"), got)
+			require.NoError(t, b.Delete(attrs))
 		})
 
 		// Test 2: Get non-existent key
