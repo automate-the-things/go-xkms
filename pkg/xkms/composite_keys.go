@@ -244,11 +244,13 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 
 // RotateKey replaces an existing key with a new one of the same attributes.
 //
-// An Azure Key Vault or GCP Cloud KMS provider that reports key rotation
-// rotates the key itself (a new key version), and the active key is never
-// deleted first: on a cloud vault with soft delete a deleted name stays
-// reserved, so deleting then re-creating loses the key (go-xkms#3292).
-// Every other provider keeps the delete-then-generate path, as before. A
+// An Azure Key Vault, GCP Cloud KMS or AWS KMS provider that reports key
+// rotation rotates the key itself (a new key version), and the active key is
+// never deleted first: on a cloud vault with soft delete a deleted name stays
+// reserved, so deleting then re-creating loses the key (go-xkms#3292). An
+// asymmetric AWS KMS key, which AWS cannot rotate on demand, is refused with
+// ErrOperationNotSupported and left as it was. Every other provider keeps
+// the delete-then-generate path, as before. A
 // symmetric key is rotated only on a provider that holds symmetric keys; any
 // other is refused before anything changes. A symmetric key the composite
 // cannot read back as a SymmetricKey (an Azure oct key in the Keys API) is
@@ -269,6 +271,14 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 			return nil, ErrSymmetricNotSupported
 		}
 		symBackend = sym
+	}
+
+	// AWS KMS rotates on demand only symmetric keys. An asymmetric AWS KMS
+	// key is refused before anything reaches AWS: the delete-then-generate
+	// path would schedule the existing key for deletion (go-xkms#3292, real
+	// asymmetric rotation is #3410).
+	if c.backend.Type() == types.BackendTypeAWSKMS && symBackend == nil {
+		return nil, &ErrKeyOperation{Operation: "rotate key", Err: ErrOperationNotSupported}
 	}
 
 	if rotatesInPlace(c.backend) {
@@ -317,13 +327,14 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 }
 
 // rotatesInPlace reports whether RotateKey asks the provider to rotate the
-// key itself: only the Azure Key Vault and GCP Cloud KMS providers, which
-// keep the key's name across versions (go-xkms#3292). Any other provider,
-// even one that reports key rotation, keeps the composite's
-// delete-then-generate path.
+// key itself: only the Azure Key Vault, GCP Cloud KMS and AWS KMS providers,
+// which keep the key's name across versions (go-xkms#3292; RotateKey refuses
+// an asymmetric AWS KMS key before it gets here). Any other provider, even
+// one that reports key rotation, keeps the composite's delete-then-generate
+// path.
 func rotatesInPlace(p types.KeyProvider) bool {
 	switch p.Type() {
-	case types.BackendTypeAzureKV, types.BackendTypeGCPKMS:
+	case types.BackendTypeAzureKV, types.BackendTypeGCPKMS, types.BackendTypeAWSKMS:
 		return p.Capabilities().SupportsKeyRotation()
 	default:
 		return false
