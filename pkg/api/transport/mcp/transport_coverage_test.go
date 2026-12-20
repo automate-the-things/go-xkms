@@ -27,9 +27,6 @@ func newCatchAllMCPServer(t *testing.T) (string, func()) {
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok", "version": "1.0.0"})
 			return jsonrpcResponse{Result: d}
-		case "credentials.submit":
-			d, _ := json.Marshal(transport.CredentialSubmitResponse{Status: "accepted"})
-			return jsonrpcResponse{Result: d}
 		case "ListBackends":
 			return jsonrpcResponse{Result: json.RawMessage(`{"backends":[{"name":"software","type":"software"}]}`)}
 		case "GetBackendInfo":
@@ -1181,15 +1178,19 @@ func TestListUserCredentials_NotConnected(t *testing.T) {
 
 // --- Credentials ---
 
+// TestSubmitCredential_Connected proves a connected session is refused
+// credential submission: KeystoreService has no RPC for it, so xkmsd serves
+// no tool for it over MCP, and the verb calls none (the catch-all server
+// would have answered any tool with success).
 func TestSubmitCredential_Connected(t *testing.T) {
 	addr, cleanup := newCatchAllMCPServer(t)
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
 	defer tr.Close()
 
-	resp, err := tr.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	resp, err := tr.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{Name: "pin", Value: "c2VjcmV0"})
+	require.ErrorIs(t, err, ErrNotSupported)
+	assert.Nil(t, resp)
 }
 
 func TestGetCredentialStrategy_Connected(t *testing.T) {

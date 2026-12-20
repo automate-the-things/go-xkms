@@ -137,7 +137,6 @@ func TestResolveMethod_ExactMatch(t *testing.T) {
 		{"/api/v1/seal", "xkms.seal"},
 		{"/api/v1/unseal", "xkms.unseal"},
 		{"/api/v1/ca/bundle", "xkms.ca.bundle"},
-		{"/api/v1/credentials/submit", "credentials.submit"},
 		{"/api/v1/tenants", "xkms.listTenants"},
 	}
 	for _, tt := range tests {
@@ -351,7 +350,6 @@ var mockToolMethods = []string{
 	"health",
 	"bootstrap.showKeys",
 	"credentials.strategy",
-	"credentials.submit",
 	"password.add",
 	"password.delete",
 	"password.generate",

@@ -138,7 +138,6 @@ var methodMapping = map[string]string{
 	"/api/v1/attest": "xkms.attestKey",
 
 	// Credentials
-	"/api/v1/credentials/submit":   "credentials.submit",
 	"/api/v1/credentials/strategy": "credentials.strategy",
 
 	// PIN Operations
@@ -1329,9 +1328,13 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 
 // SubmitCredential submits a credential for manual mode. KeystoreService
 // has no RPC for it, so go-qrdb derives no tool and xkmsd serves none over
-// MCP: it answers ErrNotSupported, as the gRPC transport does.
-func (t *Transport) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
-	return t.keystore().SubmitCredential(ctx, req)
+// MCP: a connected session is answered ErrNotSupported, as the gRPC
+// transport answers, and no tool is called.
+func (t *Transport) SubmitCredential(_ context.Context, _ *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
+	if !t.IsConnected() {
+		return nil, ErrNotConnected
+	}
+	return nil, ErrNotSupported
 }
 
 // GetCredentialStrategy returns the configured credential strategy.
