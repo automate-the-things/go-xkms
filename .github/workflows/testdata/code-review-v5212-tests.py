@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,17 @@ exit "$(cat "$d/rc$n" 2>/dev/null || echo 0)"
 FAKE_FLOCK = '#!/bin/bash\nshift 5\nexec "$@"\n'
 FAKE_TIMEOUT = '#!/bin/bash\nshift 3\nexec "$@"\n'
 FAKE_SETPRIV = '#!/bin/bash\nshift 4\nexec "$@"\n'
+# find: the workflow's `-uid 1000` (codex's uid) is the uid running this suite,
+# whatever it is, so the planted directory is uid 1000's; every other argument
+# goes to the real find unchanged.
+FAKE_FIND = '''#!/bin/bash
+a=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = -uid ] && [ "${2:-}" = 1000 ]; then a+=(-uid "$(id -u)"); shift 2; continue; fi
+  a+=("$1"); shift
+done
+exec "$REAL_FIND" "${a[@]}"
+'''
 
 
 def main():
@@ -124,13 +136,15 @@ def main():
         root = pathlib.Path(tmp)
         bindir = root / "bin"
         bindir.mkdir()
-        for name, text in (("codex", FAKE_CODEX), ("flock", FAKE_FLOCK), ("timeout", FAKE_TIMEOUT), ("setpriv", FAKE_SETPRIV)):
+        real_find = shutil.which("find") or fatal("no find on PATH")
+        for name, text in (("codex", FAKE_CODEX), ("flock", FAKE_FLOCK), ("timeout", FAKE_TIMEOUT), ("setpriv", FAKE_SETPRIV),
+                           ("find", FAKE_FIND)):
             (bindir / name).write_text(text)
             (bindir / name).chmod(0o755)
         work, fake, out, master, rdir = root / "work", root / "fake", root / "out", root / "master", root / "runner"
         files = "a.go\nb.go\nc.go\nd.go"
 
-        def run(answers, rcs=None, texts=None, plant=None, left=4000, limit=1500):
+        def run(answers, rcs=None, texts=None, plant=None, left=4000, limit=1500, code=None):
             for d in (work, fake, out, master, rdir):
                 subprocess.run(["rm", "-rf", str(d)], check=True)
             for d in (work, fake, out, master):
@@ -160,9 +174,9 @@ codex_unavailable() {{ die "unavailable: $*"; }}
 as_codex() {{ case "$1" in head) "$@" ;; *) return 0 ;; esac; }}  # never the real kill of every uid 1000 process
 {lockw}
 {fok}
-{loop}
+{loop if code is None else code}
 """
-            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", REAL_FIND=real_find)
             p = subprocess.run(["bash", "-c", harness, "bash", str(work), str(out), str(fake), str(master), str(rdir)],
                                capture_output=True, text=True, env=env, timeout=120)
             rd = lambda f: (work / f).read_text() if (work / f).exists() else None
@@ -259,6 +273,19 @@ echo "EVENT=$event"
         r = run(nob + [doc([], [])], plant={3})
         check(r["rc"] == 1 and r["error"] is not None and "uid 1000 left files in the runner's directory" in r["error"] and r["passes"] is None,
               f"H3 uid 1000's files in a runner directory after a continuation pass: the job dies, as on the first ({r['rc']} {r['error']!r})")
+        r = run(nob + [doc([], [])])
+        check(r["rc"] == 0 and r["error"] is None and r["passes"] == "3",
+              f"H4 ... and with no such file the same passes run to the verdict ({r['rc']} {r['error']!r} {r['passes']!r})")
+        check_block = ('          for d in "${runner_dirs[@]}"; do\n'
+                       '            [ -z "$(find "$d" -xdev -uid 1000 -print -quit)" ] ||\n'
+                       '              die "uid 1000 left files in the runner\'s directory $d; not trusting this job"\n'
+                       '          done\n')
+        dropped = loop.replace(check_block.replace("\n          ", "\n").removeprefix("          "), "")
+        check(loop.count(check_block.replace("\n          ", "\n").removeprefix("          ")) == 1 and dropped != loop,
+              "H5 the uid 1000 check is in codex_pass once")
+        r = run(nob + [doc([], [])], plant={3}, code=dropped)
+        check(r["rc"] == 0 and r["error"] is None,
+              f"H6 without that check the planted file goes unnoticed, so H3 tests the check ({r['rc']} {r['error']!r})")
 
         # ---- P ---------------------------------------------------------------
         r = run([doc([], ["a.go", "b.go", "c.go", "d.go"]), doc([], ["a.go", "b.go", "c.go", "d.go"]), doc([], [])])
@@ -284,8 +311,9 @@ echo "EVENT=$event"
             check(re.search(r"\| `code-review\.yml` \| " + V + r" \|", t) is not None and "testdata/code-review-v5212-tests.py" in t,
                   "W4 the README row is v5.21.2 or later and names this suite")
         # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
-        docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml"
-        if HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates" and docs.is_file():
+        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
+        docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
+        if docs is not None and docs.is_file():
             check("testdata/code-review-v5212-tests.py" in docs.read_text(), "W5 Docs Gate runs this suite")
 
     print(f"{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED'} (code-review v5.21.2)")

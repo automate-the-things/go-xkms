@@ -323,8 +323,9 @@ echo "EVENT=$event"
                   and "testdata/code-review-v5211-tests.py" in rd.read_text(),
                   "W5 the README row is v5.21.1 or later and names this suite")
         # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
-        docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml"
-        if HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates" and docs.is_file():
+        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
+        docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
+        if docs is not None and docs.is_file():
             check("testdata/code-review-v5211-tests.py" in docs.read_text(), "W6 Docs Gate runs this suite")
 
     print(f"{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED'} (code-review v5.21.1)")
