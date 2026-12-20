@@ -154,7 +154,7 @@ func TestRegistry_PersistsThroughTheDAO(t *testing.T) {
 	p, err := second.Policy(ctx, "acme", "boot")
 	require.NoError(t, err)
 	want := testPolicy("boot")
-	want.Branches[0].Name = "branch-1" // testPolicy's branch is unnamed, as a legacy record's is
+	want.nameBranches() // an unnamed branch is read back under its default name
 	assert.Equal(t, want, p)
 	a, err := second.PolicyOf(ctx, "acme", "sealed/s")
 	require.NoError(t, err)

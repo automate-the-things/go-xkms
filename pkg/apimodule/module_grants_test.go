@@ -190,8 +190,7 @@ func TestNewModule_UserRoleStoresPasswords(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	for _, action := range []string{auth.ActionWrite, auth.ActionDelete} {
-		perm := qrdbsdk.Permission(auth.ResourcePasswords + ":" + action)
+	for _, perm := range []qrdbsdk.Permission{qrdbsdk.PermissionPasswordsWrite, qrdbsdk.PermissionPasswordsDelete} {
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, perm), "user must hold %s", perm)
 	}
 	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser,
@@ -242,10 +241,10 @@ func TestNewModule_OperatorGrants(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	for _, p := range []string{"tpm_policy:get", "tpm_policy:verify", "trust_roots:list", "bootstrap:read", "ssh:service", "oidc_credentials:token"} {
+	for _, p := range []string{"tpm_policy:get", "tpm_policy:verify", "trust_roots:list", "bootstrap:read", "ssh:service", "oidc_credentials:token", "crypto_policy:get"} {
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, qrdbsdk.Permission(p)), "Operator must hold %s", p)
 	}
-	for _, p := range []string{"tpm_policy:create", "tpm_policy:delete", "trust_roots:import", "tenants:set_tpm_mode", "keys:update", "oidc_credentials:create"} {
+	for _, p := range []string{"tpm_policy:create", "tpm_policy:delete", "trust_roots:import", "tenants:set_tpm_mode", "keys:update", "oidc_credentials:create", "crypto_policy:update"} {
 		assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, qrdbsdk.Permission(p)), "Operator must not hold %s", p)
 	}
 }

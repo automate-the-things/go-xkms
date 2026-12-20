@@ -152,6 +152,13 @@ type Rotation struct {
 	NextRotation    int64 `json:"next_rotation"`
 	RetainVersions  int32 `json:"retain_versions,omitempty"`
 	AutoRotate      bool  `json:"auto_rotate,omitempty"`
+
+	// SkippedUntil is when the rotation scheduler judges again a due key
+	// it skipped (pinned or certified), 0 when it skipped none. It only
+	// delays the scheduler's retry: NextRotation, the deadline that
+	// rotation_required enforces, stays where it was, so a skipped key
+	// that must be rotated stays refused until it is. A rotation clears it.
+	SkippedUntil int64 `json:"skipped_until,omitempty"`
 }
 
 // Safety is a key's AEAD usage limits. Each limit is off at zero; at least
@@ -350,10 +357,18 @@ func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
 	c := *rc
 	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
 	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
+	c.VTPMBoundaries = slices.Clone(rc.VTPMBoundaries)
+	c.legacyLaunch = slices.Clone(rc.legacyLaunch)
 	if rc.LaunchMeasurements != nil {
-		c.LaunchMeasurements = make([]LaunchMeasurement, len(rc.LaunchMeasurements))
-		for i, m := range rc.LaunchMeasurements {
-			c.LaunchMeasurements[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
+		c.LaunchMeasurements = make([][]byte, len(rc.LaunchMeasurements))
+		for i, d := range rc.LaunchMeasurements {
+			c.LaunchMeasurements[i] = slices.Clone(d)
+		}
+	}
+	if rc.MinTCB != nil {
+		c.MinTCB = make(map[string]TCB, len(rc.MinTCB))
+		for class, floor := range rc.MinTCB {
+			c.MinTCB[class] = maps.Clone(floor)
 		}
 	}
 	return &c

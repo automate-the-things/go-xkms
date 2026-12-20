@@ -492,6 +492,60 @@ func TestRenewer_GetsItsBudgetAfterASlowConfirm(t *testing.T) {
 	}
 }
 
+// The renewer runs on a context of its own: the ctx Lock was given ending
+// (its request done) does not stop renewal, and Unlock cancels the renewal
+// context, a renewal in flight included.
+func TestRenewer_OutlivesTheLockContextAndEndsOnUnlock(t *testing.T) {
+	var stall atomic.Bool
+	renewed := make(chan struct{}, 16)
+	stalled := make(chan struct{})
+	ended := make(chan error, 1)
+	leases := hookLeases{Leases: leaselocktest.New(), renew: func(ctx context.Context) error {
+		if !stall.Load() {
+			renewed <- struct{}{}
+			return nil
+		}
+		close(stalled)
+		<-ctx.Done()
+		ended <- ctx.Err()
+		return ctx.Err()
+	}}
+	lockCtx, cancelLock := context.WithCancel(context.Background())
+	held, err := New(leases, "p/", 3*time.Second).Lock(lockCtx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	cancelLock()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-renewed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("renewal %d never ran after the Lock ctx ended", i+1)
+		}
+	}
+	if err := held.Check(); err != nil {
+		t.Fatalf("lease lost after the Lock ctx ended: %v", err)
+	}
+	stall.Store(true)
+	select {
+	case <-stalled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the renewer never renewed")
+	}
+	if err := held.Unlock(context.Background()); err != nil {
+		t.Fatalf("Unlock = %v", err)
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the in-flight renewal ended with %v, want context.Canceled", err)
+		}
+	default:
+		t.Fatal("Unlock returned before the in-flight renewal ended")
+	}
+}
+
 // The lease service accepts Confirm's renewal, then the lease ends and the
 // renewer records the loss before Confirm returns: Confirm reports ErrLost.
 func TestConfirm_ReportsALossRecordedAfterItsRenewal(t *testing.T) {

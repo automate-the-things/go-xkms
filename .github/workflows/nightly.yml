@@ -261,7 +261,7 @@ jobs:
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils
+            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
           - shard: 2
             suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
           - shard: 3
@@ -278,6 +278,8 @@ jobs:
             suites: integration-test-awskms integration-test-frost integration-test-initceremony
           - shard: 9
             suites: integration-test-cli
+          - shard: 10
+            suites: integration-test-kubernetes
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}

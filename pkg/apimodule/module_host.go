@@ -15,6 +15,7 @@ package apimodule
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -117,6 +118,11 @@ func (m *Module) restServer() (*rest.Server, error) {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
 	hc.CeremonyUserService = m.ceremonyUserService
+	// Tenant passkeys live in the tenant's own store behind its barrier,
+	// resolved through the host's tenant store resolver (WithTenantStores).
+	if m.resolveTenantStores != nil {
+		hc.TenantCredentials = tenantCredentialFactory(m.resolveTenantStores)
+	}
 	if m.webauthnConfig != nil {
 		hc.WebAuthn = rest.WebAuthnConfigFromXKMS(m.webauthnConfig)
 		hc.WebAuthnCredentialStoreDecorator = m.webauthnCredentialStoreDecorator
@@ -133,6 +139,28 @@ func (m *Module) restServer() (*rest.Server, error) {
 // selfBuilds reports whether the module composes its own surfaces from host
 // inputs (no WithRESTServer). A module bound to a host-supplied REST server
 // (xkmsd) serves what that host composed and never composes stores itself.
+// ErrNoTenantStores is returned when a tenant relying party is built while
+// the host's tenant store resolver yields none: its passkeys have no
+// tenant store to live in, so the tenant is not served.
+var ErrNoTenantStores = errors.New("apimodule: host supplies no tenant store resolver")
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own
+// store, resolved through the host's resolver, as xkmsd's
+// tenantCredentialFactory does.
+func tenantCredentialFactory(resolve TenantStoresResolver) func(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	return func(tenantID string) (*qrdbsdk.DAOFactory, error) {
+		stores := resolve()
+		if stores == nil {
+			return nil, ErrNoTenantStores
+		}
+		kv, err := stores.Resolve(context.Background(), tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
+	}
+}
+
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
 // hostStores composes the module's store-backed features from the host's
@@ -154,11 +182,18 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	}
 
 	deps := compose.Deps{
-		Service:             x,
-		PIN:                 m.pinBackend,
-		PlatformSealer:      m.platformSealer,
-		CredentialStrategy:  m.credentialStrategy,
-		CA:                  m.caConfig,
+		Service:            x,
+		PIN:                m.pinBackend,
+		PlatformSealer:     m.platformSealer,
+		CredentialStrategy: m.credentialStrategy,
+		CA:                 m.caConfig,
+		// A host that gave WithCAIssuanceLog gets logged issuance. Any
+		// other takes the internal opt-out, never set from configuration,
+		// and issues without a transparency log entry (#2661) until the
+		// slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes it.
+		CAIssuanceLog:       m.caIssuanceLog,
+		CAUnloggedIssuance:  m.caIssuanceLog == nil,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),

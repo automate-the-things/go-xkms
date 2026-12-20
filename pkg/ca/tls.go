@@ -58,6 +58,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -214,7 +215,11 @@ func (ca *CA) TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (t
 		return tls.Certificate{}, &errs.Detail{Err: ErrTLSConfigFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	return tlsCert, nil
+	// The stored certificate may hold the leaf and only part of its issuer
+	// chain (the leaf and its immediate issuer under a deeper offline
+	// hierarchy): it is completed here, the path the daemon serves from
+	// (#3403, #3405).
+	return ca.withIssuerChain(tlsCert), nil
 }
 
 // TLSConfig returns a TLS configuration for the given key attributes.
@@ -296,6 +301,7 @@ func (ca *CA) TLSConfigWithOptions(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil {
 		return nil, err
 	}
+	tlsCert = ca.withIssuerChain(tlsCert)
 
 	// Build CA pools for verification
 	caPool := ca.buildCAPool()
@@ -564,14 +570,70 @@ func (ca *CA) buildCAPool() *x509.CertPool {
 	ca.mu.RLock()
 	defer ca.mu.RUnlock()
 
+	// Only the root is a trust anchor (#3400): an intermediate in the pool
+	// would let verification end at it and skip the constraints the root
+	// imposes on it. The intermediates travel in the peer's chain instead.
+	//
+	// The change is scoped to an offline hierarchy (#3403): an online-root
+	// deployment keeps its intermediates as anchors, so peers already
+	// deployed that send only their leaf still verify after an upgrade.
 	pool := x509.NewCertPool()
 	if ca.rootCert != nil {
 		pool.AddCert(ca.rootCert)
 	}
-	if ca.intermediateCert != nil {
-		pool.AddCert(ca.intermediateCert)
+	if ca.config == nil || ca.config.RootIdentity() == nil || !ca.config.RootIdentity().IsOfflineRoot() {
+		for _, cert := range ca.issuerChain() {
+			pool.AddCert(cert)
+		}
 	}
 	return pool
+}
+
+// withIssuerChain completes a TLS certificate that holds its leaf and none
+// or only the first of the CA's intermediates with the rest of them,
+// issuer first, when the leaf is issued by the CA's issuing certificate,
+// so a peer holding only the root verifies it.
+func (ca *CA) withIssuerChain(cert tls.Certificate) tls.Certificate {
+	if len(cert.Certificate) == 0 {
+		return cert
+	}
+	ca.mu.RLock()
+	chain := ca.issuerChain()
+	ca.mu.RUnlock()
+	// Longer than the leaf and the CA's own chain: kept as is.
+	if len(chain) == 0 || len(cert.Certificate) > len(chain)+1 {
+		return cert
+	}
+	leaf := cert.Leaf
+	if leaf == nil {
+		parsed, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return cert
+		}
+		leaf = parsed
+	}
+	if !bytes.Equal(leaf.RawIssuer, chain[0].RawSubject) || leaf.CheckSignatureFrom(chain[0]) != nil {
+		return cert
+	}
+	// The certificates after the leaf must be the CA's chain in order; a
+	// verified prefix of it is completed with the rest (#3403, #3405). A
+	// CA certificate a same-key renewal replaced (same name, same key) is
+	// served as the active one (#3339).
+	for i := 1; i < len(cert.Certificate); i++ {
+		if bytes.Equal(cert.Certificate[i], chain[i-1].Raw) {
+			continue
+		}
+		prior, err := x509.ParseCertificate(cert.Certificate[i])
+		if err != nil || !bytes.Equal(prior.RawSubject, chain[i-1].RawSubject) || !publicKeyEqual(prior.PublicKey, chain[i-1].PublicKey) {
+			return cert
+		}
+	}
+	full := [][]byte{cert.Certificate[0]}
+	for _, c := range chain {
+		full = append(full, c.Raw)
+	}
+	cert.Certificate = full
+	return cert
 }
 
 // =============================================================================
