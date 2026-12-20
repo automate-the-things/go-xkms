@@ -210,6 +210,7 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		out.Uses = append(out.Uses, au)
 	}
 	compatibleLUKS2Defaults(out, operator, tenantPolicy)
+	compatibleCertificateDefaults(out, operator, tenantPolicy)
 	return out, nil
 }
 
@@ -434,6 +435,83 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 		return
 	}
 	cipher.Default, size.Default = c, n
+}
+
+// compatibleCertificateDefaults resolves the unit certificate key and
+// curve defaults of out together, so the advertised pair is a key both
+// uses admit under both policies (cryptoagility.Allowed under that key): a
+// key algorithm on a curve (ECDSA, Ed25519 on its own) is rated on it, so
+// with P-256 and P-384 declared and a 192-bit minimum on the key, ECDSA
+// is allowed on P-384 alone. A curve default the key default cannot be on
+// is replaced by the choice among the allowed curves it can; a key default
+// no allowed curve fits by the choice among the allowed key algorithms
+// that take no curve or have one that fits; with no such pair neither
+// default is reported.
+func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
+	var keyUse, curveUse *types.AllowedUse
+	for i := range out.Uses {
+		switch cryptoagility.Use(out.Uses[i].Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			keyUse = &out.Uses[i]
+		case cryptoagility.UseUnitCertificateCurve:
+			curveUse = &out.Uses[i]
+		}
+	}
+	if keyUse == nil || curveUse == nil {
+		return
+	}
+	onCurve := func(alg string) bool {
+		return alg == string(types.AlgorithmECDSA) || alg == string(types.AlgorithmEd25519)
+	}
+	admitted := func(use cryptoagility.Use, name string, key *cryptoagility.Key) bool {
+		set, err := cryptoagility.Allowed(use, cryptoagility.NewSet(cryptoagility.Name(name)), operator, tenantPolicy, key)
+		return err == nil && set.Contains(cryptoagility.Name(name))
+	}
+	fits := func(alg, curve string) bool {
+		key := &cryptoagility.Key{Algorithm: cryptoagility.Name(alg)}
+		if alg == string(types.AlgorithmECDSA) {
+			key.Curve = cryptoagility.Name(curve)
+		}
+		return admitted(cryptoagility.UseUnitCertificateKey, alg, key) &&
+			admitted(cryptoagility.UseUnitCertificateCurve, curve, key)
+	}
+	curvesFor := func(alg string) cryptoagility.Set {
+		set := make(cryptoagility.Set)
+		for _, c := range curveUse.Allowed {
+			if fits(alg, c) {
+				set[cryptoagility.Name(c)] = struct{}{}
+			}
+		}
+		return set
+	}
+	choose := func(use cryptoagility.Use, set cryptoagility.Set) string {
+		chosen, err := cryptoagility.Choose(use, set, operator, tenantPolicy, nil)
+		if err != nil {
+			return ""
+		}
+		return string(chosen)
+	}
+	alg, curve := keyUse.Default, curveUse.Default
+	if alg == "" || !onCurve(alg) || (curve != "" && fits(alg, curve)) {
+		return
+	}
+	if len(curvesFor(alg)) == 0 {
+		algs := make(cryptoagility.Set)
+		for _, a := range keyUse.Allowed {
+			if !onCurve(a) || len(curvesFor(a)) > 0 {
+				algs[cryptoagility.Name(a)] = struct{}{}
+			}
+		}
+		alg = choose(cryptoagility.UseUnitCertificateKey, algs)
+	}
+	if onCurve(alg) && !fits(alg, curve) {
+		curve = choose(cryptoagility.UseUnitCertificateCurve, curvesFor(alg))
+	}
+	if alg == "" || (onCurve(alg) && curve == "") {
+		keyUse.Default, curveUse.Default = "", ""
+		return
+	}
+	keyUse.Default, curveUse.Default = alg, curve
 }
 
 // useDefault is the default a call of the use would select among allowed,

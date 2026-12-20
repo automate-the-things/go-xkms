@@ -496,6 +496,54 @@ func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 	assert.Empty(t, size.Default, "no cipher to format the key size with")
 }
 
+// The unit certificate key and curve defaults are one key both uses admit:
+// with P-256 and P-384 declared and a 192-bit minimum on the key, ECDSA
+// stays the key default on P-384, not on the curve's own default P-256,
+// which Allowed refuses for that key.
+func TestAlgorithms_CertificateKeyAndCurveDefaultsAreOneKey(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{{
+		Algorithm: string(types.AlgorithmECDSA),
+		Curves:    []string{string(types.CurveP256), string(types.CurveP384)}, Backends: []string{"tpm2"},
+	}}}
+	defaults := func(op *cryptoagility.Policy) (string, string) {
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil)
+		require.NoError(t, err)
+		var alg, curve string
+		for _, u := range got.Uses {
+			switch cryptoagility.Use(u.Use) {
+			case cryptoagility.UseUnitCertificateKey:
+				alg = u.Default
+			case cryptoagility.UseUnitCertificateCurve:
+				curve = u.Default
+			}
+		}
+		return alg, curve
+	}
+	alg, curve := defaults(nil)
+	assert.Equal(t, string(types.AlgorithmECDSA), alg)
+	assert.Equal(t, string(types.CurveP256), curve)
+
+	strong := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseUnitCertificateKey, MinStrength: 192}}}
+	alg, curve = defaults(strong)
+	assert.Equal(t, string(types.AlgorithmECDSA), alg)
+	assert.Equal(t, string(types.CurveP384), curve)
+	key := &cryptoagility.Key{Algorithm: cryptoagility.Name(alg), Curve: cryptoagility.Name(curve)}
+	got, err := cryptoagility.Allowed(cryptoagility.UseUnitCertificateKey, cryptoagility.NewSet(cryptoagility.Name(alg)), strong, nil, key)
+	require.NoError(t, err)
+	assert.True(t, got.Contains(cryptoagility.Name(alg)), "the advertised key is one Allowed admits")
+
+	// With P-384 refused as a curve no ECDSA key reaches the minimum: no
+	// ECDSA/curve pair is advertised.
+	noP384 := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseUnitCertificateKey, MinStrength: 192},
+		{Use: cryptoagility.UseUnitCertificateCurve, Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(types.CurveP384)}}},
+	}}
+	alg, curve = defaults(noP384)
+	if alg == string(types.AlgorithmECDSA) || alg == string(types.AlgorithmEd25519) {
+		t.Fatalf("key default %s on curve %q, want no key on a refused or too weak curve", alg, curve)
+	}
+}
+
 // TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys: a keyless policy set
 // rates an RSA or ECDSA name by the key sizes and curves the backends
 // declare, not by the largest go-xkms supports: with only 2048-bit RSA
