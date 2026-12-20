@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,4 +69,41 @@ func TestGetByPurpose_OldListGrantWithLaterQuarantineRemovalIsNotReturned(t *tes
 	require.NoError(t, err)
 	assert.NotContains(t, fingerprints(anchors), Fingerprint(root), "an old list grant was combined with a later quarantine removal")
 	assert.Equal(t, []string{Fingerprint(successor)}, fingerprints(anchors))
+}
+
+// A quarantined root a list carries is listed once, under PurposeSynced:
+// neither List nor Page reports the list's grant of it, and the page count
+// agrees with Anchors.
+func TestList_QuarantinedListRootIsNotAnActiveRootOfItsListPurpose(t *testing.T) {
+	store, _ := newSharedTrustStores(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	root := generateTestCert(t, "Quarantined Listed Root")
+	kept := generateTestCert(t, "Kept Listed Root")
+	_, err := store.ApplyRootList(ctx, auth.authority(PurposeTPMManufacturer), auth.signedList(t, PurposeTPMManufacturer, 1, root, kept))
+	require.NoError(t, err)
+	_, err = store.SetPurpose(ctx, Fingerprint(root), PurposeSynced)
+	require.NoError(t, err)
+
+	_, metas, err := store.List(ctx)
+	require.NoError(t, err)
+	purposes := map[string][]CertPurpose{}
+	for _, meta := range metas {
+		purposes[meta.Fingerprint] = append(purposes[meta.Fingerprint], meta.Purpose)
+	}
+	assert.Equal(t, []CertPurpose{PurposeSynced}, purposes[Fingerprint(root)], "the quarantined root is still listed under its list's purpose")
+	assert.Equal(t, []CertPurpose{PurposeTPMManufacturer}, purposes[Fingerprint(kept)])
+
+	page, err := store.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	assert.Equal(t, 2, page.Total, "the page counts the quarantined root's list grant")
+	var tpm []string
+	for _, entity := range page.Entities {
+		if CertPurpose(entity.Purpose) == PurposeTPMManufacturer {
+			tpm = append(tpm, entity.Fingerprint)
+		}
+	}
+	anchors, err := store.Anchors(ctx, PurposeTPMManufacturer)
+	require.NoError(t, err)
+	assert.Equal(t, fingerprints(anchors), tpm, "the administrative view of the purpose differs from its anchors")
 }

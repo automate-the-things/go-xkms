@@ -1285,11 +1285,23 @@ func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery
 			s.snapshotRead()
 		}
 		managed, listed := s.rootsOfLists(lists)
+		// The quarantined fingerprints: the quarantine list's roots and
+		// the quarantine records, as an anchor read withdraws them
+		// (GetByPurpose).
+		quarantined := make(map[string]struct{})
+		for _, root := range listed {
+			if CertPurpose(root.Purpose) == PurposeSynced {
+				quarantined[root.Fingerprint] = struct{}{}
+			}
+		}
 		var entities []*TrustCertEntity
 		err = s.dao.ForEachPage(ctx, scan, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
 			for _, entity := range result.Entities {
 				if isTombstone(entity) {
 					continue
+				}
+				if CertPurpose(entity.Purpose) == PurposeSynced {
+					quarantined[entity.Fingerprint] = struct{}{}
 				}
 				// A root added one by one to a purpose a signed list
 				// replaced anchors nothing: the list's roots are listed.
@@ -1309,10 +1321,31 @@ func (s *DAOStore) effectiveEntities(ctx context.Context, scan qrdbsdk.PageQuery
 		}
 		if sameLists(lists, after) {
 			sort.SliceStable(listed, func(i, j int) bool { return listed[i].Subject < listed[j].Subject })
-			return append(entities, listed...), nil
+			// A quarantined root is listed under PurposeSynced only: the
+			// grant of a list of another purpose, or a record the
+			// quarantine list withdraws, anchors nothing while it is
+			// quarantined, so the administrative view and its counts
+			// agree with Anchors.
+			return withoutQuarantined(append(entities, listed...), quarantined), nil
 		}
 	}
 	return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: errors.New("trust-root lists changed during every read")}
+}
+
+// withoutQuarantined returns entities without the roots of a purpose other
+// than PurposeSynced whose fingerprint is quarantined.
+func withoutQuarantined(entities []*TrustCertEntity, quarantined map[string]struct{}) []*TrustCertEntity {
+	if len(quarantined) == 0 {
+		return entities
+	}
+	kept := entities[:0:0]
+	for _, entity := range entities {
+		if _, withdrawn := quarantined[entity.Fingerprint]; withdrawn && CertPurpose(entity.Purpose) != PurposeSynced {
+			continue
+		}
+		kept = append(kept, entity)
+	}
+	return kept
 }
 
 // Delete removes a trusted certificate by its SHA-256 fingerprint.
