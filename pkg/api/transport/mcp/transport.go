@@ -426,9 +426,9 @@ func (t *Transport) rpcCall(ctx context.Context, method string, params interface
 // in protojson as its arguments, authorized by the RPC's permission
 // option), so every non-public verb reuses the gRPC transport's request
 // and response conversion over that connection. Only the public tools
-// (health, xkms.algorithms) are still called through rpcCall. It is built per call so it always uses the
-// current session; on a Transport with no session every RPC is refused
-// with mcptool.ErrNotConnected.
+// (health, xkms.algorithms) are still called through rpcCall. It is built
+// per call so it always uses the current session; on a Transport with no
+// session every RPC is refused with mcptool.ErrNotConnected.
 func (t *Transport) keystore() *grpctransport.Transport {
 	return grpctransport.NewWithClient(t.config, pb.NewKeystoreServiceClient(&toolConn{core: t.core}))
 }
@@ -577,7 +577,7 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 }
 
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
-// image-signing key through xkms.exportOTAImagePublicKey.
+// image-signing key.
 func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
 	return t.keystore().ExportOTAImagePublicKey(ctx, req)
 }
@@ -1036,8 +1036,8 @@ func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreSt
 
 // Key Version Operations
 //
-// Each method calls the MCP tool of the same operation (xkms.*KeyVersion*,
-// xkms.rotateScopeKeys) with the transport request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // ListKeyVersions lists a key's versions.
 func (t *Transport) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
@@ -1076,9 +1076,8 @@ func (t *Transport) RotateScopeKeys(ctx context.Context, req *transport.RotateSc
 
 // TPM Policy Operations
 //
-// Each method calls the MCP tool of the same operation (tpm.policy.*,
-// tpm.object.policy, tpm.authority.rotate, xkms.*TenantTPMMode and
-// xkms.tenantVTPM*) with the transport request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // TPMPolicyCreate creates a named TPM policy.
 func (t *Transport) TPMPolicyCreate(ctx context.Context, req *transport.TPMPolicyCreateRequest) (*transport.TPMPolicy, error) {
@@ -1193,8 +1192,8 @@ func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRoo
 
 // OIDC Credential Operations
 //
-// Each method calls the oidc.credential.* tool of the same name with the
-// request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // OIDCCredentialCreate creates a server-side OIDC credential.
 func (t *Transport) OIDCCredentialCreate(ctx context.Context, req *transport.OIDCCredentialCreateRequest) (*transport.OIDCCredential, error) {

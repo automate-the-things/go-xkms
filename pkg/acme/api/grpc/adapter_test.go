@@ -292,7 +292,7 @@ func (m *mockAdminServiceClient) GetStats(ctx context.Context, in *emptypb.Empty
 // Verify mockAdminServiceClient implements the interface
 var _ pb.AdminServiceClient = (*mockAdminServiceClient)(nil)
 
-// Helper to create adapter with mock client
+// Order operations
 func (m *mockAdminServiceClient) ListOrders(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
 	if m.listOrdersFunc != nil {
 		return m.listOrdersFunc(ctx, in, opts...)
