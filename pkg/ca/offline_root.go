@@ -28,6 +28,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -691,6 +692,34 @@ func (ca *CA) initOfflineRoot(ctx context.Context) error {
 // imported child whose certificate is not stored yet is neither issued nor
 // stored; the CA stays waiting (ErrAwaitingIssuedCA, no child pending)
 // until a provisioning walk (an import, Load or issuance) completes it.
+// storedSignerFor is getSignerFor for an identity whose certificate cert the
+// walk found stored. A cloud key made before keys carried their owner answers
+// ErrKeyNotAdopted; a provisioning walk adopts it for the system tenant
+// through adoptStoredCAKey, which has the backend compare the cloud key with
+// cert's public key before it writes the owner, so a key that is not the
+// certified one is refused unclaimed (go-xkms#3292). A read-only walk writes
+// nothing and keeps ErrKeyNotAdopted.
+func (ca *CA) storedSignerFor(ctx context.Context, identity *Identity, cert *x509.Certificate, provision bool) (crypto.Signer, error) {
+	signer, err := ca.getSignerFor(ctx, identity)
+	if !provision || !errors.Is(err, backendpkg.ErrKeyNotAdopted) {
+		return signer, err
+	}
+	attrs, owned, openErr := ca.openCAKeyAttributes(ctx, identity)
+	if openErr != nil {
+		return nil, &errs.Wrapped{Msg: "failed to get signer", Err: openErr}
+	}
+	backend, resolveErr := ca.resolveCAKeyBackend(attrs)
+	if resolveErr != nil {
+		owned.clear()
+		return nil, resolveErr
+	}
+	if signer, err = ca.adoptStoredCAKey(ctx, backend, attrs, err, expectKey(expectCert(attrs, cert))); err != nil {
+		owned.clear()
+		return nil, err
+	}
+	return ca.passwordScoped(ctx, identity, owned, signer), nil
+}
+
 func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]string, error) {
 	type issuer struct {
 		cert   *x509.Certificate
@@ -724,15 +753,22 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				// An expired import waits for its renewal (#3413): the
 				// node starts and the import API accepts a certificate the
 				// offline root renewed for the same key.
+				expired := cert
 				cert = nil
-				if _, err := ca.getSignerFor(ctx, identity); err != nil {
+				if _, err := ca.storedSignerFor(ctx, identity, expired, provision); err != nil {
+					if errors.Is(err, ErrKeyCertMismatch) {
+						return nil, err
+					}
 					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its renewal is awaited", cn),
 						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 				}
 				pending = append(pending, cn)
 				blocked[cn] = true
 			case err == nil:
-				if signer, err = ca.getSignerFor(ctx, identity); err != nil {
+				if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
+					if errors.Is(err, ErrKeyCertMismatch) {
+						return nil, err
+					}
 					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
 						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 				}
@@ -782,7 +818,10 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 					return nil, err
 				}
 			}
-			if signer, err = ca.getSignerFor(ctx, identity); err != nil {
+			if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
+				if errors.Is(err, ErrKeyCertMismatch) {
+					return nil, err
+				}
 				return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
 					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
 			}
