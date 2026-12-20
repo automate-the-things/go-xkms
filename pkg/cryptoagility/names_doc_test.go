@@ -1,6 +1,7 @@
 package cryptoagility
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -73,21 +74,33 @@ func canonicalTableNames(t *testing.T) (map[Kind][]string, string) {
 // doc table cannot drift apart.
 func TestNames_MatchTheCanonicalTable(t *testing.T) {
 	table, pqSignatures := canonicalTableNames(t)
-	keyAlgorithms := map[string]bool{}
-	for _, n := range table[KindKeyAlgorithm] {
-		keyAlgorithms[n] = true
-	}
 	if !strings.Contains(pqSignatures, "named by their key algorithm") {
 		t.Fatalf("the signature row no longer says post-quantum signatures are named by their key algorithm: %q", pqSignatures)
 	}
-	for kind, want := range contractNames() {
+	for _, f := range canonicalNameFaults(table, contractNames()) {
+		t.Error(f)
+	}
+}
+
+// canonicalNameFaults reports each way the contract list differs from the
+// canonical table. The table names post-quantum signatures by their key
+// algorithm, so the contract's ML-DSA signatures must equal the table's
+// ML-DSA key algorithms, both ways: one the code drops is a fault, as is one
+// the table has no key algorithm for.
+func canonicalNameFaults(table, contract map[Kind][]string) []string {
+	var faults []string
+	var tableMLDSA []string
+	for _, n := range table[KindKeyAlgorithm] {
+		if strings.HasPrefix(n, "ML-DSA-") {
+			tableMLDSA = append(tableMLDSA, n)
+		}
+	}
+	for _, kind := range sortedKinds(contract) {
 		got := append([]string(nil), table[kind]...)
-		var expect []string
-		for _, n := range want {
+		var expect, mldsa []string
+		for _, n := range contract[kind] {
 			if kind == KindSignature && strings.HasPrefix(n, "ML-DSA-") {
-				if !keyAlgorithms[n] {
-					t.Errorf("signature %s is not a key algorithm of the canonical table", n)
-				}
+				mldsa = append(mldsa, n)
 				continue
 			}
 			expect = append(expect, n)
@@ -95,7 +108,57 @@ func TestNames_MatchTheCanonicalTable(t *testing.T) {
 		sort.Strings(got)
 		sort.Strings(expect)
 		if strings.Join(got, ",") != strings.Join(expect, ",") {
-			t.Errorf("%s: canonical table lists %v, contract list has %v", kind, got, expect)
+			faults = append(faults, fmt.Sprintf("%s: canonical table lists %v, contract list has %v", kind, got, expect))
 		}
+		if kind == KindSignature {
+			want := append([]string(nil), tableMLDSA...)
+			sort.Strings(want)
+			sort.Strings(mldsa)
+			if strings.Join(mldsa, ",") != strings.Join(want, ",") {
+				faults = append(faults, fmt.Sprintf("%s: post-quantum signatures %v, want the table's ML-DSA key algorithms %v", kind, mldsa, want))
+			}
+		}
+	}
+	return faults
+}
+
+func sortedKinds(m map[Kind][]string) []Kind {
+	out := make([]Kind, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// TestNames_CanonicalCheckCatchesARemovedMLDSASignature drops each ML-DSA
+// signature from the contract list in turn and requires the canonical-name
+// check to report it, and requires it to report an ML-DSA signature the
+// table has no key algorithm for.
+func TestNames_CanonicalCheckCatchesARemovedMLDSASignature(t *testing.T) {
+	table, _ := canonicalTableNames(t)
+	if faults := canonicalNameFaults(table, contractNames()); len(faults) != 0 {
+		t.Fatalf("unaltered contract list: %v", faults)
+	}
+	sigs := contractNames()[KindSignature]
+	var removed int
+	for i, n := range sigs {
+		if !strings.HasPrefix(n, "ML-DSA-") {
+			continue
+		}
+		removed++
+		contract := contractNames()
+		contract[KindSignature] = append(append([]string(nil), sigs[:i]...), sigs[i+1:]...)
+		if faults := canonicalNameFaults(table, contract); len(faults) == 0 {
+			t.Errorf("contract list without signature %s passed the canonical-name check", n)
+		}
+	}
+	if removed == 0 {
+		t.Fatal("the contract list has no ML-DSA signature to remove")
+	}
+	contract := contractNames()
+	contract[KindSignature] = append(append([]string(nil), sigs...), "ML-DSA-99")
+	if faults := canonicalNameFaults(table, contract); len(faults) == 0 {
+		t.Error("contract list with signature ML-DSA-99, which the table has no key algorithm for, passed the canonical-name check")
 	}
 }

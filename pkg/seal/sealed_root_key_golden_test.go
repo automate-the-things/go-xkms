@@ -89,12 +89,27 @@ func readSealedRootKeyGolden(t *testing.T, path string, id StrategyID, fields, m
 // sealedRootKeyFieldFaults decodes a stored sealed root key and reports each
 // way it differs from the envelope version, the strategy id, and exactly the
 // hardware payload fields and metadata keys given.
+// sealedRootKeyEnvelopeFields are the JSON fields a seal strategy writes in
+// the stored sealed root key: a field lost from the envelope (the creation
+// timestamp among them) changes the stored format.
+var sealedRootKeyEnvelopeFields = []string{"strategy", "version", "hardware_payload", "created_at"}
+
 func sealedRootKeyFieldFaults(raw []byte, id StrategyID, fields, metadata []string) (*SealedRootKey, []string, error) {
 	var sealed SealedRootKey
 	if err := json.Unmarshal(raw, &sealed); err != nil {
 		return nil, nil, fmt.Errorf("decode sealed root key: %w", err)
 	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, nil, fmt.Errorf("decode sealed root key envelope: %w", err)
+	}
 	var faults []string
+	if got, want := sortedKeys(envelope), sortedCopy(sealedRootKeyEnvelopeFields); !equalStrings(got, want) {
+		faults = append(faults, fmt.Sprintf("envelope fields = %v, want %v", got, want))
+	}
+	if sealed.CreatedAt.IsZero() {
+		faults = append(faults, "created_at is missing or zero")
+	}
 	if sealed.Version != sealedRootKeyVersion {
 		faults = append(faults, fmt.Sprintf("version = %d, want %d", sealed.Version, sealedRootKeyVersion))
 	}
@@ -222,7 +237,7 @@ type fixedPayloadStrategy struct {
 }
 
 func (f fixedPayloadStrategy) SealRootKey(context.Context, []byte, Credentials) (*SealedRootKey, error) {
-	return &SealedRootKey{Strategy: f.id, Version: sealedRootKeyVersion, HardwarePayload: []byte(f.payload)}, nil
+	return &SealedRootKey{Strategy: f.id, Version: sealedRootKeyVersion, HardwarePayload: []byte(f.payload), CreatedAt: time.Now().UTC()}, nil
 }
 
 func (fixedPayloadStrategy) UnsealRootKey(context.Context, *SealedRootKey, Credentials) ([]byte, error) {
@@ -257,4 +272,75 @@ func TestSealerFieldFaults_ChecksTheFreshBlob(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSealedRootKeyFieldFaults_LostCreationTimestamp holds each committed
+// sealed root key golden to its envelope fields: the same blob with
+// created_at removed, zeroed or renamed is reported, and the unaltered blob
+// is not.
+func TestSealedRootKeyFieldFaults_LostCreationTimestamp(t *testing.T) {
+	goldens := []struct {
+		file string
+		id   StrategyID
+	}{
+		{"sealed-root-key-tpm2-v1.json", StrategyTPM2},
+		{"sealed-root-key-pkcs11-v1.json", StrategyPKCS11},
+		{"sealed-root-key-awskms-v1.json", StrategyAWSKMS},
+	}
+	for _, g := range goldens {
+		t.Run(g.file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "stored-format", g.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, faults := envelopeFaults(t, raw, g.id); len(faults) != 0 {
+				t.Fatalf("unaltered golden: %v", faults)
+			}
+			alter := map[string]func(map[string]json.RawMessage){
+				"removed": func(m map[string]json.RawMessage) { delete(m, "created_at") },
+				"zeroed":  func(m map[string]json.RawMessage) { m["created_at"] = json.RawMessage(`"0001-01-01T00:00:00Z"`) },
+				"renamed": func(m map[string]json.RawMessage) { m["sealed_at"] = m["created_at"]; delete(m, "created_at") },
+			}
+			for name, f := range alter {
+				var m map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &m); err != nil {
+					t.Fatal(err)
+				}
+				f(m)
+				altered, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, faults := envelopeFaults(t, altered, g.id); len(faults) == 0 {
+					t.Errorf("created_at %s: no fault reported", name)
+				}
+			}
+		})
+	}
+}
+
+// envelopeFaults runs the field check on raw with the hardware payload's own
+// fields and metadata keys as the expected ones, so only the envelope is
+// under test.
+func envelopeFaults(t *testing.T, raw []byte, id StrategyID) (*SealedRootKey, []string) {
+	t.Helper()
+	var sealed SealedRootKey
+	if err := json.Unmarshal(raw, &sealed); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(sealed.HardwarePayload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]json.RawMessage
+	if rawMeta, ok := payload["metadata"]; ok {
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, faults, err := sealedRootKeyFieldFaults(raw, id, sortedKeys(payload), sortedKeys(meta))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, faults
 }
