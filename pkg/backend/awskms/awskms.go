@@ -728,8 +728,12 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		return err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
-	if _, _, _, found, err := b.readRecord(ctx, ref); err != nil || found {
+	_, _, _, found, err := b.readRecord(ctx, ref)
+	if err != nil {
 		return err
+	}
+	if found && expected == nil {
+		return nil
 	}
 
 	wantSpec, err := b.getKeySpec(attrs)
@@ -772,6 +776,12 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		if !ok || !eq.Equal(got) {
 			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: aliasName + " does not hold the expected public key"}
 		}
+	}
+	if found {
+		// A retry of an adoption whose record is already written: the key
+		// was checked against expected above, so the retry reports success
+		// only when the recorded key is the one the caller expects.
+		return nil
 	}
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
