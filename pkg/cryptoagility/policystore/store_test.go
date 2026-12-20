@@ -333,7 +333,6 @@ func TestStore_PutTenantFenceFirstWriteUndone(t *testing.T) {
 	assert.Empty(t, got.Policy.Uses)
 }
 
-
 // TestStore_InterruptedOperatorWriteRecoveredByTheNextOne: an operator write
 // that stops after staging (a crash between stage and commit) is never
 // visible, refuses tenant writes with ErrRevisionConflict naming the staged
