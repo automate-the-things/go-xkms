@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -38,7 +39,9 @@ const sealingAEAD = cryptoagility.Name(types.AEADAES256GCM)
 // policy allows, the issuer of every tenant, whose certificate-issuer
 // signature it must still allow (tenantIssuersPermitted), and the sealing
 // key of every backend that seals, whose AEAD the stored-secret use must
-// still allow. The error names the key.
+// still allow, and the same CA key as the transparency log's head signer,
+// whose head signature the log use must still allow (logSignerPermitted).
+// The error names the key.
 func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cryptoagility.Policy) error {
 	if ca := s.ca.load(); ca != nil && ca.IsInitialized() {
 		cert, err := ca.CACertificate()
@@ -46,6 +49,9 @@ func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cry
 			return fmt.Errorf("check the CA key against the crypto policy: %w", err)
 		}
 		if err := caKeyPermitted(cert, policy); err != nil {
+			return err
+		}
+		if err := logSignerPermitted(cert, policy); err != nil {
 			return err
 		}
 	}
@@ -137,6 +143,45 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseSignedDocument)
 	}
 	return issuerPermitted(cert, key, policy)
+}
+
+// logSignerPermitted refuses policy when the transparency-log use would
+// not allow the head signature the CA key of cert signs: the log's heads
+// are signed by the service-wide CA key (pkg/ca/tlog), with Ed25519 under
+// an Ed25519 key and ECDSA with SHA-256 under a P-256 key. A key of
+// another type signs no head, so no log runs under it and the policy
+// retires nothing the log uses.
+func logSignerPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error {
+	if cert == nil {
+		return nil
+	}
+	var head types.SignatureAlgorithmName
+	switch pub := cert.PublicKey.(type) {
+	case ed25519.PublicKey:
+		head = types.SigEd25519
+	case *ecdsa.PublicKey:
+		if pub.Curve != elliptic.P256() {
+			return nil
+		}
+		head = types.SigECDSAWithSHA256
+	default:
+		return nil
+	}
+	key := fmt.Sprintf("transparency-log signer, the CA key of %q,", cert.Subject.CommonName)
+	logKey, err := cryptoagility.KeyFromPublic(cert.PublicKey)
+	if err != nil {
+		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseTransparencyLogSignature,
+		cryptoagility.NewSet(cryptoagility.Name(head)), policy, nil, logKey)
+	if err != nil {
+		return err
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("%w: the %s signs log heads with %s, which use %s would no longer allow",
+			ErrInvalidCryptoPolicy, key, head, cryptoagility.UseTransparencyLogSignature)
+	}
+	return nil
 }
 
 // issuerSignatures are the signatures a CA issues certificates with, one

@@ -399,6 +399,48 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature(t *testing.T) {
 	assert.NoError(t, err, "a policy that leaves the CA's issuer signature allowed is written")
 }
 
+// TestCryptoPolicy_OperatorCannotRetireTheLogSignature: the transparency
+// log's heads are signed by the CA key, so retiring the head signature that
+// key makes (ECDSA with SHA-256 under P-256, Ed25519 under Ed25519) for the
+// transparency-log use is refused before the policy is saved; retiring a
+// signature the log does not make is written (finding 4 of #3319 round 13).
+func TestCryptoPolicy_OperatorCannotRetireTheLogSignature(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	retire := func(name types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+			Use:     string(cryptoagility.UseTransparencyLogSignature),
+			Retired: []transport.CryptoPolicyRetirement{{Name: string(name)}},
+		}}}
+	}
+	for _, tc := range []struct {
+		desc         string
+		key          crypto.Signer
+		head, unused types.SignatureAlgorithmName
+	}{
+		{"P-256", ecKey, types.SigECDSAWithSHA256, types.SigEd25519},
+		{"Ed25519", edKey, types.SigEd25519, types.SigECDSAWithSHA256},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			svc := newCryptoPolicyService(t)
+			svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Log Root", tc.key)})
+
+			_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(tc.head))
+			require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+			assert.Contains(t, err.Error(), "transparency-log signer")
+			assert.Contains(t, err.Error(), string(tc.head))
+			got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+			require.NoError(t, err)
+			assert.Zero(t, got.Revision, "the refused policy was not written")
+
+			_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(tc.unused))
+			assert.NoError(t, err, "a policy that leaves the log's head signature allowed is written")
+		})
+	}
+}
+
 // TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
 // CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
 // minimum modulus and a 128-bit minimum strength, which a key rated at the
