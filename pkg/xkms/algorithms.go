@@ -179,10 +179,12 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 // default each use would really
 // select: the format's own value of a use whose default it is, when the
 // policies permit it (cryptoagility.ErrFormatDefault), and for a use whose
-// default is the signing key's algorithm the name chosen under signer, the
-// CA key that signs certificates and transparency-log heads. With no signer
-// such a use reports no default. A nil policy limits nothing.
-func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+// default is the signing key's algorithm the name chosen under that key:
+// issuer, the key of the CA that signs the tenant's certificates, for the
+// certificate-issuer use, and logSigner, the key that signs
+// transparency-log heads, for the log use. With no such key the use
+// reports no default. A nil policy limits nothing.
+func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
 	supported := supportedSet(resp)
 	keys := declaredKeys(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
@@ -206,6 +208,10 @@ func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, 
 		}
 		slices.Sort(names)
 		au := types.AllowedUse{Use: string(use), Allowed: names}
+		signer := logSigner
+		if use == cryptoagility.UseCertificateIssuerSignature {
+			signer = issuer
+		}
 		au.Default = useDefault(use, allowed, operator, tenantPolicy, signer)
 		out.Uses = append(out.Uses, au)
 	}

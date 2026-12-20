@@ -15,11 +15,14 @@ package xkms
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rand"
+	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -156,7 +159,7 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 		{Algorithm: string(types.QuantumAlgorithmMLDSA87), PostQuantum: true},
 	}, Signatures: []string{
 		string(types.SigEd25519), string(types.SigECDSAWithSHA384), string(types.QuantumAlgorithmMLDSA87)}}
-	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer)
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer, signer)
 	require.NoError(t, err)
 	byUse := make(map[string]string)
 	for _, u := range got.Uses {
@@ -165,6 +168,59 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	for _, u := range []cryptoagility.Use{cryptoagility.UseCertificateIssuerSignature, cryptoagility.UseTransparencyLogSignature} {
 		assert.Equal(t, string(types.SigEd25519), byUse[string(u)], "%s takes the CA key's algorithm, not the strongest name", u)
 	}
+}
+
+// issuerRecordsFake resolves each tenant's signing CA certificate, or
+// fails for a tenant it has none for.
+type issuerRecordsFake struct {
+	TenantRecords
+	certs map[string]*x509.Certificate
+}
+
+func (f *issuerRecordsFake) GetTenantSigningCA(_ context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
+	cert, ok := f.certs[tenantID]
+	if !ok {
+		return nil, nil, errors.New("no signing CA")
+	}
+	return nil, cert, nil
+}
+
+// TestAlgorithms_IssuerDefaultIsTheTenantsCA: the certificate-issuer
+// default is chosen under the key of the CA that signs the caller's
+// tenant's certificates, not the service-wide CA's, while the
+// transparency-log default stays with the service-wide CA key.
+func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
+	globalKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, tenantKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", globalKey)})
+	global := svc.signerKey()
+	require.NotNil(t, global)
+	assert.Equal(t, global, svc.tenantIssuerKey(context.Background(), "tenant-a"),
+		"without tenant records the service-wide CA signs every certificate")
+
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{
+		"tenant-a": selfSignedCA(t, "Tenant A Root", tenantKey),
+	}})
+	issuer := svc.tenantIssuerKey(context.Background(), "tenant-a")
+	require.NotNil(t, issuer)
+	assert.Equal(t, cryptoagility.Name(types.AlgorithmEd25519), issuer.Algorithm, "the tenant's own CA key")
+	assert.Nil(t, svc.tenantIssuerKey(context.Background(), "tenant-b"), "an unresolved tenant CA gives no key")
+
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmEd25519.String()},
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}},
+	}, Signatures: []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256)}}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, issuer, global)
+	require.NoError(t, err)
+	byUse := make(map[string]string)
+	for _, u := range got.Uses {
+		byUse[u.Use] = u.Default
+	}
+	assert.Equal(t, string(types.SigEd25519), byUse[string(cryptoagility.UseCertificateIssuerSignature)])
+	assert.Equal(t, string(types.SigECDSAWithSHA256), byUse[string(cryptoagility.UseTransparencyLogSignature)])
 }
 
 // TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces: the
@@ -197,7 +253,7 @@ func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 		{"RSA-3072", &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072},
 			"", string(types.SigSHA256WithRSA)},
 	} {
-		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, c.key)
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, c.key, c.key)
 		require.NoError(t, err)
 		byUse := make(map[string]string)
 		for _, u := range got.Uses {
@@ -225,7 +281,7 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 			{Algorithm: types.AlgorithmEd25519.String()},
 			{Algorithm: types.AlgorithmRSA.String(), KeySizes: []int{types.RSAKeySize3072}},
 		}}
-	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil)
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
 	require.NoError(t, err)
 	byUse := make(map[string][]string)
 	for _, u := range got.Uses {
@@ -250,7 +306,7 @@ func TestAlgorithms_IssuerSignaturesFollowTheDeclaredKeys(t *testing.T) {
 	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
 	issuer := func(op *cryptoagility.Policy, signing ...types.AlgorithmInfo) []string {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", op, nil, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
@@ -279,7 +335,7 @@ func TestAlgorithms_LogSignaturesFollowTheDeclaredKeys(t *testing.T) {
 	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
 	logUse := func(signing ...types.AlgorithmInfo) []string {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseTransparencyLogSignature) {
@@ -310,7 +366,7 @@ func TestAlgorithms_TokenSignaturesNeedADeclaredKey(t *testing.T) {
 	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
 	tokenUse := func(signing ...types.AlgorithmInfo) types.AllowedUse {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseServiceAccountToken) {
@@ -344,7 +400,7 @@ func TestAlgorithms_KeyDerivedDefaultIsInTheAllowedList(t *testing.T) {
 		{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize3072},
 		{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP384)},
 	} {
-		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer)
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, signer, signer)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if cryptoagility.Use(u.Use).DefaultSource() != cryptoagility.DefaultFromKey || u.Default == "" {
@@ -353,8 +409,8 @@ func TestAlgorithms_KeyDerivedDefaultIsInTheAllowedList(t *testing.T) {
 			assert.Contains(t, u.Allowed, u.Default, "%s under %s %s", u.Use, signer.Algorithm, signer.Curve)
 		}
 	}
-	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil,
-		&cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)})
+	p256CA := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)}
+	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, p256CA, p256CA)
 	require.NoError(t, err)
 	for _, u := range got.Uses {
 		if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
@@ -376,7 +432,7 @@ func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
 		string(types.SigSHA512WithRSA)}}
 	rsaKey := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 3072}
 	certDefault := func(op *cryptoagility.Policy) string {
-		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, rsaKey)
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, rsaKey, rsaKey)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
@@ -401,7 +457,7 @@ func TestAlgorithms_CertificateDefaultIsTheIssuerSelectionOrNone(t *testing.T) {
 // retired format default is not reported as the default.
 func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 	byUse := func(op *cryptoagility.Policy) map[string]types.AllowedUse {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, nil, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		out := make(map[string]types.AllowedUse)
 		for _, u := range got.Uses {
@@ -440,7 +496,7 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 // no key size the cipher takes neither default is reported.
 func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	defaults := func(op, tn *cryptoagility.Policy) (string, string) {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil, nil)
 		require.NoError(t, err)
 		var cipher, size string
 		for _, u := range got.Uses {
@@ -500,7 +556,7 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 // nor the key size default with no permitted cipher: neither is reported.
 func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 	luks2 := func(op, tn *cryptoagility.Policy) (cipher, size types.AllowedUse) {
-		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil)
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			switch cryptoagility.Use(u.Use) {
@@ -538,7 +594,7 @@ func TestAlgorithms_CertificateKeyAndCurveDefaultsAreOneKey(t *testing.T) {
 		Curves:    []string{string(types.CurveP256), string(types.CurveP384)}, Backends: []string{"tpm2"},
 	}}}
 	defaults := func(op *cryptoagility.Policy) (string, string) {
-		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil)
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		var alg, curve string
 		for _, u := range got.Uses {
@@ -623,7 +679,7 @@ func TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys(t *testing.T) {
 			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigEd25519),
 		}
 		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: minStrength}}}
-		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil)
+		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseSignedDocument) {

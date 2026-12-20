@@ -15,6 +15,8 @@ package xkms
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -157,13 +159,42 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	return allowedAlgorithms(resp, tenant, operator, tenantPolicy, s.signerKey())
+	return allowedAlgorithms(resp, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
 }
 
-// signerKey is the CA key that signs certificates and transparency-log
-// heads, as the policies rate it, for the defaults of the uses that take
-// that key's algorithm; nil when no CA is initialized or its key cannot be
-// read or rated.
+// tenantSigningCAs is the optional part of TenantRecords that resolves the
+// CA signing a tenant's certificates: the tenant's default intermediate,
+// another intermediate or its root, else the global CA, as ACME issuance
+// does (pkg/acme/admin TenantAwareAdminService.GetTenantSigningCA).
+type tenantSigningCAs interface {
+	GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error)
+}
+
+// tenantIssuerKey is the key of the CA that signs the tenant's
+// certificates, as the policies rate it, for the certificate-issuer
+// default. With tenant records that resolve a tenant's signing CA it is
+// that CA's key, and nil when it cannot be resolved; without them every
+// certificate is signed by the service-wide CA (signerKey).
+func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *cryptoagility.Key {
+	records, ok := s.tenantRecords.load().(tenantSigningCAs)
+	if !ok {
+		return s.signerKey()
+	}
+	_, cert, err := records.GetTenantSigningCA(ctx, tenant)
+	if err != nil || cert == nil {
+		return nil
+	}
+	key, err := cryptoagility.KeyFromPublic(cert.PublicKey)
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+// signerKey is the service-wide CA key, as the policies rate it: the key
+// that signs transparency-log heads, and certificates when no tenant
+// records resolve a tenant's own CA (tenantIssuerKey); nil when no CA is
+// initialized or its key cannot be read or rated.
 func (s *XKMSService) signerKey() *cryptoagility.Key {
 	ca := s.ca.load()
 	if ca == nil || !ca.IsInitialized() {
