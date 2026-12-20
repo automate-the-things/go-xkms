@@ -286,6 +286,19 @@ func TestKeyDerivedAllowed_FilteredByKeyAlgorithm(t *testing.T) {
 // TestSignerCapabilities_ChooseAndKeyless: Choose never picks a name the
 // use's signer cannot make (an RSA CA issues with SHA-256 with RSA, not
 // RSA-PSS), and a keyless Allowed holds only names the signer makes.
+// TestChoose_KeyDerivedUseWithoutKeyHasNoDefault: the certificate issuer
+// and log head signatures are the key's own, so with no key Choose
+// returns no default (ErrNoAllowedAlgorithm), as discovery does, even
+// over a nonempty allowed set (finding 9 of #3319 round 11).
+func TestChoose_KeyDerivedUseWithoutKeyHasNoDefault(t *testing.T) {
+	allowed := NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigSHA256WithRSA))
+	for _, u := range []Use{UseCertificateIssuerSignature, UseTransparencyLogSignature} {
+		if got, err := Choose(u, allowed, nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("%s: Choose with no key = %q, %v; want ErrNoAllowedAlgorithm", u, got, err)
+		}
+	}
+}
+
 func TestSignerCapabilities_ChooseAndKeyless(t *testing.T) {
 	rsaKey := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}
 	pss := Name(types.SigSHA256WithRSAPSS)

@@ -494,12 +494,17 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 // (not supported, retired, outside an Allowed list, a minimum or a class
 // it misses), the use takes the strongest allowed name as any other does.
 // A use whose default is the key's algorithm (DefaultFromKey) takes the
-// strongest name allowed under that key. An invalid policy or an unrated
-// key is an error, as in Allowed.
+// strongest name allowed under that key, and with no key it has no
+// default (ErrNoAllowedAlgorithm), as discovery reports none without a
+// signer: a name chosen with no key may be one the key cannot produce. An
+// invalid policy or an unrated key is an error, as in Allowed.
 func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, error) {
 	op, tn, keyBits, err := validatedCall(use, operator, tenant, key)
 	if err != nil {
 		return "", err
+	}
+	if key == nil && use.DefaultSource() == DefaultFromKey {
+		return "", fmt.Errorf("%w: use %s: no key to derive the default from", ErrNoAllowedAlgorithm, use)
 	}
 	if formatPermitted(use, allowed, op, tn, key, keyBits) {
 		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
