@@ -1503,6 +1503,13 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
+		// An ENCRYPT_DECRYPT key is the AES-256-GCM key GenerateSymmetricKey
+		// creates (GOOGLE_SYMMETRIC_ENCRYPTION); its listed attributes name
+		// that algorithm so GetSymmetricKey accepts them for any tenant.
+		if key.Purpose == kmspb.CryptoKey_ENCRYPT_DECRYPT {
+			attrs.SymmetricAlgorithm = types.SymmetricAES256GCM
+		}
+
 		// Exportable is unconditionally false and Sensitive is unconditionally
 		// true for every key this backend enumerates (go-xkms#932).
 		// Capabilities().Export is false unconditionally, and
