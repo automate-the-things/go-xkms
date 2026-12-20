@@ -169,6 +169,25 @@ var wrapAESKeyBits = map[Name]int{
 	Name(types.WrapAES256KWP): 256,
 }
 
+// keyServiceWraps are the key wraps the key service's WrapKeyByID
+// performs between two of its keys (pkg/xkms wrapMechanisms, less the
+// SHA-1 OAEP it always refuses). A key-service wrap outside them, such as
+// RSA_AES_KEY_WRAP_SHA_256, is never usable under a key, so discovery
+// does not offer a wrap the service would reject.
+var keyServiceWraps = map[Name]bool{
+	Name(types.WrapAESKW):         true,
+	Name(types.WrapAESKWP):        true,
+	Name(types.WrapAES128KWP):     true,
+	Name(types.WrapAES256KWP):     true,
+	Name(types.WrapAESGCM):        true,
+	Name(types.WrapAESCBC):        true,
+	Name(types.WrapAESCBCPad):     true,
+	Name(types.WrapRSAPKCS1v15):   true,
+	Name(types.WrapRSAOAEPSHA256): true,
+	Name(types.WrapRSAOAEPSHA384): true,
+	Name(types.WrapRSAOAEPSHA512): true,
+}
+
 func usesRSA(kind Kind, name Name) bool {
 	if kind == KindSignature && strings.Contains(string(name), hybridSeparator) {
 		h, err := ParseHybrid(string(name))
@@ -222,6 +241,9 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 			return false
 		}
 		if bits, sized := wrapAESKeyBits[name]; sized && kind == KindKeyWrap && k.Bits != bits {
+			return false
+		}
+		if use == UseKeyServiceWrap && kind == KindKeyWrap && !keyServiceWraps[name] {
 			return false
 		}
 		return curve == "" || curve == k.Curve

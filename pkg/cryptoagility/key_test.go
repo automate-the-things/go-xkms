@@ -187,6 +187,21 @@ func TestAllowed_SizedKeyWrapMatchesTheKeySize(t *testing.T) {
 	}
 }
 
+// TestAllowed_KeyServiceWrapIsOneWrapKeyByIDPerforms: under an RSA key a
+// key-service wrap admits RSA-OAEP, which WrapKeyByID performs, and not
+// RSA_AES_KEY_WRAP_SHA_256, which it rejects (finding 8 of #3319 round
+// 12).
+func TestAllowed_KeyServiceWrapIsOneWrapKeyByIDPerforms(t *testing.T) {
+	supported := NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAAESKWSHA256))
+	got, err := Allowed(UseKeyServiceWrap, supported, nil, nil, &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got.Contains(Name(types.WrapRSAOAEPSHA256)) {
+		t.Errorf("allowed %v, want only %s", got, types.WrapRSAOAEPSHA256)
+	}
+}
+
 // TestAllowed_CertificateKeyAndCurveMatchTheKey: a certificate key
 // algorithm or curve policy evaluated with a key admits only the key's own
 // algorithm and curve, never an unrelated one.
