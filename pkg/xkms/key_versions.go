@@ -680,14 +680,14 @@ func (s *XKMSService) tpmPolicyOf(ctx context.Context, cur *types.KeyAttributes)
 	return assignment.Policy, nil
 }
 
-// deleteAllVersions deletes k's record and then every backend key of k --
-// each version, and any key an interrupted rotation left -- newest first.
+// deleteVersionsLocked deletes k's record and then every backend key of k --
+// each version, and any key an interrupted rotation left -- newest first. The
+// caller holds k's version lock.
 //
 // The record goes first. A failure part-way through the keys then leaves
 // versions with no record, which resolve as an unrotated key and are all
 // deleted again by a retry; the other order could leave a record naming keys
 // that no longer exist, which a new key of the same ID would inherit.
-// deleteVersionsLocked is deleteAllVersions for a caller holding k's version lock.
 func (s *XKMSService) deleteVersionsLocked(ctx context.Context, k *versionedKey) error {
 	if store := s.keyVersions.load(); store != nil {
 		if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
