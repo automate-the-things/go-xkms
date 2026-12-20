@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 
@@ -39,10 +40,12 @@ func tenantCtx(ctx context.Context, tenantID string) (context.Context, error) {
 // fakeVlog is an in-memory VlogClient whose logs are per tenant, the
 // tenant taken from the call's context. A call without a tenant fails.
 type fakeVlog struct {
-	mu        sync.Mutex
-	logs      map[string]map[string][][]byte
-	creates   int
-	calls     int
+	mu      sync.Mutex
+	logs    map[string]map[string][][]byte
+	creates int
+	calls   int
+	// origins records each create request's log origin.
+	origins   []string
 	createErr error
 	listErr   error
 	appendErr error
@@ -73,6 +76,7 @@ func (f *fakeVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) 
 		return nil, err
 	}
 	f.creates++
+	f.origins = append(f.origins, req.Origin)
 	if f.raceCreate {
 		f.raceCreate = false
 		logs[req.Log] = [][]byte{}
@@ -216,6 +220,10 @@ func TestIssuanceLog_TenantIsolation(t *testing.T) {
 	}
 	if f.creates != 3 {
 		t.Fatalf("logs created %d times, want one per tenant (3)", f.creates)
+	}
+	wantOrigins := []string{IssuanceLogOrigin("tenant-a"), IssuanceLogOrigin("tenant-b"), IssuanceLogOrigin(SystemTenant)}
+	if !slices.Equal(f.origins, wantOrigins) {
+		t.Fatalf("create origins %q, want %q (one origin per tenant log)", f.origins, wantOrigins)
 	}
 }
 
