@@ -505,7 +505,19 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 // that take no curve or have one that fits; with no such pair neither
 // default is reported. A key default that takes no curve (RSA), as given
 // or as chosen, reports no curve default, so RSA is never paired with an
-// ECDSA curve, and with no key default no curve default is reported.
+// ECDSA curve, and with no key default no curve default is reported. Only
+// a key the certificate profile certifies (certificateSubjectKeys) is a
+// key default: an ML-KEM key cannot sign its CSR, so it is never chosen,
+// and with no such key neither default is reported.
+// certificateSubjectKeys are the subject key algorithms the unit
+// certificate profile certifies (pkg/ca NewX509SVIDProfile: ECDSA, RSA and
+// Ed25519); every one of them signs the CSR that requests it.
+var certificateSubjectKeys = map[string]bool{
+	string(types.AlgorithmECDSA):   true,
+	string(types.AlgorithmRSA):     true,
+	string(types.AlgorithmEd25519): true,
+}
+
 func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var keyUse, curveUse *types.AllowedUse
 	for i := range out.Uses {
@@ -555,17 +567,18 @@ func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenan
 		curveUse.Default = ""
 		return
 	}
-	if !onCurve(alg) {
+	subject := certificateSubjectKeys[alg]
+	if subject && !onCurve(alg) {
 		curveUse.Default = ""
 		return
 	}
-	if curve != "" && fits(alg, curve) {
+	if subject && curve != "" && fits(alg, curve) {
 		return
 	}
-	if len(curvesFor(alg)) == 0 {
+	if !subject || len(curvesFor(alg)) == 0 {
 		algs := make(cryptoagility.Set)
 		for _, a := range keyUse.Allowed {
-			if !onCurve(a) || len(curvesFor(a)) > 0 {
+			if certificateSubjectKeys[a] && (!onCurve(a) || len(curvesFor(a)) > 0) {
 				algs[cryptoagility.Name(a)] = struct{}{}
 			}
 		}

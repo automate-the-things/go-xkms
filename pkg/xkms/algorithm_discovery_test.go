@@ -863,6 +863,35 @@ func TestAlgorithms_NoCertificateKeyMeansNoCurveDefault(t *testing.T) {
 	assert.Empty(t, curve, "no certificate key reports no curve")
 }
 
+// TestAlgorithms_CertificateKeyDefaultIsASubjectKey: only a key the
+// certificate profile certifies (ECDSA, RSA, Ed25519) is a unit
+// certificate key default (finding 6 of #3319 round 13). An ML-KEM key
+// declared beside a P-256 ECDSA key whose curve is retired is never the
+// fallback, and an ML-KEM selection gives way to an allowed RSA key.
+func TestAlgorithms_CertificateKeyDefaultIsASubjectKey(t *testing.T) {
+	const mlkem = "ML-KEM-768"
+	retiredCurve := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseUnitCertificateCurve,
+		Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(types.CurveP256)}}}}}
+	out := &types.AllowedAlgorithms{Uses: []types.AllowedUse{
+		{Use: string(cryptoagility.UseUnitCertificateKey), Default: string(types.AlgorithmECDSA),
+			Allowed: []string{string(types.AlgorithmECDSA), mlkem}},
+		{Use: string(cryptoagility.UseUnitCertificateCurve), Default: string(types.CurveP256),
+			Allowed: []string{string(types.CurveP256)}},
+	}}
+	compatibleCertificateDefaults(out, retiredCurve, nil)
+	assert.Empty(t, out.Uses[0].Default, "ML-KEM is no certificate key default")
+	assert.Empty(t, out.Uses[1].Default)
+
+	out = &types.AllowedAlgorithms{Uses: []types.AllowedUse{
+		{Use: string(cryptoagility.UseUnitCertificateKey), Default: mlkem,
+			Allowed: []string{mlkem, string(types.AlgorithmRSA)}},
+		{Use: string(cryptoagility.UseUnitCertificateCurve), Allowed: []string{string(types.CurveP256)}},
+	}}
+	compatibleCertificateDefaults(out, nil, nil)
+	assert.Equal(t, string(types.AlgorithmRSA), out.Uses[0].Default)
+	assert.Empty(t, out.Uses[1].Default)
+}
+
 // A service built with NewService, the embedded entry point, discovers
 // from its own backends, not the process-wide service's: with no global
 // service it still advertises its CA key's issuer signature and default.
