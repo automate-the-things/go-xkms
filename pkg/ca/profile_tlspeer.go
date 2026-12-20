@@ -80,8 +80,8 @@ func (p *tlsPeerProfile) MaxLifetime() time.Duration { return tlsPeerMaxLifetime
 // Apply refuses a certificate request that asks for a CA, then applies the
 // profile's usages with cA false.
 func (p *tlsPeerProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
-	if request != nil && (request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero) {
-		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the request asks for a CA certificate"}
+	if err := p.validateRequest(request); err != nil {
+		return err
 	}
 	if err := p.baseProfile.Apply(template, request); err != nil {
 		return err
@@ -89,6 +89,16 @@ func (p *tlsPeerProfile) Apply(template *x509.Certificate, request *CertificateR
 	template.IsCA = false
 	template.MaxPathLen = 0
 	template.MaxPathLenZero = false
+	return nil
+}
+
+// validateRequest implements requestValidator: a certificate request that
+// asks for a CA, by IsCA or a path length, is refused before any key is
+// generated for it.
+func (p *tlsPeerProfile) validateRequest(request *CertificateRequest) error {
+	if request != nil && (request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero) {
+		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the request asks for a CA certificate"}
+	}
 	return nil
 }
 

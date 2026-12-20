@@ -21,10 +21,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -205,4 +207,60 @@ func TestTLSPeer_ValidityCap(t *testing.T) {
 		_, err = issue(maxDays)
 		require.NoError(t, err)
 	})
+}
+
+// TestTLSPeer_RefusesBeforeKeyGeneration checks that IssueCertificateWithProfile
+// refuses a CA request, or a lifetime above the maximum, under tls-peer before
+// the CA's keystore generates a key, so a refusal leaves the keystore
+// unchanged; the same request asking for a leaf is issued.
+func TestTLSPeer_RefusesBeforeKeyGeneration(t *testing.T) {
+	c := setupTestCA(t)
+	counting := countKeyGenerations(c)
+	maxDays := int(tlsPeerMaxLifetime / (24 * time.Hour))
+	attrsFor := func(cn string) *types.KeyAttributes {
+		return &types.KeyAttributes{
+			CN:            cn,
+			StoreType:     types.StoreSoftware,
+			KeyType:       types.KeyTypeTLS,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		}
+	}
+	refused := map[string]struct {
+		request  CertificateRequest
+		sentinel error
+	}{
+		"IsCA":             {CertificateRequest{IsCA: true, Valid: 30}, ErrCARequestNotPermitted},
+		"path length":      {CertificateRequest{MaxPathLen: 1, Valid: 30}, ErrCARequestNotPermitted},
+		"path length zero": {CertificateRequest{MaxPathLenZero: true, Valid: 30}, ErrCARequestNotPermitted},
+		"validity":         {CertificateRequest{Valid: maxDays + 1}, ErrValidityExceedsProfile},
+	}
+	for name, tc := range refused {
+		t.Run(name, func(t *testing.T) {
+			cn := "tls-peer-refused-" + strings.ReplaceAll(name, " ", "-")
+			request := tc.request
+			request.TenantID = testTenant
+			request.Subject = Subject{CommonName: cn}
+			request.KeyAttributes = attrsFor(cn)
+			issued, err := c.IssueCertificateWithProfile(context.Background(), &request, ProfileNameTLSPeer)
+			assert.Nil(t, issued)
+			require.ErrorIs(t, err, tc.sentinel)
+			assert.Zero(t, counting.generated.Load(), "a refused request generated a key")
+			_, keyErr := c.keyStore.Signer(context.Background(), request.KeyAttributes)
+			assert.Error(t, keyErr, "a refused request left a key in the keystore")
+		})
+	}
+
+	// Control: a leaf request under the same profile generates its key, so
+	// the absence above is the refusal's doing.
+	attrs := attrsFor("tls-peer-control")
+	issued, err := c.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
+		TenantID:      testTenant,
+		Subject:       Subject{CommonName: attrs.CN},
+		Valid:         30,
+		KeyAttributes: attrs,
+	}, ProfileNameTLSPeer)
+	require.NoError(t, err)
+	assert.False(t, issued.Certificate.IsCA)
+	assert.EqualValues(t, 1, counting.generated.Load())
 }

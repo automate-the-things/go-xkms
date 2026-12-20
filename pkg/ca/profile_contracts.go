@@ -62,6 +62,15 @@ type TemplateValidator interface {
 	ValidateTemplate(template *x509.Certificate) error
 }
 
+// requestValidator is implemented by a profile that refuses a
+// CertificateRequest outright. IssueCertificateWithProfile calls it on the
+// resolved profile before CreateCSR, so a refused request never generates or
+// persists a key; the profile's Apply refuses the same request again on any
+// path that reaches it.
+type requestValidator interface {
+	validateRequest(request *CertificateRequest) error
+}
+
 // CSRValidator is implemented by a profile that constrains what a requester
 // may ask for, not only what the certificate ends up carrying. CSR signing
 // calls it on the parsed, signature-checked request before anything is built
