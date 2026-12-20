@@ -513,8 +513,15 @@ func TestChoose_LUKS2FormatDefaultRetiredOrUnsupported(t *testing.T) {
 	if _, err := Choose(UseLUKS2Cipher, NewSet(), nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
 		t.Errorf("nothing supported: Choose err = %v, want ErrNoAllowedAlgorithm", err)
 	}
+	// PBKDF2 is the format default in FIPS 140 mode, so Choose defers to
+	// the format there; otherwise it names PBKDF2 itself.
 	kdf := &Policy{Uses: []UsePolicy{{Use: UseLUKS2KDF, Retired: []Retirement{{Name: "argon2id"}, {Name: "argon2i"}}}}}
-	if got, err := Choose(UseLUKS2KDF, NewSet("pbkdf2"), kdf, nil, nil); err != nil || got != "pbkdf2" {
+	got, err := Choose(UseLUKS2KDF, NewSet("pbkdf2"), kdf, nil, nil)
+	if fips140.Enabled() {
+		if !errors.Is(err, ErrFormatDefault) {
+			t.Errorf("KDF under retirements in FIPS mode: Choose = %q, %v, want ErrFormatDefault", got, err)
+		}
+	} else if err != nil || got != "pbkdf2" {
 		t.Errorf("KDF under retirements: Choose = %q, %v, want pbkdf2", got, err)
 	}
 }
