@@ -447,27 +447,6 @@ func TestTPM2Backend_VerifyUserPIN_ReplacesAnotherPINsHash(t *testing.T) {
 	}
 }
 
-// TestTPM2Backend_Invalidate: Invalidate forgets the confirmed PIN and its
-// FIDO2 hash until a PIN is verified again (#3348).
-func TestTPM2Backend_Invalidate(t *testing.T) {
-	b, _ := newProvisionedTPM2Backend(t, "user-pin")
-	if err := b.Invalidate(); err != nil {
-		t.Fatalf("Invalidate: %v", err)
-	}
-	if b.UserPINSet() {
-		t.Fatal("UserPINSet after Invalidate")
-	}
-	if b.VerifyFIDO2Hash(fido2HashOf("user-pin")) {
-		t.Fatal("the FIDO2 hash is accepted after Invalidate")
-	}
-	if err := b.VerifyUserPIN("user-pin"); err != nil {
-		t.Fatalf("VerifyUserPIN: %v", err)
-	}
-	if !b.UserPINSet() || !b.VerifyFIDO2Hash(fido2HashOf("user-pin")) {
-		t.Fatal("a verified PIN is not confirmed again after Invalidate")
-	}
-}
-
 func fido2HashOf(pin string) []byte {
 	d := sha256.Sum256([]byte(pin))
 	return d[:qrdbsdk.FIDO2PINHashSize]

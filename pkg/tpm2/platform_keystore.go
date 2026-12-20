@@ -128,7 +128,7 @@ type PlatformKeyStore struct {
 	tpm         TrustedPlatformModule
 	backend     store.KeyBackend
 	config      *Config
-	pinBackend  *pintpm2.TPM2Backend
+	pinBackend  atomic.Pointer[pintpm2.TPM2Backend]
 	srkAttrs    *types.KeyAttributes
 	initialized atomic.Bool
 	authReady   atomic.Bool
@@ -182,7 +182,7 @@ func NewPlatformKeyStore(
 
 	// Create the PIN backend using the PlatformKeyStore itself as provider.
 	// The TPM2Backend delegates PIN verification to PlatformSRK password auth.
-	pks.pinBackend = pintpm2.NewTPM2Backend(pks)
+	pks.pinBackend.Store(pintpm2.NewTPM2Backend(pks))
 
 	// Probe the TPM for a previously created SRK to determine initialization
 	// state. Note: initialized means "SRK exists", NOT "auth is in a known
@@ -326,7 +326,7 @@ func (pks *PlatformKeyStore) initialize(soPIN, userPIN string, replace bool) err
 	// Register the user PIN in the backend. For TPM2Backend this verifies
 	// the PIN against the newly created SRK and caches the FIDO2 hash.
 	// The soPIN parameter is ignored by TPM2Backend.
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 
@@ -395,7 +395,7 @@ func (pks *PlatformKeyStore) adoptEnrolledSRK(soPIN, userPIN string) error {
 		}
 		return err
 	}
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 	pks.authReady.Store(true)
@@ -416,7 +416,7 @@ func (pks *PlatformKeyStore) ensureSRKAuth(soPIN, userPIN string) error {
 	// Fast path: auth already matches.
 	if err := pks.VerifyAuth(userPIN); err == nil {
 		pks.logger.Info("platform SRK auth already matches user PIN")
-		if setErr := pks.pinBackend.SetUserPIN(soPIN, userPIN); setErr != nil {
+		if setErr := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); setErr != nil {
 			return errors.Join(ErrPlatformKeyStoreSetUserPIN, setErr)
 		}
 		pks.authReady.Store(true)
@@ -462,7 +462,7 @@ func (pks *PlatformKeyStore) ensureSRKAuth(soPIN, userPIN string) error {
 	}
 	pks.cacheSRKAttrs(srkAttrs)
 
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 	pks.authReady.Store(true)
@@ -554,12 +554,15 @@ func (pks *PlatformKeyStore) rebind() error {
 	// Nothing confirmed against the SRK the old transport reached holds for
 	// the one the new transport reaches, even under an equal Name: the Name
 	// covers only the public area, not the auth value. The store's auth
-	// readiness and the PIN backend's confirmed PIN and FIDO2 hash are
-	// dropped, so every credential is verified again against this TPM.
+	// readiness is dropped and its PIN backend replaced by a fresh one,
+	// which starts with no confirmed PIN and no FIDO2 hash; the old one is
+	// closed, which destroys its cached FIDO2 hash, so a holder of it can no
+	// longer pass the old PIN's hash either. Every credential is verified
+	// again against this TPM.
 	pks.authReady.Store(false)
 	var dropErr error
-	if pks.pinBackend != nil {
-		dropErr = pks.pinBackend.Invalidate()
+	if old := pks.pinBackend.Swap(pintpm2.NewTPM2Backend(pks)); old != nil {
+		dropErr = old.Close()
 	}
 	if pks.srkAttrs == nil || pks.srkAttrs.TPMAttributes == nil {
 		return dropErr
@@ -640,7 +643,7 @@ func (pks *PlatformKeyStore) IsInitialized() bool {
 
 // PINBackend returns the PIN backend for this key store.
 func (pks *PlatformKeyStore) PINBackend() qrdbsdk.PINBackend {
-	return pks.pinBackend
+	return pks.pinBackend.Load()
 }
 
 // PlatformPolicyEnabled returns true if TPM platform policy is enabled in

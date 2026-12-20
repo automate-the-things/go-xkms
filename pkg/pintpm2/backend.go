@@ -205,19 +205,6 @@ func (b *TPM2Backend) cachedHashIs(p string) bool {
 	return err == nil && match
 }
 
-// Invalidate forgets every credential the backend has confirmed: the user
-// PIN is reported unset and the cached FIDO2 hash is destroyed, so
-// VerifyFIDO2Hash refuses every hash until SetUserPIN or VerifyUserPIN
-// confirms a PIN against the SRK again. The platform key store calls it
-// when its TPM's transport is replaced, since the SRK now reached may hold
-// another auth value even under the same Name (the Name covers only the
-// public area). It returns ErrFIDO2HashDestroyFailed when the cached hash
-// cannot be wiped; the hash is discarded either way.
-func (b *TPM2Backend) Invalidate() error {
-	b.userPINSet.Store(false)
-	return b.dropFIDO2Hash()
-}
-
 // IsInitialized returns true when the TPM is provisioned with a
 // PlatformSRK.
 func (b *TPM2Backend) IsInitialized() bool { return b.platformStore.IsProvisioned() }

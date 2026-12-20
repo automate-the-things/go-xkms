@@ -132,22 +132,30 @@ func fido2PINHash(pin string) []byte {
 // TestReopen_VoidsThePINCredentials: a reconnect, even to the same TPM,
 // voids the PIN the store's PIN backend confirmed and its cached FIDO2
 // hash: the Name of the SRK covers only its public area, so the old PIN
-// proves nothing for the SRK now reached. The PIN verifies again against
-// the TPM (#3348).
+// proves nothing for the SRK now reached. The store's PIN backend after the
+// rebind has confirmed nothing, the one a caller kept from before it
+// refuses the old hash too, and the PIN verifies again against the TPM
+// (#3348).
 func TestReopen_VoidsThePINCredentials(t *testing.T) {
 	h := newEnrollHarness(t)
 	pks := enrolledStore(t, h, "operator-pin")
-	pin := pks.PINBackend().(*pintpm2.TPM2Backend)
-	require.True(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")), "precondition")
+	held := pks.PINBackend().(*pintpm2.TPM2Backend)
+	require.True(t, held.VerifyFIDO2Hash(fido2PINHash("operator-pin")), "precondition")
 
 	reconnect(h)
+	require.False(t, pks.IsAuthReady())
+	require.False(t, held.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
+		"a PIN backend kept from before the rebind accepts the old FIDO2 hash")
+
+	pin := pks.PINBackend().(*pintpm2.TPM2Backend)
+	require.NotSame(t, held, pin, "the rebind kept the PIN backend that confirmed the old PIN")
+	require.False(t, pin.UserPINSet(), "the PIN is reported set before it is verified against this TPM")
 	require.False(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")),
 		"the FIDO2 hash confirmed against the old transport's SRK is still accepted")
-	require.False(t, pin.UserPINSet())
-	require.False(t, pks.IsAuthReady())
 
 	require.NoError(t, pin.VerifyUserPIN("operator-pin"))
-	require.True(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")))
+	require.True(t, pin.UserPINSet(), "a verified PIN is not confirmed again")
+	require.True(t, pin.VerifyFIDO2Hash(fido2PINHash("operator-pin")), "a verified PIN's FIDO2 hash is not accepted")
 	require.True(t, pks.IsAuthReady())
 }
 
