@@ -645,6 +645,14 @@ type (
 	TrustRootImportRequest  = transport.TrustRootImportRequest
 	TrustRootImportResponse = transport.TrustRootImportResponse
 
+	// Crypto Policy Operations
+	CryptoPolicy           = transport.CryptoPolicy
+	CryptoPolicyRequest    = transport.CryptoPolicyRequest
+	CryptoPolicySetRequest = transport.CryptoPolicySetRequest
+	CryptoPolicyDocument   = transport.CryptoPolicyDocument
+	CryptoPolicyUse        = transport.CryptoPolicyUse
+	CryptoPolicyRetirement = transport.CryptoPolicyRetirement
+
 	// Audit Operations
 
 	// Backup Operations
