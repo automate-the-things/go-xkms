@@ -17,9 +17,11 @@
 package tpm2
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,4 +108,64 @@ func replaceSRK(t *testing.T, h *simHarness, handle tpm2.TPMHandle) {
 		PersistentHandle: handle,
 	}.Execute(tr)
 	require.NoError(t, err)
+}
+
+// reopenMidQuery runs reopen before the first command it forwards, so a
+// query that began on the old transport finishes after Open replaced it.
+type reopenMidQuery struct {
+	inner  transport.TPM
+	reopen func()
+}
+
+func (r *reopenMidQuery) Send(cmd []byte) ([]byte, error) {
+	if f := r.reopen; f != nil {
+		r.reopen = nil
+		f()
+	}
+	return r.inner.Send(cmd)
+}
+
+// sendCounter counts the commands sent on the transport it wraps.
+type sendCounter struct {
+	inner transport.TPM
+	sends int
+}
+
+func (c *sendCounter) Send(cmd []byte) ([]byte, error) {
+	c.sends++
+	return c.inner.Send(cmd)
+}
+
+// TestReopen_InFlightCapabilityQueryIsNotServedForTheNewTPM: a capability
+// query that read the replaced TPM and published its answer after Open
+// installed the new transport does not answer for the new TPM: the next
+// query asks the new TPM (#3348).
+func TestReopen_InFlightCapabilityQueryIsNotServedForTheNewTPM(t *testing.T) {
+	h := newSimHarness(t, nil)
+	sim := h.TPM.transport
+	t.Cleanup(func() { h.TPM.transport = sim })
+
+	for name, query := range map[string]func() error{
+		"Capabilities": func() error { _, err := h.TPM.Capabilities(); return err },
+		"SupportedRSAKeyBits": func() error {
+			if len(h.TPM.SupportedRSAKeyBits()) == 0 {
+				return errors.New("no RSA key sizes")
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replacement := &sendCounter{inner: sim}
+			h.TPM.transport = &reopenMidQuery{inner: sim, reopen: func() {
+				h.TPM.installTransport(replacement, h.TPM.simulator, h.TPM.conn, h.TPM.device)
+			}}
+			require.NoError(t, query(), "the in-flight query")
+			require.Same(t, replacement, h.TPM.transport, "precondition: the transport was replaced mid-query")
+
+			replacement.sends = 0
+			require.NoError(t, query())
+			require.NotZero(t, replacement.sends,
+				"the answer read from the replaced TPM was served for the new one")
+		})
+	}
 }

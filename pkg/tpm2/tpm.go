@@ -336,11 +336,19 @@ type TPM2 struct {
 	// answer cannot change while the device is open, and the pointer is
 	// published atomically so concurrent callers share one snapshot without a
 	// lock on the hot path.
-	deviceCaps atomic.Pointer[DeviceCapabilities]
+	//
+	// Each cache entry carries the transportGen it was read under, and is
+	// served only while that generation is current: a query that read the
+	// TPM Open replaced and published its answer after Open cleared the
+	// cache is never served for the new TPM.
+	deviceCaps atomic.Pointer[cachedCaps]
 	// rsaKeyBits caches the RSA modulus sizes this TPM accepts. They are not
 	// reported by any capability property, so they are learned by offering each
 	// defined size to TPM2_TestParms.
-	rsaKeyBits atomic.Pointer[[]int]
+	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
+	// transportGen counts the transports Open installed; the capability
+	// caches are bound to it.
+	transportGen atomic.Uint64
 	device     *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
 	// closed by Close.
@@ -588,6 +596,9 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.releaseReplaced(sim, conn, device)
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	tpm.transport = t
+	// The generation moves after the transport is installed: a query that
+	// reads the new generation reads the new transport too.
+	tpm.transportGen.Add(1)
 	tpm.dropHierarchyCache()
 	// An attached platform key store describes the old TPM's SRK, which
 	// PlatformSRKAttributes would restore over the new TPM's: rebind it.

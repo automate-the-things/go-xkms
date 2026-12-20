@@ -163,8 +163,8 @@ func TestOpen_DropsTheReplacedTransportsCaches(t *testing.T) {
 	tpm := &TPM2{config: &Config{Device: sock}, logger: slog.Default()}
 	tpm.ekRSAPubKey = &rsa.PublicKey{N: big.NewInt(7), E: 3}
 	tpm.ekAttrs = &types.KeyAttributes{CN: "ek"}
-	tpm.deviceCaps.Store(&DeviceCapabilities{})
-	tpm.rsaKeyBits.Store(&[]int{2048})
+	tpm.deviceCaps.Store(&cachedCaps{caps: &DeviceCapabilities{}})
+	tpm.rsaKeyBits.Store(&cachedRSAKeyBits{bits: []int{2048}})
 	if err := tpm.Open(); err != nil {
 		t.Fatalf("Open on %s: %v", sock, err)
 	}
