@@ -353,8 +353,8 @@ func TestAllowed_KeyParameters(t *testing.T) {
 			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 128}, []Name{}},
 		{"tenant minimum also holds the key", UseKeyServiceWrap, nil, min256,
 			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 128}, []Name{}},
-		{"256-bit AES key under a 256-bit minimum keeps AES_256_KWP", UseKeyServiceWrap, min256, nil,
-			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 256}, []Name{kwp}},
+		{"256-bit AES key under a 256-bit minimum keeps AES_256_KWP and AES_KWP at its size", UseKeyServiceWrap, min256, nil,
+			&Key{Names: aesNames, Algorithm: Name(types.AlgorithmAES), Bits: 256}, []Name{kwp, Name(types.WrapAESKWP)}},
 		{"no key: the RSA modulus is left to the call's key", UseKeyServiceWrap, rsa3072, nil, nil,
 			[]Name{kwp, Name(types.WrapAESKWP), Name(types.WrapAESGCM), Name(types.WrapRSAOAEPSHA256),
 				Name(types.WrapRSAOAEPSHA384), Name(types.WrapRSAOAEPSHA512), Name(types.WrapRSAAESKWSHA256)}},
@@ -501,6 +501,26 @@ func TestAllowed_KeyAlgorithmRatedByKey(t *testing.T) {
 	// The policy set (no key) holds what a keyed call admits.
 	if keyless := mustAllowed(t, UseUnitCertificateKey, supportedAll(), op, nil, nil); !keyless.Contains(ecdsa) {
 		t.Errorf("no key at 192 bits: allowed %v lacks %s", sortedNames(keyless), ecdsa)
+	}
+}
+
+func TestAllowed_AESWrapRatedByKey(t *testing.T) {
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinStrength: 192}}}
+	for _, name := range []Name{Name(types.WrapAESKWP), Name(types.WrapAESGCM)} {
+		for _, tc := range []struct {
+			bits int
+			want bool
+		}{{types.AESKeySize128, false}, {types.AESKeySize192, true}, {types.AESKeySize256, true}} {
+			key := &Key{Algorithm: Name(types.AlgorithmAES), Bits: tc.bits}
+			allowed := mustAllowed(t, UseKeyServiceWrap, NewSet(name), op, nil, key)
+			if allowed.Contains(name) != tc.want {
+				t.Errorf("AES-%d key at 192 bits: %s allowed = %v, want %v", tc.bits, name, allowed.Contains(name), tc.want)
+			}
+		}
+		// The policy set (no key) holds what a keyed call admits.
+		if keyless := mustAllowed(t, UseKeyServiceWrap, NewSet(name), op, nil, nil); !keyless.Contains(name) {
+			t.Errorf("no key at 192 bits: allowed %v lacks %s", sortedNames(keyless), name)
+		}
 	}
 }
 

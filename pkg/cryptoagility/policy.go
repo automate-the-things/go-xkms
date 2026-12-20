@@ -162,6 +162,8 @@ func (up *UsePolicy) permits(kind Kind, name Name, key *Key, keyBits int) bool {
 			bits, err = achievableRSAStrength(kind, name)
 		case key == nil && kind == KindKeyAlgorithm:
 			bits, err = achievableKeyStrength(name)
+		case key == nil && kind == KindKeyWrap && anySizeAESWraps[name]:
+			bits, err = (&Key{Algorithm: Name(types.AlgorithmAES), Bits: types.AESKeySize256}).Strength()
 		}
 		if err != nil || bits < up.MinStrength {
 			return false
@@ -207,7 +209,21 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 		// weakest parameters it covers; the key's own are known.
 		return keyBits, nil
 	}
+	if err == nil && kind == KindKeyWrap && anySizeAESWraps[name] && key.Algorithm == Name(types.AlgorithmAES) {
+		// So is an AES wrap that takes any AES key size (AES_KWP,
+		// AES_GCM): it runs at the key's size.
+		return keyBits, nil
+	}
 	return min(bits, keyBits), err
+}
+
+// anySizeAESWraps are the key wrap names that run with an AES key of any
+// size, rated at the smallest (128 bits) by name and at the key's size
+// under an AES key (effectiveStrength), at a 256-bit key for a call that
+// names no key (permits), as a parameterized key algorithm is.
+var anySizeAESWraps = map[Name]bool{
+	Name(types.WrapAESKWP): true,
+	Name(types.WrapAESGCM): true,
 }
 
 // formatPermitted reports whether the format's own default of a
