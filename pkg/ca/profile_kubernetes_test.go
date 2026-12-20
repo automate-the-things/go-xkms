@@ -35,6 +35,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 )
 
 // kubeCSR builds a CSR for key with the given subject and names.
@@ -1054,6 +1056,55 @@ func TestKubernetesCA_IssuesOnlyTheKubernetesProfiles(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// renamedKubernetesProfile carries a Kubernetes profile's name on another
+// type, as a registry that replaced the profile under that name would.
+type renamedKubernetesProfile struct {
+	ProfileProvider
+}
+
+func (renamedKubernetesProfile) Name() string { return ProfileNameKubernetesClient }
+
+// TestKubernetesCA_ConfinementBindsTheProfileType proves a Kubernetes CA's
+// confinement checks the profile's type, not its name: a provider named
+// kubernetes-client that is not this package's profile is refused.
+func TestKubernetesCA_ConfinementBindsTheProfileType(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	for _, profile := range []ProfileProvider{NewKubernetesClientProfile(), NewKubernetesServingProfile()} {
+		if err := checkKubernetesCARoleUse(profile, k.cert); err != nil {
+			t.Errorf("%s: %v, want accepted", profile.Name(), err)
+		}
+	}
+	renamed := renamedKubernetesProfile{ProfileProvider: NewKubernetesServingProfile()}
+	if err := checkKubernetesCARoleUse(renamed, k.cert); !errors.Is(err, ErrKubernetesIssuer) {
+		t.Fatalf("renamed profile: err = %v, want ErrKubernetesIssuer", err)
+	}
+	if _, err := (&Issuer{Signer: k.key, Certificate: k.cert}).Template(&CertificateSpec{Serial: big.NewInt(1), Profile: renamed}); !errors.Is(err, ErrKubernetesIssuer) {
+		t.Fatalf("Template with the renamed profile: err = %v, want ErrKubernetesIssuer", err)
+	}
+}
+
+// TestKubernetesProfiles_KeypairPathRefused proves IssueCertificateWithProfile,
+// which signs with the CA's own key, refuses both Kubernetes profiles and
+// stores nothing.
+func TestKubernetesProfiles_KeypairPathRefused(t *testing.T) {
+	c := setupTestCA(t)
+	for _, profile := range []string{ProfileNameKubernetesClient, ProfileNameKubernetesServing} {
+		t.Run(profile, func(t *testing.T) {
+			name := "keypair-" + profile
+			_, err := c.IssueCertificateWithProfile(context.Background(), &CertificateRequest{
+				TenantID: testTenant, Subject: Subject{CommonName: name}, Valid: 1,
+			}, profile)
+			if !errors.Is(err, ErrKubernetesIssuer) {
+				t.Fatalf("err = %v, want ErrKubernetesIssuer", err)
+			}
+			if _, err := c.certStore.GetCertificate(name); !errors.Is(err, certstore.ErrCertNotFound) {
+				t.Fatalf("stored certificate lookup: err = %v, want ErrCertNotFound", err)
+			}
+		})
 	}
 }
 
