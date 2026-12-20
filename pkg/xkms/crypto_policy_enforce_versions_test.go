@@ -316,6 +316,24 @@ func TestEnforce_RotateKeyIsNewUse(t *testing.T) {
 	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot"))
 }
 
+// TestEnforce_RotateKeyJudgesTheMeasuredKey: a rotation is judged by the
+// key the next version is made like, measured from the current version's
+// public key, not by the listing, which the software backend reports as
+// P-256 or RSA-2048 whatever the key's own curve or modulus.
+func TestEnforce_RotateKeyJudgesTheMeasuredKey(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "rot-p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+	})
+	require.NoError(t, err)
+	genKey(t, e.svc, "", "rot-rsa3072", "rsa", 3072)
+
+	e.peMinStrength(t, cryptoagility.UseSignedDocument, 128)
+	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot-rsa3072"), "an RSA-3072 key meets a 128-bit minimum")
+	e.peMinStrength(t, cryptoagility.UseSignedDocument, 192)
+	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot-p384"), "a P-384 key meets a 192-bit minimum")
+}
+
 // TestEnforce_SignRefusesAKeyWithNoVersion: a governed sign request on a
 // key with no current version is refused, never run unjudged.
 func TestEnforce_SignRefusesAKeyWithNoVersion(t *testing.T) {

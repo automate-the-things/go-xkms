@@ -653,8 +653,11 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 
 // permitKeyRotation refuses the rotation of a key the caller's policies
 // would refuse to create (permitKeyCreation), judged on its current
-// version, before any version is made. With no policy store wired there is
-// nothing to judge and the key is not read.
+// version, before any version is made. An asymmetric version is judged by
+// the algorithm parameters of its public key, the ones the next version is
+// made with (nextVersionAttributes), not by the listing, which on several
+// backends reports a default size or curve. With no policy store wired
+// there is nothing to judge and the key is not read.
 func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
 	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
 		return nil
@@ -667,7 +670,15 @@ func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendN
 	if err != nil {
 		return err
 	}
-	return s.permitKeyCreation(ctx, b, cur.attrs)
+	judged := cur.attrs
+	if cur.attrs != nil && !cur.attrs.IsSymmetric() && checkRotatable(cur.attrs) == nil {
+		measured := *cur.attrs
+		if err := applyPublicKeyAlgorithm(ctx, b, cur.attrs, &measured); err != nil {
+			return err
+		}
+		judged = &measured
+	}
+	return s.permitKeyCreation(ctx, b, judged)
 }
 
 // GetImportParameters retrieves the parameters needed to import a key into a backend.
