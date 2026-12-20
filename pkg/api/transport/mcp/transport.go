@@ -118,18 +118,22 @@ var methodMapping = map[string]string{
 	"/api/v1/unseal": "xkms.unseal",
 
 	// CA
-	"/api/v1/ca/bundle":      "xkms.ca.bundle",
-	"/api/v1/ca/certificate": "xkms.ca.certificate",
-	"/api/v1/ca/sign-csr":    "xkms.ca.sign-csr",
-	"/api/v1/ca/issue":       "xkms.ca.issue",
-	"/api/v1/ca/revoke":      "xkms.ca.revoke",
-	"/api/v1/ca/crl":         "xkms.ca.crl",
+	"/api/v1/ca/bundle":           "xkms.ca.bundle",
+	"/api/v1/ca/certificate":      "xkms.ca.certificate",
+	"/api/v1/ca/sign-csr":         "xkms.ca.sign-csr",
+	"/api/v1/ca/issue":            "xkms.ca.issue",
+	"/api/v1/ca/revoke":           "xkms.ca.revoke",
+	"/api/v1/ca/crl":              "xkms.ca.crl",
+	"/api/v1/ca/offline/requests": "xkms.ca.offline-requests",
+	"/api/v1/ca/offline/import":   "xkms.ca.offline-import",
 
 	// TCG CA
 	"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
 	"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
 	"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 	"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
+
+	"/api/v1/ca/tcg/enroll/complete": "xkms.ca.tcg.enroll-complete",
 
 	// Attestation
 	"/api/v1/attest": "xkms.attestKey",
@@ -1122,6 +1126,29 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 	return &result, nil
 }
 
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate (xkms.ca.offline-requests).
+func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	var result transport.OfflineSigningRequestsResponse
+	if err := t.rpcCall(ctx, "xkms.ca.offline-requests", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed
+// (xkms.ca.offline-import).
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	var result transport.ImportIssuedCAResponse
+	if err := t.rpcCall(ctx, "xkms.ca.offline-import", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	var result transport.IsRevokedResponse
@@ -1164,6 +1191,16 @@ func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRReq
 func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
 	var result transport.EnrollDeviceResponse
 	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// CompleteDeviceEnrollment presents the activated secret for a pending
+// enrollment and returns the IAK and IDevID certificates.
+func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	var result transport.CompleteDeviceEnrollmentResponse
+	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll-complete", req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -2068,6 +2105,50 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	params := map[string]string{"tenant_id": tenantID}
 	return t.rpcCall(ctx, "xkms.deleteTenant", params, nil)
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (device.pair), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	var result transport.PairDeviceResponse
+	if err := t.rpcCall(ctx, "device.pair", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (device.revoke), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	params := map[string]string{"id": deviceID}
+	return t.rpcCall(ctx, "device.revoke", params, nil)
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (device.share), gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	params := map[string]string{"id": deviceID, "subject": subject}
+	return t.rpcCall(ctx, "device.share", params, nil)
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (device.unshare), gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	params := map[string]string{"id": deviceID, "subject": subject}
+	return t.rpcCall(ctx, "device.unshare", params, nil)
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (device.sync), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	var result transport.SyncDevicesResponse
+	if err := t.rpcCall(ctx, "device.sync", struct{}{}, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

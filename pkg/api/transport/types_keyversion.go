@@ -49,6 +49,12 @@ type KeyVersionInfo struct {
 	// PublicKeyPEM is the version's public key, for an asymmetric version
 	// that has not been retired.
 	PublicKeyPEM string `json:"public_key_pem,omitempty"`
+
+	// SignatureAlgorithm is the signing scheme the version's key records,
+	// as a cryptographic agility signature name (types.SigSHA384WithRSAPSS
+	// and the like); empty when the key fixes none and the signer chooses
+	// it per operation.
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // ListKeyVersionsRequest names the key whose versions to list.
@@ -64,6 +70,10 @@ type ListKeyVersionsResponse struct {
 	// CurrentVersion is the version sign and encrypt use.
 	CurrentVersion uint32           `json:"current_version"`
 	Versions       []KeyVersionInfo `json:"versions"`
+	// KeyStatus is the status of the key as a whole: "enabled", "disabled",
+	// "revoked" or "pending_deletion". No version of a key that is not
+	// enabled signs or verifies, whatever its own state.
+	KeyStatus string `json:"key_status,omitempty"`
 }
 
 // KeyVersionRequest names one version of a key, for EnableKeyVersion,

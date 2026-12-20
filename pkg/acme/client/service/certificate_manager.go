@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 )
 
 // Compile-time interface check.
@@ -137,13 +138,22 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		ChallengeType: challengeType,
 		CSR:           csrDER,
 	}
+	if challengeType == "http-01" {
+		cm.serveHTTP01(certReq)
+	}
 
-	cert, err := acmeClient.RequestCertificate(ctx, certReq)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
 	}
+	cert := chain[0]
 
-	certPEM := encodeCertPEM(cert)
+	// The deployed PEM carries the intermediates after the leaf, so a
+	// relying party that trusts only the root can still build the path.
+	var certPEM []byte
+	for _, c := range chain {
+		certPEM = append(certPEM, encodeCertPEM(c)...)
+	}
 
 	keyPEM, err := encodeKeyPEM(certKey)
 	if err != nil {
@@ -178,6 +188,58 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		CertPEM:     certPEM,
 		KeyPEM:      keyPEM,
 	}, nil
+}
+
+// serveHTTP01 wires the configured http-01 solver into req, so the server's
+// fetch of /.well-known/acme-challenge/<token> (RFC 8555 §8.3) finds the key
+// authorization: challenge.http01.webRoot writes the token file for a web
+// server that already owns the port; otherwise challenge.http01.host and
+// port start the client's own responder for the length of the validation.
+// With neither port nor webRoot configured the solver is left to the caller.
+func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
+	h := cm.config.Challenge.HTTP01
+	if h.WebRoot != "" {
+		// Setup goes through the same webroot resolution and webroot/token
+		// reservation as WriteHTTP01TokenFile, so two requests (or a
+		// request and the public write) never own one pair at once. tf is
+		// the registration this request's own setup returned, and cleanup
+		// acts on that registration only, never on another request's (or
+		// the public write's) registration of the same pair. A removal that
+		// cannot finish stays registered as pending: this request's next
+		// cleanup, a later setup of the same pair, or a retry a later
+		// cleanup starts off its own path retries it.
+		var (
+			mu sync.Mutex
+			tf *http01TokenFile
+		)
+		cleanup := func() {
+			if tf != nil && tf.cleanup(cm.logger) {
+				tf = nil
+			}
+		}
+		req.ChallengeSetup = func(_, tok, keyAuth string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			cleanup()
+			t, err := writeHTTP01TokenFile(h.WebRoot, tok, keyAuth, true, cm.logger)
+			tf = t
+			return err
+		}
+		req.ChallengeCleanup = func(string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if tf == nil {
+				return
+			}
+			own := tf
+			cleanup()
+			retryPendingHTTP01TokenFiles(own.key.webroot, own, cm.logger)
+		}
+		return
+	}
+	if h.Port != "" {
+		req.HTTP01Addr = net.JoinHostPort(h.Host, h.Port)
+	}
 }
 
 // Renew renews the certificate for the named spec by performing a new request.

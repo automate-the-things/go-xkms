@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // TestAttestationAppraisalConversions_RoundTrip proves every appraisal
@@ -85,6 +88,60 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		ReferenceValues: "golden", ManifestID: "m-1", Signer: "signer", BaselineSource: "signed", AppraisedAt: at,
 	}
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
+}
+
+// verifyingServer answers every appraisal verified, judging a launch log
+// when one was sent as a current server does, and keeps the requests it
+// received, converted back as the server reads them.
+type verifyingServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	calls    atomic.Int32
+	received chan *transport.AppraiseAttestationQuoteRequest
+}
+
+func (s *verifyingServer) AppraiseAttestationQuote(_ context.Context, r *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	s.calls.Add(1)
+	received := AppraiseAttestationQuoteRequestFromProto(r)
+	s.received <- received
+	result := &pb.AttestationResult{Verified: true}
+	if received.LaunchLog != nil {
+		result.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckLaunchLog, Outcome: string(appraisal.AppraisalPass)}}
+	}
+	return result, nil
+}
+
+// The gRPC request carries the PCR bank and the launch log: the server
+// reads the log the caller sent, and an absent log and an empty one stay
+// distinct across the wire.
+func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
+	ctx := context.Background()
+	server := &verifyingServer{received: make(chan *transport.AppraiseAttestationQuoteRequest, 1)}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
+
+	recorded := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	logs := map[string][]appraisal.MeasurementLogEntry{
+		"absent": nil,
+		"empty":  {},
+		"entries": {
+			{Sequence: 0, Kind: appraisal.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", RecordedAt: recorded, Chain: "aa"},
+			{Sequence: 1, Kind: appraisal.MeasurementLogLaunch, Image: "registry/app", ImageDigest: "sha256:aa",
+				ConfigDigest: "sha256:bb", PolicyDigest: "sha256:cc", TrustLabel: "signed", AllowUnsigned: "grant-dev",
+				PCR: 16, Bank: "sha256", Measurement: []byte("measured"), RecordedAt: recorded, Chain: "bb"},
+		},
+	}
+	for name, log := range logs {
+		t.Run(name, func(t *testing.T) {
+			sent := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", PCRBank: "sha256", LaunchLog: log}
+			result, err := client.AppraiseAttestationQuote(ctx, sent)
+			require.NoError(t, err)
+			assert.True(t, result.Verified)
+			got := <-server.received
+			assert.Equal(t, "sha256", got.PCRBank)
+			assert.Equal(t, log == nil, got.LaunchLog == nil, "absent and empty logs must stay distinct")
+			assert.Equal(t, sent.LaunchLog, got.LaunchLog)
+		})
+	}
+	assert.Equal(t, int32(len(logs)), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message
@@ -174,6 +231,109 @@ func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 		BootState:   "verified",
 		KeyOrigin:   "generated",
 		AppraisedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		TrustRootLists: []truststore.RootListPosition{{
+			Purpose: truststore.PurposeTPMManufacturer, Authority: "ab12", Sequence: 9, Digest: "cd34",
+			IssuedAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+		}},
+	}
+	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
+}
+
+// The Verifier's signed per-layer results cross gRPC in both directions: a
+// gRPC client gets the same compact JWS tokens the appraiser issued.
+func TestAttestationResult_RoundTripKeepsSignedResults(t *testing.T) {
+	r := &transport.AttestationResult{
+		Checks:  []appraisal.AppraisalCheck{{Name: "ak-certificate", Outcome: appraisal.AppraisalPass}},
+		Results: []string{"eyJhbGciOiJFUzI1NiJ9.layer0.sig", "eyJhbGciOiJFUzI1NiJ9.layer1.sig"},
+	}
+	pbr := AttestationResultToProto(r)
+	assert.Equal(t, r.Results, pbr.GetResults())
+	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
+// stagesServer answers every appraisal with a fixed result.
+type stagesServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	result *transport.AttestationResult
+}
+
+func (s *stagesServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	return AttestationResultToProto(s.result), nil
+}
+
+// Both stage lists cross the wire, the transport of the gRPC and
+// Unix-socket clients: unlisted events included, and a stage at register
+// 0, position 0 stays apart from one with no register or position.
+func TestAttestationAppraisalClient_StagesCrossTheWire(t *testing.T) {
+	zero, one, four := uint32(0), uint32(1), uint32(4)
+	want := &transport.AttestationResult{
+		Verified: true,
+		Checks:   []appraisal.AppraisalCheck{{Name: "baseline", Outcome: appraisal.AppraisalPass}},
+		FirmwareStages: appraisal.StageList{
+			{Stage: "boot-rom", Class: appraisal.StageAbsent},
+			{Stage: "trusted-firmware", Class: appraisal.StageMeasured, Register: &zero, Position: &zero, Algorithm: "sha256", Digest: []byte{0x02}},
+			{Class: appraisal.StageUnlisted, Register: &zero, Position: &one, Algorithm: "sha256", Digest: []byte{0x0E}},
+		},
+		BootStages: appraisal.StageList{
+			{Stage: "kernel", Class: appraisal.StageMeasured, Register: &four, Position: &zero, Algorithm: "sha384", Digest: []byte{0x04}},
+		},
+		AppraisedAt: time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC),
+	}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, &stagesServer{result: want}).Client}
+	got, err := client.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, want.FirmwareStages, got.FirmwareStages)
+	assert.Equal(t, want.BootStages, got.BootStages)
+	require.Len(t, got.FirmwareStages, 3)
+	assert.Nil(t, got.FirmwareStages[0].Register)
+	assert.Nil(t, got.FirmwareStages[0].Position)
+	require.NotNil(t, got.FirmwareStages[1].Position)
+	assert.Zero(t, *got.FirmwareStages[1].Position)
+}
+
+// A result's identifier, form, class, proven launches and policy exceptions
+// cross gRPC in both directions, so the appraise verb returns them on every
+// transport.
+func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:      true,
+		Checks:        []appraisal.AppraisalCheck{{Name: "launch-log", Outcome: appraisal.AppraisalPass}},
+		ID:            "0a1b2c",
+		FormatVersion: appraisal.ResultFormatVersion,
+		PlatformClass: appraisal.PlatformClassTPM,
+		LaunchEntries: []appraisal.LaunchEntry{
+			{ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb",
+				PolicyDigest: "sha256:cc", TrustLabel: "signed", PCR: 16, Bank: "sha256"},
+			{ImageDigest: "sha256:dd", ConfigDigest: "sha256:ee",
+				PolicyDigest: "sha256:ff", AllowUnsigned: "grant-dev", PCR: 16, Bank: "sha256"},
+		},
+		PolicyExceptions: []appraisal.PolicyException{
+			{Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
+		},
+	}
+	pbr := AttestationResultToProto(r)
+	assert.Equal(t, "0a1b2c", pbr.GetId())
+	assert.Len(t, pbr.GetLaunchEntries(), 2)
+	assert.Equal(t, r, AttestationResultFromProto(pbr))
+}
+
+// The EK certificate a quote is appraised with crosses gRPC, so a gRPC
+// caller's AK can be judged hardware-rooted or platform-rooted.
+func TestAppraiseAttestationQuoteRequest_RoundTripKeepsEKCertificate(t *testing.T) {
+	r := &transport.AppraiseAttestationQuoteRequest{
+		AKCertificatePEM: []byte("ak-pem"),
+		EKCertificatePEM: []byte("ek-pem"),
+		Quote:            []byte("quote"),
+	}
+	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(r)))
+}
+
+// The root class an appraisal reads from the AK crosses gRPC, so a gRPC
+// caller sees what the AK is rooted in.
+func TestAttestationResult_RoundTripKeepsRootClass(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:  true,
+		RootClass: claims.RootHardwareRooted,
 	}
 	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
 }

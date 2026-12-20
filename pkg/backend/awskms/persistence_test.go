@@ -339,9 +339,12 @@ func TestDelete_StorageDeleteError(t *testing.T) {
 	}
 
 	attrs := &types.KeyAttributes{CN: "some-key", StoreType: backend.STORE_AWSKMS}
+	if err := storage.SaveKey(context.Background(), fs.Backend, attrs.CN, []byte(`{"key_id":"some-key-id"}`)); err != nil {
+		t.Fatalf("SaveKey: %v", err)
+	}
 
-	if err := b.Delete(attrs); err == nil {
-		t.Fatal("Delete() with a failing underlying store (not a not-found) must return an error")
+	if err := b.Delete(attrs); !errors.Is(err, errStorageUnavailable) {
+		t.Fatalf("Delete() with a failing underlying store (not a not-found) = %v, want %v", err, errStorageUnavailable)
 	}
 }
 
@@ -526,7 +529,7 @@ func TestGetKeyID_CorruptMetadataRecord(t *testing.T) {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
 
-	_, gotErr := b.getKeyID(context.Background(), "corrupt-key")
+	_, gotErr := b.getKeyID(context.Background(), &types.KeyAttributes{CN: "corrupt-key"})
 	if gotErr == nil {
 		t.Fatal("getKeyID() with a corrupt (non-JSON) record must return an error")
 	}
@@ -553,7 +556,7 @@ func TestGetKeyID_MissingKeyIDField(t *testing.T) {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
 
-	_, gotErr := b.getKeyID(context.Background(), "no-key-id")
+	_, gotErr := b.getKeyID(context.Background(), &types.KeyAttributes{CN: "no-key-id"})
 	if gotErr == nil {
 		t.Fatal("getKeyID() with a record missing key_id must return an error")
 	}

@@ -15,8 +15,8 @@ package rest
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
@@ -46,18 +46,10 @@ func extractField(req interface{}, field string) string {
 		return ""
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := transport.DecodeJSON(data, &m); err != nil {
 		return ""
 	}
-	if v, ok := m[field]; ok {
-		switch val := v.(type) {
-		case string:
-			return val
-		case float64:
-			return fmt.Sprintf("%d", int64(val))
-		}
-	}
-	return ""
+	return transport.ScalarString(m[field])
 }
 
 // adminPath creates a PathBuilder that constructs a static admin API path.
@@ -88,8 +80,28 @@ func adminPathWithField(pathTemplate, fieldName string) PathBuilder {
 		if id == "" {
 			return ""
 		}
-		path := strings.Replace(pathTemplate, "{"+fieldName+"}", id, 1)
+		// The value is one path segment: a "/", "?" or "#" in it cannot
+		// change the route the request reaches.
+		path := strings.Replace(pathTemplate, "{"+fieldName+"}", url.PathEscape(id), 1)
 		return baseURL + path
+	}
+}
+
+// adminPathWithFieldQuery creates a PathBuilder that substitutes a single
+// request field into a path template and appends the request's params as a
+// query string.
+func adminPathWithFieldQuery(pathTemplate, fieldName string, params []transport.QueryParam) PathBuilder {
+	withField := adminPathWithField(pathTemplate, fieldName)
+	return func(baseURL string, req interface{}) string {
+		path := withField(baseURL, req)
+		if path == "" {
+			return ""
+		}
+		query, err := transport.EncodeQuery(req, params)
+		if err != nil {
+			return ""
+		}
+		return path + query
 	}
 }
 
@@ -103,7 +115,7 @@ func adminPathWithFields(pathTemplate string, fieldNames ...string) PathBuilder 
 			if id == "" {
 				return ""
 			}
-			path = strings.Replace(path, "{"+field+"}", id, 1)
+			path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
 		}
 		return baseURL + path
 	}
@@ -125,7 +137,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Certificate service
 		"admin.certificate/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/certificates"),
+			PathBuilder: adminPathWithQuery("/admin/certificates", transport.CertificateListQuery),
 		},
 		"admin.certificate/get": {
 			Method:      MethodGET,
@@ -141,7 +153,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Account service
 		"admin.account/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/accounts"),
+			PathBuilder: adminPathWithQuery("/admin/accounts", transport.AccountListQuery),
 		},
 		"admin.account/get": {
 			Method:      MethodGET,
@@ -263,11 +275,11 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		// Order service (admin)
 		"admin.order/list": {
 			Method:      MethodGET,
-			PathBuilder: adminPath("/admin/orders"),
+			PathBuilder: adminPathWithQuery("/admin/orders", transport.OrderListQuery),
 		},
 		"admin.order/get": {
 			Method:      MethodGET,
-			PathBuilder: adminPathWithField("/admin/orders/{orderId}", "orderId"),
+			PathBuilder: adminPathWithFieldQuery("/admin/orders/{orderId}", "orderId", transport.OrderGetQuery),
 			ExtractID:   true,
 		},
 
@@ -299,7 +311,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		},
 		"admin.tenant.ca/updateIntermediateCAStatus": {
 			Method:      MethodPUT,
-			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
+			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
 			ExtractID:   true,
 		},
 	}

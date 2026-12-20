@@ -26,6 +26,8 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -131,11 +133,47 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 	return store, nil
 }
 
+// BuildCryptoPolicyStore builds the cryptographic agility policy store over
+// the policystore.DatabaseName database daos serves. The XKMSService it is
+// wired into (SetCryptoPolicyStore) serves it as the crypto_policy verbs.
+func BuildCryptoPolicyStore(daos *qrdbsdk.DAOFactory) (*policystore.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureCryptoPolicies, Dependency: "DAO factory"}
+	}
+	store, err := policystore.New(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureCryptoPolicies, Err: err}
+	}
+	return store, nil
+}
+
+// BuildDeviceRegistry builds the paired-device registry over the
+// devicereg.DatabaseName database daos serves. The XKMSService it is wired
+// into (SetDeviceRegistry) serves it as the device:* verbs.
+func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureDevices, Dependency: "DAO factory"}
+	}
+	reg, err := devicereg.NewRegistry(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureDevices, Err: err}
+	}
+	return reg, nil
+}
+
 // BuildAttestationAppraiser builds the attestation Verifier's appraiser over
 // the appraisal.DatabaseName database daos serves. svc, the XKMSService it is
 // wired into (SetAttestationAppraiser), is its repository signing-key
 // source: without it every repository-signed CoRIM fails as a ConfigError.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService) (*appraisal.Appraiser, error) {
+// issuer, when non-nil, signs the per-layer attestation results each
+// appraisal issues; nil issues none. Every result is kept in the same
+// database under its own identifier, and the latest result of each
+// attestation key is recorded beside it (appraisal.Results).
+//
+// extra are further appraisal options, applied after these; the platform
+// trust-root store (appraisal.WithPlatformRoots) is passed this way, so a
+// root the store has withdrawn anchors nothing the served Appraiser judges.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -143,10 +181,27 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService) 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	var opts []appraisal.Option
-	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+	resultStore, err := appraisal.NewDAOResultStore(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
+	results, err := appraisal.NewResults(resultStore)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	opts := []appraisal.Option{appraisal.WithResults(results)}
+	if svc != nil {
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
+	}
+	if issuer != nil {
+		opts = append(opts, appraisal.WithResultIssuer(issuer))
+	}
+	opts = append(opts, extra...)
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
@@ -275,11 +330,28 @@ type CAParams struct {
 
 	// Logger receives construction diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues (ca.MultiIdentityParams.IssuanceLog).
+	// Exclusive with UnloggedIssuance. Optional.
+	IssuanceLog ca.IssuanceLog
+
+	// UnloggedIssuance is the CA's internal opt-out from the transparency
+	// log (ca.MultiIdentityParams.UnloggedIssuance), chosen by the caller,
+	// never from configuration. With neither it nor IssuanceLog the CA
+	// refuses to issue. Set, BuildCA warns on Logger that the CA issues
+	// without a log entry. Optional.
+	UnloggedIssuance bool
 }
 
+// unloggedIssuanceWarning is the line BuildCA logs for a CA built with
+// CAParams.UnloggedIssuance.
+const unloggedIssuanceWarning = "ca: certificates are issued without a transparency log entry until the verifiable log is connected"
+
 // BuildCA builds the Certificate Authority and brings it to a usable state:
-// it loads the persisted hierarchy, or initializes a new one when no root
-// has ever been persisted. Any other load failure fails closed rather than
+// it loads the persisted hierarchy, or initializes a new one when the store
+// is empty (no configured certificate has ever been persisted). A partly
+// stored hierarchy, or any other load failure, fails closed rather than
 // minting a second root over existing state.
 func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	if p.Config == nil {
@@ -303,6 +375,13 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		return nil, &CANoIdentitiesError{}
 	}
 	root := p.Config.Identity[0]
+	if root.IsOfflineRoot() {
+		// An offline root has no key here (go-xkms#3061): the CA's own
+		// keystore is the issuing identity's.
+		if issuing := p.Config.IssuingIdentity(); issuing != nil {
+			root = *issuing
+		}
+	}
 	keyStore, err := p.BackendForStore(root.Subject.CommonName, root.GetStoreType())
 	if err != nil {
 		return nil, &CAOperationError{Operation: "resolve keystore", Err: err}
@@ -324,16 +403,23 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
-		Config:          p.Config,
-		KeyStore:        keyStore,
-		CertStore:       certStore,
-		SerialGen:       ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
-		RevocationStore: revocationStore,
-		BackendForStore: p.BackendForStore,
-		AuditLogger:     p.AuditLogger,
+		Config:           p.Config,
+		KeyStore:         keyStore,
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
+		RevocationStore:  revocationStore,
+		BackendForStore:  p.BackendForStore,
+		AuditLogger:      p.AuditLogger,
+		IssuanceLog:      p.IssuanceLog,
+		UnloggedIssuance: p.UnloggedIssuance,
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}
+	}
+	// A CA that issues without a transparency log entry says so, on every
+	// path that builds one here: the node's and an embedding host's.
+	if p.UnloggedIssuance {
+		logger.Warn(unloggedIssuanceWarning, "spec_row", "transparency-log")
 	}
 
 	if p.AdoptCertStore != nil {
@@ -342,16 +428,33 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		}
 	}
 
-	// Only ca.ErrCertificateNotFound — a root or intermediate simply absent —
-	// means "never initialized". Any other load failure is a problem with
-	// existing state and must not be papered over with a new root
-	// (go-xkms#793).
+	// Only ca.ErrCertificateNotFound means "never initialized": the store is
+	// empty (the root certificate is absent and no other configured
+	// certificate is stored). Any other load failure is a problem with
+	// existing state and stops start-up: ca.ErrCAIncomplete when only part
+	// of the CA is stored (go-xkms#3225), a distinct error when a record is
+	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
+	// over any stored certificate or root key, so a new root is never
+	// created over existing state.
+	//
+	// Under an offline root, ca.ErrAwaitingIssuedCA from Load or Init is a
+	// state, not a failed start (go-xkms#3061): the CA is returned and
+	// refuses issuance until `xkmsctl ca import` brings the certificates
+	// the offline root signed for the requests `xkmsctl ca requests` gives.
 	if err := trustedCA.Load(ctx); err != nil {
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+			return trustedCA, nil
+		}
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}
 		}
 		logger.Info("No existing CA found, initializing new CA", "reason", err.Error())
 		if err := trustedCA.Init(ctx); err != nil {
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+				return trustedCA, nil
+			}
 			return nil, &CAOperationError{Operation: "initialize new CA", Err: err}
 		}
 	}

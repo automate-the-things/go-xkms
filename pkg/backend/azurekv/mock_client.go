@@ -27,10 +27,12 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net/http"
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 )
@@ -114,6 +116,19 @@ func (m *MockKeyVaultClient) SetCreateError(err error) {
 // SetGetError sets an error to be returned by GetKey operations.
 func (m *MockKeyVaultClient) SetGetError(err error) {
 	m.getErr = err
+}
+
+// SetKeyEnabled marks the asymmetric key name enabled or disabled, as an
+// operator does in Key Vault; GetKey reports it. It reports whether the key
+// exists.
+func (m *MockKeyVaultClient) SetKeyEnabled(name string, enabled bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mock, ok := m.keys[name]
+	if ok {
+		mock.enabled = enabled
+	}
+	return ok
 }
 
 // SetDeleteError sets an error to be returned by DeleteKey operations.
@@ -322,7 +337,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	// Build response
 	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, resolvedVersion))
-	enabled := true
+	enabled := mock.enabled
 
 	response := azkeys.GetKeyResponse{
 		KeyBundle: azkeys.KeyBundle{
@@ -352,7 +367,8 @@ func (m *MockKeyVaultClient) DeleteKey(ctx context.Context, name string, options
 
 	mock, exists := m.keys[name]
 	if !exists {
-		return azkeys.DeleteKeyResponse{}, &errs.Message{Msg: fmt.Sprintf("key not found: %s", name)}
+		// Key Vault answers a delete of a missing key with a 404.
+		return azkeys.DeleteKeyResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"}
 	}
 
 	delete(m.keys, name)

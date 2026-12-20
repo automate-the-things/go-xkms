@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -37,6 +38,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -114,7 +117,10 @@ type XKMSService struct {
 	// users and roles are the embedded qrdb node's identity clients. xkms
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
-	users         qrdbtransport.UserClient
+	users qrdbtransport.UserClient
+	// ceremonyUsers returns the tenant-confined user client of invitation
+	// redemption; nil uses users.
+	ceremonyUsers func(tenantID string) qrdbtransport.UserClient
 	roles         qrdbtransport.RoleClient
 	platformStore subsystem[seal.PlatformStore]
 	tpmPolicies   subsystem[*tpmpolicy.Service]
@@ -126,10 +132,18 @@ type XKMSService struct {
 	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
-	peerEvidence    subsystem[*peergate.Collector]
-	appraiser       subsystem[*appraisal.Appraiser]
-	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
-	webauthnService *webauthn.Service
+	cryptoPolicies  subsystem[*policystore.Store]
+	// cryptoPolicyFault is why the crypto policy store could not be built;
+	// nil while it was, or was never asked for.
+	cryptoPolicyFault atomic.Pointer[error]
+	devices           subsystem[*devicereg.Registry]
+	peerEvidence      subsystem[*peergate.Collector]
+	appraiser         subsystem[*appraisal.Appraiser]
+	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	// The relying party and tenant router are published by host builds
+	// while ceremonies may already read them.
+	webauthnService atomic.Pointer[webauthn.Service]
+	webauthnTenants atomic.Pointer[webauthn.TenantRouter]
 
 	// tokenIssuer mints and revokes the browser/desktop session token
 	// pairs behind the WebAuthn, PIV, and mTLS login flows. DisableUser and
@@ -143,6 +157,8 @@ type XKMSService struct {
 	tokenIssuer *token.Issuer
 
 	credentialService subsystem[*credentialspkg.Service]
+	// backendPINStrategy reports the resolved backend PIN strategy (#2262).
+	backendPINStrategy subsystem[func() string]
 
 	// authorizer is the process's single qrdb-backed Authorizer, the same one
 	// every transport gates on. The service consults it only where a decision
@@ -310,6 +326,24 @@ func (s *XKMSService) SetPasswordStore(p *staticpw.DAOStore) { s.passwordStore.s
 // SetPKCS11StateStore wires the remote-mode PKCS#11 state persistence store.
 func (s *XKMSService) SetPKCS11StateStore(p *pkcs11state.Store) { s.pkcs11StateStore = p }
 
+// SetCeremonyUsers wires the per-tenant user client invitation redemption
+// reads and activates accounts through.
+func (s *XKMSService) SetCeremonyUsers(users func(tenantID string) qrdbtransport.UserClient) {
+	s.ceremonyUsers = users
+}
+
+// inviteUsers returns the user client an invitation of tenantID is redeemed
+// through: the tenant-confined ceremony client when one is wired, else the
+// service's user client.
+func (s *XKMSService) inviteUsers(tenantID string) qrdbtransport.UserClient {
+	if s.ceremonyUsers != nil && tenantID != "" {
+		if users := s.ceremonyUsers(tenantID); users != nil {
+			return users
+		}
+	}
+	return s.users
+}
+
 // SetUserClients wires the embedded qrdb node's user and role clients into the
 // service so xkms can present its own user-management API backed by qrdb.
 func (s *XKMSService) SetUserClients(users qrdbtransport.UserClient, roles qrdbtransport.RoleClient) {
@@ -329,12 +363,88 @@ func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.s
 // counts; nil wires none.
 func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
 
+// DEKStatusSource returns the source SetDEKStatusSource wired, nil when none was.
+func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.load() }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
-func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService = w }
+func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }
+
+// SetWebAuthnTenants makes the passkey ceremonies tenant-aware
+// (go-xkms#2319): a request naming a tenant reaches that tenant's relying
+// party, an unknown tenant reaches the decoy, and an empty tenant keeps the
+// SetWebAuthn service.
+func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnTenants.Store(r) }
+
+// WebAuthnTenants returns the tenant router the SDK ceremony lane routes
+// through, nil when none is installed.
+func (s *XKMSService) WebAuthnTenants() *webauthn.TenantRouter { return s.webauthnTenants.Load() }
+
+// WebAuthnTenantExists reports whether tenantID names a registered tenant,
+// for TenantRouter. A login is unauthenticated, so this asks the tenant
+// service directly with no caller admission; it answers only the router,
+// never a client. Only qrdbsdk.ErrTenantMissing reads as an unknown tenant,
+// which the router answers with the decoy; any other failure is returned.
+func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string) (bool, error) {
+	if tenantID == "" {
+		return false, nil
+	}
+	// No directory means existence is unknown, not "absent": answering
+	// false would decoy every real tenant's login, so fail closed.
+	if s.tenantService == nil {
+		return false, ErrTenantServiceNotConfigured
+	}
+	info, err := s.tenantService.GetTenant(ctx, tenantID)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return false, nil
+		}
+		return false, err
+	}
+	// go-qrdb's operational status is the one an administrator changes
+	// (UpdateTenantStatus): only a matching directory entry that is active
+	// admits login and refresh. An empty status (a record older than the
+	// field) fails closed, as go-qrdb reads it.
+	if info == nil || info.ID != tenantID || !info.Status.IsActive() {
+		return false, nil
+	}
+	// A tenant can outlive its deletion in go-qrdb while its local record
+	// is marked deleted; GetTenantDetail refuses it, so login must too.
+	detail, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
+	if err != nil {
+		var deleted *TenantDeletedError
+		if errors.As(err, &deleted) {
+			return false, nil
+		}
+		return false, err
+	}
+	// The local CA record must also be active (absent reads as active):
+	// a record marked suspended is refused like a deleted one.
+	return detail.Status() == transport.TenantStatusActive, nil
+}
+
+// webauthnFor returns the relying party of tenantID, applying the tenant host
+// rule to the host webauthn.ContextWithRequestHost put on ctx (no host and no
+// tenant reaches the system RP).
+// Codex round 2 on #2387: the SDK lane must follow the same host rule as
+// pkg/webauthn/http, so a mapped host decoys a login naming another tenant.
+func (s *XKMSService) webauthnFor(ctx context.Context, tenantID string) (*webauthn.Service, error) {
+	router := s.webauthnTenants.Load()
+	if router == nil {
+		// No router (the exported adapter, or a router that failed to
+		// build): an explicit tenant is honoured only when it is the one
+		// the installed relying party serves, never answered by it.
+		svc := s.webauthnService.Load()
+		if tenantID != "" && svc != nil && tenantID != svc.TenantID() {
+			return nil, ErrWebAuthnTenantNotRouted
+		}
+		return svc, nil
+	}
+	return router.ForRequest(ctx, webauthn.RequestHostFromContext(ctx), tenantID)
+}
 
 // SetInviteStore wires the per-tenant enrollment-invitation store
 // (go-xkms#1294 part B) into the service. Nil leaves invitations
@@ -404,18 +514,25 @@ func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthori
 // identity's own tenant). A foreign tenant is decided by the tenant-target
 // authorizer on the supplied identity, and refused when none is wired.
 func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identity, tenantID, resource, action string) error {
-	if !s.authorizer.Enabled() {
-		return nil
-	}
-	if identity == nil {
-		return auth.ErrUnauthenticated
-	}
-	own := identity.TenantID
-	if own == "" {
-		own = qrdbsdk.SystemTenantID
+	own := qrdbsdk.SystemTenantID
+	if identity != nil && identity.TenantID != "" {
+		own = identity.TenantID
 	}
 	if tenantID == "" || tenantID == own {
+		if !s.authorizer.Enabled() {
+			return nil
+		}
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
 		return s.authorizer.Authorize(ctx, identity, resource, action)
+	}
+	// A tenant other than the caller's is go-qrdb's decision on that tenant
+	// whether or not RBAC is enabled for the caller's own tenant: with no
+	// identity or no target authorizer there is no decision to obtain, so
+	// the request is refused.
+	if identity == nil {
+		return auth.ErrUnauthenticated
 	}
 	if s.tenantTarget == nil {
 		return &qrdbsdk.PermissionDeniedError{
@@ -440,8 +557,13 @@ func (s *XKMSService) authorizeTenant(ctx context.Context, identity *auth.Identi
 // unchanged otherwise.
 func (s *XKMSService) authorizeAudited(ctx context.Context, tenantID, resource, action string) error {
 	identity := auth.GetIdentity(ctx)
-	err := s.authorizeTenant(ctx, identity, tenantID, resource, action)
+	return s.auditDecision(ctx, identity, tenantID, resource, action, s.authorizeTenant(ctx, identity, tenantID, resource, action))
+}
 
+// auditDecision records the decision err (nil is an allow) on identity's
+// resource:action against tenantID on the audit chain and returns err, or
+// go-qrdb's *AuditGateError when the audit write fails.
+func (s *XKMSService) auditDecision(ctx context.Context, identity *auth.Identity, tenantID, resource, action string, err error) error {
 	event := &audit.Event{
 		Timestamp: time.Now(),
 		Action:    action,
@@ -1070,6 +1192,9 @@ func GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.Privat
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	b, err := BackendFor(attrs)
@@ -1096,6 +1221,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1109,6 +1237,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 // This is the primary method - use SignerByID for string-based lookups.
 func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
@@ -1126,6 +1257,9 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1141,13 +1275,16 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // Certificate retrieves a certificate by key attributes.
@@ -1246,6 +1383,9 @@ func TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (tls.Certif
 	if err := validateTenantAccess(attrs); err != nil {
 		return tls.Certificate{}, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1266,6 +1406,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1281,6 +1424,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, _, err := getBackendForKID(kid)
@@ -1298,6 +1444,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1314,13 +1463,16 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return err
+	}
 
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // ListKeys lists all keys across all backends or from a specific backend
@@ -1681,6 +1833,9 @@ func GenerateKeyWithBackend(ctx context.Context, backendName string, attrs *type
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	if err := validation.ValidateBackendName(backendName); err != nil {
@@ -1733,7 +1888,7 @@ func RotateKey(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 		backendName = svc.defaultBackendName()
 	}
 
-	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN)
+	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN, nil)
 	if errors.Is(err, ErrKeyNotFound) {
 		// A kid operation reports a missing key as the backend sentinel,
 		// as loadStoredKeyAttrs does.
@@ -1770,6 +1925,9 @@ type SignOptions struct {
 func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]byte, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -2003,6 +2161,9 @@ func TLSCertificateByID(ctx context.Context, kid string) (tls.Certificate, error
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return tls.Certificate{}, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
@@ -2122,6 +2283,9 @@ func ImportKey(ctx context.Context, backendName string, attrs *types.KeyAttribut
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 	// Whatever the caller claimed, this is the import path.
 	stampKeyOrigin(attrs, types.KeyOriginImported)
 
@@ -2192,6 +2356,12 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	if err := validateTenantAccess(destAttrs); err != nil {
 		return err
 	}
+	if err := refuseReservedKey(sourceKID); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(destAttrs); err != nil {
+		return err
+	}
 
 	if err := validation.ValidateBackendName(destBackend); err != nil {
 		return &ErrBackendNameValidation{Err: err}
@@ -2236,6 +2406,16 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		destAttrs = sourceAttrs
 	}
 
+	// The same source check as XKMSService.CopyKey: the source's RSA modulus
+	// is measured and checked, and the destination is told the measured size.
+	measuredBits, err := checkCopySourceRSAKeySize(ctx, sourceB, sourceAttrs)
+	if err != nil {
+		return err
+	}
+	if destAttrs.KeyAlgorithm == x509.RSA || destAttrs.RSAAttributes != nil {
+		destAttrs = withMeasuredRSAKeySize(destAttrs, measuredBits)
+	}
+
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	importParams, err := destImporter.GetImportParameters(ctx, destAttrs, algorithm)
 	if err != nil {
@@ -2265,6 +2445,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 // GenerateSymmetricKey generates a new symmetric key.
 func GenerateSymmetricKey(ctx context.Context, backendName string, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 

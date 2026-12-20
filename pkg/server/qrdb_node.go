@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/webui"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -171,6 +172,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// qrdb serves GET /v1/ca/bootstrap, first-contact trust, from xkmsd's
 		// CA bundle; the xkms module leaves the route to it.
 		qrdbserver.WithBootstrapCABundle(s.bootstrapCABundle),
+		// go-xkms supplies a KEK to the node's backup and tenant DEK
+		// keyring; see keyWrapServerOption.
+		s.keyWrapServerOption(),
 	}
 
 	// Unified API server: qrdb's transports are TLS-only and take their
@@ -236,6 +240,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	if err != nil {
 		return &QRDBNodeError{Stage: "new xkms module", Err: err}
 	}
+	s.xkmsModule = xkmsModule
 	serverOpts = append(serverOpts, qrdbserver.WithModule(xkmsModule))
 
 	// Additional ServiceModules supplied by the composing binary via
@@ -267,6 +272,12 @@ func (s *Server) initEmbeddedQRDBNode() error {
 
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
+	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
+	// the same condition as the cluster CA.
+	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
+	// Every verifiable log's head is signed by the CA key (row
+	// transparency-log), resolved once initializeCA binds the CA.
+	nodeOpts = append(nodeOpts, s.tlogHeadSignerOptions()...)
 
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
 	// standalone node; the -tags raft build hosts a clustered node when
@@ -308,7 +319,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
-			s.tenantService = svcNode.Tenant
+			s.adoptTenantService(svcNode.Tenant)
 			s.tenantStores = svcNode.StoreResolver
 		}
 		s.logger.Info("adopted the qrdb node barrier (single barrier; data plane encrypted at rest)")
@@ -333,6 +344,34 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// identity nobody can authenticate as. New calls runFirstBoot once both are
 	// ready.
 	return nil
+}
+
+// tlogHeadSignerOptions passes the node a head signer over the CA key, so the
+// heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
+// type are signed by the CA. The node is built before the CA: the provider
+// resolves s.CA() on each use and answers *tlog.CAUnboundError until
+// initializeCA sets it. A server without a CA passes nothing.
+func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
+	provider := s.tlogHeadSignerProvider()
+	if provider == nil {
+		return nil
+	}
+	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
+}
+
+// tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the
+// node, over the CA s.CA() returns; nil for a server without a CA.
+func (s *Server) tlogHeadSignerProvider() *tlog.HeadSignerProvider {
+	if s.config.CA == nil {
+		return nil
+	}
+	return tlog.NewHeadSignerProvider(func(context.Context) (tlog.CA, error) {
+		trustedCA := s.CA()
+		if trustedCA == nil {
+			return nil, nil
+		}
+		return trustedCA, nil
+	})
 }
 
 // waitForClusterLeader blocks until the cluster elects a leader for the

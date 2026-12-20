@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -76,6 +77,43 @@ type Config struct {
 	// If nil, a default memory-based tracker will be created.
 	// For production systems, provide a persistent tracker.
 	Tracker types.AEADSafetyTracker `yaml:"-" json:"-" mapstructure:"-"`
+
+	// Leases is the cluster lease service (go-qrdb's coordinator) that
+	// serializes a key's alias and metadata changes across the nodes sharing
+	// this KMS account and key store. If nil, a process mutex serializes them.
+	Leases leaselock.Leases `yaml:"-" json:"-" mapstructure:"-"`
+
+	// LegacyTenantKeys names the keys tenants created before keys were
+	// bound to their tenant (go-xkms#2636), whose metadata records are
+	// stored under their bare CN: CN -> the one tenant that owns it. Only
+	// that tenant resolves the record at the bare CN, and only while it
+	// has no key of that name in its own namespace; no other tenant ever
+	// does, and a bare record carrying a tenant_id is refused
+	// (ErrMetadataStorage) instead of being resolved.
+	// A caller with no tenant (the operator) keeps its access to an
+	// assigned CN's bare record: assigning it to a tenant does not take it
+	// away from the unscoped namespace, and ListKeys reports the record
+	// under the tenant it is assigned to.
+	//
+	// A tenant whose CN has a bare record written before binding (one
+	// without tenant_bound) that this map does not list gets
+	// ErrUnassignedLegacyKey, never ErrKeyNotFound, from every lookup and
+	// create of that CN: a get-or-create caller must not replace the old
+	// key with a new one that hides it. Empty (the default): no bare
+	// record is resolved for any tenant.
+	//
+	// Never assign an operator key (one the unscoped caller created, such
+	// as a CA or seal key) here: the tenant it names gets full use of it,
+	// delete included. List operator keys in OperatorKeys instead.
+	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
+
+	// OperatorKeys names the bare-CN keys stored before tenant binding
+	// (go-xkms#2636) that belong to the operator (the unscoped caller),
+	// not to any tenant. A tenant never resolves such a record: its
+	// lookups of that CN report ErrKeyNotFound, not ErrUnassignedLegacyKey,
+	// and it may create its own key of that name in its own namespace. A
+	// CN may not be both an operator key and a LegacyTenantKeys entry.
+	OperatorKeys []string `yaml:"operator_keys,omitempty" json:"operator_keys,omitempty" mapstructure:"operator_keys"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.
@@ -115,6 +153,26 @@ func (c *Config) Validate() error {
 	// time the barrier resolves the key (DescribeKey in GetSymmetricKey).
 	if c.KeyID != "" && !isValidKeyID(c.KeyID) {
 		return &errs.Detail{Err: ErrInvalidKeyID, Detail: c.KeyID}
+	}
+
+	for cn, tenant := range c.LegacyTenantKeys {
+		if tenant == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q names no tenant", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn}); err != nil || cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key name %q is not a valid unscoped key name", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn, TenantID: tenant}); err != nil {
+			return &errs.Joined{Lead: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q", cn), Cause: err}
+		}
+	}
+	for _, cn := range c.OperatorKeys {
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn}); err != nil || cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("operator_keys: key name %q is not a valid unscoped key name", cn)}
+		}
+		if tenant, assigned := c.LegacyTenantKeys[cn]; assigned {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("operator_keys: key %q is also assigned to tenant %q in legacy_tenant_keys", cn, tenant)}
+		}
 	}
 
 	return nil

@@ -25,6 +25,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -36,9 +37,18 @@ type mockCryptoClient struct {
 	getKeyFn  func(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error)
 	signFn    func(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error)
 	decryptFn func(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error)
+	// getBackendFn answers GetBackend; nil leaves noopClient's (nil, nil).
+	getBackendFn func(ctx context.Context, backend string) (*transport.BackendInfo, error)
 
 	// Embed a nil-safe base that satisfies the rest of the interface.
 	*noopClient
+}
+
+func (m *mockCryptoClient) GetBackend(ctx context.Context, backend string) (*transport.BackendInfo, error) {
+	if m.getBackendFn != nil {
+		return m.getBackendFn(ctx, backend)
+	}
+	return m.noopClient.GetBackend(ctx, backend)
 }
 
 func (m *mockCryptoClient) GetKey(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error) {
@@ -281,6 +291,66 @@ func TestXKMSSigner_Sign_Error(t *testing.T) {
 	var signErr *ErrSignerSign
 	if !errors.As(err, &signErr) {
 		t.Errorf("expected ErrSignerSign, got %T: %v", err, err)
+	}
+}
+
+// TestXKMSSigner_KeyStore proves an XKMSSigner's KMSKey().Store() is the
+// store the server reports for the backend that holds its key (the mock
+// client stands in for an SDK network transport), so an ImageSigner signs with an
+// XKMS key a TPM, PKCS#11 or cloud KMS backend holds and refuses one the
+// software backend holds, or whose backend the server does not report.
+func TestXKMSSigner_KeyStore(t *testing.T) {
+	trustMockClients(t)
+	pubPEM, _ := generateTestPublicKeyPEM(t)
+	cases := []struct {
+		name     string
+		info     *transport.BackendInfo
+		err      error
+		want     types.StoreType
+		accepted bool
+	}{
+		{name: "tpm2", info: &transport.BackendInfo{ID: "hsm", Type: "tpm2"}, want: types.StoreTPM2, accepted: true},
+		{name: "pkcs11", info: &transport.BackendInfo{ID: "hsm", Type: "pkcs11"}, want: types.StorePKCS11, accepted: true},
+		{name: "awskms", info: &transport.BackendInfo{ID: "hsm", Type: "awskms"}, want: types.StoreAWSKMS, accepted: true},
+		{name: "gcpkms", info: &transport.BackendInfo{ID: "hsm", Type: "gcpkms"}, want: types.StoreGCPKMS, accepted: true},
+		{name: "azurekv", info: &transport.BackendInfo{ID: "hsm", Type: "azurekv"}, want: types.StoreAzureKV, accepted: true},
+		{name: "software", info: &transport.BackendInfo{ID: "hsm", Type: "software"}, want: types.StoreSoftware},
+		{name: "backend not reported", info: nil, want: types.StoreUnknown},
+		{name: "backend unreadable", err: errors.New("forbidden"), want: types.StoreUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &mockCryptoClient{
+				getKeyFn: func(_ context.Context, _, _ string) (*transport.GetKeyResponse, error) {
+					return &transport.GetKeyResponse{PublicKeyPEM: pubPEM}, nil
+				},
+				getBackendFn: func(_ context.Context, backend string) (*transport.BackendInfo, error) {
+					if backend != "hsm" {
+						t.Errorf("GetBackend(%q), want the signer's backend hsm", backend)
+					}
+					return tc.info, tc.err
+				},
+			}
+			signer, err := NewXKMSSigner(client, "hsm", "release")
+			if err != nil {
+				t.Fatalf("NewXKMSSigner() error: %v", err)
+			}
+			var held ImageKMSSigner = signer
+			if got := held.KMSKey().Store(); got != tc.want {
+				t.Fatalf("KMSKey().Store() = %q, want %q", got, tc.want)
+			}
+
+			_, err = NewImageSigner(&ImageSignerConfig{Signer: signer})
+			if tc.accepted {
+				if !errors.Is(err, ErrImageCertificateRequired) {
+					t.Fatalf("NewImageSigner() error = %v, want the KMS key accepted (ErrImageCertificateRequired next)", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrImageSoftwareKey) {
+				t.Fatalf("NewImageSigner() error = %v, want ErrImageSoftwareKey", err)
+			}
+		})
 	}
 }
 
@@ -669,6 +739,14 @@ func (n *noopClient) RevokeCertificate(context.Context, *transport.RevokeCertifi
 func (n *noopClient) GenerateCRL(context.Context, *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
 	return nil, nil
 }
+
+func (n *noopClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (n *noopClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
 func (n *noopClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -682,6 +760,10 @@ func (n *noopClient) SignTCGCSR(context.Context, *transport.SignTCGCSRRequest) (
 	return nil, nil
 }
 func (n *noopClient) EnrollDevice(context.Context, *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	return nil, nil
+}
+
+func (n *noopClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
 	return nil, nil
 }
 func (n *noopClient) IssueLAKCertificate(context.Context, *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -855,6 +937,12 @@ func (*noopClient) OIDCCredentialGet(context.Context, *transport.OIDCCredentialR
 func (*noopClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*noopClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*noopClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*noopClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }
@@ -924,6 +1012,23 @@ func (n *noopClient) ListTenants(context.Context) (*transport.ListTenantsRespons
 	return nil, nil
 }
 func (n *noopClient) DeleteTenant(context.Context, string) error { return nil }
+
+func (n *noopClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (n *noopClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (n *noopClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (n *noopClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (n *noopClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 func (n *noopClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -1036,5 +1141,9 @@ func (*noopClient) DeleteAttestationReferenceValues(context.Context, *transport.
 	return nil
 }
 func (*noopClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
+	return nil, nil
+}
+
+func (*noopClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

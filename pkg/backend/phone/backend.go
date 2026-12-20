@@ -104,6 +104,28 @@ var rpcErrorMapping = map[int]error{
 	pairingproto.ErrorCodeOperationDenied:   ErrProtocolError,
 	pairingproto.ErrorCodeInvalidPublicKey:  ErrInvalidPublicKey,
 	pairingproto.ErrorCodeDecryptFailed:     ErrProtocolError,
+	// Phone-only codes (#2406) keep pairingproto's sentinel, so errors.Is
+	// tells them apart.
+	pairingproto.ErrorCodeKeyGenerationFailed:       pairingproto.ErrKeyGenerationFailed,
+	pairingproto.ErrorCodeSigningFailed:             pairingproto.ErrSigningFailed,
+	pairingproto.ErrorCodeEncryptionFailed:          pairingproto.ErrEncryptionFailed,
+	pairingproto.ErrorCodeStrongBoxUnavailable:      pairingproto.ErrStrongBoxUnavailable,
+	pairingproto.ErrorCodeSessionExpired:            pairingproto.ErrSessionExpired,
+	pairingproto.ErrorCodeRateLimited:               pairingproto.ErrRateLimited,
+	pairingproto.ErrorCodeExportFailed:              pairingproto.ErrExportFailed,
+	pairingproto.ErrorCodeDeviceAttestationRequired: pairingproto.ErrDeviceAttestationRequired,
+	pairingproto.ErrorCodePINRequired:               pairingproto.ErrPINRequired,
+	pairingproto.ErrorCodePINIncorrect:              pairingproto.ErrPINIncorrect,
+	pairingproto.ErrorCodePINLocked:                 pairingproto.ErrPINLocked,
+	// The six codes the phone reuses from local.verifyUser and the password
+	// vault keep their pairingproto sentinel too. The other vault codes
+	// (-32046 to -32053) stay unmapped, as before the phone-only block.
+	pairingproto.ErrorCodeVerifyUserNotEnrolled:   pairingproto.ErrUserVerificationNotEnrolled,
+	pairingproto.ErrorCodeVerifyUserLockout:       pairingproto.ErrUserVerificationLockout,
+	pairingproto.ErrorCodeNotPaired:               pairingproto.ErrNotPaired,
+	pairingproto.ErrorCodeVaultNotInitialized:     pairingproto.ErrVaultNotInitialized,
+	pairingproto.ErrorCodeVaultCredentialRejected: pairingproto.ErrVaultCredentialRejected,
+	pairingproto.ErrorCodeVaultLocked:             pairingproto.ErrVaultLocked,
 }
 
 // Compile-time interface satisfaction checks.
@@ -468,6 +490,20 @@ func (b *Backend) Close() error {
 // the Sender interface. It applies the configured request timeout and maps
 // any RPC errors to typed backend errors.
 func (b *Backend) sendLocalRequest(ctx context.Context, method string, params interface{}) (*pairingproto.Response, error) {
+	resp, err := b.exchangeLocalRequest(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return nil, mapRPCError(resp.Error)
+	}
+	return resp, nil
+}
+
+// exchangeLocalRequest sends a JSON-RPC request to the phone and returns its
+// reply as received, a JSON-RPC error included. err is set only when no
+// reply came: the backend is closed or the send failed.
+func (b *Backend) exchangeLocalRequest(ctx context.Context, method string, params interface{}) (*pairingproto.Response, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -497,7 +533,6 @@ func (b *Backend) sendLocalRequest(ctx context.Context, method string, params in
 			"error_code", resp.Error.Code,
 			"error_message", resp.Error.Message,
 		)
-		return nil, mapRPCError(resp.Error)
 	}
 
 	return resp, nil
@@ -577,6 +612,11 @@ func mapKeyInfoToAttributes(info *pairingproto.KeyInfo) *types.KeyAttributes {
 	attrs.KeyAlgorithm = keyAlgo
 	attrs.ECCAttributes = eccAttrs
 	attrs.RSAAttributes = rsaAttrs
+	// A symmetric key carries its AEAD, which the service reads to meter the
+	// key's encryptions against its safety limit.
+	if sym, ok := phoneAlgorithmToSymmetric[info.Algorithm]; ok {
+		attrs.SymmetricAlgorithm = sym
+	}
 
 	// Map key type.
 	attrs.KeyType = mapKeyType(info.KeyType)

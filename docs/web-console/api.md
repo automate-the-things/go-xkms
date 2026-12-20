@@ -4,8 +4,9 @@
 
 The console is a REST-only client. It never dials gRPC, QUIC, MCP, or the
 Unix socket, and — despite `sdk/ts` shipping a WebSocket-capable SSH console
-client (`ssh-console.ts`) for xkey's benefit — `web/app` imports none of it;
-`grep` for `ssh-console` or `WebSocket` under `web/app/src` returns nothing.
+client (`ssh-console.ts`) for xkey's benefit — [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) in
+[xkms-console](https://github.com/automate-the-things/xkms-console) imports none of it; `grep` for `ssh-console` or
+`WebSocket` under [`web/app/src`](https://github.com/automate-the-things/xkms-console/tree/main/web/app/src) returns nothing.
 Transport shapes for the underlying routes are described once in
 [`../key-management/api.md`](../key-management/api.md) §"How the six
 transports are shaped"; this page covers only the endpoints specific to the
@@ -44,7 +45,7 @@ permission not held is absent.
 
 ## Navigation gates
 
-Each sidebar entry in `navSections` (`web/app/src/lib/nav.ts:37`) carries an
+Each sidebar entry in `navSections` ([`web/app/src/lib/nav.ts`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/lib/nav.ts), in xkms-console) carries an
 optional `requires` (RBAC pair, checked against `permissions`) and an optional
 `capability` (checked against `capabilities`), both from `GET /api/v1/auth/me`:
 
@@ -68,8 +69,8 @@ optional `requires` (RBAC pair, checked against `permissions`) and an optional
 | Settings | `#/settings` | — | — |
 
 Signed out, the only routes are `#/login` and `#/register`
-(`web/app/src/stores/router.svelte.ts:52`); an authenticated visitor sent to
-either is redirected to `#/dashboard` (`web/app/src/App.svelte:79`).
+([`web/app/src/stores/router.svelte.ts`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/stores/router.svelte.ts)); an authenticated visitor sent to
+either is redirected to `#/dashboard` ([`web/app/src/App.svelte`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/App.svelte)).
 
 ## Screen → REST parity
 

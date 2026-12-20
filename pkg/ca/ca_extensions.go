@@ -49,8 +49,10 @@ import (
 //
 // Thread-safe: Yes
 func (ca *CA) Signer(ctx context.Context) (crypto.Signer, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A waiting replica adopts a hierarchy another node completed
+	// (#3403, #3405): the cluster signer is ready at its first request.
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	return ca.getSigner(ctx)
 }
@@ -507,8 +509,9 @@ var _ IdentityIssuer = (*CA)(nil)
 //
 // Thread-safe: Yes
 func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, *x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, nil, ErrNotInitialized
+	// The named issuer's own chain decides its expiry (#3413).
+	if err := ca.resumeAwaitingFor(ctx, true, cn); err != nil {
+		return nil, nil, err
 	}
 
 	var identity *Identity
@@ -531,7 +534,7 @@ func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, 
 	if err != nil {
 		return nil, nil, err
 	}
-	backend, err := ca.resolveKeyBackend(attrs.StoreType)
+	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
 		owned.clear()
 		return nil, nil, err
@@ -565,7 +568,7 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 
 	ca.mu.RLock()
 	rootCert := ca.rootCert
-	intermediateCert := ca.intermediateCert
+	chain := ca.issuerChain()
 	ca.mu.RUnlock()
 
 	var buf bytes.Buffer
@@ -602,7 +605,9 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 		}
 	}
 
-	appendFiltered(intermediateCert)
+	for _, cert := range chain {
+		appendFiltered(cert)
+	}
 	appendFiltered(rootCert)
 	if encodeErr != nil {
 		return nil, &errs.Detail{Err: ErrCertificateEncoding, Detail: fmt.Sprintf("%v", encodeErr)}

@@ -25,8 +25,9 @@ Never decide authorization from the identity's role strings. `Roles` holds
 qrdb role identifiers, so comparing it with a role name matches nothing real
 (go-xkms#1074). Use `(*auth.Authorizer).Authorize(ctx, identity, resource,
 action)` (`pkg/auth/authorize.go:60`) for a resource:action decision, or
-`auth.HoldsSystemRole` (`pkg/auth/rolemembership.go:75`) where the decision
-really is role membership.
+go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
+(`pkg/auth/rolemembership.go:62`) where the decision really is role
+membership.
 
 ## Authenticators
 
@@ -172,10 +173,12 @@ In a handler:
 
 ```go
 identity := auth.GetIdentity(r.Context())
-if err := authorizer.Authorize(r.Context(), identity, auth.ResourceKeys, auth.ActionList); err != nil {
+if err := authorizer.Authorize(r.Context(), identity, auth.ResourceBackends, auth.ActionList); err != nil {
     // 403
 }
 ```
 
-`auth.ResourceKeys` is defined at `pkg/auth/permissions.go:40` and
-`auth.ActionList` at `:135`.
+`auth.ResourceBackends` is defined at `pkg/auth/permissions.go:51` and
+`auth.ActionList` at `:191`. Families go-qrdb's SDK re-exports (keys,
+certs, users, ...) have no `auth.Resource*` constant: their gates name the
+SDK's `qrdbsdk.Permission*` constant.

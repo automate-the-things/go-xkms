@@ -3,9 +3,15 @@
 > **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-10-24
 
 This page covers the checkpoint format of the `transparency-log` SPEC row
-(owner ruling 122): `pkg/ca/checkpoint`. The log itself, the append verbs and
-the `HeadSignerProvider` wait on go-qrdb's verifiable-log type (go-qrdb #722,
-#912) and are not on main.
+(owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
+go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
+`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. What is not on
+main is go-xkms's side: the CA log, the append verbs and the head signer over
+the CA key are not yet wired (plan: `docs/plans/1601.md`). One blocker remains
+upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
+a go-qrdb release accepts every algorithm go-xkms offers and those an
+application registers, a configured log key of another algorithm is refused at
+start.
 
 Specifications, both pinned at C2SP commit `e5746a0b`:
 [c2sp-tlog-checkpoint.md](../references/c2sp-tlog-checkpoint.md) and

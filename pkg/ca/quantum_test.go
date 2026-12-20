@@ -16,8 +16,12 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"testing"
 	"time"
@@ -111,6 +115,41 @@ func TestSignCertificateWithQuantum_MLDSA44(t *testing.T) {
 	err = verifyQuantumCertificate(certDER, caKey.PublicKey)
 	if err != nil {
 		t.Fatalf("verifyQuantumCertificate failed: %v", err)
+	}
+}
+
+// wrappedMLDSASigner is a crypto.Signer that is not a
+// *quantum.MLDSAPrivateKey but holds one, as an HSM or a quorum-gated key
+// would.
+type wrappedMLDSASigner struct{ key *quantum.MLDSAPrivateKey }
+
+func (w wrappedMLDSASigner) Public() crypto.PublicKey { return w.key.Public() }
+
+func (w wrappedMLDSASigner) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return w.key.Sign(r, msg, opts)
+}
+
+func TestSignQuantumCertificateAnySigner(t *testing.T) {
+	caKey := generateTestMLDSAKey(t, types.QuantumAlgorithmMLDSA65)
+	template := makeQuantumCACertTemplate()
+
+	certDER, err := SignQuantumCertificate(template, template, caKey.PublicKey, wrappedMLDSASigner{key: caKey})
+	if err != nil {
+		t.Fatalf("SignQuantumCertificate: %v", err)
+	}
+	if err := VerifyQuantumCertificate(certDER, caKey.PublicKey); err != nil {
+		t.Fatalf("VerifyQuantumCertificate: %v", err)
+	}
+
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignQuantumCertificate(template, template, caKey.PublicKey, ec); err == nil {
+		t.Fatal("a signer without an ML-DSA public key must be refused")
+	}
+	if _, err := SignQuantumCertificate(template, template, caKey.PublicKey, nil); err == nil {
+		t.Fatal("a nil signer must be refused")
 	}
 }
 

@@ -152,8 +152,10 @@ func parseErrorBody(statusCode int, body []byte) error {
 	var problem problemDetail
 	if len(body) > 0 {
 		err := json.Unmarshal(body, &problem)
-		if err == nil && problem.Type == admin.ProblemTypeTenantStatusUnsupported {
-			return admin.TenantStatusUnsupported()
+		if err == nil {
+			if typed := admin.TenantStatusProblem(problem.Type, problem.Detail); typed != nil {
+				return typed
+			}
 		}
 		if err == nil && problem.Detail != "" {
 			return caerrors.ConnectionFailureError("%s: %s (status %d)", problem.Title, problem.Detail, statusCode)
@@ -293,11 +295,9 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 	return decodeResponse(resp, nil)
 }
 
-// ListTenants lists all tenants.
+// ListTenants lists tenants. A status filter goes to the server, which
+// answers an unknown status with the tenant-status-invalid problem.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	resp, err := a.doRequest(ctx, http.MethodGet, api.TenantListPath(req), nil)
 	if err != nil {
 		return nil, nil, err

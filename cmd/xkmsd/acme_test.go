@@ -369,6 +369,7 @@ type stubRestService struct {
 	newNonceCalled  atomic.Bool
 	newOrderCalled  atomic.Bool
 	healthCalled    atomic.Bool
+	deviceConfig    atomic.Bool
 }
 
 func (s *stubRestService) AccountHandler(w http.ResponseWriter, _ *http.Request) {
@@ -436,6 +437,11 @@ func (s *stubRestService) OrderFinalizeHandler(w http.ResponseWriter, _ *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *stubRestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, _ *http.Request) {
+	s.deviceConfig.Store(true)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *stubRestService) OrderHandler(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -491,6 +497,50 @@ func TestBuildACMERouter_DirectoryEndpoint(t *testing.T) {
 		if _, ok := directory[field]; !ok {
 			t.Fatalf("expected %q in directory, got %+v", field, directory)
 		}
+	}
+}
+
+// TestBuildACMERouter_DeviceConfigurationRoute verifies that a POST to an
+// order's device-configuration resource reaches
+// OrderDeviceConfigurationHandler (an enroll-01 device downloads its
+// configuration there, docs/SPEC.md device-configuration), and that a GET
+// or a non-numeric order ID does not.
+func TestBuildACMERouter_DeviceConfigurationRoute(t *testing.T) {
+	svc := &stubRestService{}
+	ts := httptest.NewServer(buildACMERouter(svc, "/acme", nil, nil))
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/acme/order/7/device-configuration")
+	if err != nil {
+		t.Fatalf("GET device-configuration: %v", err)
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		t.Fatalf("close response body: %v", closeErr)
+	}
+	if svc.deviceConfig.Load() {
+		t.Fatal("a GET must not reach OrderDeviceConfigurationHandler")
+	}
+
+	resp, err = http.Post(ts.URL+"/acme/order/abc/device-configuration", "application/jose+json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST device-configuration: %v", err)
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		t.Fatalf("close response body: %v", closeErr)
+	}
+	if svc.deviceConfig.Load() {
+		t.Fatal("a non-numeric order ID must not reach OrderDeviceConfigurationHandler")
+	}
+
+	resp, err = http.Post(ts.URL+"/acme/order/7/device-configuration", "application/jose+json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST device-configuration: %v", err)
+	}
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		t.Fatalf("close response body: %v", closeErr)
+	}
+	if resp.StatusCode != http.StatusNoContent || !svc.deviceConfig.Load() {
+		t.Fatalf("POST must reach OrderDeviceConfigurationHandler, got HTTP %d", resp.StatusCode)
 	}
 }
 

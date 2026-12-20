@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -33,8 +34,10 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
 
 // defaultECDHKeyLength is the derived-key length in bytes used when a
@@ -320,7 +323,52 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpSign); err != nil {
+	if req.KeyStore != "" {
+		// The caller admitted the key on the store type it checked (an
+		// image signer accepts only a KMS store): a backend registered
+		// again under the name as another kind of store never signs for it.
+		if got := reportedStoreType(k.backend); got != req.KeyStore {
+			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
+		}
+	}
+	// The version and scheme the caller checked are checked before the use
+	// is counted, again under the record's lock after admission resolves k
+	// to the version it charges (a rotation in between refuses the request
+	// before its use is counted), and once more after: the version that
+	// signs is the one checked last.
+	if err := checkSignPins(req, k); err != nil {
+		return nil, err
+	}
+	// A pinned scheme is checked on the signer that will sign, before the
+	// use is counted: a backend that resolves its key again for the signer
+	// can hold a key of another family or curve than the attributes it
+	// listed, and a refusal after the charge would spend a use (a
+	// MaxUsageCount's last) on a request that signs nothing.
+	var signer crypto.Signer
+	var signerVersion uint32
+	if req.SignatureAlgorithm != "" {
+		cur, err := k.current()
+		if err != nil {
+			return nil, err
+		}
+		if signer, err = pinnedSigner(ctx, k.backend, cur.attrs, req); err != nil {
+			return nil, err
+		}
+		signerVersion = cur.number
+	}
+	if testHookSignBeforeAdmit != nil {
+		testHookSignBeforeAdmit()
+	}
+	check := func(k *versionedKey) error {
+		if err := checkSignPins(req, k); err != nil {
+			return err
+		}
+		return checkSignerVersion(k, signer, signerVersion)
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, check); err != nil {
+		return nil, err
+	}
+	if err := check(k); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -328,12 +376,38 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, err
 	}
 
-	resp, err = signWith(ctx, k.backend, cur.attrs, req)
+	if signer != nil {
+		resp, err = signWithSigner(signer, cur.attrs, req)
+	} else {
+		resp, err = signWith(ctx, k.backend, cur.attrs, req)
+	}
 	if err != nil {
 		return nil, err
 	}
 	resp.KeyVersion = cur.number
 	return resp, nil
+}
+
+// testHookSignBeforeAdmit, when set by a test, runs in Sign between the
+// first check of the caller's pins and the use's admission.
+var testHookSignBeforeAdmit func()
+
+// checkSignerVersion refuses, with keyversion.ErrVersionConflict, a signer
+// checked before admission (pinnedSigner) for another version than the one
+// k now uses: a rotation in between moved the request to a key nobody
+// checked. A nil signer, resolved after admission, is not checked.
+func checkSignerVersion(k *versionedKey, signer crypto.Signer, version uint32) error {
+	if signer == nil {
+		return nil
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	if cur.number != version {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the signer was checked on version %d, version %d is current", version, cur.number)}
+	}
+	return nil
 }
 
 // ecdsaDigestHashes maps the length of a caller-supplied ECDSA digest to the
@@ -345,13 +419,202 @@ var ecdsaDigestHashes = map[int]crypto.Hash{
 	64: crypto.SHA512,
 }
 
+// reportedStoreType is the store type GetBackend reports for b (its key
+// provider's type), the value a caller checks and binds to a sign request
+// as SignRequest.KeyStore. A backend without a key provider reports its own
+// store type.
+func reportedStoreType(b Backend) string {
+	if kp := b.KeyProvider(); kp != nil {
+		return string(kp.Type())
+	}
+	return string(b.Type())
+}
+
+// checkSignPins refuses req, with keyversion.ErrVersionConflict, when it
+// names a version (SignRequest.KeyVersion) other than k's current one, or a
+// scheme (SignRequest.SignatureAlgorithm) other than the one it selects on
+// that version or the one the version records: the caller checked those, and
+// no other version or scheme signs for it. A request that names neither is
+// not checked.
+func checkSignPins(req *transport.SignRequest, k *versionedKey) error {
+	if req.KeyVersion == 0 && req.SignatureAlgorithm == "" {
+		return nil
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	conflict := func(format string, args ...any) error {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf(format, args...)}
+	}
+	if req.KeyVersion != 0 && req.KeyVersion != cur.number {
+		return conflict("the caller checked version %d, version %d is current", req.KeyVersion, cur.number)
+	}
+	if req.SignatureAlgorithm == "" {
+		return nil
+	}
+	pinned := validation.SanitizeForLog(req.SignatureAlgorithm)
+	selected, err := selectedSignScheme(req, cur.attrs)
+	if err != nil {
+		return err
+	}
+	if selected != req.SignatureAlgorithm {
+		return conflict("the caller checked scheme %q, the request selects %q on version %d", pinned, selected, cur.number)
+	}
+	if cur.attrs.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+		if recorded := signatureSchemeName(cur.attrs.SignatureAlgorithm); recorded != req.SignatureAlgorithm {
+			return conflict("the caller checked scheme %q, version %d records %q", pinned, cur.number, recorded)
+		}
+	}
+	return nil
+}
+
+// selectedSignScheme is the cryptographic agility name of the scheme req
+// selects on the key version attrs describes: its padding and hash, as
+// signWith applies them. It is "" when the request selects no named scheme
+// (raw PKCS #1 v1.5 under hash "NONE", a hash no scheme pairs with the key,
+// the Ed25519ph or Ed25519ctx variant of an Ed25519 key, which pure Ed25519
+// does not name).
+func selectedSignScheme(req *transport.SignRequest, attrs *types.KeyAttributes) (string, error) {
+	switch attrs.KeyAlgorithm {
+	case x509.Ed25519:
+		if req.PreHash || len(req.Context) > 0 {
+			return "", nil
+		}
+		return signatureSchemeName(x509.PureEd25519), nil
+	case x509.RSA, x509.ECDSA:
+	default:
+		return "", nil
+	}
+	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
+	if err != nil {
+		return "", err
+	}
+	h, err := ResolveHash(req.Hash)
+	if err != nil {
+		return "", err
+	}
+	var schemes map[crypto.Hash]x509.SignatureAlgorithm
+	switch {
+	case attrs.KeyAlgorithm == x509.ECDSA:
+		if h == 0 {
+			// signWith names the hash of a caller-built digest by its length.
+			h = ecdsaDigestHashes[len(req.Data)]
+		}
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.ECDSAWithSHA256, crypto.SHA384: x509.ECDSAWithSHA384, crypto.SHA512: x509.ECDSAWithSHA512,
+		}
+	case isPSS:
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.SHA256WithRSAPSS, crypto.SHA384: x509.SHA384WithRSAPSS, crypto.SHA512: x509.SHA512WithRSAPSS,
+		}
+	default:
+		schemes = map[crypto.Hash]x509.SignatureAlgorithm{
+			crypto.SHA256: x509.SHA256WithRSA, crypto.SHA384: x509.SHA384WithRSA, crypto.SHA512: x509.SHA512WithRSA,
+		}
+	}
+	alg, ok := schemes[h]
+	if !ok {
+		return "", nil
+	}
+	return signatureSchemeName(alg), nil
+}
+
+// pinnedECDSACurves is the curve each ECDSA scheme a caller may pin signs
+// with (the JWS pairing, RFC 7518 section 3.4): the scheme names the hash,
+// and the curve completes the algorithm the caller checked.
+var pinnedECDSACurves = map[string]string{
+	signatureSchemeName(x509.ECDSAWithSHA256): elliptic.P256().Params().Name,
+	signatureSchemeName(x509.ECDSAWithSHA384): elliptic.P384().Params().Name,
+	signatureSchemeName(x509.ECDSAWithSHA512): elliptic.P521().Params().Name,
+}
+
+// pinnedKeyFamilies is the public-key family each scheme a caller may pin
+// signs with: an RSA scheme with an RSA key, pure Ed25519 with an Ed25519
+// key, and an ECDSA scheme with an ECDSA key on the curve pinnedECDSACurves
+// names.
+var pinnedKeyFamilies = func() map[string]x509.PublicKeyAlgorithm {
+	families := map[string]x509.PublicKeyAlgorithm{signatureSchemeName(x509.PureEd25519): x509.Ed25519}
+	for _, alg := range []x509.SignatureAlgorithm{
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+	} {
+		families[signatureSchemeName(alg)] = x509.RSA
+	}
+	for _, alg := range []x509.SignatureAlgorithm{x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512} {
+		families[signatureSchemeName(alg)] = x509.ECDSA
+	}
+	return families
+}()
+
+// signerKeyName names the key signer holds, by family and, for ECDSA, curve.
+func signerKeyName(signer crypto.Signer) (x509.PublicKeyAlgorithm, string) {
+	switch pub := signer.Public().(type) {
+	case *rsa.PublicKey:
+		if pub != nil {
+			return x509.RSA, "an RSA key"
+		}
+	case *ecdsa.PublicKey:
+		if pub != nil && pub.Curve != nil {
+			return x509.ECDSA, pub.Curve.Params().Name
+		}
+	case ed25519.PublicKey:
+		if len(pub) == ed25519.PublicKeySize {
+			return x509.Ed25519, "an Ed25519 key"
+		}
+	}
+	return x509.UnknownPublicKeyAlgorithm, fmt.Sprintf("a %T key", signer.Public())
+}
+
+// checkPinnedKey refuses req, with keyversion.ErrVersionConflict, when it
+// pins a scheme and the signer that would sign holds a key of another
+// family, or for an ECDSA scheme on another curve: the attributes a backend
+// lists are read apart from the key its signer resolves, and a key
+// recreated under the same name and version signs nothing for a caller
+// that checked the old one.
+func checkPinnedKey(req *transport.SignRequest, signer crypto.Signer) error {
+	if req.SignatureAlgorithm == "" {
+		return nil
+	}
+	pinned := validation.SanitizeForLog(req.SignatureAlgorithm)
+	family, got := signerKeyName(signer)
+	want, known := pinnedKeyFamilies[req.SignatureAlgorithm]
+	switch {
+	case !known:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q, which names no key family", pinned)}
+	case family != want:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q, the signer holds %s", pinned, got)}
+	case want == x509.ECDSA && got != pinnedECDSACurves[req.SignatureAlgorithm]:
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the caller checked scheme %q on %s, the signer holds %s", pinned, pinnedECDSACurves[req.SignatureAlgorithm], got)}
+	}
+	return nil
+}
+
 // signWith signs req's data with the key attrs describes in b. See Sign.
 func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
+	signer, err := pinnedSigner(ctx, b, attrs, req)
+	if err != nil {
+		return nil, err
+	}
+	return signWithSigner(signer, attrs, req)
+}
+
+// pinnedSigner resolves the signer of the key attrs describes in b and
+// checks it against the scheme req pins (checkPinnedKey).
+func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *transport.SignRequest) (crypto.Signer, error) {
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "failed to get signer", err)
 	}
+	if err := checkPinnedKey(req, signer); err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
 
+// signWithSigner signs req's data with signer, which holds the key attrs
+// describes. See Sign.
+func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
 		return nil, err
@@ -705,14 +968,50 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, uint64(len(req.Plaintext))); err != nil {
+	// An encryption with an AEAD key is metered as an AEAD invocation unless
+	// it requests one of the unauthenticated modes (ECB, CBC, CBC-PAD). The
+	// mode is read from the request alone, so no backend lookup can fail
+	// open here, and no backend has to declare which modes it honours. A
+	// backend that ignores Mode (Vault Transit, cloud KMS) runs its AEAD
+	// anyway, so an unauthenticated request is refused up front once the
+	// safety limits are exhausted (meterCheck), and when its output carries
+	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
+	// should that charge be refused, the ciphertext is withheld, so no AEAD
+	// ciphertext leaves unmetered.
+	mode := meterNone
+	if aeadKey(k) {
+		mode = meterFull
+		if nonAEADMode(req.Mode) {
+			mode = meterCheck
+		}
+	}
+	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
 	if err != nil {
 		return nil, err
 	}
-	return encryptVersion(ctx, k.backend, cur, req)
+	resp, err = encryptVersion(ctx, k.backend, cur, req)
+	if err != nil {
+		return nil, err
+	}
+	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
+		if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, uint64(len(req.Plaintext))); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// nonAEADMode reports whether mode names one of the unauthenticated cipher
+// modes. Every other mode, the empty default included, is metered as AEAD.
+func nonAEADMode(mode string) bool {
+	switch types.CipherMode(strings.ToLower(mode)) {
+	case types.CipherModeECB, types.CipherModeCBC, types.CipherModeCBCPad:
+		return true
+	}
+	return false
 }
 
 // encryptVersion encrypts req with one key version and reports that version.

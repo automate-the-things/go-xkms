@@ -43,7 +43,7 @@ unknown-tenant not-found (`xkms.TenantBindingError`) before the store is read.
 | Field | JSON | Meaning |
 |---|---|---|
 | `Fingerprint` | `fingerprint` | lowercase hex SHA-256 of the DER certificate, 64 characters |
-| `Purpose` | `purpose` | `general`, `user-ca`, `bootstrap-ca`, `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, `image-signer`, or `synced` for a quarantined root |
+| `Purpose` | `purpose` | `general`, `user-ca`, `bootstrap-ca`, `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, `image-signer`, `vm-vendor`, or `synced` for a quarantined root |
 | `Subject`, `Issuer`, `Algorithm` | `subject`, `issuer`, `algorithm` | from the certificate |
 | `NotBefore`, `NotAfter`, `AddedAt` | `not_before`, `not_after`, `added_at` | RFC 3339, UTC |
 | `Source` | `source` | where the root came from, when known |

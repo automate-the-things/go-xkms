@@ -58,10 +58,10 @@ func TestRotateKey_ExpiredClaimHolderNeverDeletesTheNewHoldersKey(t *testing.T) 
 		// expiry.
 		claimclock.Now = func() time.Time { return time.Now().Add(keyversion.ClaimTTL + time.Minute) }
 		defer func() { claimclock.Now = time.Now }()
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
 	t.Cleanup(func() { claimclock.Now = time.Now })
-	_, mineErr := here.rotateKey(ctx, b, "software", "k")
+	_, mineErr := here.rotateKey(ctx, b, "software", "k", nil)
 	require.NoError(t, otherErr, "B takes the expired claim over and records its version")
 	require.ErrorIs(t, mineErr, keyversion.ErrVersionConflict, "A lost its claim")
 
@@ -110,10 +110,10 @@ func TestRotateKey_CancelledRequestReleasesItsClaim(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err = svc.rotateKey(ctx, &cancelFailGenerateBackend{Backend: shared, cancel: cancel}, "software", "k")
+	_, err = svc.rotateKey(ctx, &cancelFailGenerateBackend{Backend: shared, cancel: cancel}, "software", "k", nil)
 	require.Error(t, err)
 
-	next, err := svc.rotateKey(context.Background(), shared, "software", "k")
+	next, err := svc.rotateKey(context.Background(), shared, "software", "k", nil)
 	require.NoError(t, err, "the cancelled rotation released its claim")
 	assert.NotZero(t, next.version)
 }
@@ -182,7 +182,7 @@ func TestRotateKey_PutDuringClaimNeverLosesRecordedMaterial(t *testing.T) {
 			return true, nil
 		})
 	}}
-	_, _ = here.rotateKey(ctx, b, "software", "k")
+	_, _ = here.rotateKey(ctx, b, "software", "k", nil)
 
 	if writeErr != nil {
 		require.ErrorIs(t, writeErr, keyversion.ErrVersionConflict)

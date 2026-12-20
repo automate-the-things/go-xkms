@@ -1,6 +1,6 @@
 # go-xkms
 
-[![Go Version](https://img.shields.io/badge/Go-1.27.4-blue.svg)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://golang.org)
 [![AGPL-3.0 License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial License](https://img.shields.io/badge/license-Commercial-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -46,7 +46,7 @@ A secure cryptographic key and certificate management solution for on-prem, hybr
 - **Symmetric Keys**: AES-GCM (128/192/256-bit) with authenticated encryption
 - **Storage**: Secure storage with optional password encryption
 - **Operations**: Sign, verify, encrypt, decrypt (both asymmetric and symmetric)
-- **Rotation**: Safe key rotation with old key deletion
+- **Rotation**: Rotation adds a new current key version and keeps every older version enabled, so existing signatures and ciphertext still verify and decrypt; an older version is disabled or retired (its key deleted) only on request
 - **Multiple Backends**: PKCS#8, AES, PKCS#11 (HSM), TPM2, AWS/GCP/Azure KMS, Vault
 
 ### Certificate Management
@@ -613,7 +613,7 @@ func main() {
 }
 ```
 
-For more examples, see the [examples/](examples/) directory and [xkey/docs/usage/getting-started.md](xkey/docs/usage/getting-started.md).
+For more examples, see the [examples/](examples/) directory and [go-xkey/docs/usage/getting-started.md](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md).
 
 ---
 
@@ -942,7 +942,7 @@ go doc github.com/jeremyhahn/go-xkms/pkg/certstore
 
 Comprehensive documentation is available in the [docs/](docs/) directory:
 
-- [Getting Started Guide](xkey/docs/usage/getting-started.md) - Step-by-step guide to using go-xkms
+- [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md) - Step-by-step guide to using go-xkms
 - [Certificate Authority](docs/certificate-authority/architecture.md) - CA module, certificate lifecycle, and ACME
 - [Hardware Certificate Storage](docs/certificate-authority/engineering.md#hardware-certificate-storage--pkgstoragehardware) - Storing certificates in PKCS#11 and TPM2 modules
 - [Backend Guide](docs/crypto-backends/) - Backend-specific configuration and usage
