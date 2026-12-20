@@ -82,7 +82,7 @@ func (m *MockCAForFinalize) SignCSR(_ context.Context, csrPEM []byte, opts *ca.S
 	return cert, nil
 }
 
-func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey, _ string) (*x509.Certificate, error) {
 	m.lastEKRequest = req
 	if m.shouldFailIssueEK {
 		return nil, caerrors.KeyGenerationFailureError("mock issue EK error")
