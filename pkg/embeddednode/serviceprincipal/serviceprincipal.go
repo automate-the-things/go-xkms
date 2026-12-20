@@ -57,6 +57,8 @@ const Name = "xkms"
 //   - vlog:list, vlog:create, vlog:append -- the CA writes each issued
 //     certificate's cert-issued entry to its tenant's transparency log
 //     (pkg/ca/tlog.IssuanceLog), creating the log on first use.
+//   - vlog:get -- the node reads its tenants' issuance-log entries back
+//     (the CA's audit of what it logged).
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -78,6 +80,7 @@ var grant = []qrdbsdk.Permission{
 	"vlog:list",
 	"vlog:create",
 	"vlog:append",
+	"vlog:get",
 }
 
 var registerOnce sync.Once
