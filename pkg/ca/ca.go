@@ -1848,7 +1848,7 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 		if !errors.Is(err, backendpkg.ErrKeyNotFound) {
 			return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
 		}
-		adopted, ok, adoptErr := adoptExternalCAKey(ctx, backend, attrs)
+		adopted, ok, adoptErr := adoptExternalCAKey(ctx, backend, attrs, expectKey(ca.expectPin(attrs.CN)))
 		if adoptErr != nil {
 			return nil, adoptErr
 		}
@@ -2011,7 +2011,12 @@ func (ca *CA) configuresKey(cn string) bool {
 // keys, or the remote service holds no such key: the caller then treats the
 // key as missing. Any other failure, a remote key of another algorithm
 // included, is an error, so the caller fails closed and never generates.
-func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes) (key crypto.PrivateKey, ok bool, err error) {
+//
+// expected, when not nil, is what the caller trusts for the key (the
+// configured root pin): the backend checks the exact remote version against
+// it before it writes the record, and a mismatch returns expected's own
+// error with nothing written (go-xkms#3292).
+func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.KeyAttributes, expected *expectedCAKey) (key crypto.PrivateKey, ok bool, err error) {
 	if !attrs.Custody.IsExternal() {
 		return nil, false, nil
 	}
@@ -2019,7 +2024,14 @@ func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.
 	if !isAdopter {
 		return nil, false, nil
 	}
-	if err := adopter.AdoptKey(ctx, attrs, nil); err != nil {
+	var want crypto.PublicKey
+	if expected != nil {
+		want = expected
+	}
+	if err := adopter.AdoptKey(ctx, attrs, want); err != nil {
+		if expected != nil && expected.mismatch != nil {
+			return nil, false, expected.mismatch
+		}
 		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backendpkg.ErrNotSupported) {
 			return nil, false, nil
 		}
@@ -2073,7 +2085,7 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 
 	// A key held by a remote service outlives its metadata record: after a
 	// wipe it is adopted by name, never replaced by a second key.
-	adopted, ok, err := adoptExternalCAKey(ctx, backend, attrs)
+	adopted, ok, err := adoptExternalCAKey(ctx, backend, attrs, nil)
 	if err != nil {
 		return nil, err
 	}

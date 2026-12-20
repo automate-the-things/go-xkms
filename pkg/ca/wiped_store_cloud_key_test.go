@@ -16,6 +16,9 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"sync"
 	"testing"
@@ -91,12 +94,22 @@ func (m *cloudKeyModel) Signer(ctx context.Context, attrs *types.KeyAttributes) 
 	return m.KeyProvider.Signer(ctx, attrs)
 }
 
-func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, _ crypto.PublicKey) error {
+func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if m.hasRecord(attrs.CN) {
 		return nil
 	}
-	if _, err := m.KeyProvider.GetKey(ctx, attrs); err != nil {
+	key, err := m.KeyProvider.GetKey(ctx, attrs)
+	if err != nil {
 		return err
+	}
+	// As the cloud backends do, the expected key is checked before the
+	// record is written, so a refused key is never claimed.
+	if expected != nil {
+		signer, ok := key.(crypto.Signer)
+		want, comparable := expected.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !comparable || !want.Equal(signer.Public()) {
+			return fmt.Errorf("cloud: %q is not the expected key", attrs.CN)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,6 +189,30 @@ func TestInit_WipedStoreKeepsCloudKey(t *testing.T) {
 		assert.Equal(t, firstRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo)
 		assert.Equal(t, 1, model.generated)
 		assert.Equal(t, 1, model.adopted)
+	})
+
+	// A pinned root whose record was lost is checked against the pin by the
+	// adopter before the record is written: a remote key that does not match
+	// the pin is refused and left unclaimed (go-xkms#3292 review round 7).
+	t.Run("remote key under another pin refused unclaimed", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		first := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, first.Init(context.Background()))
+
+		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		otherPin, err := RootSPKIPin(other.Public())
+		require.NoError(t, err)
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		pinned := newCloudRootCA(t, model, stores, otherPin)
+		require.Error(t, pinned.Init(context.Background()))
+		assert.Equal(t, 0, model.adopted, "a key that fails the pin was adopted")
+		assert.False(t, model.hasRecord("Cloud Root CA"), "a key that fails the pin got its record back")
+		assert.Equal(t, 1, model.generated, "no second root key may be created")
 	})
 
 	t.Run("no remote key generates", func(t *testing.T) {
