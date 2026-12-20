@@ -24,6 +24,7 @@ package policystore
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
@@ -355,8 +357,8 @@ func verifiableWithin(operator *cryptoagility.Policy, use cryptoagility.Use, nam
 }
 
 // meetsMinimums reports whether the use policy's required class, minimum
-// strength and minimum hash output admit name. A name the use's kinds do
-// not rate meets none of them.
+// strength and minimum hash output admit name, the strength rated
+// as every check that names no key rates it (keylessStrength). A name the use's kinds do not rate meets none of them.
 func meetsMinimums(up cryptoagility.UsePolicy, name cryptoagility.Name) bool {
 	kind, err := up.Use.KindOf(name)
 	if err != nil {
@@ -369,7 +371,7 @@ func meetsMinimums(up cryptoagility.UsePolicy, name cryptoagility.Name) bool {
 		}
 	}
 	if up.MinStrength > 0 {
-		bits, err := cryptoagility.Strength(kind, name)
+		bits, err := keylessStrength(kind, name)
 		if err != nil || bits < up.MinStrength {
 			return false
 		}
@@ -380,6 +382,34 @@ func meetsMinimums(up cryptoagility.UsePolicy, name cryptoagility.Name) bool {
 		}
 	}
 	return true
+}
+
+// keylessStrength rates name for a check that names no key, as
+// cryptoagility.Allowed rates it with no key: an RSA signature name at
+// the strength the largest supported modulus (types.RSAKeySize4096)
+// reaches under its digest, not at the smallest modulus Strength assumes;
+// any other name at its Strength. The modulus of the key a name is later
+// published under is held to the policy then.
+func keylessStrength(kind cryptoagility.Kind, name cryptoagility.Name) (int, error) {
+	bits, err := cryptoagility.Strength(kind, name)
+	if err != nil || kind != cryptoagility.KindSignature || !rsaSignatures[types.SignatureAlgorithmName(name).ToX509()] {
+		return bits, err
+	}
+	largest, err := (&cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize4096}).Strength()
+	if err != nil {
+		return 0, err
+	}
+	if out, ok := cryptoagility.HashOutput(kind, name); ok {
+		return min(largest, out/2), nil
+	}
+	return largest, nil
+}
+
+// rsaSignatures are the X.509 signature algorithms over an RSA key.
+var rsaSignatures = map[x509.SignatureAlgorithm]bool{
+	x509.MD2WithRSA: true, x509.MD5WithRSA: true, x509.SHA1WithRSA: true,
+	x509.SHA256WithRSA: true, x509.SHA384WithRSA: true, x509.SHA512WithRSA: true,
+	x509.SHA256WithRSAPSS: true, x509.SHA384WithRSAPSS: true, x509.SHA512WithRSAPSS: true,
 }
 
 // validate checks a policy for a write.

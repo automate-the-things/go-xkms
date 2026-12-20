@@ -285,6 +285,28 @@ func TestWithin_VerificationOnlyNameUnderOperatorRules(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, hash), ErrWiderThanOperator)
 }
 
+
+// TestWithin_VerificationOnlyRSANameAtTheAchievableStrength: under a
+// 128-bit operator minimum, a tenant allow-list of RS256 and the
+// historical PS256 is within the operator policy: the keyless PS256 name
+// is rated at what a supported RSA modulus reaches, as every keyless RSA
+// check rates it, not at the smallest modulus (112 bits); the published
+// key's actual modulus is held to the minimum when it is published
+// (finding 7 of #3319 round 15).
+func TestWithin_VerificationOnlyRSANameAtTheAchievableStrength(t *testing.T) {
+	rs256 := cryptoagility.Name(types.SigSHA256WithRSA)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256, ps256}},
+	}}
+	minimum := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinStrength: 128}}}
+	assert.NoError(t, Within(tenant, minimum))
+	beyond := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinStrength: 192}}}
+	assert.ErrorIs(t, Within(tenant, beyond), ErrWiderThanOperator, "no supported modulus reaches 192 bits")
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
