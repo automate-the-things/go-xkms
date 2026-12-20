@@ -273,7 +273,29 @@ func admits(use Use, name Name, op, tn *UsePolicy, key *Key, keyBits int) (Kind,
 	if !signerProduces(use, name, key) {
 		return 0, false
 	}
+	if !formatImplements(use, name) {
+		return 0, false
+	}
 	return kind, true
+}
+
+// formatImplements reports whether the format a use's value is written in
+// implements the name, so Allowed, Choose and discovery never offer a
+// value the format cannot carry. An image layer is encrypted with an
+// ocicrypt layer cipher (ocicryptIdentifiers); no layer format go-xkms
+// writes declares a registry AEAD, so none is offered for the layer
+// cipher, even with the ocicrypt default retired. No other use is
+// limited here.
+func formatImplements(use Use, name Name) bool {
+	if use != UseImageLayerCipher {
+		return true
+	}
+	for _, id := range ocicryptIdentifiers {
+		if id.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // signerProduces reports whether the one signer a use's signatures come

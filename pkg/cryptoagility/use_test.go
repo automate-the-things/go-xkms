@@ -347,15 +347,18 @@ func TestChoose_FormatDefaultUnderPolicy(t *testing.T) {
 	}{
 		{"no policy", nil, nil, "", ErrFormatDefault},
 		{"minimum the default meets", &Policy{Uses: []UsePolicy{{Use: u, MinStrength: 256}}}, nil, "", ErrFormatDefault},
+		// No layer format implements a registry AEAD (finding 7 of #3319
+		// round 11): a policy that leaves out the ocicrypt cipher leaves
+		// the layer no cipher, never an AEAD the format cannot carry.
 		{"operator allowed list", &Policy{Uses: []UsePolicy{{Use: u, Allowed: []Name{Name(types.AEADAES128GCM)}}}}, nil,
-			Name(types.AEADAES128GCM), nil},
-		{"tenant hash minimum", nil, &Policy{Uses: []UsePolicy{{Use: u, MinHashOutput: 384}}}, Name(types.AEADAES256GCM), nil},
+			"", ErrNoAllowedAlgorithm},
+		{"tenant hash minimum", nil, &Policy{Uses: []UsePolicy{{Use: u, MinHashOutput: 384}}}, "", ErrNoAllowedAlgorithm},
 		{"class the default lacks", &Policy{Uses: []UsePolicy{{Use: u, RequiredClass: ClassPostQuantum}}}, nil,
 			"", ErrNoAllowedAlgorithm},
 		{"operator allows it by name", &Policy{Uses: []UsePolicy{{Use: u, Allowed: []Name{ocicrypt}}}}, nil,
 			"", ErrFormatDefault},
 		{"tenant retires it by name", nil, &Policy{Uses: []UsePolicy{{Use: u, Retired: []Retirement{{Name: ocicrypt}}}}},
-			Name(types.AEADAES256GCM), nil},
+			"", ErrNoAllowedAlgorithm},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			allowed, err := Allowed(u, supported, tc.operator, tc.tenant, nil)
