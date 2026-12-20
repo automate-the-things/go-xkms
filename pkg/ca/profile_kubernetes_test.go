@@ -213,7 +213,6 @@ func TestKubernetesClient_IssuerSubjectAuthenticates(t *testing.T) {
 	}
 }
 
-
 // TestKubernetesClient_RevokeDeleteKeysLeavesStoredNamesake revokes a
 // kubernetes-client certificate with DeleteKeys while the certificate store
 // holds another certificate under the same common name: the Kubernetes
