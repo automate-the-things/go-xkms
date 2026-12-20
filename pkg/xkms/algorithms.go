@@ -115,6 +115,11 @@ func BuildAlgorithmsResponse(
 		AEADs:            buildNames(cryptoagility.KindAEAD),
 		KeyWraps:         buildNames(cryptoagility.KindKeyWrap),
 		Suites:           implementedSuites(),
+		LUKS2Ciphers:     formatNames(cryptoagility.KindLUKS2Cipher),
+		LUKS2KeySizes:    formatNames(cryptoagility.KindLUKS2KeySize),
+		LUKS2KDFs:        formatNames(cryptoagility.KindLUKS2KDF),
+		LUKS2Integrity:   formatNames(cryptoagility.KindLUKS2Integrity),
+		OCICryptCiphers:  formatNames(cryptoagility.KindOCICryptCipher),
 	}
 }
 
@@ -125,6 +130,21 @@ func BuildAlgorithmsResponse(
 func buildNames(kind cryptoagility.Kind) []string {
 	var out []string
 	for _, id := range cryptoagility.Identifiers() {
+		if id.Kind != kind || (id.OutsideFIPSModule && fips140.Enabled()) {
+			continue
+		}
+		out = append(out, string(id.Name))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// formatNames lists the format values of one kind the build supports
+// (cryptoagility.FormatIdentifiers), sorted, without one implemented
+// outside the Go Cryptographic Module in FIPS mode.
+func formatNames(kind cryptoagility.Kind) []string {
+	var out []string
+	for _, id := range cryptoagility.FormatIdentifiers() {
 		if id.Kind != kind || (id.OutsideFIPSModule && fips140.Enabled()) {
 			continue
 		}
@@ -164,11 +184,11 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	add(resp.AEADs...)
 	add(resp.KeyWraps...)
 	add(resp.Suites...)
-	for _, id := range cryptoagility.FormatIdentifiers() {
-		if !id.OutsideFIPSModule || !fips140.Enabled() {
-			add(string(id.Name))
-		}
-	}
+	add(resp.LUKS2Ciphers...)
+	add(resp.LUKS2KeySizes...)
+	add(resp.LUKS2KDFs...)
+	add(resp.LUKS2Integrity...)
+	add(resp.OCICryptCiphers...)
 	return set
 }
 
