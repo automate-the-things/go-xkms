@@ -760,14 +760,18 @@ func publicKeyAttributes(attrs *types.KeyAttributes, pub crypto.PublicKey) (*typ
 	return &resolved, nil
 }
 
-// storedSecretName names the AEAD an encrypt or decrypt request runs: the
-// key's AEAD in its default mode, nothing (outside every stored-secret
-// policy) in an unauthenticated mode or with a key that has no AEAD.
-func storedSecretName(k *versionedKey, mode string) cryptoagility.Name {
-	if !aeadKey(k) || nonAEADMode(mode) {
+// storedSecretName names the AEAD an encrypt request runs with key version
+// v, the version that encrypts (the key's current one): v's AEAD in its
+// default mode, nothing (outside every stored-secret policy) in an
+// unauthenticated mode or with a version that has no AEAD.
+func storedSecretName(v keyVersion, mode string) cryptoagility.Name {
+	if v.attrs == nil || nonAEADMode(mode) || v.attrs.KeyType == types.KeyTypeHMAC {
 		return ""
 	}
-	name, _ := aeadName(k.representative().SymmetricAlgorithm)
+	if _, aead := symmetricKeyAlgorithms[v.attrs.SymmetricAlgorithm]; !aead {
+		return ""
+	}
+	name, _ := aeadName(v.attrs.SymmetricAlgorithm)
 	return name
 }
 

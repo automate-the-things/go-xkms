@@ -89,9 +89,13 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	if err != nil {
 		return nil, err
 	}
-	// The batch runs the key's AEAD in its default mode, the one Encrypt
-	// checks; a refused batch counts no use.
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, "")); err != nil {
+	// The batch runs the current version's AEAD in its default mode, the
+	// one Encrypt checks; a refused batch counts no use.
+	cur, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(cur, "")); err != nil {
 		return nil, err
 	}
 	sizes := make([]uint64, len(req.Items))
@@ -99,10 +103,6 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 		sizes[i] = uint64(len(item.Plaintext))
 	}
 	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, sizes...); err != nil {
-		return nil, err
-	}
-	cur, err := k.current()
-	if err != nil {
 		return nil, err
 	}
 

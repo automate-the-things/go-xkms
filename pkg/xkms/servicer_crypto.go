@@ -1058,14 +1058,15 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 			mode = meterCheck
 		}
 	}
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(k, req.Mode)); err != nil {
+	// The policy judges the version that encrypts: the current one.
+	cur, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseStoredSecret, storedSecretName(cur, req.Mode)); err != nil {
 		return nil, err
 	}
 	if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, mode, uint64(len(req.Plaintext))); err != nil {
-		return nil, err
-	}
-	cur, err := k.current()
-	if err != nil {
 		return nil, err
 	}
 	resp, err = encryptVersion(ctx, k.backend, cur, req)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -147,6 +148,36 @@ func TestEnforce_DecryptJudgesEachVersionByItsOwnAEAD(t *testing.T) {
 	require.ErrorIs(t, e.svc.permitSomeDecryptVersion(ctx, k, ""), cryptoagility.ErrNoAllowedAlgorithm)
 	require.ErrorIs(t, e.svc.permitSomeDecryptVersion(ctx, &versionedKey{keyID: "none"}, ""), cryptoagility.ErrNoAllowedAlgorithm,
 		"a key with no version is refused while the use is listed")
+}
+
+// TestStoredSecretName_JudgesTheVersionThatEncrypts: Encrypt and
+// EncryptBatch encrypt with the key's current version, and the stored-secret
+// policy judges that version's AEAD, not another version present beside it.
+// A key whose current version is missing is refused before the policy, as
+// no version would encrypt.
+func TestStoredSecretName_JudgesTheVersionThatEncrypts(t *testing.T) {
+	k := &versionedKey{keyID: "aead", record: &keyversion.Record{Current: 1}, present: map[uint32]*types.KeyAttributes{
+		1: {KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES128GCM},
+		2: {KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES256GCM},
+	}}
+	cur, err := k.current()
+	require.NoError(t, err)
+	assert.Equal(t, cryptoagility.Name(types.AEADAES128GCM), storedSecretName(cur, ""), "the current version's AEAD")
+	assert.Equal(t, cryptoagility.Name(types.AEADAES128GCM), storedSecretName(cur, "GCM"))
+	assert.Empty(t, storedSecretName(cur, "cbc"), "an unauthenticated mode names no AEAD")
+	assert.Empty(t, storedSecretName(keyVersion{number: 1, attrs: &types.KeyAttributes{KeyType: types.KeyTypeHMAC, SymmetricAlgorithm: types.SymmetricAES256GCM}}, ""),
+		"an HMAC key names no AEAD")
+	assert.Empty(t, storedSecretName(keyVersion{}, ""), "a version with no attributes names no AEAD")
+
+	k.record.Current = 2
+	cur, err = k.current()
+	require.NoError(t, err)
+	assert.Equal(t, cryptoagility.Name(types.AEADAES256GCM), storedSecretName(cur, ""), "rotation moves the judged AEAD")
+
+	k.record.Current = 3
+	_, err = k.current()
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, err, &missing, "no current version: nothing encrypts, so nothing is judged")
 }
 
 // TestEnforce_RSARatedByItsModulus: an RSA signature name carries no
