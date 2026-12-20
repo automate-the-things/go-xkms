@@ -303,6 +303,34 @@ func TestAlgorithms_LogSignaturesFollowTheDeclaredKeys(t *testing.T) {
 	assert.Equal(t, []string{string(types.SigEd25519)}, logUse(ed25519, rsa), "Ed25519")
 }
 
+// TestAlgorithms_TokenSignaturesNeedADeclaredKey: the service-account token
+// use offers only a signature a declared key can make, and an ECDSA token
+// signature only on the curve its JOSE name fixes (ES256 on P-256).
+func TestAlgorithms_TokenSignaturesNeedADeclaredKey(t *testing.T) {
+	sigs := []string{string(types.SigEd25519), string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigECDSAWithSHA512), string(types.SigSHA256WithRSA)}
+	tokenUse := func(signing ...types.AlgorithmInfo) types.AllowedUse {
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{Signatures: sigs, Signing: signing}, "tenant-a", nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseServiceAccountToken) {
+				return u
+			}
+		}
+		return types.AllowedUse{}
+	}
+	p384 := types.AlgorithmInfo{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}}
+	u := tokenUse(p384)
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, u.Allowed, "a P-384 key makes ES384 only")
+	assert.NotEqual(t, string(types.SigECDSAWithSHA256), u.Default, "ES256 needs a P-256 key")
+	ed25519 := types.AlgorithmInfo{Algorithm: types.AlgorithmEd25519.String()}
+	assert.Empty(t, tokenUse(ed25519).Allowed, "the token signer takes no Ed25519 key, and no other key is declared")
+	p256 := types.AlgorithmInfo{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}
+	u = tokenUse(p256)
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA256)}, u.Allowed)
+	assert.Equal(t, string(types.SigECDSAWithSHA256), u.Default)
+}
+
 func TestAlgorithms_KeyDerivedDefaultIsInTheAllowedList(t *testing.T) {
 	// The serving instance's backends declare only P-384; a CA key of
 	// another shape gives no default outside the advertised Allowed list.

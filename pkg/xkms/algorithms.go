@@ -253,8 +253,10 @@ func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
 // name at a 4096-bit modulus, ECDSA at P-521); a key algorithm, curve,
 // signature, key wrap or suite name that some declared key can be used
 // with is kept only when one such key admits it under the policies. A
-// name no declared key can be used with, and a name of any other kind,
-// keeps its keyless rating.
+// service-account token signature no declared key can make is dropped
+// (the token signer signs with one of them); any other name no
+// declared key can be used with, and a name of any other kind, keeps its
+// keyless rating.
 func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
 	out := make(cryptoagility.Set)
 	for name := range allowed {
@@ -289,7 +291,9 @@ func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operat
 				break
 			}
 		}
-		if !usable || admitted {
+		// A service-account token is signed by a declared key: a token
+		// signature none of them can make is never offered.
+		if admitted || (!usable && !(kind == cryptoagility.KindSignature && use == cryptoagility.UseServiceAccountToken)) {
 			out[name] = struct{}{}
 		}
 	}
