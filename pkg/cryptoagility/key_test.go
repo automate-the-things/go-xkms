@@ -125,3 +125,34 @@ func TestKeyFromPublic(t *testing.T) {
 		t.Errorf("no key under a 3072-bit minimum: %s allowed", pss)
 	}
 }
+
+// TestAllowed_AEADMatchesTheKey: an AEAD is admitted only under an AES key
+// of its own size, so a 128-bit key never keeps AES-256-GCM as its
+// default, with or without a minimum strength.
+func TestAllowed_AEADMatchesTheKey(t *testing.T) {
+	supported := NewSet(Name(types.AEADAES128GCM), Name(types.AEADAES192GCM), Name(types.AEADAES256GCM),
+		Name(types.AEADChaCha20Poly1305), Name(types.AEADXChaCha20Poly1305))
+	for _, c := range []struct {
+		key  *Key
+		want Name
+	}{
+		{&Key{Algorithm: Name(types.AlgorithmAES), Bits: 128}, Name(types.AEADAES128GCM)},
+		{&Key{Algorithm: Name(types.AlgorithmAES), Bits: 192}, Name(types.AEADAES192GCM)},
+		{&Key{Algorithm: Name(types.AlgorithmAES), Bits: 256}, Name(types.AEADAES256GCM)},
+	} {
+		got, err := Allowed(UseStoredSecret, supported, nil, nil, c.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !got.Contains(c.want) {
+			t.Errorf("AES-%d: allowed %v, want only %s", c.key.Bits, got, c.want)
+		}
+		if name, err := Choose(UseStoredSecret, got, nil, nil, c.key); err != nil || name != c.want {
+			t.Errorf("AES-%d: Choose = %q, %v, want %s", c.key.Bits, name, err, c.want)
+		}
+	}
+	got, err := Allowed(UseStoredSecret, supported, nil, nil, &Key{Algorithm: Name(types.AlgorithmEd25519)})
+	if err != nil || len(got) != 0 {
+		t.Errorf("Ed25519 key: allowed %v, %v, want none", got, err)
+	}
+}

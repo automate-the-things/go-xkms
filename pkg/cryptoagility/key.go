@@ -135,6 +135,14 @@ var rsaNames = map[Name]bool{
 
 // usesRSA reports whether a name of the kind uses an RSA key: the RSA key
 // algorithm, an RSA signature (or a hybrid pair with one) or an RSA wrap.
+// aeadAESKeyBits are the AEAD names that run with an AES key, and the
+// key size each needs.
+var aeadAESKeyBits = map[Name]int{
+	Name(types.AEADAES128GCM): 128,
+	Name(types.AEADAES192GCM): 192,
+	Name(types.AEADAES256GCM): 256,
+}
+
 func usesRSA(kind Kind, name Name) bool {
 	if kind == KindSignature && strings.Contains(string(name), hybridSeparator) {
 		h, err := ParseHybrid(string(name))
@@ -148,21 +156,23 @@ func usesRSA(kind Kind, name Name) bool {
 }
 
 // canUse reports whether the key can be used with a name of the kind for
-// the use: the name is in Names (nil filters none), a name that uses an
-// RSA key has an RSA key, and for a use whose default is the key's
-// algorithm (DefaultFromKey) the name signs with the key's algorithm.
-// canUse reports whether the key can be used with a name of the kind for
 // the use: the name is in Names (nil filters none), and a name that signs
 // or wraps with a key (a signature, a key wrap or a suite) does so with
 // the key's own algorithm, for every use and not only one whose default
 // is the key's algorithm. A name that needs two keys (a hybrid pair or a
 // hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
-// under a single key. The RSA key algorithm needs an RSA key.
+// under a single key. An AEAD runs with a symmetric key of its own size:
+// an AES-n-GCM name needs an n-bit AES key, and ChaCha20-Poly1305, which
+// no key algorithm names, is not usable under a Key. The RSA key
+// algorithm needs an RSA key.
 func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	if k.Names != nil && !k.Names.Contains(name) {
 		return false
 	}
 	switch kind {
+	case KindAEAD:
+		bits, ok := aeadAESKeyBits[name]
+		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits
 	case KindSignature, KindKeyWrap, KindSuite:
 		alg, curve, ok := keyAlgorithmOf(kind, name)
 		if !ok || alg != k.Algorithm {
