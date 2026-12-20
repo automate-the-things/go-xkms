@@ -24007,7 +24007,9 @@ func (x *CryptoPolicyDocument) GetUses() []*CryptoPolicyUse {
 }
 
 // CryptoPolicyUse is what one use allows: names, a minimum strength in
-// security bits, a required class, and retired names.
+// security bits, a minimum RSA modulus and a minimum hash output in bits, a
+// required class, and retired names. Each minimum ranges from 0 to 65536;
+// a value outside that is refused.
 type CryptoPolicyUse struct {
 	state         protoimpl.MessageState    `protogen:"open.v1"`
 	Use           string                    `protobuf:"bytes,1,opt,name=use,proto3" json:"use,omitempty"`
@@ -24015,6 +24017,8 @@ type CryptoPolicyUse struct {
 	MinStrength   int32                     `protobuf:"varint,3,opt,name=min_strength,json=minStrength,proto3" json:"min_strength,omitempty"`
 	RequiredClass string                    `protobuf:"bytes,4,opt,name=required_class,json=requiredClass,proto3" json:"required_class,omitempty"`
 	Retired       []*CryptoPolicyRetirement `protobuf:"bytes,5,rep,name=retired,proto3" json:"retired,omitempty"`
+	MinRsaModulus int32                     `protobuf:"varint,6,opt,name=min_rsa_modulus,json=minRsaModulus,proto3" json:"min_rsa_modulus,omitempty"`
+	MinHashOutput int32                     `protobuf:"varint,7,opt,name=min_hash_output,json=minHashOutput,proto3" json:"min_hash_output,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -24082,6 +24086,20 @@ func (x *CryptoPolicyUse) GetRetired() []*CryptoPolicyRetirement {
 		return x.Retired
 	}
 	return nil
+}
+
+func (x *CryptoPolicyUse) GetMinRsaModulus() int32 {
+	if x != nil {
+		return x.MinRsaModulus
+	}
+	return 0
+}
+
+func (x *CryptoPolicyUse) GetMinHashOutput() int32 {
+	if x != nil {
+		return x.MinHashOutput
+	}
+	return 0
 }
 
 // CryptoPolicyRetirement retires a name for new use; it still verifies
@@ -32620,13 +32638,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\brevision\x18\x03 \x01(\x04R\brevision\x125\n" +
 	"\x06policy\x18\x04 \x01(\v2\x1d.xkms.v1.CryptoPolicyDocumentR\x06policy\"D\n" +
 	"\x14CryptoPolicyDocument\x12,\n" +
-	"\x04uses\x18\x01 \x03(\v2\x18.xkms.v1.CryptoPolicyUseR\x04uses\"\xc2\x01\n" +
+	"\x04uses\x18\x01 \x03(\v2\x18.xkms.v1.CryptoPolicyUseR\x04uses\"\x92\x02\n" +
 	"\x0fCryptoPolicyUse\x12\x10\n" +
 	"\x03use\x18\x01 \x01(\tR\x03use\x12\x18\n" +
 	"\aallowed\x18\x02 \x03(\tR\aallowed\x12!\n" +
 	"\fmin_strength\x18\x03 \x01(\x05R\vminStrength\x12%\n" +
 	"\x0erequired_class\x18\x04 \x01(\tR\rrequiredClass\x129\n" +
-	"\aretired\x18\x05 \x03(\v2\x1f.xkms.v1.CryptoPolicyRetirementR\aretired\"k\n" +
+	"\aretired\x18\x05 \x03(\v2\x1f.xkms.v1.CryptoPolicyRetirementR\aretired\x12&\n" +
+	"\x0fmin_rsa_modulus\x18\x06 \x01(\x05R\rminRsaModulus\x12&\n" +
+	"\x0fmin_hash_output\x18\a \x01(\x05R\rminHashOutput\"k\n" +
 	"\x16CryptoPolicyRetirement\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12=\n" +
 	"\fverify_until\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vverifyUntil\"4\n" +

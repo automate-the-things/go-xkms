@@ -136,8 +136,9 @@ type XKMSService struct {
 	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
 	cryptoPolicyCache cryptoPolicyCache
 	// cryptoPolicyFault is why a configured crypto-policy store could not
-	// be built (SetCryptoPolicyStoreFailed): the key verbs then refuse
-	// rather than run unjudged.
+	// be built (SetCryptoPolicyStoreFailed): the key verbs and the crypto
+	// policy calls then refuse rather than run unjudged. nil while it was
+	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
 	devices           subsystem[*devicereg.Registry]
 	peerEvidence      subsystem[*peergate.Collector]

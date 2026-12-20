@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -902,6 +903,50 @@ func TestEnforce_TenantPolicyNarrowsItsOwnKeys(t *testing.T) {
 	_, err := e.svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 	sign(t, e.svc, "signer", []byte("d"))
+}
+
+// TestEnforce_PlatformScopedCallerIsJudgedByTheKeysTenant: a platform-scoped
+// admin acting in tenant acme signs with acme's key, so acme's policy judges
+// the call, not the system tenant's: the policy tenant and the key tenant are
+// read by the same function (cryptoPolicyTenant, scopedTenantIDFromContext).
+func TestEnforce_PlatformScopedCallerIsJudgedByTheKeysTenant(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	admin := identityCtx("acme", "admin")
+	genKey(t, e.svc, "acme", "signer", "ecdsa", 0)
+	signedDoc := func(name types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseSignedDocument), Allowed: []string{string(name)}}}}
+	}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeTenant, 0, signedDoc(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+	_, err = setCryptoPolicy(admin, e.svc, transport.CryptoPolicyScopeTenant, 0, signedDoc(types.SigECDSAWithSHA384))
+	require.NoError(t, err)
+
+	_, err = e.svc.Sign(admin, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "acme's policy, not the system tenant's, judges acme's key")
+	_, err = e.svc.Sign(admin, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-384"})
+	require.NoError(t, err, "a name acme's policy allows signs although the system tenant's does not allow it")
+}
+
+// TestCryptoPolicyTenant_IsTheKeyTenant: the policy tenant of a key verb is
+// the tenant its keys resolve in, and the system tenant for a caller whose
+// keys are the system tenant's.
+func TestCryptoPolicyTenant_IsTheKeyTenant(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"tenant":          identityCtx("acme"),
+		"platform-scoped": identityCtx("acme", "admin"),
+		"system":          systemCtx(),
+		"no identity":     context.Background(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := scopedTenantIDFromContext(ctx)
+			if want == "" {
+				want = qrdbsdk.SystemTenantID
+			}
+			assert.Equal(t, want, cryptoPolicyTenant(ctx))
+		})
+	}
+	assert.Equal(t, "acme", cryptoPolicyTenant(identityCtx("acme", "admin")))
+	assert.Equal(t, qrdbsdk.SystemTenantID, cryptoPolicyTenant(systemCtx()))
 }
 
 func TestEnforce_SignDoesNotReadTheStoreEachCall(t *testing.T) {

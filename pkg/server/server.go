@@ -2689,6 +2689,12 @@ func (s *Server) initializeCA() error {
 		AuditLogger:     s.auditLogger,
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and BuildCA warns so on s.logger (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}

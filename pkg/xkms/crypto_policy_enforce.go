@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
@@ -107,12 +109,10 @@ func (c *cryptoPolicyCache) clear() {
 // With no policy store wired both are nil and limit nothing; a store that
 // was configured but failed to build (SetCryptoPolicyStoreFailed) refuses.
 //
-// The tenant is the caller's own (policyTenant), which is also the tenant
-// its keys resolve in (scopedTenantIDFromContext): both are read from the
-// caller's identity, and a system-tenant caller resolves the system
-// tenant's keys and is judged by the system tenant's policy. No request
-// names another tenant's keys, so a key is always judged by the policy of
-// the tenant that owns it.
+// The tenant is cryptoPolicyTenant: the tenant the caller's keys resolve
+// in (scopedTenantIDFromContext), read by the same function key resolution
+// reads, so a key is always judged by the policy of the tenant that owns
+// it, never by one normalized differently.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	if fault := s.cryptoPolicyFault.Load(); fault != nil {
 		return nil, nil, *fault
@@ -120,13 +120,24 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 	if s.cryptoPolicies.load() == nil {
 		return nil, nil, nil
 	}
-	name, err := policyTenant(ctx, "read crypto policies", "")
-	if err != nil {
-		return nil, nil, err
-	}
+	name := cryptoPolicyTenant(ctx)
 	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
-		return s.CryptoPolicies(ctx)
+		store, err := s.cryptoPolicyStore()
+		if err != nil {
+			return nil, nil, err
+		}
+		return cryptoPoliciesOf(ctx, store, name)
 	})
+}
+
+// cryptoPolicyTenant names the tenant whose policy judges a key verb: the
+// tenant its keys resolve in, or the system tenant for a system-scoped
+// caller, whose keys are the system tenant's.
+func cryptoPolicyTenant(ctx context.Context) string {
+	if t := scopedTenantIDFromContext(ctx); t != "" {
+		return t
+	}
+	return qrdbsdk.SystemTenantID
 }
 
 // load returns tenant's policies from the cache, filling it through read

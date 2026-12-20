@@ -90,6 +90,46 @@ func TestStore_RoundTripAndRevision(t *testing.T) {
 	assert.Zero(t, other.Revision, "one tenant's policy is not another's")
 }
 
+// TestStore_RoundTripsTheStateDataKeyAndEveryMinimum: the OpenTofu data-key
+// use is set on its own, apart from stored secrets, and the RSA modulus and
+// hash output minima survive the store beside the strength.
+func TestStore_RoundTripsTheStateDataKeyAndEveryMinimum(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	want := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseStateDataKey, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADAES256GCM)}},
+		{Use: cryptoagility.UseStoredSecret, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADChaCha20Poly1305)}},
+		{Use: cryptoagility.UseSignedDocument, MinStrength: 128, MinRSAModulus: 3072, MinHashOutput: 384},
+	}}
+	_, err := store.PutOperator(ctx, 0, want)
+	require.NoError(t, err)
+	_, err = store.PutTenant(ctx, "tenant-a", 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseStateDataKey, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADAES256GCM)}},
+	}})
+	require.NoError(t, err)
+
+	got, err := store.Operator(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, *want, got.Policy)
+	tn, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, cryptoagility.UseStateDataKey, tn.Policy.Uses[0].Use)
+}
+
+// TestStore_RefusesAMinimumOutOfRange: a minimum above MaxPolicyBits is
+// refused at write, so no transport ever carries one it would narrow.
+func TestStore_RefusesAMinimumOutOfRange(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinStrength: cryptoagility.MaxPolicyBits + 1},
+	}})
+	require.ErrorIs(t, err, cryptoagility.ErrInvalidPolicy)
+	got, err := store.Operator(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, got.Revision)
+}
+
 func TestStore_StaleRevisionRefused(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()

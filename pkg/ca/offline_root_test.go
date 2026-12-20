@@ -151,11 +151,12 @@ func (f *offlineRootFixture) newCA(t *testing.T) *CA {
 	config := *f.config
 	config.Identity = append([]Identity(nil), f.config.Identity...)
 	iface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          &config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: f.revocations,
-		CertStore:       f.stores.certs,
+		Config:           &config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  f.revocations,
+		CertStore:        f.stores.certs,
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	instance, ok := iface.(*CA)

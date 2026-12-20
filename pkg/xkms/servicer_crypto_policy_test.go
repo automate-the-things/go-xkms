@@ -15,12 +15,15 @@ package xkms
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"testing"
 	"time"
 
@@ -149,36 +152,6 @@ func TestCryptoPolicy_TenantCannotWriteTheOperatorPolicy(t *testing.T) {
 	assert.Zero(t, got.Revision)
 }
 
-// TestCryptoPolicy_ServiceDecidesThePermission holds that the service itself
-// decides crypto_policy:get and crypto_policy:update, so an embedded caller
-// (no transport in front) without the grant is refused, and a refused write
-// leaves the revision as it was.
-func TestCryptoPolicy_ServiceDecidesThePermission(t *testing.T) {
-	svc := newCryptoPolicyService(t)
-	svc.SetAuthorizer(auth.NewAuthorizer(&grantSetRBAC{grants: map[string]bool{"crypto_policy:get": true}}))
-
-	for _, tc := range []struct {
-		ctx   context.Context
-		scope string
-	}{
-		{tenantCtx("tenant-a"), transport.CryptoPolicyScopeTenant},
-		{systemCtx(), transport.CryptoPolicyScopeOperator},
-		{systemCtx(), transport.CryptoPolicyScopeTenant},
-	} {
-		_, err := setCryptoPolicy(tc.ctx, svc, tc.scope, 0, digestPolicy(types.HashSHA256))
-		requireDenied(t, err)
-		got, err := svc.CryptoPolicyGet(tc.ctx, &transport.CryptoPolicyRequest{Scope: tc.scope})
-		require.NoError(t, err)
-		assert.Zero(t, got.Revision, "a refused write changes nothing")
-	}
-
-	svc.SetAuthorizer(auth.NewAuthorizer(&grantSetRBAC{grants: map[string]bool{"crypto_policy:update": true}}))
-	_, err := svc.CryptoPolicyGet(tenantCtx("tenant-a"), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
-	requireDenied(t, err)
-	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, digestPolicy(types.HashSHA256))
-	require.NoError(t, err)
-}
-
 func TestCryptoPolicy_AnotherTenantRefused(t *testing.T) {
 	svc := newCryptoPolicyService(t)
 	ctx := tenantCtx("tenant-a")
@@ -234,53 +207,170 @@ func TestCryptoPolicy_NotConfigured(t *testing.T) {
 	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
 	assert.ErrorIs(t, err, ErrNotConfigured)
 	operator, tenant, err := svc.CryptoPolicies(systemCtx())
-	require.NoError(t, err, "no store limits nothing")
+	require.ErrorIs(t, err, ErrNotConfigured, "no store is not read as an empty policy")
 	assert.Nil(t, operator)
 	assert.Nil(t, tenant)
 }
 
-// lockoutCA is a CA whose certificate is cert, or unreadable when err is set.
+// TestCryptoPolicy_StoreFaultPropagates: a store that could not be built
+// fails every call with why, never reads as no policy, and a store wired
+// later clears the fault.
+func TestCryptoPolicy_StoreFaultPropagates(t *testing.T) {
+	cause := errors.New("crypto policy database unavailable")
+	svc := &XKMSService{}
+	svc.SetCryptoPolicyStoreFailed(cause)
+
+	_, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	assert.ErrorIs(t, err, cause)
+	_, err = svc.CryptoPolicyGet(tenantCtx("tenant-a"), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+	assert.ErrorIs(t, err, cause)
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
+	assert.ErrorIs(t, err, cause)
+	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, digestPolicy(types.HashSHA384))
+	assert.ErrorIs(t, err, cause)
+	operator, tenant, err := svc.CryptoPolicies(tenantCtx("tenant-a"))
+	require.ErrorIs(t, err, cause)
+	assert.ErrorIs(t, err, ErrNotConfigured, "a build fault refuses as not configured")
+	assert.Nil(t, operator)
+	assert.Nil(t, tenant)
+
+	svc.SetCryptoPolicyStoreFailed(nil)
+	_, _, err = svc.CryptoPolicies(tenantCtx("tenant-a"))
+	assert.ErrorIs(t, err, ErrNotConfigured, "a fault without a cause still refuses")
+
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	_, _, err = svc.CryptoPolicies(tenantCtx("tenant-a"))
+	assert.NoError(t, err, "wiring a store clears the fault")
+}
+
+// TestCryptoPolicy_PermissionRefusedInTheService: an embedded caller has no
+// transport gate, so the service checks crypto_policy:get and
+// crypto_policy:update itself. A refused write leaves the revision as it
+// was.
+func TestCryptoPolicy_PermissionRefusedInTheService(t *testing.T) {
+	permGet := auth.ResourceCryptoPolicy + ":" + auth.ActionGet
+	permUpdate := auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate
+	svc := newCryptoPolicyService(t)
+	authorize := func(perms ...string) {
+		grants := map[string]bool{}
+		for _, p := range perms {
+			grants[p] = true
+		}
+		svc.SetAuthorizer(auth.NewAuthorizer(&grantSetRBAC{grants: grants}))
+	}
+	getOp := func(ctx context.Context) (*transport.CryptoPolicy, error) {
+		return svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	}
+
+	authorize(permGet, permUpdate)
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
+	require.NoError(t, err)
+	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, digestPolicy(types.HashSHA384))
+	require.NoError(t, err)
+
+	authorize(permGet)
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 1, digestPolicy(types.HashSHA512))
+	requireDenied(t, err)
+	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 1, digestPolicy(types.HashSHA384))
+	requireDenied(t, err)
+	op, err := getOp(systemCtx())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), op.Revision, "the refused operator write changed nothing")
+	assert.Equal(t, digestPolicy(types.HashSHA384), op.Policy)
+	tn, err := svc.CryptoPolicyGet(tenantCtx("tenant-a"), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), tn.Revision, "the refused tenant write changed nothing")
+
+	authorize()
+	_, err = getOp(systemCtx())
+	requireDenied(t, err)
+	_, err = svc.CryptoPolicyGet(tenantCtx("tenant-a"), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+	requireDenied(t, err)
+
+	authorize(permGet, permUpdate)
+	_, err = getOp(context.Background())
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated, "an enabled authorizer refuses a call with no identity")
+}
+
+// lockoutCA is a CA whose certificate is cert.
 type lockoutCA struct {
 	provider.CA
 	cert *x509.Certificate
-	err  error
 }
 
-func (c lockoutCA) CACertificate() (*x509.Certificate, error) { return c.cert, c.err }
+func (c *lockoutCA) CACertificate() (*x509.Certificate, error) { return c.cert, nil }
+func (c *lockoutCA) IsInitialized() bool                       { return true }
 
-func signedDocumentPolicy(names ...types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
-	allowed := make([]string, len(names))
-	for i, n := range names {
-		allowed[i] = string(n)
+// selfSignedCA returns a CA certificate over a key generated here.
+func selfSignedCA(t *testing.T, cn string, key crypto.Signer) *x509.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
 	}
-	return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{
-		{Use: string(cryptoagility.UseSignedDocument), Allowed: allowed},
-	}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
 }
 
-// TestCryptoPolicy_OperatorCannotLockOutTheCAKey: an operator policy that
-// lets none of the CA key's signatures into signed-document use is refused,
-// naming the CA key, and the prior revision stays (plan 3211, Risks).
+func signedDocumentPolicy(use transport.CryptoPolicyUse) *transport.CryptoPolicyDocument {
+	use.Use = string(cryptoagility.UseSignedDocument)
+	return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{use}}
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutTheCAKey: an operator policy under
+// which the CA key could sign nothing is refused, the error names the key,
+// and the stored policy is left as it was.
 func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
-	svc := newCryptoPolicyService(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	svc.SetCA(lockoutCA{cert: &x509.Certificate{PublicKey: &key.PublicKey, Subject: pkix.Name{CommonName: "root-ca"}}})
-
-	first, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, signedDocumentPolicy(types.SigECDSAWithSHA256, types.SigEd25519))
-	require.NoError(t, err, "a policy the CA key can sign under is written")
-
-	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, first.Revision, signedDocumentPolicy(types.SigEd25519))
-	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
-	assert.Contains(t, err.Error(), "CA key")
-	assert.Contains(t, err.Error(), "root-ca")
-	got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	assert.Equal(t, first.Revision, got.Revision, "the refused write left the prior revision")
 
-	svc.SetCA(lockoutCA{err: errors.New("ca store unreadable")})
-	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, first.Revision, signedDocumentPolicy(types.SigECDSAWithSHA256))
-	require.ErrorIs(t, err, ErrInvalidCryptoPolicy, "a CA the guard cannot read refuses the write")
+	for name, tc := range map[string]struct {
+		key     crypto.Signer
+		refused *transport.CryptoPolicyDocument
+		allowed *transport.CryptoPolicyDocument
+		names   string
+	}{
+		"ECDSA key, only Ed25519 allowed": {
+			key:     ecKey,
+			refused: signedDocumentPolicy(transport.CryptoPolicyUse{Allowed: []string{string(types.SigEd25519)}}),
+			allowed: signedDocumentPolicy(transport.CryptoPolicyUse{Allowed: []string{string(types.SigECDSAWithSHA384)}}),
+			names:   "no signature",
+		},
+		"RSA key below the minimum modulus": {
+			key:     rsaKey,
+			refused: signedDocumentPolicy(transport.CryptoPolicyUse{MinRSAModulus: 3072}),
+			allowed: signedDocumentPolicy(transport.CryptoPolicyUse{MinRSAModulus: 2048}),
+			names:   "2048-bit RSA key",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newCryptoPolicyService(t)
+			svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", tc.key)})
+
+			_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, tc.refused)
+			require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+			assert.Contains(t, err.Error(), `CA key of "Lockout Root"`, "the error names the key")
+			assert.Contains(t, err.Error(), tc.names)
+			got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+			require.NoError(t, err)
+			assert.Zero(t, got.Revision, "the refused policy was not written")
+
+			_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, tc.allowed)
+			assert.NoError(t, err, "a policy the CA key can still sign under is written")
+		})
+	}
 }
 
 // TestCryptoPolicy_OperatorCannotLockOutTheSealingKey: while the default
@@ -328,4 +418,66 @@ func TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD(t *testing.T)
 	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
 	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc)
 	require.NoError(t, err)
+}
+
+// TestCryptoPolicy_SystemTenantPolicyCannotLockOut: the system tenant's own
+// tenant policy judges the service's system callers beside the operator
+// policy, so the lockout guard runs on it too: a system-tenant policy, or
+// an operator policy combined with it, under which the CA key could sign
+// nothing or the sealing key could not seal, is refused and not written.
+// Another tenant's policy judges no system caller and is not limited.
+func TestCryptoPolicy_SystemTenantPolicyCannotLockOut(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	only := func(names ...types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return signedDocumentPolicy(transport.CryptoPolicyUse{Allowed: allowed})
+	}
+	getTenant := func(ctx context.Context, svc *XKMSService) uint64 {
+		got, err := svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+		require.NoError(t, err)
+		return got.Revision
+	}
+
+	t.Run("CA key, system tenant policy", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), `CA key of "Lockout Root"`)
+		assert.Zero(t, getTenant(systemCtx(), svc), "the refused policy was not written")
+
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigECDSAWithSHA384))
+		require.NoError(t, err, "a system tenant policy the CA key can sign under is written")
+	})
+
+	t.Run("CA key, operator policy combined with the system tenant's", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA256))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy, "each allows a CA signature alone, the two together none")
+		got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+		require.NoError(t, err)
+		assert.Zero(t, got.Revision, "the refused operator policy was not written")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+	})
+
+	t.Run("sealing key, system tenant policy", func(t *testing.T) {
+		e := newPolicyEnforcer(t)
+		doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+		_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), "sealing key")
+		assert.Zero(t, getTenant(systemCtx(), e.svc))
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+	})
 }

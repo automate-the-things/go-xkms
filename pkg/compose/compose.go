@@ -83,6 +83,16 @@ type Deps struct {
 	// backends by each CA key's store type. It needs DAOs and Storage.
 	CA *ca.MultiIdentityCAConfig
 
+	// CAUnloggedIssuance is the CA's internal opt-out from the
+	// transparency log (CAParams.UnloggedIssuance), chosen by the host,
+	// never from configuration. Unset, the CA refuses to issue.
+	CAUnloggedIssuance bool
+
+	// CAIssuanceLog receives the cert-issued transparency log entry of
+	// every certificate the CA issues (CAParams.IssuanceLog). Exclusive
+	// with CAUnloggedIssuance.
+	CAIssuanceLog ca.IssuanceLog
+
 	// DAOs serves the go-qrdb database of each feature that persists through
 	// DAOs; Databases names them, for the composition root to open first.
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
@@ -262,11 +272,13 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		b.need(FeatureCA, d.Storage != nil, "storage") {
 		st.CA = built(b, FeatureCA, func() (ca.TrustedCA, error) {
 			return BuildCA(ctx, CAParams{
-				Config:          d.CA,
-				DAOs:            d.DAOs,
-				Storage:         d.Storage,
-				BackendForStore: backendForStore(d.Service),
-				Logger:          b.logger,
+				Config:           d.CA,
+				DAOs:             d.DAOs,
+				Storage:          d.Storage,
+				BackendForStore:  backendForStore(d.Service),
+				Logger:           b.logger,
+				IssuanceLog:      d.CAIssuanceLog,
+				UnloggedIssuance: d.CAUnloggedIssuance,
 			})
 		})
 	}
