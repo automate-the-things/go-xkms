@@ -1054,12 +1054,85 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 // across package boundaries (e.g. pkg/seal's cloud-seal-strategy tests)
 // exactly as MockKeyVaultClient already is.
 type MockSecretsClient struct {
-	secrets  map[string]*string            // name -> stored value; a present key with a nil value simulates a secret Azure reports with no Value
-	tags     map[string]map[string]*string // name -> tags the secret was set with
+	secrets  map[string]*string            // name -> latest value; a present key with a nil value simulates a secret Azure reports with no Value
+	tags     map[string]map[string]*string // name -> tags of the latest version
+	versions map[string][]*mockSecretVersion
 	setCalls int
 	setErr   error
 	getErr   error
 	mu       sync.RWMutex
+}
+
+// mockSecretVersion is one version of a secret. Key Vault keeps the value
+// and the tags per version: SetSecret adds a version, and a tag update
+// names the version it writes.
+type mockSecretVersion struct {
+	version string
+	value   *string
+	tags    map[string]*string
+}
+
+// latestVersion returns the newest version of name, adding a first one for
+// a secret a test planted through SetSecretValue. Called with m.mu held.
+func (m *MockSecretsClient) latestVersion(name string) *mockSecretVersion {
+	if m.versions == nil {
+		m.versions = make(map[string][]*mockSecretVersion)
+	}
+	if vs := m.versions[name]; len(vs) > 0 {
+		return vs[len(vs)-1]
+	}
+	return m.addVersion(name, m.secrets[name], m.tags[name])
+}
+
+// addVersion appends a new version of name and makes it the latest. Called
+// with m.mu held.
+func (m *MockSecretsClient) addVersion(name string, value *string, tags map[string]*string) *mockSecretVersion {
+	if m.versions == nil {
+		m.versions = make(map[string][]*mockSecretVersion)
+	}
+	if m.tags == nil {
+		m.tags = make(map[string]map[string]*string)
+	}
+	v := &mockSecretVersion{version: fmt.Sprintf("v%d", len(m.versions[name])+1), value: value, tags: tags}
+	m.versions[name] = append(m.versions[name], v)
+	m.secrets[name] = value
+	m.tags[name] = tags
+	return v
+}
+
+// findVersion returns the version of name a request names: "" is the
+// latest. Called with m.mu held.
+func (m *MockSecretsClient) findVersion(name, version string) (*mockSecretVersion, bool) {
+	if _, exists := m.secrets[name]; !exists {
+		return nil, false
+	}
+	latest := m.latestVersion(name)
+	if version == "" {
+		return latest, true
+	}
+	for _, v := range m.versions[name] {
+		if v.version == version {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// secretVersionTags returns the tags of one version of the secret name, and
+// whether that version exists.
+func (m *MockSecretsClient) secretVersionTags(name, version string) (map[string]*string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.findVersion(name, version)
+	if !ok {
+		return nil, false
+	}
+	return v.tags, true
+}
+
+func mockSecretID(name, version string) *azsecrets.ID {
+	id := azsecrets.ID("https://test-vault.vault.azure.net/secrets/" + name + "/" + version)
+	return &id
 }
 
 // NewMockSecretsClient creates a new mock Azure Key Vault secrets client for testing.
@@ -1091,6 +1164,7 @@ func (m *MockSecretsClient) SetSecretValue(name string, value *string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.secrets[name] = value
+	m.latestVersion(name).value = value
 }
 
 // DeleteSecretValue removes name, simulating a secret deleted directly in
@@ -1100,6 +1174,7 @@ func (m *MockSecretsClient) DeleteSecretValue(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.secrets, name)
+	delete(m.versions, name)
 }
 
 // SetSecretCallCount returns the number of times SetSecret has succeeded
@@ -1124,15 +1199,11 @@ func (m *MockSecretsClient) SetSecret(ctx context.Context, name string, params a
 		return azsecrets.SetSecretResponse{}, err
 	}
 
-	m.secrets[name] = params.Value
-	if m.tags == nil {
-		m.tags = make(map[string]map[string]*string)
-	}
-	m.tags[name] = params.Tags
+	v := m.addVersion(name, params.Value, params.Tags)
 	m.setCalls++
 
 	return azsecrets.SetSecretResponse{
-		Secret: azsecrets.Secret{Value: params.Value, Tags: params.Tags},
+		Secret: azsecrets.Secret{ID: mockSecretID(name, v.version), Value: params.Value, Tags: params.Tags},
 	}, nil
 }
 
@@ -1140,8 +1211,8 @@ func (m *MockSecretsClient) SetSecret(ctx context.Context, name string, params a
 // entry returns a "not found" error, mirroring how MockKeyVaultClient.GetKey
 // reports a missing key.
 func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string, options *azsecrets.GetSecretOptions) (azsecrets.GetSecretResponse, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	if m.getErr != nil {
 		return azsecrets.GetSecretResponse{}, m.getErr
@@ -1150,14 +1221,14 @@ func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string,
 		return azsecrets.GetSecretResponse{}, err
 	}
 
-	value, exists := m.secrets[name]
+	v, exists := m.findVersion(name, version)
 	if !exists {
-		// Key Vault answers a lookup of a missing secret with a 404.
+		// Key Vault answers a lookup of a missing secret or version with a 404.
 		return azsecrets.GetSecretResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
 	}
 
 	return azsecrets.GetSecretResponse{
-		Secret: azsecrets.Secret{Value: value, Tags: m.tags[name]},
+		Secret: azsecrets.Secret{ID: mockSecretID(name, v.version), Value: v.value, Tags: v.tags},
 	}, nil
 }
 
@@ -1170,21 +1241,26 @@ func (m *MockSecretsClient) SetSecretTags(name string, tags map[string]*string) 
 		m.tags = make(map[string]map[string]*string)
 	}
 	m.tags[name] = tags
+	if _, exists := m.secrets[name]; exists {
+		m.latestVersion(name).tags = tags
+	}
 }
 
-// UpdateSecretProperties replaces the tags of a stored secret and leaves its
-// value as it is; a missing secret is a 404, as Key Vault answers.
+// UpdateSecretProperties replaces the tags of the version of a stored secret
+// it names ("" is the latest) and leaves its value and every other version
+// as they are; a missing secret or version is a 404, as Key Vault answers.
 func (m *MockSecretsClient) UpdateSecretProperties(ctx context.Context, name, version string, params azsecrets.UpdateSecretPropertiesParameters, options *azsecrets.UpdateSecretPropertiesOptions) (azsecrets.UpdateSecretPropertiesResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, exists := m.secrets[name]; !exists {
+	v, exists := m.findVersion(name, version)
+	if !exists {
 		return azsecrets.UpdateSecretPropertiesResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
 	}
-	if m.tags == nil {
-		m.tags = make(map[string]map[string]*string)
+	v.tags = params.Tags
+	if v == m.latestVersion(name) {
+		m.tags[name] = params.Tags
 	}
-	m.tags[name] = params.Tags
-	return azsecrets.UpdateSecretPropertiesResponse{Secret: azsecrets.Secret{Value: m.secrets[name], Tags: params.Tags}}, nil
+	return azsecrets.UpdateSecretPropertiesResponse{Secret: azsecrets.Secret{ID: mockSecretID(name, v.version), Value: v.value, Tags: params.Tags}}, nil
 }
 
 // DeleteSecret deletes a secret; a missing one is a 404, as Key Vault answers.
@@ -1196,5 +1272,6 @@ func (m *MockSecretsClient) DeleteSecret(ctx context.Context, name string, optio
 	}
 	delete(m.secrets, name)
 	delete(m.tags, name)
+	delete(m.versions, name)
 	return azsecrets.DeleteSecretResponse{}, nil
 }
