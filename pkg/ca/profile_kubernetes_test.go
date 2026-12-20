@@ -143,6 +143,36 @@ func kubeSelfMadeCA(t *testing.T, tenant string, role kubernetesCARole) *kubeClu
 	return &kubeClusterCA{key: key, cert: cert}
 }
 
+// kubeUnderTenantRoot returns a cluster CA of tenant signed by a tenant root
+// that c issued and recorded for tenant, the cluster CA's own serial recorded
+// for tenant as well: every check but "issued by this CA" passes.
+func kubeUnderTenantRoot(t *testing.T, c *CA, tenant string) *kubeClusterCA {
+	t.Helper()
+	root := kubeIssuerCert(t, c, &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "tenant root " + tenant, OrganizationalUnit: []string{tenant}},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}, tenant)
+	key := newECKey(t, elliptic.P256())
+	template := kubeRoleCATemplate(tenant, kubernetesRoleCluster)
+	template.SerialNumber = big.NewInt(0).Add(root.cert.SerialNumber, big.NewInt(1))
+	template.NotBefore = time.Now().Add(-time.Minute)
+	template.NotAfter = root.cert.NotAfter
+	der, err := x509.CreateCertificate(rand.Reader, template, root.cert, key.Public(), root.key)
+	if err != nil {
+		t.Fatalf("cluster CA under tenant root: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.recordCertTenant(context.Background(), cert.SerialNumber, tenant); err != nil {
+		t.Fatalf("record tenant: %v", err)
+	}
+	return &kubeClusterCA{key: key, cert: cert}
+}
+
 // apiServerUser authenticates cert the way the Kubernetes API server's x509
 // request authenticator does (k8s.io/apiserver x509.CommonNameUserConversion
 // behind a chain verified for client authentication) on a cluster whose
@@ -636,6 +666,11 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 	noRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "")
 	otherRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "other-tenant")
 	selfMade := kubeSelfMadeCA(t, testTenant, kubernetesRoleCluster)
+	// A cluster CA under the tenant's own root, which this CA issued and
+	// recorded for the tenant: only a CA this CA issued and recorded for the
+	// tenant signs, so a grandchild is refused even when its serial is
+	// recorded for the tenant too (docs/kubernetes-pki, Trust boundaries).
+	underTenantRoot := kubeUnderTenantRoot(t, c, testTenant)
 	revoked := kubeCluster(t, c, testTenant)
 	if err := c.Revoke(context.Background(), revoked.cert.SerialNumber, 1); err != nil {
 		t.Fatalf("revoke: %v", err)
@@ -670,21 +705,22 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		signer crypto.Signer
 		cert   *x509.Certificate
 	}{
-		"CA's own key":                      {nil, nil},
-		"cluster certificate, CA's own key": {nil, k.cert},
-		"another tenant's cluster CA":       {other.key, other.cert},
-		"not a CA":                          {notCA.key, notCA.cert},
-		"issuer names no tenant":            {noTenant.key, noTenant.cert},
-		"signer is not the issuer's key":    {newECKey(t, elliptic.P256()), k.cert},
-		"CA's own key and certificate":      {caSigner, caCert},
-		"no tenant record":                  {noRecord.key, noRecord.cert},
-		"recorded for another tenant":       {otherRecord.key, otherRecord.cert},
-		"self-made, not chaining to the CA": {selfMade.key, selfMade.cert},
-		"revoked":                           {revoked.key, revoked.cert},
-		"expired":                           {expired.key, expired.cert},
-		"no role":                           {noRole.key, noRole.cert},
-		"two roles":                         {twoRoles.key, twoRoles.cert},
-		"unknown role":                      {unknownRole.key, unknownRole.cert},
+		"CA's own key":                       {nil, nil},
+		"cluster certificate, CA's own key":  {nil, k.cert},
+		"another tenant's cluster CA":        {other.key, other.cert},
+		"not a CA":                           {notCA.key, notCA.cert},
+		"issuer names no tenant":             {noTenant.key, noTenant.cert},
+		"signer is not the issuer's key":     {newECKey(t, elliptic.P256()), k.cert},
+		"CA's own key and certificate":       {caSigner, caCert},
+		"no tenant record":                   {noRecord.key, noRecord.cert},
+		"recorded for another tenant":        {otherRecord.key, otherRecord.cert},
+		"self-made, not chaining to the CA":  {selfMade.key, selfMade.cert},
+		"cluster CA under the tenant's root": {underTenantRoot.key, underTenantRoot.cert},
+		"revoked":                            {revoked.key, revoked.cert},
+		"expired":                            {expired.key, expired.cert},
+		"no role":                            {noRole.key, noRole.cert},
+		"two roles":                          {twoRoles.key, twoRoles.cert},
+		"unknown role":                       {unknownRole.key, unknownRole.cert},
 	}
 	for name, issuer := range issuers {
 		t.Run("client "+name, func(t *testing.T) {
