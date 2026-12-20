@@ -91,6 +91,10 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 	}{
 		{"wider tenant", "acme", "crypto.policy.set", digestPolicySet(transport.CryptoPolicyScopeTenant, 0, "SHA-256"), ErrCodeInvalidParams},
 		{"tenant writes operator", "acme", "crypto.policy.set", digestPolicySet(transport.CryptoPolicyScopeOperator, 1, "SHA-384"), sdkssh.JSONRPCCodeNotFound},
+		// A stale revision is ClassFailedPrecondition on every transport
+		// (409 on REST, FailedPrecondition on gRPC); JSON-RPC has no member
+		// for it and renders the class through the shared floor.
+		{"stale revision", sys, "crypto.policy.set", digestPolicySet(transport.CryptoPolicyScopeOperator, 0, "SHA-384"), ErrCodeInternalError},
 		{"unknown scope", sys, "crypto.policy.get", transport.CryptoPolicyRequest{Scope: "bogus"}, ErrCodeInvalidParams},
 		{"malformed params", sys, "crypto.policy.set", "not an object", ErrCodeInvalidParams},
 		{"unknown policy field", sys, "crypto.policy.set", map[string]any{
