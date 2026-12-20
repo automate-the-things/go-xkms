@@ -196,9 +196,14 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 				"backend": "software",
 			},
 			Validate: func(t *testing.T, result map[string]interface{}) {
-				keyID, ok := result["key_id"].(string)
-				if !ok || keyID == "" {
-					t.Error("Expected key_id in response")
+				// The derived GetKey tool answers KeystoreService's GetKeyResponse: the key's
+				// attributes under "key", its public key beside them.
+				key, _ := result["key"].(map[string]interface{})
+				if keyID, _ := key["key_id"].(string); keyID != testKeyID {
+					t.Errorf("Expected key.key_id %q in response, got %#v", testKeyID, result)
+				}
+				if pem, _ := result["public_key_pem"].(string); pem == "" {
+					t.Error("Expected public_key_pem in response")
 				}
 			},
 		},
