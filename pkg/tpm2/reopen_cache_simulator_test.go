@@ -543,6 +543,29 @@ func TestReopen_MissingParentEKIsNotAMissingIAK(t *testing.T) {
 	require.NotErrorIs(t, err, ErrIAKNotInitialized, "a missing parent EK is reported as an uninitialized IAK")
 }
 
+// TestReopen_QuoteKeepsTheIAKsBank: the IAK's configured hash differs from
+// the TPM's top-level one. The IAK rebuilt after a reconnect names the same
+// hash, which Quote uses as its PCR bank, as the provisioned one, and the
+// quote selects that bank (#3348 finding 11).
+func TestReopen_QuoteKeepsTheIAKsBank(t *testing.T) {
+	h := newSimHarness(t, func(c *Config) {
+		c.Hash = "SHA-384"
+		c.IAK.Hash = "SHA-256"
+	})
+	before, err := h.TPM.IAKAttributes()
+	require.NoError(t, err)
+	require.Equal(t, tpm2.TPMAlgSHA256, before.TPMAttributes.HashAlg, "precondition")
+
+	reconnect(h)
+	after, err := h.TPM.IAKAttributes()
+	require.NoError(t, err)
+	require.Equal(t, tpm2.TPMAlgSHA256, after.TPMAttributes.HashAlg,
+		"the IAK rebuilt after a reconnect names the TPM's top-level hash")
+	require.Equal(t, crypto.SHA256, after.Hash)
+	_, err = h.TPM.Quote([]uint{0}, []byte("bank-quote-nonce"))
+	require.NoError(t, err)
+}
+
 // TestReopen_IAKReadFaultIsNotAbsence proves a fault reading the IAK after a
 // reconnect is reported as that fault, never as an unprovisioned IAK: only
 // TPM_RC_HANDLE confirms the key is absent.

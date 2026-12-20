@@ -207,6 +207,9 @@ func (tpm *TPM2) applyLAKConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeLAK, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 

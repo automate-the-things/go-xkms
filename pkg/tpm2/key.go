@@ -164,6 +164,9 @@ func (tpm *TPM2) applyIAKConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeAttestation, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -179,6 +182,9 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeIDevID, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -187,6 +193,27 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 // never a plain string on the heap; a password the attributes already hold --
 // the provisioning builders set one -- is cleared before it is replaced, so
 // applying the configuration twice leaves no enclave behind.
+// applyConfigHash sets the digest and the TPM hash algorithm of key
+// attributes rebuilt from the TPM to the key's own configured hash, as the
+// provisioning path (the *AttributesFromConfig functions) sets them.
+// KeyAttributes(handle) fills both from the TPM's top-level hash, which
+// may differ: Quote takes its PCR bank from TPMAttributes.HashAlg, so a key
+// rebuilt after a reopen would otherwise attest another bank than the one it
+// attested when it was provisioned. An empty configured hash leaves the
+// rebuilt values.
+func applyConfigHash(attrs *types.KeyAttributes, configured string) error {
+	if configured == "" {
+		return nil
+	}
+	hashAlg, err := ParseHashAlgFromString(configured)
+	if err != nil {
+		return ErrInvalidHashFunction
+	}
+	attrs.Hash = ParseHash(configured)
+	attrs.TPMAttributes.HashAlg = hashAlg
+	return nil
+}
+
 func applyDevIDConfig(
 	attrs *types.KeyAttributes,
 	keyType types.KeyType,
