@@ -214,10 +214,12 @@ func (tpm *TPM2) applyLAKConfig(attrs *types.KeyAttributes) error {
 //
 // Returns ErrLAKNotInitialized if LAKAttributes has not been called yet.
 func (tpm *TPM2) LAK() (crypto.PublicKey, error) {
-	if tpm.lakAttrs == nil {
-		return nil, ErrLAKNotInitialized
+	lakAttrs, err := tpm.resolvedPublic(tpm.lakAttrs, tpm.config != nil && tpm.config.LAK != nil,
+		tpm.LAKAttributes, ErrLAKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.lakAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(lakAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse LAK public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrLAKPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -233,7 +235,10 @@ func (tpm *TPM2) LAK() (crypto.PublicKey, error) {
 //
 // Returns ErrIAKNotProvisioned if the device's IAK has not been provisioned.
 func (tpm *TPM2) CertifyLAK(nonce []byte, backend store.KeyBackend) (*CertifyResult, error) {
-	iak := tpm.resolvedIAK()
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
 	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}

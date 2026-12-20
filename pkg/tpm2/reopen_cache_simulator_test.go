@@ -418,3 +418,71 @@ func TestReopen_ActivateCredentialKeepsTheEndorsementAuth(t *testing.T) {
 	require.NoError(t, h.TPM.Clear(nil))
 	require.Nil(t, h.TPM.reopenEKAuth, "a clear forgets the endorsement authorization")
 }
+
+// TestReopen_AccessorsResolveTheKeys proves EK, IAK and LAK resolve their
+// public keys on a cache miss: a reconnect drops the cache, and a provisioned
+// key must not read as uninitialized until another caller warms it. A key
+// the TPM confirms absent still reads as uninitialized.
+func TestReopen_AccessorsResolveTheKeys(t *testing.T) {
+	h := newLAKHarness(t)
+	_, err := h.TPM.LAK()
+	require.ErrorIs(t, err, ErrLAKNotInitialized, "an absent LAK")
+	_, err = h.TPM.CreateLAK(nil, h.Backend, false)
+	require.NoError(t, err)
+
+	reconnect(h)
+	require.Nil(t, h.TPM.ekAttrs)
+	require.Nil(t, h.TPM.iakAttrs)
+	require.Nil(t, h.TPM.lakAttrs)
+	ek, err := h.TPM.EK()
+	require.NoError(t, err, "EK right after a reconnect")
+	require.NotNil(t, ek)
+	iak, err := h.TPM.IAK()
+	require.NoError(t, err, "IAK right after a reconnect")
+	require.NotNil(t, iak)
+	lak, err := h.TPM.LAK()
+	require.NoError(t, err, "LAK right after a reconnect")
+	require.NotNil(t, lak)
+}
+
+// TestReopen_IAKReadFaultIsNotAbsence proves a fault reading the IAK after a
+// reconnect is reported as that fault, never as an unprovisioned IAK: only
+// TPM_RC_HANDLE confirms the key is absent.
+func TestReopen_IAKReadFaultIsNotAbsence(t *testing.T) {
+	h := newSimHarness(t, nil)
+	srkAttrs, err := h.TPM.SSRKAttributes()
+	require.NoError(t, err)
+	sim := currentTransport(h.TPM)
+	fault := func() {
+		require.NoError(t, h.TPM.installTransport(&failingSend{inner: sim, fails: 1},
+			h.TPM.simulator, h.TPM.conn, h.TPM.device))
+	}
+
+	fault()
+	_, err = h.TPM.Quote([]uint{0}, []byte("fault-quote-nonce"))
+	require.ErrorContains(t, err, "tpm i/o fault", "Quote")
+	require.NotErrorIs(t, err, ErrNotInitialized)
+
+	fault()
+	_, err = h.TPM.CertifyKey(srkAttrs, []byte("fault-certify-nonce"), h.Backend)
+	require.ErrorContains(t, err, "tpm i/o fault", "CertifyKey")
+	require.NotErrorIs(t, err, ErrIAKNotProvisioned)
+
+	fault()
+	_, err = h.TPM.ActivateCredential([]byte("blob"), []byte("secret"))
+	require.ErrorContains(t, err, "tpm i/o fault", "ActivateCredential")
+
+	fault()
+	_, err = h.TPM.IAK()
+	require.ErrorContains(t, err, "tpm i/o fault", "IAK")
+	require.NotErrorIs(t, err, ErrIAKNotInitialized)
+
+	fault()
+	_, err = h.TPM.EK()
+	require.ErrorContains(t, err, "tpm i/o fault", "EK")
+	require.NotErrorIs(t, err, ErrEKNotInitialized)
+
+	reconnect(h)
+	_, err = h.TPM.Quote([]uint{0}, []byte("fault-quote-nonce"))
+	require.NoError(t, err, "Quote once the TPM reads again")
+}

@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -87,7 +88,10 @@ func (tpm *TPM2) CertifyKey(
 	if tpm.transport == nil {
 		return nil, ErrNotInitialized
 	}
-	iak := tpm.resolvedIAK()
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
 	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}
@@ -98,20 +102,61 @@ func (tpm *TPM2) CertifyKey(
 // miss, the ones IAKAttributes rebuilds from the TPM and the configuration.
 // The cache is empty on a provisioned TPM after Open replaced its transport
 // or Clear dropped its hierarchy cache, and the IAK must not look absent
-// until some other caller happens to warm it. It returns nil when no IAK is
-// configured, the TPM has no transport, or the IAK cannot be read.
-func (tpm *TPM2) resolvedIAK() *types.KeyAttributes {
+// until some other caller happens to warm it. It returns nil attributes and
+// no error only when the IAK is confirmed absent: none is configured, the TPM
+// has no transport, or the TPM reports TPM_RC_HANDLE for its handle. Any
+// other failure to read it -- a transport or TPM fault -- is returned, so a
+// caller never reports a provisioned IAK as missing.
+func (tpm *TPM2) resolvedIAK() (*types.KeyAttributes, error) {
 	if tpm.iakAttrs != nil {
-		return tpm.iakAttrs
+		return tpm.iakAttrs, nil
 	}
 	if tpm.transport == nil || tpm.config == nil || tpm.config.IAK == nil {
-		return nil
+		return nil, nil
 	}
 	iak, err := tpm.IAKAttributes()
 	if err != nil {
-		return nil
+		if isAbsentKey(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return iak
+	return iak, nil
+}
+
+// isAbsentKey reports whether err is the TPM's confirmation that a persistent
+// handle holds no object: TPM_RC_HANDLE. Only that response means a key is
+// not provisioned; any other error is a fault reading a key that may exist.
+func isAbsentKey(err error) bool {
+	return errors.Is(err, tpmRCHandle)
+}
+
+// resolvedPublic returns the public key of a cached key's attributes or, on a
+// cache miss, of the attributes resolve rebuilds from the TPM. A reopened or
+// cleared TPM has dropped its cache, and its EK, IAK, IDevID and LAK must not
+// look absent until another caller warms it. notInit is returned only when
+// the key is confirmed absent (not configured, no transport, TPM_RC_HANDLE);
+// any other lookup error is returned as it is.
+func (tpm *TPM2) resolvedPublic(
+	cached *types.KeyAttributes,
+	configured bool,
+	resolve func() (*types.KeyAttributes, error),
+	notInit error) (*types.KeyAttributes, error) {
+
+	if cached != nil {
+		return cached, nil
+	}
+	if !configured || tpm.transport == nil {
+		return nil, notInit
+	}
+	attrs, err := resolve()
+	if err != nil {
+		if isAbsentKey(err) {
+			return nil, &errs.Detail{Err: notInit, Detail: err.Error()}
+		}
+		return nil, err
+	}
+	return attrs, nil
 }
 
 // certifyKeyAs is the TPM2_Certify mechanics shared by CertifyKey (signer is
@@ -560,7 +605,10 @@ func (tpm *TPM2) ActivateCredential(
 
 	// The IAK is resolved, not read from the cache: a reopened TPM has
 	// dropped it (see resolvedIAK).
-	iak := tpm.resolvedIAK()
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
 	if iak == nil || iak.Parent == nil {
 		return nil, &errs.Message{Msg: "IAK attributes not initialized, TPM may not be properly provisioned"}
 	}
@@ -697,7 +745,10 @@ func (tpm *TPM2) activateCredential(
 // state is optionally signed and saved to the CA blob store.
 func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 
-	iak := tpm.resolvedIAK()
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return Quote{}, err
+	}
 	if iak == nil {
 		return Quote{}, ErrNotInitialized
 	}
@@ -710,7 +761,6 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 
 	var quote Quote
 	var akAuth []byte
-	var err error
 
 	if iak.Password != nil {
 		akAuth = iak.Password.Bytes()

@@ -378,7 +378,7 @@ type TPM2 struct {
 	// hierarchy auth unchanged, and a persistent EK read back from the TPM
 	// carries none (see EKAttributes). Every TPM2_Clear path forgets it,
 	// since the clear resets that authorization.
-	reopenEKAuth types.Password
+	reopenEKAuth     types.Password
 	lakAttrs         *types.KeyAttributes
 	logger           *slog.Logger
 	policyDigest     tpm2.TPM2BDigest

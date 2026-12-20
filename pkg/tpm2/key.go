@@ -22,10 +22,12 @@ import (
 
 // Returns the Endorsement Public Key
 func (tpm *TPM2) EK() (crypto.PublicKey, error) {
-	if tpm.ekAttrs == nil {
-		return nil, ErrEKNotInitialized
+	ekAttrs, err := tpm.resolvedPublic(tpm.ekAttrs, tpm.config != nil && tpm.config.EK != nil,
+		tpm.EKAttributes, ErrEKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.ekAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(ekAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrEKNotInitialized, Detail: fmt.Sprintf("%v", err)}
 	}
@@ -220,10 +222,12 @@ func applyDevIDConfig(
 
 // Returns the Initial Attestation Key public key
 func (tpm *TPM2) IAK() (crypto.PublicKey, error) {
-	if tpm.iakAttrs == nil {
-		return nil, ErrIAKNotInitialized
+	iakAttrs, err := tpm.resolvedPublic(tpm.iakAttrs, tpm.config != nil && tpm.config.IAK != nil,
+		tpm.IAKAttributes, ErrIAKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.iakAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(iakAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IAK public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIAKPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -255,11 +259,13 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 
 // Returns the Initial Device IDentifier public key
 func (tpm *TPM2) IDevID() (crypto.PublicKey, error) {
-	if tpm.idevidAttrs == nil {
-		tpm.logger.Error("IDevID not initialized", slog.String("error", ErrIDevIDNotInitialized.Error()))
-		return nil, ErrIDevIDNotInitialized
+	idevidAttrs, err := tpm.resolvedPublic(tpm.idevidAttrs, tpm.config != nil && tpm.config.IDevID != nil,
+		tpm.IDevIDAttributes, ErrIDevIDNotInitialized)
+	if err != nil {
+		tpm.logger.Error("IDevID not available", slog.String("error", err.Error()))
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.idevidAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(idevidAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IDevID public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIDevIDPublicParse, Detail: fmt.Sprintf("%v", err)}
