@@ -53,7 +53,8 @@ func TestCreateTenantWithAdmin_BindsTheFirstAdmin(t *testing.T) {
 
 	u, thumbprint, ok := admins.Admin("tenant-c", "alice")
 	require.True(t, ok, "the first admin is created in the new tenant")
-	assert.Equal(t, []string{qrdbsdk.SystemRoleID("tenant-c", qrdbsdk.PermissionRoleAdmin)}, u.RoleIDs)
+	assert.Equal(t, []string{qrdbsdk.SystemRoleID("tenant-c", qrdbsdk.RoleNameAdmin)}, u.RoleIDs,
+		"the first admin holds the tenant's built-in Admin role, the one go-qrdb's bootstrap gives its admin")
 	block, _ := pem.Decode([]byte(testutil.FirstAdminCertPEM()))
 	require.NotNil(t, block)
 	cert, err := x509.ParseCertificate(block.Bytes)

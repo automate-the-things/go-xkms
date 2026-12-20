@@ -172,7 +172,9 @@ func (s *XKMSService) firstAdminBinder(admin TenantFirstAdmin) qrdbsdk.FirstAdmi
 		if err := admin.validate(info.ID); err != nil {
 			return err
 		}
-		roleIDs := []string{qrdbsdk.SystemRoleID(info.ID, qrdbsdk.PermissionRoleAdmin)}
+		// The tenant's built-in Admin role: SystemRoleID takes a role name,
+		// the one go-qrdb's own bootstrap gives a tenant's administrator.
+		roleIDs := []string{qrdbsdk.SystemRoleID(info.ID, qrdbsdk.RoleNameAdmin)}
 		if s.firstAdminUsers != nil {
 			return bindFirstAdminOnNode(ctx, s.firstAdminUsers(), info.ID, admin, roleIDs)
 		}
