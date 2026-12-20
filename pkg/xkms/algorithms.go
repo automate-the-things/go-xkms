@@ -360,19 +360,14 @@ func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
 }
 
 // compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
-// of out together, so the advertised pair can be formatted and meets the
-// cipher's minimum strength as configured (luks2PairStrength): a key size
-// default that does not fit the cipher default is replaced by the choice
-// among the allowed key sizes that do, and with none such neither default
-// is reported.
-// compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
 // of out together, from the allowed cipher and key size pairs that can be
 // formatted and meet the cipher's minimum strength as configured
 // (luks2PairStrength): a cipher default no allowed key size fits is
 // replaced by the choice among the allowed ciphers some allowed key size
 // fits, a key size default that does not fit the cipher is replaced by the
-// choice among the allowed key sizes that do, and with no such pair
-// neither default is reported.
+// choice among the allowed key sizes that do, and with no such pair (none
+// when either parameter has no permitted value) neither default is
+// reported.
 func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
 	var cipher, size *types.AllowedUse
 	for i := range out.Uses {
@@ -383,7 +378,13 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 			size = &out.Uses[i]
 		}
 	}
-	if cipher == nil || size == nil || cipher.Default == "" || size.Default == "" {
+	if cipher == nil || size == nil {
+		return
+	}
+	if cipher.Default == "" || size.Default == "" {
+		// One parameter has no permitted value: the other's default
+		// cannot format a volume on its own.
+		cipher.Default, size.Default = "", ""
 		return
 	}
 	minimum := luks2CipherMinimum(operator, tenantPolicy)

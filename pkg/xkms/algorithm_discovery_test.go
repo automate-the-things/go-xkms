@@ -464,6 +464,39 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	assert.Equal(t, 256, luks2PairStrength("aes-cbc-essiv:sha256", "256"))
 }
 
+
+// With no permitted key size the cipher default cannot format a volume,
+// nor the key size default with no permitted cipher: neither is reported.
+func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
+	luks2 := func(op, tn *cryptoagility.Policy) (cipher, size types.AllowedUse) {
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{}, "tenant-a", op, tn, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			switch cryptoagility.Use(u.Use) {
+			case cryptoagility.UseLUKS2Cipher:
+				cipher = u
+			case cryptoagility.UseLUKS2KeySize:
+				size = u
+			}
+		}
+		return cipher, size
+	}
+	retire := func(use cryptoagility.Use, name string) *cryptoagility.Policy {
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: use, Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(name)}}}}}
+	}
+	cipher, size := luks2(retire(cryptoagility.UseLUKS2KeySize, "256"), retire(cryptoagility.UseLUKS2KeySize, "512"))
+	require.Empty(t, size.Allowed, "every key size retired")
+	assert.Empty(t, cipher.Default, "no key size to format the cipher with")
+	assert.Empty(t, size.Default)
+
+	cipher, size = luks2(retire(cryptoagility.UseLUKS2Cipher, "aes-xts-plain64"),
+		retire(cryptoagility.UseLUKS2Cipher, "aes-cbc-essiv:sha256"))
+	require.Empty(t, cipher.Allowed, "every cipher retired")
+	assert.Empty(t, cipher.Default)
+	assert.Empty(t, size.Default, "no cipher to format the key size with")
+}
+
 // TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys: a keyless policy set
 // rates an RSA or ECDSA name by the key sizes and curves the backends
 // declare, not by the largest go-xkms supports: with only 2048-bit RSA
