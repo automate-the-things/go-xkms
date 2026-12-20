@@ -222,18 +222,38 @@ func effectiveStrength(kind Kind, name Name, key *Key, keyBits int) (int, error)
 }
 
 // formatPermitted reports whether the format's own default of a
-// DefaultFromFormat use is in the set Allowed computes for the call: each
-// policy permits it (permitsFormat) and, under a key, the key's Names (when
-// set) list it and its rating bounded by the key's strength (keyBits)
-// still meets each policy's minimum strength.
-func formatPermitted(use Use, op, tn *UsePolicy, key *Key, keyBits int) bool {
-	if use.DefaultSource() != DefaultFromFormat || !op.permitsFormat(use) || !tn.permitsFormat(use) {
+// DefaultFromFormat use is in the set of the call, so Choose may report
+// it (ErrFormatDefault). A default that is a name of the use's kinds (a
+// LUKS2 header value) is judged as any name is: it must be in allowed,
+// the set Allowed computed from what is supported, and admitted under
+// both policies (Allowed lists, retirements, minimums, class) and the
+// key. A default that is no such name (the ocicrypt cipher) is judged by
+// permitsFormat and, under a key, by the key's Names and its strength
+// (keyBits) against each policy's minimum. A default the format leaves to
+// its implementation (empty) is reported only when neither policy limits
+// the use and the key filters no name, since nothing tells what it is.
+func formatPermitted(use Use, allowed Set, op, tn *UsePolicy, key *Key, keyBits int) bool {
+	if use.DefaultSource() != DefaultFromFormat {
+		return false
+	}
+	fd := Name(use.FormatDefault())
+	if fd == "" {
+		return op.limitsNothing() && tn.limitsNothing() && (key == nil || key.Names == nil)
+	}
+	if _, err := use.KindOf(fd); err == nil {
+		if !allowed.Contains(fd) {
+			return false
+		}
+		_, ok := admits(use, fd, op, tn, key, keyBits)
+		return ok
+	}
+	if !op.permitsFormat(use) || !tn.permitsFormat(use) {
 		return false
 	}
 	if key == nil {
 		return true
 	}
-	if key.Names != nil && !key.Names.Contains(Name(use.FormatDefault())) {
+	if key.Names != nil && !key.Names.Contains(fd) {
 		return false
 	}
 	bits := min(useIndex[use].formatStrength, keyBits)
@@ -243,6 +263,13 @@ func formatPermitted(use Use, op, tn *UsePolicy, key *Key, keyBits int) bool {
 		}
 	}
 	return true
+}
+
+// limitsNothing reports whether the use policy lets every name into new
+// use: nil, or no allow-list, retirement, minimum or class.
+func (up *UsePolicy) limitsNothing() bool {
+	return up == nil || (len(up.Allowed) == 0 && len(up.Retired) == 0 && up.MinStrength == 0 &&
+		up.MinRSAModulus == 0 && up.MinHashOutput == 0 && up.RequiredClass == ClassNone)
 }
 
 // admits reports whether a supported name is in the allowed set of the
@@ -350,10 +377,11 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 // AES key's size), not by the name alone. With nothing allowed it returns
 // ErrNoAllowedAlgorithm, never a weaker choice outside the set. A use
 // whose default is the format's own value (DefaultFromFormat) returns
-// ErrFormatDefault only when that value is in the set Allowed computes:
-// both policies permit it and, under a key, it meets their minimums at
-// the key's strength. The caller then takes Use.FormatDefault. When it is
-// left out (an Allowed list, which cannot name it, a minimum or a class
+// ErrFormatDefault only when that value is in the set of the call
+// (formatPermitted): a LUKS2 header value must be in allowed and
+// admitted as any name is, so a retired or unsupported one is never the
+// default. The caller then takes Use.FormatDefault. When it is left out
+// (not supported, retired, outside an Allowed list, a minimum or a class
 // it misses), the use takes the strongest allowed name as any other does.
 // A use whose default is the key's algorithm (DefaultFromKey) takes the
 // strongest name allowed under that key. An invalid policy or an unrated
@@ -363,7 +391,7 @@ func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, err
 	if err != nil {
 		return "", err
 	}
-	if formatPermitted(use, op, tn, key, keyBits) {
+	if formatPermitted(use, allowed, op, tn, key, keyBits) {
 		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
 	}
 	for _, d := range use.Defaults() {

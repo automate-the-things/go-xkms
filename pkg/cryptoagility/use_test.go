@@ -46,7 +46,7 @@ func TestEveryUseHasASupportedDefault(t *testing.T) {
 			if len(defaults) != 0 {
 				t.Errorf("%s: format default with names %v", u, defaults)
 			}
-			if _, err := Choose(u, NewSet(), nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
+			if _, err := Choose(u, formatDefaultSet(u), nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
 				t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 			}
 			continue
@@ -361,7 +361,7 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 				t.Errorf("%+v: err = %v, want ErrUnknownAlgorithm", bad, err)
 			}
 		}
-		if _, err := Choose(u, NewSet(), &Policy{Uses: []UsePolicy{{Use: u}}}, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		if _, err := Choose(u, formatDefaultSet(u), &Policy{Uses: []UsePolicy{{Use: u}}}, nil, nil); !errors.Is(err, ErrFormatDefault) {
 			t.Errorf("%s: Choose err = %v, want ErrFormatDefault", u, err)
 		}
 	}
@@ -386,5 +386,53 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 	if got, err := Allowed(UseLUKS2KDF, NewSet("pbkdf2", "argon2id"), pol, nil, nil); err != nil ||
 		got.Contains("pbkdf2") || !got.Contains("argon2id") {
 		t.Errorf("KDF with pbkdf2 retired: %v, %v", got, err)
+	}
+}
+
+
+// formatDefaultSet is the allowed set holding a use's format default when
+// that default is a name, empty otherwise.
+func formatDefaultSet(u Use) Set {
+	if fd := u.FormatDefault(); fd != "" {
+		if _, err := u.KindOf(Name(fd)); err == nil {
+			return NewSet(Name(fd))
+		}
+	}
+	return NewSet()
+}
+
+// TestChoose_LUKS2FormatDefaultRetiredOrUnsupported: a LUKS2 format
+// default is a name, so Choose reports it only when it is in the allowed
+// set and admitted: a retired or unsupported cipher is never the default,
+// and a KDF the format leaves to its implementation is not reported once
+// a policy limits the use.
+func TestChoose_LUKS2FormatDefaultRetiredOrUnsupported(t *testing.T) {
+	supported := NewSet("aes-xts-plain64", "aes-cbc-essiv:sha256")
+	if _, err := Choose(UseLUKS2Cipher, supported, nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Fatalf("no policy: Choose err = %v, want ErrFormatDefault", err)
+	}
+	retired := &Policy{Uses: []UsePolicy{{Use: UseLUKS2Cipher, Retired: []Retirement{{Name: "aes-xts-plain64"}}}}}
+	allowed, err := Allowed(UseLUKS2Cipher, supported, retired, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pol := range []struct{ op, tn *Policy }{{retired, nil}, {nil, retired}} {
+		if got, err := Choose(UseLUKS2Cipher, allowed, pol.op, pol.tn, nil); err != nil || got != "aes-cbc-essiv:sha256" {
+			t.Errorf("retired default: Choose = %q, %v, want aes-cbc-essiv:sha256", got, err)
+		}
+		// Even a caller set that still lists it does not bring it back.
+		if got, err := Choose(UseLUKS2Cipher, supported, pol.op, pol.tn, nil); err != nil || got != "aes-cbc-essiv:sha256" {
+			t.Errorf("retired default in the caller's set: Choose = %q, %v", got, err)
+		}
+	}
+	if got, err := Choose(UseLUKS2Cipher, NewSet("aes-cbc-essiv:sha256"), nil, nil, nil); err != nil || got != "aes-cbc-essiv:sha256" {
+		t.Errorf("unsupported default: Choose = %q, %v", got, err)
+	}
+	if _, err := Choose(UseLUKS2Cipher, NewSet(), nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Errorf("nothing supported: Choose err = %v, want ErrNoAllowedAlgorithm", err)
+	}
+	kdf := &Policy{Uses: []UsePolicy{{Use: UseLUKS2KDF, Retired: []Retirement{{Name: "argon2id"}, {Name: "argon2i"}}}}}
+	if got, err := Choose(UseLUKS2KDF, NewSet("pbkdf2"), kdf, nil, nil); err != nil || got != "pbkdf2" {
+		t.Errorf("KDF under retirements: Choose = %q, %v, want pbkdf2", got, err)
 	}
 }
