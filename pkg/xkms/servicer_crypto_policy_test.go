@@ -527,6 +527,36 @@ func TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies(t *testing.T) {
 	assert.Contains(t, err.Error(), "kms unavailable")
 }
 
+
+// TestCryptoPolicy_UnenumerableTenantIssuersRefuse: with tenant records
+// that resolve issuers but no tenant service to list the tenants, or a
+// lookup that answers neither a certificate nor its absence, a policy
+// restricting the certificate-issuer use is refused rather than checked
+// against the service CA only (finding 6 of #3319 round 15).
+func TestCryptoPolicy_UnenumerableTenantIssuersRefuse(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{
+		"tenant-ed": selfSignedCA(t, "Tenant Root", edKey),
+	}})
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.ErrorIs(t, err, ErrNotConfigured, "no tenant service lists the tenants")
+
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-nil"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-nil": nil}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.ErrorIs(t, err, ErrNotConfigured, "a nil certificate with no error is no absence")
+	assert.Contains(t, err.Error(), "tenant-nil")
+}
+
 func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)

@@ -244,14 +244,21 @@ func restrictsIssuerSignature(policy *cryptoagility.Policy) bool {
 // discovery resolves it (tenantIssuerCertificates), which may differ from
 // the service-wide CA. A tenant whose issuer is positively absent (an
 // error wrapping ErrCertNotFound) issues nothing the policy could lock
-// out; any other lookup failure refuses the policy, since the issuer it
-// hides could be locked out. Without a tenant service or tenant records
-// that resolve issuers, every certificate is signed by the service-wide
-// CA, checked by caKeyPermitted.
+// out; any other lookup failure, and a lookup that answers neither a
+// certificate nor its absence, refuses the policy, since the issuer it
+// hides could be locked out. Without tenant records that resolve issuers,
+// every certificate is signed by the service-wide CA, checked by
+// caKeyPermitted; with them but no tenant service to enumerate the
+// tenants, the tenants' issuers cannot be checked and the policy is
+// refused.
 func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *cryptoagility.Policy) error {
 	records, ok := s.tenantRecords.load().(tenantIssuerCertificates)
-	if !ok || s.tenantService == nil {
+	if !ok {
 		return nil
+	}
+	if s.tenantService == nil {
+		return fmt.Errorf("%w: check the tenant issuers against the crypto policy: tenant records resolve issuers but no tenant service lists the tenants",
+			ErrNotConfigured)
 	}
 	infos, err := s.tenantService.ListTenants(ctx)
 	if err != nil {
@@ -267,7 +274,8 @@ func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *crypto
 		case err != nil:
 			return fmt.Errorf("check the issuer of tenant %q against the crypto policy: %w", infos[i].ID, err)
 		case cert == nil:
-			continue
+			return fmt.Errorf("%w: check the issuer of tenant %q against the crypto policy: the lookup answered no certificate and no absence",
+				ErrNotConfigured, infos[i].ID)
 		}
 		what := fmt.Sprintf("issuer %q of tenant %q", cert.Subject.CommonName, infos[i].ID)
 		if err := issuerPermitted(cert, what, policy); err != nil {
