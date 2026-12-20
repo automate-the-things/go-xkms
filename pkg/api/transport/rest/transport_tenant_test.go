@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -205,6 +206,26 @@ func TestTransport_CreateTenant_Duplicate(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for duplicate tenant")
+	}
+}
+
+// TestTransport_CreateTenant_WithoutFirstAdminRefused drives the SDK's REST
+// create with no first admin: the server refuses it with the typed
+// first-admin error, the client surfaces that text (test/integration/bootstrap
+// asserts the same against a live xkmsd), and no tenant is left behind.
+func TestTransport_CreateTenant_WithoutFirstAdminRefused(t *testing.T) {
+	tr, _ := newTenantTestTransport(t)
+	ctx := context.Background()
+
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "no-admin", Name: "No Admin"})
+	if err == nil {
+		t.Fatal("expected a create without a first admin to be refused")
+	}
+	if !strings.Contains(err.Error(), "requires its first admin") {
+		t.Fatalf("expected the first-admin refusal, got: %v", err)
+	}
+	if _, err := tr.GetTenant(ctx, "no-admin"); err == nil {
+		t.Fatal("a refused create left the tenant behind")
 	}
 }
 
