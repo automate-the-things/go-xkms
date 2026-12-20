@@ -19,6 +19,11 @@ uid 1000 process. Nothing reaches the network.
      files dies on a continuation pass too.
   P. The first continuation runs whatever the first pass read (as v5.21.0
      did); from the third pass on, the last pass must have read some file.
+  D. findings_ok takes one JSON document only: two objects, a value before
+     the object, an object then garbage, an array or nothing is a failed pass
+     (a continuation's: the passes before it stand; the first's: the job).
+  S. cr_split: the v5.21.1 and v5.21.2 suites are template suites (not code);
+     an unlisted suite name is still code.
   W. Wiring: the version, the changelog, the README row, Docs Gate.
 
 Run: python3 -I code-review-v5212-tests.py [workflow]
@@ -144,7 +149,7 @@ def main():
         work, fake, out, master, rdir = root / "work", root / "fake", root / "out", root / "master", root / "runner"
         files = "a.go\nb.go\nc.go\nd.go"
 
-        def run(answers, rcs=None, texts=None, plant=None, left=4000, limit=1500, code=None):
+        def run(answers, rcs=None, texts=None, plant=None, left=4000, limit=1500, code=None, fokv=None):
             for d in (work, fake, out, master, rdir):
                 subprocess.run(["rm", "-rf", str(d)], check=True)
             for d in (work, fake, out, master):
@@ -173,7 +178,7 @@ codex_probe() {{ return 1; }}
 codex_unavailable() {{ die "unavailable: $*"; }}
 as_codex() {{ case "$1" in head) "$@" ;; *) return 0 ;; esac; }}  # never the real kill of every uid 1000 process
 {lockw}
-{fok}
+{fok if fokv is None else fokv}
 {loop if code is None else code}
 """
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", REAL_FIND=real_find)
@@ -293,6 +298,44 @@ echo "EVENT=$event"
               f"P1 the first pass read none of the files: the first continuation runs, as in v5.21.0; pass 3 needs pass 2 to read one ({r['calls']})")
         check("the first continuation runs whatever the first pass read" in re.sub(r"\s*\n\s*# ", " ", codex),
               "P2 the exception is stated beside the loop")
+
+        # ---- D ---------------------------------------------------------------
+        ok1 = json.dumps(doc([], [], "late"))
+        forms = {
+            "two objects": ok1 + ok1,
+            "a value, then the object": "null " + ok1,
+            "a bad object, then a good one": json.dumps({"summary": "x", "findings": "zz"}) + "\n" + ok1,
+            "the object, then garbage": ok1 + " trailing",
+            "an array of two objects": "[" + ok1 + "," + ok1 + "]",
+            "nothing": "",
+        }
+        for name, text in forms.items():
+            r = run(two, texts={3: text})
+            rc, o = decide(r)
+            check(r["rc"] == 0 and r["passes"] == "2" and r["failed"] is not None and "not findings" in r["failed"]
+                  and sorted(f["title"] for f in r["merged"]["findings"]) == ["blocker", "one"]
+                  and rc == 0 and "EVENT=REQUEST_CHANGES" in o,
+                  f"D1 pass 3 answers {name}: a failed pass; the P1 of pass 2 is posted ({r['rc']} {r['failed']!r} {o} {r['log'][-200:]})")
+            r = run([None], texts={1: text})
+            check(r["rc"] == 1 and r["error"] is not None and "not findings" in r["error"] and r["passes"] is None,
+                  f"D2 the first pass answers {name}: the job fails ({r['rc']} {r['error']!r})")
+        old = fok.replace("jq -e -s 'length == 1 and (.[0] |", "jq -e '").replace("type == \"string\")))' \\", "type == \"string\"))' \\")
+        check(old != fok and "-s" not in old.split("'", 1)[0], "D3 the single-document rule is in findings_ok")
+        r = run(two, texts={3: forms["a bad object, then a good one"]}, fokv=old)
+        check(r["rc"] != 0 and r["passes"] is None,
+              f"D4 without it, a bad object before a good one passes the check and the merge aborts the review, so D1 tests the rule ({r['rc']})")
+
+        # ---- S ---------------------------------------------------------------
+        suites = once(r"\n      local suites='([^']*)'\n", src, "cr_split's template suites")
+        def suite(path):
+            p = subprocess.run(["jq", "-n", "--arg", "re", suites, "--arg", "f", path, "$f | test($re)"], capture_output=True, text=True)
+            return p.stdout.strip()
+        for f in ("software/templates/github-actions/testdata/code-review-v5211-tests.py",
+                  "software/templates/github-actions/testdata/code-review-v5212-tests.py",
+                  ".github/workflows/testdata/code-review-v5211-tests.py", ".github/workflows/testdata/code-review-v5212-tests.py"):
+            check(suite(f) == "true", f"S1 {f} is a template suite, so not code")
+        check(suite("testdata/code-review-v9999-tests.py") == "false" and suite("testdata/code-review-v5213-tests.py") == "false",
+              "S2 a suite name the template does not ship is still code (the list stays explicit)")
 
         # ---- W ---------------------------------------------------------------
         check(re.match(r"# code-review-template: " + V + " ", src) is not None, "W1 code-review.yml is v5.21.2 or later")

@@ -212,7 +212,7 @@ env:
       [ "$ok" = 1 ] || echo null
     }
     cr_split() {
-      local suites='(^|/)testdata/(ci-(budget|download-timeout|gate-cancel|image-history|mask-lan|trigger-gate-name|v181|v184|v185|v1853|v186)-tests\.py|code-review-claude-v1(11|34)-tests\.py|code-review-v5(1010|109|111|121|1210|1211|1212|1213|1214|1215|1216|1217|1218|122|125|126|127|128|129|130|140|141|142|143|144|145|146|147|150|152|160|161|162|170|170p1|180|190|200|206|207|208|210)-tests\.py|apk-index-sum-tests\.py|ci_data\.py|code-review-modzip-tests\.py|concurrency-group-tests\.py|fleet-addresses-tests\.py|gomod-govulncheck-tests\.py|hold-tests\.py|job-output-handoff-tests\.py|main-proof-tests\.py|merge-queue-proof-tests\.py|merge-queue-tests\.py|reap-stale-ci-stacks-tests\.sh|row-job-tests\.py|runner-labels-tests\.py|runner-select-tests\.py|signatures-v22-tests\.py|spec-roadmap-check-tests\.py|template-harness-tests\.py|toolchain-image-tests\.py|web-image-build-tests\.py|web-templates-tests\.py|workflow-shellcheck-tests\.py|workflow-size-tests\.py)$'
+      local suites='(^|/)testdata/(ci-(budget|download-timeout|gate-cancel|image-history|mask-lan|trigger-gate-name|v181|v184|v185|v1853|v186)-tests\.py|code-review-claude-v1(11|34)-tests\.py|code-review-v5(1010|109|111|121|1210|1211|1212|1213|1214|1215|1216|1217|1218|122|125|126|127|128|129|130|140|141|142|143|144|145|146|147|150|152|160|161|162|170|170p1|180|190|200|206|207|208|210|211|212)-tests\.py|apk-index-sum-tests\.py|ci_data\.py|code-review-modzip-tests\.py|concurrency-group-tests\.py|fleet-addresses-tests\.py|gomod-govulncheck-tests\.py|hold-tests\.py|job-output-handoff-tests\.py|main-proof-tests\.py|merge-queue-proof-tests\.py|merge-queue-tests\.py|reap-stale-ci-stacks-tests\.sh|row-job-tests\.py|runner-labels-tests\.py|runner-select-tests\.py|signatures-v22-tests\.py|spec-roadmap-check-tests\.py|template-harness-tests\.py|toolchain-image-tests\.py|web-image-build-tests\.py|web-templates-tests\.py|workflow-shellcheck-tests\.py|workflow-size-tests\.py)$'
       jq -c --arg re "$2" --arg suites "$suites" --argjson f "${3:-null}" --arg g "${4:-}" '
         def src: test("\\.(go|c|h|cc|cpp|cxx|hh|hpp|hxx|rs|kt|kts|java|scala|groovy|swift|m|mm|ts|tsx|js|jsx|mjs|cjs|svelte|vue|py|rb|pl|pm|php|lua|cs|proto|sql|s|asm|ld|zig|dart)$"; "i");
         def gen: test("(^|/)[^/]+\\.pb\\.go$|(^|/)dist/.+|\\.map$");
@@ -2406,9 +2406,10 @@ jobs:
             rm -rf -- "${d:?}" "${h:?}"
             [ "$rc" != 0 ] && [ "$rc" != 124 ] && [ "$rc" != 137 ] && unavailable_text "$WORK/codex-probe.log"
           }
-          # findings_ok FILE: codex's answer has the shape findings.schema.json states.
+          # findings_ok FILE: codex's answer is one JSON document, of the shape
+          # findings.schema.json states (v5.21.2: slurped, so no later value decides).
           findings_ok() {
-            jq -e '
+            jq -e -s 'length == 1 and (.[0] |
                 type == "object" and (keys == ["findings", "summary"] or keys == ["findings", "summary", "unread"])
                 and (.summary | type == "string" and test("\\S"))
                 and (.findings | type == "array")
@@ -2417,7 +2418,7 @@ jobs:
                       and (.priority | IN("P0", "P1", "P2", "P3"))
                       and ([.title, .body, .file] | all(type == "string"))
                       and (.line | type == "number" and . >= 0 and . == floor))
-                and ((.unread // []) | type == "array" and all(.[]; type == "string"))' \
+                and ((.unread // []) | type == "array" and all(.[]; type == "string")))' \
               "$1" >/dev/null 2>&1
           }
           api() { # method path [json-file] -> response body; dies unless 2xx

@@ -21,6 +21,10 @@ reader needs to act. The text of each entry is as it was in the header.
 # and the security check on uid 1000's files dies on every pass. The first
 # continuation runs whatever the first pass read, as in v5.12.15; from the
 # third pass on, the last pass must have read at least one of its files.
+# findings_ok accepts one JSON document only (jq -s, length 1), so an answer
+# holding a second value, a value before the object, or garbage after it is
+# a failed pass and never reaches the merge. cr_split lists the v5.21.1 and
+# v5.21.2 suites as template suites.
 # Tests: code-review-v5212-tests.py.
 # v5.21.1 (Tenant order): CONTINUATION PASSES REPEAT. Changed files codex
 # leaves unread after a pass get another pass, on those files only, while
