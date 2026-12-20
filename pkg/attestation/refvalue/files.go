@@ -115,7 +115,6 @@ func sameEnvironment(a, b Environment) bool {
 		bytes.Equal(a.GroupBytes, b.GroupBytes)
 }
 
-
 // ErrFilePolicyUnbound reports a manifest whose os file policy the
 // Verifier cannot bind to the attester under appraisal: see
 // Manifest.BindFilePolicy.
@@ -160,7 +159,6 @@ func hasUintKey(ms []Measurement) bool {
 	}
 	return false
 }
-
 
 // samePlatform reports whether a and b identify one platform: one class,
 // vendor and model, an instance and group alike. The layer is not
