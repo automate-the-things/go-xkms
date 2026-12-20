@@ -4033,10 +4033,35 @@ message AlgorithmInfo {
   bool post_quantum = 5;
 }
 
-// AlgorithmsResponse groups the supported algorithms by purpose.
+// AlgorithmsResponse groups the supported algorithms by purpose
+// (docs/crypto-agility/engineering.md §1).
 message AlgorithmsResponse {
   repeated AlgorithmInfo signing = 1;
   repeated AlgorithmInfo key_encapsulation = 2;
+  // signatures are the signature algorithm names the signing keys produce.
+  repeated string signatures = 3;
+  repeated string hashes = 4;
+  repeated string aeads = 5;
+  repeated string key_wraps = 6;
+  // suites are the key-encapsulation suites, "<KEM>/<KDF>/<AEAD>".
+  repeated string suites = 7;
+  // allowed is the caller's tenant's allowed set; unset for an anonymous
+  // caller.
+  AllowedAlgorithms allowed = 8;
+}
+
+// AllowedAlgorithms is the allowed set of the caller's tenant (§4).
+message AllowedAlgorithms {
+  string tenant = 1;
+  repeated AllowedUse uses = 2;
+}
+
+// AllowedUse is the allowed set of one use and the name it would choose;
+// default_name is empty when nothing is allowed.
+message AllowedUse {
+  string use = 1;
+  repeated string allowed = 2;
+  string default_name = 3;
 }
 
 
