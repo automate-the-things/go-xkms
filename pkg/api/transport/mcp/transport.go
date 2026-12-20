@@ -541,33 +541,20 @@ func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string
 	return t.keystore().CertificateExists(ctx, backend, keyID)
 }
 
-// ImportKey imports a key.
-// ImportKey sends the import to the MCP server.
+// ImportKey sends the import to the MCP server as the derived
+// KeystoreService ImportKey tool, through the gRPC transport's request
+// conversion. The ImportKeyRequest message has no aes_key_size field: a
+// symmetric import naming its size only in AESKeySize sends it as key_size,
+// the fallback the service applies (go-xkms#159).
 //
-// The params value is built field by field into the handler's own
-// xkmsmcp.ImportKeyParams rather than marshalling req directly. Marshalling req
-// looked equivalent and was not: the two structs name the key material
-// differently ("wrapped_key_material" here, "wrapped_key" there), so every
-// import over this transport arrived with no key at all, and aes_key_size,
-// hash and partition were dropped with it (go-xkms#159). Naming the struct
-// makes a rename on either side a compile error instead of a silent runtime
-// break, which is the property the old code lacked.
-//
-// TenantID is deliberately not forwarded: this transport's handlers take the
-// tenant from the authenticated caller (see tenantForRequest in pkg/api/mcp)
-// and reject a wire-supplied one. Stamping it on the imported key is go-xkms
+// TenantID is deliberately not forwarded: the server takes the tenant from
+// the authenticated caller. Stamping it on the imported key is go-xkms
 // #163/#222 and is not settled here.
 func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyRequest) (*transport.ImportKeyResponse, error) {
 	return t.keystore().ImportKey(ctx, req)
 }
 
-// ExportKey exports a key.
 // ExportKey exports a key in wrapped form.
-//
-// The audit in go-xkms#255 found this pair already agreeing, so building the
-// params by name changes nothing that travels. It is done anyway so that a
-// later rename on either side is a compile error rather than a silent drop,
-// which is the failure mode the other four ops were in.
 func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyRequest) (*transport.ExportKeyResponse, error) {
 	return t.keystore().ExportKey(ctx, req)
 }
@@ -642,8 +629,8 @@ func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.Export
 
 // CopyKey copies a key from one backend to another.
 //
-// Params are built by name so the pair cannot drift. Note what this does NOT
-// fix: xkmsmcp.CopyKeyParams still carries hash and aes_key_size, and
+// It goes through the gRPC transport's request conversion. The legacy
+// xkmsmcp.CopyKeyParams carries hash and aes_key_size, and
 // transport.CopyKeyRequest has no field for either, so no caller of this
 // transport can populate them. That gap is go-xkms#155 and closing it means
 // deciding whether the request struct gains the fields on every transport --

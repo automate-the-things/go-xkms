@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpcauth"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -628,7 +629,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Algorithm:   req.Algorithm,
 		ImportToken: req.ImportToken,
 		KeyType:     req.KeyType,
-		KeySize:     int32(req.KeySize),
+		KeySize:     importKeySize(req),
 		Curve:       req.Curve,
 		Hash:        req.Hash,
 		Partition:   req.Partition,
@@ -648,6 +649,20 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Message:      resp.Message,
 		PublicKeyPEM: "", // Not returned in gRPC response
 	}, nil
+}
+
+// importKeySize is the key_size an ImportKeyRequest message carries: KeySize,
+// or, for a symmetric key sent with no KeySize, AESKeySize. The message has no
+// aes_key_size field, and the service reads AESKeySize only as that fallback
+// (pkg/xkms buildImportKeyAttributes), so folding it in here gives the call
+// the meaning over gRPC and MCP (whose derived tools carry this message) that
+// it has over REST and the legacy MCP handler. Without it a 128- or 192-bit
+// key named only by aes_key_size was imported as the AES-256 default.
+func importKeySize(req *transport.ImportKeyRequest) int32 {
+	if req.KeySize == 0 && (types.AlgorithmSymmetric.Equals(req.KeyType) || types.AlgorithmAES.Equals(req.KeyType)) {
+		return int32(req.AESKeySize)
+	}
+	return int32(req.KeySize)
 }
 
 // ExportKey exports a key.

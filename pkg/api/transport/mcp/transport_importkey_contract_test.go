@@ -88,8 +88,8 @@ func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 		"the wrapped key material must reach the ImportKey request")
 
 	// The fields the mismatch silently dropped alongside it. aes_key_size
-	// has no ImportKeyRequest field: KeystoreService carries the size in
-	// key_size.
+	// has no ImportKeyRequest field: it travels as key_size when key_size is
+	// unset (TestImportKey_AESKeySizeTravelsAsKeySize).
 	assert.Equal(t, "SHA-256", captured.GetHash(), "hash must survive the hop")
 	assert.Equal(t, "p1", captured.GetPartition(), "partition must survive the hop")
 	require.NotNil(t, captured.Exportable, "exportable must survive the hop, or the control is present in the contract and unreachable")
@@ -105,6 +105,64 @@ func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.GetAlgorithm())
 	assert.Equal(t, []byte("token"), captured.GetImportToken())
 	assert.Equal(t, map[string]string{"origin": "test"}, captured.GetMetadata())
+}
+
+// TestImportKey_AESKeySizeTravelsAsKeySize pins that ImportKey over MCP still
+// sends the size a caller names only in aes_key_size. The derived MCP tool
+// carries the KeystoreService ImportKeyRequest message, which has key_size and
+// no aes_key_size field, and the service reads AESKeySize only as the fallback
+// for a symmetric key with no KeySize (pkg/xkms buildImportKeyAttributes): the
+// transport folds it into key_size on that one condition. Dropped, a 128-bit
+// key was imported as the AES-256 default.
+func TestImportKey_AESKeySizeTravelsAsKeySize(t *testing.T) {
+	var captured pb.ImportKeyRequest
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			data, _ := json.Marshal(map[string]string{"status": "ok"})
+			return jsonrpcResponse{Result: data}
+		}
+		if req.Method != "ImportKey" {
+			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+		}
+		captured.Reset()
+		if err := protoParams(req, &captured); err != nil {
+			return jsonrpcResponse{ErrorText: err.Error()}
+		}
+		return protoResult(&pb.ImportKeyResponse{Success: true, KeyId: captured.GetKeyId()})
+	})
+	defer cleanup()
+
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	cases := []struct {
+		name       string
+		keyType    string
+		keySize    int
+		aesKeySize int
+		want       int32
+	}{
+		{name: "symmetric, aes_key_size only", keyType: "symmetric", aesKeySize: 128, want: 128},
+		{name: "aes, aes_key_size only", keyType: "aes", aesKeySize: 192, want: 192},
+		{name: "key_size wins", keyType: "symmetric", keySize: 256, aesKeySize: 128, want: 256},
+		{name: "asymmetric ignores aes_key_size", keyType: "rsa", aesKeySize: 128, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := tr.ImportKey(context.Background(), &transport.ImportKeyRequest{
+				Backend:            "software",
+				KeyID:              "imported.size",
+				KeyType:            tc.keyType,
+				KeySize:            tc.keySize,
+				AESKeySize:         tc.aesKeySize,
+				WrappedKeyMaterial: []byte{0x01},
+				Algorithm:          "RSAES_OAEP_SHA_256",
+			})
+			require.NoError(t, err)
+			require.True(t, resp.Success)
+			assert.Equal(t, tc.want, captured.GetKeySize())
+		})
+	}
 }
 
 // TestImportKey_ParamsAndRequestAgreeOnFieldNames locks the contract go-xkms
