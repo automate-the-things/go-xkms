@@ -1239,6 +1239,27 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	if !decrypt && got != want {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
 	}
+	// A CryptoKey with no version at all is an empty, pre-provisioned import
+	// target: adoption binds it with the owner labels alone, so ImportKey
+	// may import the first version into it. It holds no material to check
+	// and no usable key, so it gets no record: ImportKey writes that
+	// (docs/plans/3292.md n4).
+	if empty, err := b.noVersions(ctx, keyName); err != nil {
+		return err
+	} else if empty {
+		if expected != nil {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no version to hold the expected public key", keyName)}
+		}
+		if relabel {
+			if _, err := updater.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
+				CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+			}); err != nil {
+				return &errs.Wrapped{Msg: "failed to label the adopted import target", Err: err}
+			}
+		}
+		return nil
+	}
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
 	if err != nil {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
@@ -1302,6 +1323,16 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	}
 	b.versionCache.Store(attrs.CN, versionName)
 	return nil
+}
+
+// noVersions reports whether the CryptoKey keyName has no version in any
+// state: an empty import target.
+func (b *Backend) noVersions(ctx context.Context, keyName string) (bool, error) {
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{Parent: keyName})
+	if err != nil {
+		return false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to list versions of key %s: %v", keyName, err)}
+	}
+	return len(versions) == 0, nil
 }
 
 // GetSignerByID retrieves a crypto.Signer for the specified key by name.
