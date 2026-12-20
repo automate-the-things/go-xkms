@@ -210,6 +210,8 @@ func TestAllowed_CertificateKeyAndCurveMatchTheKey(t *testing.T) {
 		{"ECDSA P-384 curve", UseUnitCertificateCurve, curves, p384, []Name{Name(types.CurveP384)}},
 		{"Ed25519 curve", UseUnitCertificateCurve, curves, ed, []Name{Name(types.CurveEd25519)}},
 		{"RSA has no curve", UseUnitCertificateCurve, curves, rsaKey, nil},
+		{"RSA with a leftover P-256 curve has no curve", UseUnitCertificateCurve, curves,
+			&Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072, Curve: Name(types.CurveP256)}, nil},
 	} {
 		got, err := Allowed(c.use, c.supported, nil, nil, c.key)
 		if err != nil {

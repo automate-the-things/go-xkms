@@ -190,7 +190,7 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 		if k.Algorithm == Name(types.AlgorithmEd25519) {
 			return name == Name(types.CurveEd25519)
 		}
-		return k.Curve != "" && name == k.Curve
+		return k.Algorithm == Name(types.AlgorithmECDSA) && k.Curve != "" && name == k.Curve
 	case KindLUKS2Cipher:
 		return k.Algorithm == Name(types.AlgorithmAES) && slices.Contains(luks2CipherKeyBits[name], k.Bits)
 	case KindAEAD, KindOCICryptCipher:
