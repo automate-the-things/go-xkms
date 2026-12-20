@@ -701,31 +701,22 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 }
 
 // deleteStoredCertificate removes cert from the certificate store, which
-// keeps one certificate per common name, only when the certificate stored
-// under its name is cert itself. A certificate the store never held (a
-// Kubernetes certificate, whose name is scoped to its cluster, or a
-// certificate with no common name) leaves the store as it is, and so does
-// another certificate that shares the name: revoking one certificate never
-// deletes another.
+// keeps one certificate per CertificateKey (the common name, or the SPKI
+// thumbprint of a certificate with none), only when the certificate stored
+// under that key is cert itself, compared and deleted in one store step
+// (DeleteCertificateIfStored). A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster) leaves the
+// store as it is, and so does another certificate stored under the key,
+// before or during the revocation: revoking one certificate never deletes
+// another.
 func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
-	name := cert.Subject.CommonName
-	if name == "" {
-		return nil
-	}
-	stored, err := ca.certStore.GetCertificate(name)
-	if errors.Is(err, certstore.ErrCertNotFound) {
-		return nil
-	}
+	deleted, err := ca.certStore.DeleteCertificateIfStored(cert)
 	if err != nil {
-		return &errs.Wrapped{Msg: "ca: certstore get certificate failed", Err: err}
-	}
-	if stored == nil || !stored.Equal(cert) {
-		slog.Info("ca: revoke delete-keys: the certificate stored under this name is another one; leaving it",
-			"serial", cert.SerialNumber.Text(10), "cn", name)
-		return nil
-	}
-	if err := ca.certStore.DeleteCertificate(name); err != nil && !errors.Is(err, certstore.ErrCertNotFound) {
 		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
+	}
+	if !deleted {
+		slog.Info("ca: revoke delete-keys: the certificate store does not hold this certificate under its key; leaving the store as it is",
+			"serial", cert.SerialNumber.Text(10), "key", certstore.CertificateKey(cert))
 	}
 	return nil
 }
