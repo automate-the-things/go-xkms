@@ -1458,13 +1458,17 @@ func (s *XKMSService) wrapTargetKeyMaterialChecked(ctx context.Context, req *tra
 		if err := beforeRelease(); err != nil {
 			return nil, err
 		}
+		// The target may have rotated since it was read (during the
+		// wrapping key's check, say): read it again so the gate selects
+		// the version current at admission, not the one read before it.
+		if targetKey, err = s.resolveKey(ctx, targetBackend, req.TargetKeyBackend, req.TargetKeyID); err != nil {
+			return nil, roleLookupError("target key", req.TargetKeyID, err)
+		}
 	}
 	// The wrapped key's material leaves the keystore under the wrapping key:
-	// the version released is the one selected under the gate, so a target
-	// that rotated since it was read (during the wrapping key's check, say)
-	// releases the version current at admission, not the one read before
-	// it. The export runs inside the decision, so the backend's refusal of a
-	// key that is not exportable is audited as a denial.
+	// the version released is the one selected under the gate. The export
+	// runs inside the decision, so the backend's refusal of a key that is
+	// not exportable is audited as a denial.
 	var keyMaterial []byte
 	err = s.admitKeyRun(ctx, targetKey, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
 		v, err := targetKey.current()

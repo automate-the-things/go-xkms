@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -71,6 +72,7 @@ func copyRSASource(t *testing.T, key crypto.PrivateKey, listedBits int) (*XKMSSe
 	dstStore.backend = dstKP
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"pkcs11":   srcStore,
 			"software": dstStore,
@@ -175,6 +177,7 @@ func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
 	// attributes ImportKey receives show the size CopyKey measured.
 	recorder := &importRecorder{ImportBackend: dstB.KeyProvider().(backend.ImportBackend)}
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"pkcs11": srcB, "software": &importRecordingBackend{Backend: dstB, recorder: recorder}},
 		DefaultBackend: "software",
 	}))

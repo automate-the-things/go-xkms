@@ -602,8 +602,11 @@ func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypo
 	if use.requested != 0 {
 		use.trial = false
 	}
+	// A use run inside the decision is known too when it carries a check:
+	// the check is part of the decision, before anything runs or is
+	// charged, and the run still runs inside the decision.
 	var known *keyUse
-	if !use.trial && !use.inDecision {
+	if !use.trial && (!use.inDecision || use.check != nil) {
 		known = &use
 	}
 	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{use}) }, known, run, sizes...)
@@ -671,7 +674,7 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 		// recorded every other item's denial.
 		ranDenied := false
 		if decision == nil && run != nil {
-			if known != nil {
+			if known != nil && !known.inDecision {
 				after = run
 			} else {
 				var used string
