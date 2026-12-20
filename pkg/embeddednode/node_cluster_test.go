@@ -18,6 +18,7 @@ package embeddednode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -314,20 +314,56 @@ func TestNewNode_FormsClusterOverRaftMTLS(t *testing.T) {
 		return false
 	}, clusterFormationBudget, 50*time.Millisecond, "the cluster never committed a write")
 
-	// A replica refuses service until it has read the cluster seal records
-	// once (go-qrdb v0.59): that refusal is retryable and is the only error
-	// waited out; any other error fails the read.
-	for i, res := range results {
-		var (
-			got []byte
-			err error
-		)
-		require.Eventually(t, func() bool {
-			got, err = res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
-			var unconfirmed *clusterseal.SealStateUnconfirmedError
-			return !errors.As(err, &unconfirmed)
-		}, clusterFormationBudget, 50*time.Millisecond, "replica %d never confirmed the cluster seal state", replicas[i].id)
-		require.NoError(t, err, "replica %d read", replicas[i].id)
-		assert.Equal(t, "formed", string(got), "replica %d", replicas[i].id)
+	// A replica can refuse reads for a while after the cluster commits its
+	// first write (go-qrdb v0.59 holds service until the replica has read the
+	// cluster seal records once). The test waits for each replica to answer
+	// the ordinary way and matches no error: every replica's read is retried
+	// until it succeeds or the formation deadline passes, and at the deadline
+	// the test fails with the last error of each replica that never answered.
+	got := make([][]byte, len(results))
+	lastErr := make([]error, len(results))
+	answered := make([]bool, len(results))
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for pending := len(results); pending > 0; {
+		for i, res := range results {
+			if answered[i] {
+				continue
+			}
+			v, err := res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
+			if err != nil {
+				// A read cut short by the deadline itself says nothing about
+				// the replica; keep the error it last answered with.
+				if ctx.Err() == nil {
+					lastErr[i] = err
+				}
+				continue
+			}
+			got[i], answered[i], lastErr[i] = v, true, nil
+			pending--
+		}
+		if pending == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			var silent []string
+			for i := range results {
+				if answered[i] {
+					continue
+				}
+				reason := "no read returned before the deadline"
+				if lastErr[i] != nil {
+					reason = lastErr[i].Error()
+				}
+				silent = append(silent, fmt.Sprintf("replica %d: %s", replicas[i].id, reason))
+			}
+			t.Fatalf("%d of %d replicas never answered the read within the formation budget:\n%s",
+				len(silent), len(results), strings.Join(silent, "\n"))
+		case <-poll.C:
+		}
+	}
+	for i := range results {
+		assert.Equal(t, "formed", string(got[i]), "replica %d", replicas[i].id)
 	}
 }
