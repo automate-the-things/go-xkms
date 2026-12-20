@@ -256,7 +256,8 @@ func TestTLSPeer_RefusesBackwardsLifetime(t *testing.T) {
 }
 
 // TestTLSPeer_RefusesBeforeKeyGeneration checks that IssueCertificateWithProfile
-// refuses a CA request, or a lifetime above the maximum, under tls-peer before
+// refuses a CA request, a lifetime above the maximum, or a request carrying
+// its own extended key usage or basic constraints extension, under tls-peer before
 // the CA's keystore generates a key, so a refusal leaves the keystore
 // unchanged; the same request asking for a leaf is issued.
 func TestTLSPeer_RefusesBeforeKeyGeneration(t *testing.T) {
@@ -280,6 +281,14 @@ func TestTLSPeer_RefusesBeforeKeyGeneration(t *testing.T) {
 		"path length":      {CertificateRequest{MaxPathLen: 1, Valid: 30}, ErrCARequestNotPermitted},
 		"path length zero": {CertificateRequest{MaxPathLenZero: true, Valid: 30}, ErrCARequestNotPermitted},
 		"validity":         {CertificateRequest{Valid: maxDays + 1}, ErrValidityExceedsProfile},
+		"extended key usage extension": {
+			CertificateRequest{Valid: 30, ExtraExtensions: []pkix.Extension{{Id: oidExtKeyUsageExt, Value: []byte{0x30, 0x00}}}},
+			ErrExtKeyUsageNotPermitted,
+		},
+		"basic constraints extension": {
+			CertificateRequest{Valid: 30, ExtraExtensions: []pkix.Extension{{Id: oidBasicConstraintsExt, Value: []byte{0x30, 0x00}}}},
+			ErrCARequestNotPermitted,
+		},
 	}
 	for name, tc := range refused {
 		t.Run(name, func(t *testing.T) {

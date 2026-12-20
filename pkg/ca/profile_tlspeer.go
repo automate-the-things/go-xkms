@@ -15,6 +15,7 @@ package ca
 
 import (
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"math/big"
 	"slices"
@@ -93,11 +94,32 @@ func (p *tlsPeerProfile) Apply(template *x509.Certificate, request *CertificateR
 }
 
 // validateRequest implements requestValidator: a certificate request that
-// asks for a CA, by IsCA or a path length, is refused before any key is
+// asks for a CA, by IsCA or a path length, or that carries its own basic
+// constraints or extended key usage extension, is refused before any key is
 // generated for it.
 func (p *tlsPeerProfile) validateRequest(request *CertificateRequest) error {
-	if request != nil && (request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero) {
+	if request == nil {
+		return nil
+	}
+	if request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero {
 		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the request asks for a CA certificate"}
+	}
+	return p.refuseCallerExtensions(request.ExtraExtensions)
+}
+
+// refuseCallerExtensions refuses an extension of the caller's own that would
+// take the place of one the profile sets: crypto/x509 lets a supplied
+// extension replace the one it generates. ValidateTemplate applies it to the
+// finished certificate and validateRequest to the request, before any key is
+// generated for it.
+func (p *tlsPeerProfile) refuseCallerExtensions(extensions []pkix.Extension) error {
+	for _, ext := range extensions {
+		if ext.Id.Equal(oidBasicConstraintsExt) {
+			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate carries its own basic constraints extension"}
+		}
+		if ext.Id.Equal(oidExtKeyUsageExt) {
+			return &errs.Detail{Err: ErrExtKeyUsageNotPermitted, Detail: p.name + ": the certificate carries its own extended key usage extension"}
+		}
 	}
 	return nil
 }
@@ -145,13 +167,8 @@ func (p *tlsPeerProfile) ValidateTemplate(template *x509.Certificate) error {
 			Detail: "profile " + p.name + " issues at most " + tlsPeerMaxLifetime.String() + ", requested " + lifetime.String(),
 		}
 	}
-	for _, ext := range template.ExtraExtensions {
-		if ext.Id.Equal(oidBasicConstraintsExt) {
-			return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the certificate carries its own basic constraints extension"}
-		}
-		if ext.Id.Equal(oidExtKeyUsageExt) {
-			return &errs.Detail{Err: ErrExtKeyUsageNotPermitted, Detail: p.name + ": the certificate carries its own extended key usage extension"}
-		}
+	if err := p.refuseCallerExtensions(template.ExtraExtensions); err != nil {
+		return err
 	}
 	if !slices.Contains(template.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || !slices.Contains(template.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 		return &errs.Detail{Err: ErrExtKeyUsageNotPermitted, Detail: p.name + ": the certificate must carry both serverAuth and clientAuth"}
