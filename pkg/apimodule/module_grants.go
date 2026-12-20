@@ -26,6 +26,8 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -119,8 +121,8 @@ func RegisterRoleGrants() {
 // peer_attestation pair, peerAttestationPermissions.
 func userPermissions() []qrdbsdk.Permission {
 	perms := []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionWrite),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionDelete),
+		qrdbsdk.PermissionPasswordsWrite,
+		qrdbsdk.PermissionPasswordsDelete,
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
@@ -151,7 +153,7 @@ func operatorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 	}
 	perms = append(perms, auditorPermissions()...)
 	return append(perms, peerAttestationPermissions()...)
@@ -173,6 +175,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionVerify),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
 	}
 }
 
@@ -189,7 +192,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 // credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
 	return append([]qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
+		xkms.PermissionKeysUpdate,
 		qrdbsdk.Permission(auth.ResourceBootstrap + ":" + auth.ActionRead),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionCreate),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionGet),
@@ -205,9 +208,11 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionImport),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}, devicePermissions()...)
 }
 
@@ -221,8 +226,8 @@ func governancePermissions() []qrdbsdk.Permission {
 // other role by default.
 func belowGatePermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
-		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
+		sshtenancy.PermissionService,
+		xkms.PermissionCertsIssueService,
 	}
 }
 
@@ -295,7 +300,7 @@ func deviceConfigurationPermissions() []qrdbsdk.Permission {
 
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}
 }
 

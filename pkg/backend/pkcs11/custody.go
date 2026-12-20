@@ -54,9 +54,13 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // is no evidence and the answer is KeyCustodyUnknown with
 // ErrCustodyUndisclosed, never non-exportable.
 //
-// Those attributes are API restrictions a software token sets as well: a
-// sealed key on a slot the module does not flag CKF_HW_SLOT (SoftHSM's) is
-// KeyCustodySoftwareNonExportable, not KeyCustodyNonExportable.
+// Those attributes are API restrictions a software token sets as well, so a
+// sealed key is KeyCustodyNonExportable only when the module states that
+// the device performs CKM_ECDH1_DERIVE, the mechanism DeriveKeyECDH uses
+// with the key (CKF_HW in its CK_MECHANISM_INFO). Without that statement
+// the key is KeyCustodySoftwareNonExportable (SoftHSM's), also on a slot
+// flagged CKF_HW_SLOT: PKCS#11 3.2 defines that flag as a physical slot,
+// not as evidence the key is protected in hardware.
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -104,20 +108,28 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if custody != types.KeyCustodyNonExportable {
 		return custody, nil
 	}
-	info, err := b.p11ctx.GetSlotInfo(b.pool.SlotID())
+	info, err := b.p11ctx.GetMechanismInfo(b.pool.SlotID(), []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ECDH1_DERIVE, nil)})
 	if err != nil {
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: read slot info for key custody", Err: err}
+		if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {
+			// The token states nothing about ECDH in the device: no
+			// evidence of hardware.
+			return custodyOnSlot(custody, 0), nil
+		}
+		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: read ECDH mechanism info for key custody", Err: err}
 	}
 	return custodyOnSlot(custody, info.Flags), nil
 }
 
-// custodyOnSlot judges a key object's custody on the slot whose
-// CK_SLOT_INFO flags are slotFlags. The four object attributes are token
-// API restrictions a software token (SoftHSM) sets too: a sealed key is
-// non-exportable in hardware only when the module flags the slot
-// CKF_HW_SLOT, and KeyCustodySoftwareNonExportable otherwise.
-func custodyOnSlot(custody types.KeyCustody, slotFlags uint) types.KeyCustody {
-	if custody == types.KeyCustodyNonExportable && slotFlags&pkcs11.CKF_HW_SLOT == 0 {
+// custodyOnSlot judges a key object's custody on a token whose
+// CK_MECHANISM_INFO flags for CKM_ECDH1_DERIVE are mechFlags. The four
+// object attributes are token API restrictions a software token (SoftHSM)
+// sets too: a sealed key is non-exportable in hardware only when the module
+// states the device performs the key's mechanism (CKF_HW), and
+// KeyCustodySoftwareNonExportable otherwise. CKF_HW_SLOT, a CK_SLOT_INFO
+// flag that only says the slot is a physical device, is no evidence here
+// and is never read.
+func custodyOnSlot(custody types.KeyCustody, mechFlags uint) types.KeyCustody {
+	if custody == types.KeyCustodyNonExportable && mechFlags&pkcs11.CKF_HW == 0 {
 		return types.KeyCustodySoftwareNonExportable
 	}
 	return custody
