@@ -810,10 +810,12 @@ type KeystoreServiceClient interface {
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
 	// provisioned with zero credentials enrolls its first one. Every
 	// KeystoreService RPC carries a permission, these included: the unified
-	// listener admits no unauthenticated gRPC call. Each WebAuthn and
-	// invitation RPC holds its own keys:* permission, so granting one grants
-	// no key operation; enrollment and login for an account with no
-	// credentials go through the REST and MCP public surfaces.
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(ctx context.Context, in *GetInviteRequest, opts ...grpc.CallOption) (*GetInviteResponse, error)
 	BeginInviteRegistration(ctx context.Context, in *BeginInviteRegistrationRequest, opts ...grpc.CallOption) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, in *FinishInviteRegistrationRequest, opts ...grpc.CallOption) (*FinishInviteRegistrationResponse, error)
@@ -3802,10 +3804,12 @@ type KeystoreServiceServer interface {
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
 	// provisioned with zero credentials enrolls its first one. Every
 	// KeystoreService RPC carries a permission, these included: the unified
-	// listener admits no unauthenticated gRPC call. Each WebAuthn and
-	// invitation RPC holds its own keys:* permission, so granting one grants
-	// no key operation; enrollment and login for an account with no
-	// credentials go through the REST and MCP public surfaces.
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(context.Context, *GetInviteRequest) (*GetInviteResponse, error)
 	BeginInviteRegistration(context.Context, *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(context.Context, *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)
