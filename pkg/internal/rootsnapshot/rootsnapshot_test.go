@@ -55,7 +55,6 @@ func TestRead_NoReaderFailsClosed(t *testing.T) {
 	}
 }
 
-
 // A second registration never replaces the first: it panics, and the
 // first reader keeps serving its store type.
 func TestRegister_SecondRegistrationPanics(t *testing.T) {

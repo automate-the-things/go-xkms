@@ -79,7 +79,6 @@ func TestRootList_ListCarriedRootRemovalWithdrawsTheIndividualGrantOnly(t *testi
 	assert.NotContains(t, snap.Removed, Fingerprint(both))
 }
 
-
 // RemovedFingerprints serves the attestation-key judgement: a list of
 // another purpose carrying a removed root never hides its tombstone, so a
 // reader holding its own copy of the root still learns the operator

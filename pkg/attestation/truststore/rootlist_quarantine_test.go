@@ -78,7 +78,6 @@ func TestDelete_QuarantinedRootTheTPMListCarriesIsRefused(t *testing.T) {
 	assert.Contains(t, fingerprints(certs), Fingerprint(held))
 }
 
-
 // A quarantine withdraws a root from every purpose, so removing a
 // quarantined root a list of another purpose carries is refused too: its
 // tombstone would not withdraw a list-carried root, and the image-signer
