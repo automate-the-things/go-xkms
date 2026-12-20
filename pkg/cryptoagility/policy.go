@@ -267,6 +267,9 @@ func admits(use Use, name Name, op, tn *UsePolicy, key *Key, keyBits int) (Kind,
 	if !op.permits(kind, name, key, keyBits) || !tn.permits(kind, name, key, keyBits) {
 		return 0, false
 	}
+	if !performs(use, kind, name) {
+		return 0, false
+	}
 	if key != nil && !key.canUse(use, kind, name) {
 		return 0, false
 	}

@@ -202,6 +202,64 @@ func TestAllowed_KeyServiceWrapIsOneWrapKeyByIDPerforms(t *testing.T) {
 	}
 }
 
+// TestAllowed_ChaCha20KeyRunsItsAEAD: a ChaCha20 key, which the software
+// symmetric provider generates for ChaCha20-Poly1305 or
+// XChaCha20-Poly1305, admits that AEAD alone, rated at its 256 bits, and
+// Choose returns it (finding 8 of #3319 round 13).
+func TestAllowed_ChaCha20KeyRunsItsAEAD(t *testing.T) {
+	supported := NewSet(Name(types.AEADAES256GCM), Name(types.AEADChaCha20Poly1305), Name(types.AEADXChaCha20Poly1305))
+	for _, aead := range []Name{Name(types.AEADChaCha20Poly1305), Name(types.AEADXChaCha20Poly1305)} {
+		key := &Key{Algorithm: aead, Bits: 256}
+		if bits, err := key.Strength(); err != nil || bits != 256 {
+			t.Fatalf("%s key: Strength = %d, %v, want 256", aead, bits, err)
+		}
+		got, err := Allowed(UseStoredSecret, supported, nil, nil, key)
+		if err != nil {
+			t.Fatalf("%s key: Allowed: %v", aead, err)
+		}
+		if len(got) != 1 || !got.Contains(aead) {
+			t.Errorf("%s key: allowed %v, want only %s", aead, got, aead)
+		}
+		if name, err := Choose(UseStoredSecret, got, nil, nil, key); err != nil || name != aead {
+			t.Errorf("%s key: Choose = %q, %v, want %s", aead, name, err, aead)
+		}
+	}
+	if _, err := (&Key{Algorithm: Name(types.AEADChaCha20Poly1305), Bits: 128}).Strength(); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("128-bit ChaCha20 key: Strength error %v, want ErrInvalidKey", err)
+	}
+}
+
+// TestAllowed_KeylessKeyServiceWrapIsOneWrapKeyByIDPerforms: with no key,
+// a key-service wrap allow-list of RSA_AES_KEY_WRAP_SHA_256 alone, which
+// WrapKeyByID never performs, leaves nothing allowed and nothing chosen,
+// as a keyed call does (finding 9 of #3319 round 13).
+func TestAllowed_KeylessKeyServiceWrapIsOneWrapKeyByIDPerforms(t *testing.T) {
+	supported := NewSet()
+	for _, id := range Identifiers() {
+		if id.Kind == KindKeyWrap {
+			supported[id.Name] = struct{}{}
+		}
+	}
+	policy := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, Allowed: []Name{Name(types.WrapRSAAESKWSHA256)}}}}
+	got, err := Allowed(UseKeyServiceWrap, supported, nil, policy, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("keyless allowed %v, want none", got)
+	}
+	if name, err := Choose(UseKeyServiceWrap, NewSet(Name(types.WrapRSAAESKWSHA256)), nil, policy, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Errorf("keyless Choose = %q, %v, want ErrNoAllowedAlgorithm", name, err)
+	}
+	all, err := Allowed(UseKeyServiceWrap, supported, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Contains(Name(types.WrapRSAAESKWSHA256)) || !all.Contains(Name(types.WrapRSAOAEPSHA256)) {
+		t.Errorf("keyless allowed %v, want RSA-OAEP and not RSA_AES_KEY_WRAP_SHA_256", all)
+	}
+}
+
 // TestAllowed_CertificateKeyAndCurveMatchTheKey: a certificate key
 // algorithm or curve policy evaluated with a key admits only the key's own
 // algorithm and curve, never an unrelated one.

@@ -44,10 +44,12 @@ type Key struct {
 	// Names are the names the key can be used with; nil filters no name.
 	Names Set
 	// Algorithm is the key's algorithm, a key algorithm name of the
-	// identifier table (RSA, ECDSA, Ed25519, AES, ML-DSA-*, ML-KEM-*).
+	// identifier table (RSA, ECDSA, Ed25519, AES, ML-DSA-*, ML-KEM-*), or
+	// for a ChaCha20 key the AEAD it runs (ChaCha20-Poly1305,
+	// XChaCha20-Poly1305), which no key algorithm name covers.
 	Algorithm Name
-	// Bits is the RSA modulus or the AES key size in bits; unused for
-	// other algorithms.
+	// Bits is the RSA modulus or the AES or ChaCha20 key size in bits;
+	// unused for other algorithms.
 	Bits int
 	// Curve is the curve of an ECDSA key; unused for other algorithms.
 	Curve Name
@@ -82,6 +84,11 @@ func (k *Key) Strength() (int, error) {
 			return k.Bits, nil
 		}
 		return 0, fmt.Errorf("%w: AES key size %d", ErrInvalidKey, k.Bits)
+	case Name(types.AEADChaCha20Poly1305), Name(types.AEADXChaCha20Poly1305):
+		if k.Bits != chachaKeyBits {
+			return 0, fmt.Errorf("%w: %s key size %d", ErrInvalidKey, string(k.Algorithm), k.Bits)
+		}
+		return strengthTable[KindAEAD][k.Algorithm], nil
 	case Name(types.AlgorithmECDSA):
 		bits, ok := strengthTable[KindCurve][k.Curve]
 		if !ok || k.Curve == Name(types.CurveX25519) || k.Curve == Name(types.CurveEd25519) {
@@ -188,6 +195,30 @@ var keyServiceWraps = map[Name]bool{
 	Name(types.WrapRSAOAEPSHA512): true,
 }
 
+// chachaAEADs are the AEADs a ChaCha20 key runs, each named as the key's
+// Algorithm: the software symmetric provider generates a key for one of
+// them (types.SymmetricChaCha20Poly1305, SymmetricXChaCha20Poly1305) and
+// runs it with that AEAD alone.
+var chachaAEADs = map[Name]bool{
+	Name(types.AEADChaCha20Poly1305):  true,
+	Name(types.AEADXChaCha20Poly1305): true,
+}
+
+// chachaKeyBits is the size of every ChaCha20 key.
+const chachaKeyBits = 256
+
+// performs reports whether the one mechanism a use's operation runs can
+// carry out the name, whether or not the call names a key, so a keyless
+// Allowed (the SDK, a tenant policy's check) and a keyed one (discovery)
+// agree. A key-service wrap is one WrapKeyByID performs between two of
+// its keys (keyServiceWraps); no other use is limited here.
+func performs(use Use, kind Kind, name Name) bool {
+	if use == UseKeyServiceWrap && kind == KindKeyWrap {
+		return keyServiceWraps[name]
+	}
+	return true
+}
+
 func usesRSA(kind Kind, name Name) bool {
 	if kind == KindSignature && strings.Contains(string(name), hybridSeparator) {
 		h, err := ParseHybrid(string(name))
@@ -208,8 +239,8 @@ func usesRSA(kind Kind, name Name) bool {
 // hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
 // under a single key. An AEAD runs with a symmetric key of its own size:
 // an AES-n-GCM name needs an n-bit AES key (the ocicrypt default cipher a
-// 256-bit one), and ChaCha20-Poly1305, which
-// no key algorithm names, is not usable under a Key. A key algorithm
+// 256-bit one), and ChaCha20-Poly1305 or XChaCha20-Poly1305 a 256-bit
+// ChaCha20 key of that AEAD (chachaAEADs). A key algorithm
 // name is usable only under a key of that algorithm, and a curve only
 // under a key on it (an ECDSA key's Curve, Ed25519 for an Ed25519 key),
 // so a certificate key or curve policy evaluated with a key admits the
@@ -233,6 +264,9 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 	case KindLUKS2KeySize:
 		return k.Algorithm == Name(types.AlgorithmAES) && name == Name(strconv.Itoa(k.Bits))
 	case KindAEAD, KindOCICryptCipher:
+		if chachaAEADs[k.Algorithm] {
+			return kind == KindAEAD && name == k.Algorithm
+		}
 		bits, ok := aeadAESKeyBits[name]
 		return ok && k.Algorithm == Name(types.AlgorithmAES) && k.Bits == bits
 	case KindSignature, KindKeyWrap, KindSuite:
@@ -241,9 +275,6 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 			return false
 		}
 		if bits, sized := wrapAESKeyBits[name]; sized && kind == KindKeyWrap && k.Bits != bits {
-			return false
-		}
-		if use == UseKeyServiceWrap && kind == KindKeyWrap && !keyServiceWraps[name] {
 			return false
 		}
 		return curve == "" || curve == k.Curve
