@@ -1239,6 +1239,30 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	if !decrypt && got != want {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
 	}
+	// A pre-provisioned import target with no versions holds no material:
+	// adopting it binds the owner labels only, so the first ImportKey into
+	// it passes the owner check and writes the record (go-xkms#3292 plan
+	// n4). No public key can be compared, so a caller that expects one is
+	// refused.
+	if empty, err := b.cryptoKeyEmpty(ctx, cryptoKey); err != nil {
+		return err
+	} else if empty {
+		if decrypt && !rsaDecryptAlgorithms[rsaKeySize(attrs)][got] {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has template algorithm %s, want an RSA-OAEP decryption algorithm of %d bits", keyName, got, rsaKeySize(attrs))}
+		}
+		if expected != nil {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no version to hold the expected public key", keyName)}
+		}
+		if relabel {
+			if _, err := updater.UpdateCryptoKey(ctx, &kmspb.UpdateCryptoKeyRequest{
+				CryptoKey:  &kmspb.CryptoKey{Name: keyName, Labels: ownerLabels(cryptoKey.Labels, attrs.TenantID)},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+			}); err != nil {
+				return &errs.Wrapped{Msg: "failed to label the adopted import target " + keyName, Err: err}
+			}
+		}
+		return nil
+	}
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
 	if err != nil {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
@@ -1302,6 +1326,21 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	}
 	b.versionCache.Store(attrs.CN, versionName)
 	return nil
+}
+
+// cryptoKeyEmpty reports whether cryptoKey has no versions at all, in any
+// state: a pre-provisioned import target nothing was imported into yet. A
+// key with a primary version is never empty; a failed listing is an error,
+// never an empty key.
+func (b *Backend) cryptoKeyEmpty(ctx context.Context, cryptoKey *kmspb.CryptoKey) (bool, error) {
+	if cryptoKey.Primary != nil && cryptoKey.Primary.Name != "" {
+		return false, nil
+	}
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{Parent: cryptoKey.Name})
+	if err != nil {
+		return false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: "failed to list the versions of " + cryptoKey.Name, Cause: err}
+	}
+	return len(versions) == 0, nil
 }
 
 // GetSignerByID retrieves a crypto.Signer for the specified key by name.

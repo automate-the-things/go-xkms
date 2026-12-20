@@ -179,6 +179,13 @@ func (m *MockKMSClient) PutCryptoKey(key *kmspb.CryptoKey) {
 	}}
 }
 
+// PutEmptyCryptoKey stores key with no versions at all, as a CryptoKey
+// pre-provisioned as an import target before anything was imported into it.
+func (m *MockKMSClient) PutEmptyCryptoKey(key *kmspb.CryptoKey) {
+	m.PutCryptoKey(key)
+	m.versions[key.Name] = []*kmspb.CryptoKeyVersion{}
+}
+
 // ListCryptoKeyVersions mocks listing the versions of a crypto key.
 func (m *MockKMSClient) ListCryptoKeyVersions(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
 	if m.ListCryptoKeyVersionsFunc != nil {
