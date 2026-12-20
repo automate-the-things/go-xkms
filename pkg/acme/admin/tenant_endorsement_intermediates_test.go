@@ -94,36 +94,3 @@ func TestEndorsementIntermediates_SplitByStatus(t *testing.T) {
 	assert.Nil(t, a)
 	assert.Nil(t, r)
 }
-
-// The issuer discovery reads is the CA ACME finalization selects from the
-// persisted tenant record (finding 2 of #3319 round 11): the default
-// intermediate, else the root, else the global CA.
-func TestTenantIssuerCertificate_PersistedSelection(t *testing.T) {
-	intPEM, intCert := endorsementCAPEM(t, "tenant int")
-	rootPEM, rootCert := endorsementCAPEM(t, "tenant root")
-	tenant := &entities.Tenant{
-		ID:                      "t",
-		RootCA:                  &entities.TenantRootCA{Status: entities.CAStatusActive, CertificatePEM: rootPEM},
-		IntermediateCAs:         []*entities.TenantIntermediateCA{{ID: "i", Purpose: entities.CAPurposeGeneral, Status: entities.CAStatusActive, CertificatePEM: intPEM}},
-		DefaultIntermediateCAID: "i",
-	}
-	cert, global, err := tenantIssuerCertificate(tenant)
-	require.NoError(t, err)
-	assert.False(t, global)
-	assert.True(t, cert.Equal(intCert))
-
-	tenant.IntermediateCAs, tenant.DefaultIntermediateCAID = nil, ""
-	cert, global, err = tenantIssuerCertificate(tenant)
-	require.NoError(t, err)
-	assert.False(t, global)
-	assert.True(t, cert.Equal(rootCert))
-
-	tenant.RootCA = nil
-	cert, global, err = tenantIssuerCertificate(tenant)
-	require.NoError(t, err)
-	assert.True(t, global)
-	assert.Nil(t, cert)
-
-	_, err = (&TenantAwareAdminService{}).TenantIssuerCertificate(context.Background(), "t")
-	assert.ErrorIs(t, err, ErrNoSigningCAAvailable)
-}

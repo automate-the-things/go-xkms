@@ -188,9 +188,11 @@ func (s *XKMSService) declaredSymmetricKeys() []*cryptoagility.Key {
 }
 
 // tenantIssuerCertificates is the optional part of TenantRecords that
-// reads the certificate of the CA signing a tenant's certificates, selected
-// from the persisted tenant record as ACME finalization selects it, else
-// the global CA (pkg/acme/admin TenantAwareAdminService.TenantIssuerCertificate).
+// reads the certificate of the CA signing a tenant's certificates,
+// resolved as ACME finalization resolves it: none for a tenant it would
+// refuse, the tenant CA's KMS certificate, or the global CA only when an
+// active record selects it (pkg/acme/admin
+// TenantAwareAdminService.TenantIssuerCertificate).
 type tenantIssuerCertificates interface {
 	TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error)
 }
