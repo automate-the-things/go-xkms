@@ -84,11 +84,15 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 	}
 	holder := hex.EncodeToString(nonce[:])
 	id := s.guardIDGen.NextID(&writeGuardEntity{Name: writeGuardName})
+	lease, margin := writeGuardLease, writeGuardMargin
+	if s.guardLease > 0 {
+		lease, margin = s.guardLease, s.guardLease/3
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, fmt.Errorf("trust-root write guard: %w", err)
 		}
-		mine := &writeGuardEntity{ID: id, Name: writeGuardName, Holder: holder, Expires: time.Now().UTC().Add(writeGuardLease)}
+		mine := &writeGuardEntity{ID: id, Name: writeGuardName, Holder: holder, Expires: time.Now().UTC().Add(lease)}
 		taken, err := s.guard.SaveIfAbsent(ctx, mine)
 		if err != nil {
 			return nil, nil, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root write guard: %w", err)}
@@ -113,7 +117,7 @@ func (s *DAOStore) lockWrites(ctx context.Context) (context.Context, func(), err
 			// The holder's writes stop writeGuardMargin before the lease
 			// ends, so none of them commits after another writer may take
 			// the guard over.
-			leaseEnd := mine.Expires.Add(-writeGuardMargin)
+			leaseEnd := mine.Expires.Add(-margin)
 			fenced, err := s.holdFence(ctx, holder)
 			if err != nil {
 				releaseCtx, done := context.WithTimeout(context.Background(), writeGuardRelease)

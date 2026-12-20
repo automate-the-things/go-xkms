@@ -81,6 +81,11 @@ type DAOStore struct {
 	// anchorsRead runs after GetByPurpose has read the roots of the
 	// purpose and before it reads the quarantine.
 	anchorsRead func()
+	// seedRootRead runs after SeedConfig has read the record of each
+	// config root it seeds.
+	seedRootRead func()
+	// guardLease, when set, replaces writeGuardLease (lockWrites).
+	guardLease time.Duration
 }
 
 // NewDAOStore creates a DAOStore on the DatabaseName database of factory.
@@ -160,7 +165,6 @@ func (s *DAOStore) computeID(fingerprint string) uint64 {
 // trust-root-list-sync). A record a list superseded (one of a purpose the
 // list replaced) is not held: an import into an unmanaged purpose replaces
 // it, and the list's withdrawal of the root from its own purpose stays.
-// L163
 func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCertificateOptions) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
@@ -338,7 +342,6 @@ type ConfigRoot struct {
 // to the list. Every root is validated before any write, and the seed's
 // writes commit in one guarded batch, so a rejected seed publishes nothing
 // to the other nodes.
-// L342
 func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
@@ -351,41 +354,18 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 			return ErrNotAnchorPurpose
 		}
 	}
-	// The seed runs under the write guard, so a first signed list of a
-	// purpose reads every record the seed creates in it.
-	ctx, unlock, err := s.lockWrites(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	// Every write of the seed commits in one guarded batch, against the
-	// records judged: a seed that fails, or runs past its lease, publishes
-	// nothing, and a seed that lost to a writer outside the guard is
-	// judged again.
+	// Each attempt reads the config roots' records without the write
+	// guard, however many there are, and takes the guard only to judge
+	// them by the held lists and commit (commitSeed): the lease bounds the
+	// commit, never the reads. The writes are guarded on the records as
+	// read, so a record that changed after its read refuses the batch and
+	// the seed reads it again.
 	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
-		// A root a held list carries is held by the list: seeding it
-		// would grant the certificate a second purpose, so it is left to
-		// the list.
-		managed, listed, err := s.listedRoots(ctx)
-		if err != nil {
-			return err
-		}
-		lists, err := s.listGuards(ctx, managed)
-		if err != nil {
-			return err
-		}
-		carried := make(map[string]struct{}, len(listed))
-		for _, root := range listed {
-			carried[root.Fingerprint] = struct{}{}
-		}
 		var writes []*TrustCertEntity
-		judged := lists
+		var judged []qrdbsdk.KVGuard
 		seen := make(map[string]struct{}, len(roots))
 		for _, root := range roots {
 			fingerprint := Fingerprint(root.Cert)
-			if _, held := carried[fingerprint]; held {
-				continue
-			}
 			if _, dup := seen[fingerprint]; dup {
 				continue
 			}
@@ -394,17 +374,57 @@ func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
 			if err != nil && !errors.Is(err, ErrCertificateExists) {
 				return err
 			}
+			if s.seedRootRead != nil {
+				s.seedRootRead()
+			}
 			if write != nil {
 				writes = append(writes, write)
 				judged = append(judged, guard)
 			}
 		}
-		applied, err := saveGuarded(ctx, s, s.dao, judged, writes...)
+		applied, err := s.commitSeed(ctx, writes, judged)
 		if err != nil || applied {
 			return err
 		}
 	}
 	return ErrConfigSeedConflict
+}
+
+// commitSeed commits the seed's writes, each guarded by judged at the same
+// index, under the write guard, so a first signed list of a purpose reads
+// every record the seed creates in it. A root a held list carries is held
+// by the list: seeding it would grant the certificate a second purpose, so
+// it is left to the list. Every write commits in one guarded batch, also
+// guarded on the list records judged (listGuards): a seed that fails, or
+// runs past its lease, publishes nothing, and applied=false reports a
+// record or list that changed since it was read.
+func (s *DAOStore) commitSeed(ctx context.Context, writes []*TrustCertEntity, judged []qrdbsdk.KVGuard) (bool, error) {
+	ctx, unlock, err := s.lockWrites(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	managed, listed, err := s.listedRoots(ctx)
+	if err != nil {
+		return false, err
+	}
+	guards, err := s.listGuards(ctx, managed)
+	if err != nil {
+		return false, err
+	}
+	carried := make(map[string]struct{}, len(listed))
+	for _, root := range listed {
+		carried[root.Fingerprint] = struct{}{}
+	}
+	kept := make([]*TrustCertEntity, 0, len(writes))
+	for i, write := range writes {
+		if _, held := carried[write.Fingerprint]; held {
+			continue
+		}
+		kept = append(kept, write)
+		guards = append(guards, judged[i])
+	}
+	return saveGuarded(ctx, s, s.dao, guards, kept...)
 }
 
 // seedConfigRoot judges one config root against its stored record and
@@ -520,7 +540,6 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 // instance, between the check and the commit: a change that passes is
 // committed and stays, and one that fails, or whose check cannot be read,
 // writes nothing.
-// L519
 func (s *DAOStore) changeRecord(ctx context.Context, fingerprint string, into CertPurpose, next func(*TrustCertEntity) *TrustCertEntity) (*TrustCertEntity, error) {
 	ctx, unlock, err := s.lockWrites(ctx)
 	if err != nil {

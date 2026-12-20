@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -175,4 +176,27 @@ func TestSetPurpose_MoveRacingAnUnguardedFirstList(t *testing.T) {
 	entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root)))
 	require.NoError(t, err)
 	assert.Equal(t, string(PurposeGeneral), entity.Purpose)
+}
+
+// Finding 7: the seed reads its roots' records, however long that takes,
+// without the write guard; the lease bounds only the commit. A seed whose
+// reads take longer than the whole lease still seeds every root, where a
+// seed reading under the lease ran past it and failed on every start.
+func TestSeedConfig_ReadsLongerThanTheLeaseStillSeed(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	store.guardLease = 300 * time.Millisecond
+	store.seedRootRead = func() { time.Sleep(100 * time.Millisecond) }
+	var roots []ConfigRoot
+	for _, name := range []string{"Seed A", "Seed B", "Seed C", "Seed D"} {
+		roots = append(roots, ConfigRoot{Cert: generateTestCert(t, name), Purpose: PurposeTPMManufacturer})
+	}
+
+	require.NoError(t, store.SeedConfig(ctx, roots))
+	for _, root := range roots {
+		entity, err := store.dao.Get(ctx, store.computeID(Fingerprint(root.Cert)))
+		require.NoError(t, err)
+		assert.True(t, entity.ConfigSeeded)
+		assert.False(t, isTombstone(entity))
+	}
 }

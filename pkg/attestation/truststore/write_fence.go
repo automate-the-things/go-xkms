@@ -266,6 +266,13 @@ func saveGuarded[E qrdbsdk.Entity](ctx context.Context, s *DAOStore, d qrdbsdk.G
 	if len(entities) == 0 {
 		return true, nil
 	}
+	// A holder stops writing writeGuardMargin before its lease ends
+	// (lockWrites), whatever storage it writes to: a batch whose context
+	// is done is not offered, so a storage that ignores the deadline does
+	// not commit it either.
+	if err := ctx.Err(); err != nil {
+		return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root write guard: %w", err)}
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return false, &SentinelCauseError{Sentinel: ErrStorageWrite, Cause: fmt.Errorf("trust-root store revision: %w", err)}
