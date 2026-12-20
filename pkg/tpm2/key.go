@@ -134,7 +134,7 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		// Load parent EK attributes
 		ekAttrs, err := tpm.EKAttributes()
 		if err != nil {
-			return nil, err
+			return nil, &parentKeyError{key: "IAK", err: err}
 		}
 		iakAttrs.Parent = ekAttrs
 

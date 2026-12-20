@@ -183,7 +183,7 @@ func (tpm *TPM2) LAKAttributes() (*types.KeyAttributes, error) {
 
 		srkAttrs, err := tpm.PlatformSRKAttributes()
 		if err != nil {
-			return nil, err
+			return nil, &parentKeyError{key: "LAK", err: err}
 		}
 		lakAttrs.Parent = srkAttrs
 

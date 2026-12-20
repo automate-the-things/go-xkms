@@ -522,6 +522,27 @@ func TestReopen_AccessorsResolveTheKeys(t *testing.T) {
 	require.NotNil(t, lak)
 }
 
+// TestReopen_MissingParentEKIsNotAMissingIAK: the IAK reads back after a
+// reconnect, and the EK that is its parent does not (TPM_RC_HANDLE at the
+// EK's handle). CertifyKey and IAK report the parent's absence as a fault,
+// never as an unprovisioned IAK (#3348 finding 9).
+func TestReopen_MissingParentEKIsNotAMissingIAK(t *testing.T) {
+	h := newSimHarness(t, nil)
+	srkAttrs, err := h.TPM.SSRKAttributes()
+	require.NoError(t, err)
+
+	reconnect(h)
+	h.TPM.config.EK.Handle = 0x81000ffe
+	_, err = h.TPM.CertifyKey(srkAttrs, []byte("parent-ek-nonce"), h.Backend)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrIAKNotProvisioned, "a missing parent EK is reported as a missing IAK")
+	require.ErrorIs(t, err, tpmRCHandle, "the parent's TPM_RC_HANDLE is lost")
+
+	_, err = h.TPM.IAK()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrIAKNotInitialized, "a missing parent EK is reported as an uninitialized IAK")
+}
+
 // TestReopen_IAKReadFaultIsNotAbsence proves a fault reading the IAK after a
 // reconnect is reported as that fault, never as an unprovisioned IAK: only
 // TPM_RC_HANDLE confirms the key is absent.

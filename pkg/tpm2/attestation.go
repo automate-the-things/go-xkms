@@ -127,9 +127,33 @@ func (tpm *TPM2) resolvedIAK() (*types.KeyAttributes, error) {
 // isAbsentKey reports whether err is the TPM's confirmation that a persistent
 // handle holds no object: TPM_RC_HANDLE. Only that response means a key is
 // not provisioned; any other error is a fault reading a key that may exist.
+//
+// A failure to resolve the parent of a key whose own read succeeded is never
+// absence of that key, even when the parent's handle answered TPM_RC_HANDLE:
+// the key the caller asked for exists.
 func isAbsentKey(err error) bool {
+	var parent *parentKeyError
+	if errors.As(err, &parent) {
+		return false
+	}
 	return errors.Is(err, tpmRCHandle)
 }
+
+// parentKeyError is a failure to resolve the parent of a key read from the
+// TPM (the IAK's EK, the LAK's platform SRK). It keeps the cause for
+// errors.Is and errors.As, and marks it as a fault of the parent for
+// isAbsentKey, which translates TPM_RC_HANDLE into absence only at the read
+// of the requested handle.
+type parentKeyError struct {
+	key string
+	err error
+}
+
+func (e *parentKeyError) Error() string {
+	return "tpm2: resolve the parent of the " + e.key + ": " + e.err.Error()
+}
+
+func (e *parentKeyError) Unwrap() error { return e.err }
 
 // resolvedPublic returns the public key of a cached key's attributes or, on a
 // cache miss, of the attributes resolve rebuilds from the TPM. A reopened or
