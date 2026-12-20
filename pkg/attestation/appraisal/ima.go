@@ -130,7 +130,9 @@ type IMAMeasurements struct {
 	// "matched" lets the check pass.
 	BootAggregate string `json:"boot_aggregate,omitempty"`
 	// Forged names files whose digest differs from the signed one, Unknown
-	// files the signed reference values do not list, Uncompared files whose
+	// files the signed reference values do not list (or list under several
+	// paths the recorded name may stand for, with digests the entry matches
+	// only some of), Uncompared files whose
 	// digest algorithm they state no digest in. Each names at most 32
 	// paths; Omitted counts the paths left out. Every path an appraisal
 	// names is in its imaPath form: each '%' and each byte that is not
@@ -303,6 +305,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 	}
 	c := &imaCounts{m: a.measurements}
 	excusing := folderSet(folders)
+	byName := filesByName(files)
 	m := a.measurements
 	first := true
 	for i := range entries {
@@ -321,7 +324,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			continue
 		}
 		first = false
-		c.file(e, files, excusing, refs == "")
+		c.file(e, byName, excusing, refs == "")
 	}
 
 	switch {
@@ -457,7 +460,7 @@ type imaCounts struct {
 // file compares one entry with the signed files and folders.
 // compare is false when there are no signed files to compare with: only
 // the violations, which the quote proves, are counted.
-func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, folders map[string]bool, compare bool) {
+func (c *imaCounts) file(e *evidence.IMAEntry, files map[string][]refvalue.File, folders map[string]bool, compare bool) {
 	m := c.m
 	c.files++
 	if e.Violation {
@@ -469,8 +472,8 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 	if !compare {
 		return
 	}
-	f, listed := files[e.Path]
-	if !listed {
+	candidates := files[e.Path]
+	if len(candidates) == 0 {
 		if excused(folders, e.Path) {
 			m.Excused++
 			return
@@ -479,21 +482,39 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[string]refvalue.File, f
 		c.name(&m.Unknown, e.Path)
 		return
 	}
-	var want []byte
-	ok := false
-	switch e.FileHash {
-	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
-		want, ok = f.Digest(e.FileHash)
+	// The recorded name may stand for several signed paths (imaName): the
+	// entry matches only when it matches each of them, and is forged only
+	// when it differs from each. Any other mix leaves it unknown which
+	// signed file the entry is, so it is not affirmed (#3255).
+	var matched, differs, uncompared int
+	for _, f := range candidates {
+		var want []byte
+		ok := false
+		switch e.FileHash {
+		case crypto.SHA256, crypto.SHA384, crypto.SHA512:
+			want, ok = f.Digest(e.FileHash)
+		}
+		switch {
+		case !ok:
+			uncompared++
+		case !bytes.Equal(want, e.FileDigest):
+			differs++
+		default:
+			matched++
+		}
 	}
-	switch {
-	case !ok:
-		c.uncompared++
-		c.name(&m.Uncompared, e.Path)
-	case !bytes.Equal(want, e.FileDigest):
+	switch len(candidates) {
+	case matched:
+		m.Matched++
+	case differs:
 		c.forged++
 		c.name(&m.Forged, e.Path)
+	case uncompared:
+		c.uncompared++
+		c.name(&m.Uncompared, e.Path)
 	default:
-		m.Matched++
+		c.unknown++
+		c.name(&m.Unknown, e.Path)
 	}
 }
 
@@ -556,11 +577,48 @@ func hasParentComponent(path string) bool {
 	return false
 }
 
-// folderSet indexes the signed folders for excused.
+// folderSet indexes the signed folders for excused, by the name the kernel
+// records for each (imaName). A recorded folder name with k underscores
+// stands for 2^k paths, each "_" a space or itself: the name excuses only
+// when every one of them is a signed folder, so a folder signed with an
+// underscore never excuses the files of a distinct space-named directory,
+// nor one signed with a space those of its underscore twin. A name of over
+// maxFolderUnderscores underscores never excuses.
+// maxFolderUnderscores bounds the underscores of a folder name folderSet
+// can see fully signed: 2^16 signed variants of one folder.
+const maxFolderUnderscores = 16
+
+// imaName is the name the kernel records for path. Linux IMA writes an
+// entry's n-ng field through ima_write_template_field_data, which replaces
+// every space of a string field with "_" before the field is serialized
+// and extended: the recorded name stands for each path that differs from
+// it only by a space where it has "_", and a path with a space is never
+// recorded as itself.
+func imaName(path string) string {
+	return strings.ReplaceAll(path, " ", "_")
+}
+
+// filesByName indexes the signed files by the name the kernel records for
+// each (imaName): one name holds every signed path it may stand for.
+func filesByName(files map[string]refvalue.File) map[string][]refvalue.File {
+	out := make(map[string][]refvalue.File, len(files))
+	for path, f := range files {
+		name := imaName(path)
+		out[name] = append(out[name], f)
+	}
+	return out
+}
+
 func folderSet(folders []string) map[string]bool {
-	set := make(map[string]bool, len(folders))
-	for _, f := range folders {
-		set[f] = true
+	variants := make(map[string]int, len(folders))
+	for _, f := range slices.Compact(slices.Sorted(slices.Values(folders))) {
+		variants[imaName(f)]++
+	}
+	set := make(map[string]bool, len(variants))
+	for name, signed := range variants {
+		if k := strings.Count(name, "_"); k <= maxFolderUnderscores && signed == 1<<k {
+			set[name] = true
+		}
 	}
 	return set
 }

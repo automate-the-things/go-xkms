@@ -18,7 +18,9 @@ How they were built:
 - Entries: `boot_aggregate` (ima-ng) = `SHA256(PCR0 || ... || PCR9)`;
   `/usr/bin/bash` (ima-ng) = `SHA256("bash")`; `/usr/lib/libc.so.6`
   (ima-sig, a 32-byte signature) = `SHA256("libc")`;
-  `/usr/lib/a file, spaced` (ima-sig, empty signature) = `SHA256("spaced")`.
+  `/usr/lib/a file, spaced` (ima-sig, empty signature) = `SHA256("spaced")`,
+  recorded as `/usr/lib/a_file,_spaced`: the kernel writes each space of
+  `n-ng` as `_` (ima_template_lib.c `ima_write_template_field_data`).
 - Register 10: from zero, `PCR = SHA256(PCR || SHA256(template data))` per
   entry, the SHA-256 bank's extend.
 

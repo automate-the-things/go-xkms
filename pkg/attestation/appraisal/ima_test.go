@@ -48,10 +48,16 @@ var imaTestFiles = map[string][]byte{
 // registers ref and the test files, and excuse folders.
 func newIMAWorld(t *testing.T, ref map[uint32][]byte, folders ...string) *verifierWorld {
 	t.Helper()
+	return newIMAWorldFiles(t, ref, imaTestFiles, folders...)
+}
+
+// newIMAWorldFiles is newIMAWorld signing the files given, path to content.
+func newIMAWorldFiles(t *testing.T, ref map[uint32][]byte, signed map[string][]byte, folders ...string) *verifierWorld {
+	t.Helper()
 	w := newVerifierWorld(t)
 	var files []appraisaltest.FileDigest
-	for _, path := range slices.Sorted(maps.Keys(imaTestFiles)) {
-		files = append(files, appraisaltest.FileFor(path, imaTestFiles[path]))
+	for _, path := range slices.Sorted(maps.Keys(signed)) {
+		files = append(files, appraisaltest.FileFor(path, signed[path]))
 	}
 	var err error
 	w.corim, err = appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(ref), files, folders,
@@ -212,15 +218,80 @@ func TestAppraise_WrongFileIsNamed(t *testing.T) {
 
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check := findCheck(result, AppraisalCheckIMALog)
-	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a file, spaced"`) {
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a_file,_spaced"`) {
 		t.Fatalf("ima-log = %+v, want forged naming the file", check)
 	}
 	if !result.CryptographicFailure || result.Verified {
 		t.Fatalf("result verified=%t failure=%t, want a cryptographic failure", result.Verified, result.CryptographicFailure)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.Class != string(claims.ClassMeasured) || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) || m.Matched != 2 {
+	if m == nil || m.Class != string(claims.ClassMeasured) || !slices.Equal(m.Forged, []string{"/usr/lib/a_file,_spaced"}) || m.Matched != 2 {
 		t.Fatalf("measurements = %+v, want the spaced file forged and 2 matched", m)
+	}
+}
+
+// The kernel records each space of a path as '_' (ima_template_lib.c
+// ima_write_template_field_data), so a signed path with spaces is compared
+// with its recorded name, and a recorded name that two signed paths share
+// is matched or forged only when every one of them agrees (#3255).
+func TestAppraise_RecordedNameStandsForEverySignedPath(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	appraise := func(t *testing.T, signed map[string][]byte, recorded []byte) *IMAMeasurements {
+		t.Helper()
+		w := newIMAWorldFiles(t, imaBoot(), signed)
+		list, pcr10 := appraisaltest.IMAList(
+			appraisaltest.IMABootAggregate(imaBoot()),
+			appraisaltest.IMAFile("/opt/my app/tool", recorded))
+		m := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce).IMAMeasurements
+		if m == nil {
+			t.Fatal("no measurements")
+		}
+		return m
+	}
+
+	// One signed path with a space: the recorded /opt/my_app/tool is it.
+	m := appraise(t, map[string][]byte{"/opt/my app/tool": []byte("X")}, []byte("X"))
+	if m.Matched != 1 || len(m.Unknown) != 0 || len(m.Forged) != 0 {
+		t.Fatalf("spaced path: measurements = %+v, want it matched", m)
+	}
+
+	// Two signed paths share the recorded name with different content: an
+	// entry matching one of them is not known to be that one.
+	both := map[string][]byte{"/opt/my_app/tool": []byte("X"), "/opt/my app/tool": []byte("Y")}
+	m = appraise(t, both, []byte("X"))
+	if m.Matched != 0 || !slices.Equal(m.Unknown, []string{"/opt/my_app/tool"}) {
+		t.Fatalf("shared name, one matches: measurements = %+v, want it unknown", m)
+	}
+	m = appraise(t, both, []byte("Z"))
+	if !slices.Equal(m.Forged, []string{"/opt/my_app/tool"}) {
+		t.Fatalf("shared name, none matches: measurements = %+v, want it forged", m)
+	}
+	m = appraise(t, map[string][]byte{"/opt/my_app/tool": []byte("X"), "/opt/my app/tool": []byte("X")}, []byte("X"))
+	if m.Matched != 1 {
+		t.Fatalf("shared name, both match: measurements = %+v, want it matched", m)
+	}
+}
+
+// A signed folder excuses the files under its recorded name only when every
+// signed path that name stands for is signed: /opt/my_app/ alone may be
+// the recorded name of /opt/my app/, which was not excused (#3255).
+func TestFolderSet_ExcusesARecordedNameOnlyForEverySpelling(t *testing.T) {
+	for _, tc := range []struct {
+		folders []string
+		path    string
+		want    bool
+	}{
+		{[]string{"/opt/plain/"}, "/opt/plain/tool", true},
+		{[]string{"/opt/my app/"}, "/opt/my_app/tool", false},
+		{[]string{"/opt/my_app/"}, "/opt/my_app/tool", false},
+		{[]string{"/opt/my_app/", "/opt/my app/"}, "/opt/my_app/tool", true},
+		{[]string{"/opt/my_app/", "/opt/my app/", "/opt/my_app/"}, "/opt/my_app/tool", true},
+		{[]string{"/a_b_/", "/a b_/", "/a_b /"}, "/a_b_/tool", false},
+		{[]string{"/a_b_/", "/a b_/", "/a_b /", "/a b /"}, "/a_b_/tool", true},
+	} {
+		if got := excused(folderSet(tc.folders), tc.path); got != tc.want {
+			t.Errorf("folders %q, path %q: excused = %t, want %t", tc.folders, tc.path, got, tc.want)
+		}
 	}
 }
 
@@ -822,11 +893,11 @@ func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
 	list, pcr10 := withSuffix(true)
 	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check := findCheck(result, AppraisalCheckIMALog)
-	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a file, spaced"`) {
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"/usr/lib/a_file,_spaced"`) {
 		t.Fatalf("ima-log = %+v, want forged naming the file", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.UnsupportedTemplate != "ima-buf" || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) || m.Class != string(claims.ClassMeasured) {
+	if m == nil || m.UnsupportedTemplate != "ima-buf" || !slices.Equal(m.Forged, []string{"/usr/lib/a_file,_spaced"}) || m.Class != string(claims.ClassMeasured) {
 		t.Fatalf("measurements = %+v, want the prefix judged and the suffix's template named", m)
 	}
 
@@ -992,7 +1063,7 @@ func TestAppraise_InvalidPCRSetStillAppraisesTheList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppraiseQuote: %v", err)
 	}
-	if m := result.IMAMeasurements; m == nil || !slices.Equal(m.Forged, []string{"/usr/lib/a file, spaced"}) {
+	if m := result.IMAMeasurements; m == nil || !slices.Equal(m.Forged, []string{"/usr/lib/a_file,_spaced"}) {
 		t.Fatalf("measurements = %+v, want the differing file named", m)
 	}
 }

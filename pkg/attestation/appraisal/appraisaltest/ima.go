@@ -78,7 +78,10 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 			digest = make([]byte, sha256.Size)
 		}
 		data := imaField(append([]byte("sha256:\x00"), digest...))
-		data = append(data, imaField(append([]byte(e.Path), 0))...)
+		// The kernel writes the n-ng field through
+		// ima_write_template_field_data, which replaces each space of a
+		// string field with "_" before the field is extended.
+		data = append(data, imaField(append([]byte(strings.ReplaceAll(e.Path, " ", "_")), 0))...)
 
 		// The list's 20-byte template digest is the SHA-1 of the template
 		// data, as the kernel writes it (zero for a violation); the
