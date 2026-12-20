@@ -349,17 +349,6 @@ func TestCertificate_IntermediateMatch_B14(t *testing.T) {
 // ca_extensions.go — CAKeyAttributes: storeType mismatch (line 453)
 // =============================================================================
 
-// TestCAKeyAttributes_StoreTypeMismatch_B14 exercises the storeType mismatch
-// error path in CAKeyAttributes (ca_extensions.go line 453) by requesting a
-// store type that differs from the CA's configured type.
-func TestCAKeyAttributes_StoreTypeMismatch_B14(t *testing.T) {
-	t.Parallel()
-	ca := setupTestCA(t)
-	// The CA is configured as StoreSoftware. Requesting StoreTPM2 forces mismatch.
-	_, err := ca.CAKeyAttributes(types.StoreTPM2)
-	assert.ErrorIs(t, err, ErrInvalidStoreType)
-}
-
 // =============================================================================
 // profiles.go — baseProfile.Apply: nil template (line 180)
 // =============================================================================

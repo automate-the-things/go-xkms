@@ -1006,21 +1006,35 @@ itself generated or resolved:
 
 | key | value | written by |
 |---|---|---|
-| `issued-keys/<serial-decimal>.json` | `persistedIssuedKey{Serial, CN, TenantID, Partition, Backend, StoreType, KeyType, KeyAlgorithm, ECCCurve, RSAKeySize}` | `recordIssuedKey` (`IssueCertificateWithProfile`, after `signCSR` succeeds) |
+| `issued-keys/<serial-decimal>.json` | `persistedIssuedKey{Serial, CN, TenantID, Partition, Backend, StoreType, KeyType, KeyAlgorithm, ECCCurve, RSAKeySize, CallerManaged, PublicKey}` | `writeIssuedKeyRecord` (`IssueCertificateWithProfile`, and `SignCSR` with `BoundKey`), in the publication step, before the certificate is stored |
 
 Why this exists: a certificate's `Subject.CommonName` and
 `PublicKeyAlgorithm` are not enough to reconstruct a `types.KeyAttributes`
 that `types.KeyAttributes.Validate` accepts (`StoreType` and `KeyType` are
 also required) or that names the same key ID generation stored it under
 (`KeyAttributes.ID`, which also folds in `Partition` and `TenantID` when
-set). `RevokeCert`'s `DeleteKeys` option reads this record back
+set). `PublicKey` is the SHA-256 of the certified SubjectPublicKeyInfo: a
+certificate of another generation of a key rotated under the same attributes
+is no user of the key stored now. `RevokeCert`'s `DeleteKeys` option reads this record back
 (`resolveIssuedKeyAttributes`) instead of guessing, and deletes the record
 itself (`deleteIssuedKeyRecord`) once the key is gone.
 
-`recordIssuedKey` is called only when `CertificateRequest.Signer == nil` —
+The CA-held record is written only when `CertificateRequest.Signer == nil` —
 i.e. `CreateCSR` generated or fetched the key through `ca.keyStore` for this
 request. `SignCSR` (the caller-supplied-CSR path) never calls it, because
-the CA never holds that key. `resolveIssuedKeyAttributes` returns `(nil,
+the CA never holds that key. A `SignCSR` with `BoundKey` writes the record
+marked `CallerManaged` instead: the certificate
+counts as a user of the key, so another certificate's cleanup keeps the key,
+but revoking it with `DeleteKeys` drops the record and never deletes the
+caller's key. Cleanup deletes a CA-held key only after reading the stored
+key's public key and matching it to the revoked certificate; a key replaced
+under the same attributes since, or one it cannot open (password-protected),
+is kept. Keys of the software store are compared by `KeyAttributes.ID`;
+keys of every other backend by common name, the identity those backends
+(GCP KMS within its key ring) address a key by. A revocation with
+`DeleteKeys` records `CleanupPending` in its own `revocations/` record and
+clears it once the cleanup is done; only such a record is resumed by a
+retry. `resolveIssuedKeyAttributes` returns `(nil,
 nil)` — not an error — when no record exists, which is both the CSR-signed
 case and a certificate issued before this recording existed;
 `RevokeCert(DeleteKeys: true)` treats that as a no-op key deletion, logs it,
