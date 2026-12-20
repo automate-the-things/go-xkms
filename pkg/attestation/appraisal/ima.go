@@ -400,6 +400,13 @@ func osFilePolicy(manifest *refvalue.Manifest) (map[string]refvalue.File, []stri
 	if len(files) == 0 && len(folders) == 0 {
 		return nil, nil, reasonNoFilePolicy
 	}
+	// The os entries apply only to the one platform the register entries
+	// name: with two, the attester may be the one they were not signed
+	// for, so the policy is not evaluated and register 10 stays in the
+	// fixed comparison.
+	if err := manifest.BindFilePolicy(); err != nil {
+		return nil, nil, "not evaluated: " + err.Error()
+	}
 	return files, folders, ""
 }
 

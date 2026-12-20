@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // TestEventLogExcluded_ResetRegister10StaysInTheReplay: a quote that shows
@@ -102,5 +103,40 @@ func TestAppraiseEventLog_UnquotedRegister10LeavesNoGap(t *testing.T) {
 	proven[evidence.IMAPCR] = bytes.Repeat([]byte{5}, 32)
 	if check, _ := appraiseEventLog(log, quote, proven, []uint32{evidence.IMAPCR}, false, true); check.Outcome != AppraisalAbsent {
 		t.Fatalf("check with register 10 quoted = %+v, want absent", check)
+	}
+}
+
+// A folder signed beside the register values of two platforms may have
+// been signed for the operating system of only one of them: the Verifier
+// cannot tell which platform the attester is, so the os file policy is not
+// evaluated, and register 10 stays in the fixed comparison.
+func TestOSFilePolicy_TwoPlatformsLeaveItUnevaluated(t *testing.T) {
+	osLayer := refvalue.LayerOS
+	platform := func(model string) refvalue.ReferenceValue {
+		return refvalue.ReferenceValue{
+			Environment:  refvalue.Environment{ClassID: model, ClassIDType: "oid", Vendor: "Vendor", Model: model},
+			Measurements: []refvalue.Measurement{{Key: refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: 0}, Digests: []refvalue.Digest{{Algorithm: 1, Value: make([]byte, 32)}}}},
+		}
+	}
+	m := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{
+		platform("A"),
+		{
+			Environment:  refvalue.Environment{ClassID: "os-a", ClassIDType: "oid", Vendor: "Vendor", Model: "OS A", Layer: &osLayer},
+			Measurements: []refvalue.Measurement{{Key: refvalue.MeasurementKey{Kind: refvalue.KeyKindPath, String: "/opt/"}}},
+		},
+	}}
+	if files, folders, why := osFilePolicy(m); why != "" || len(files) != 0 || len(folders) != 1 {
+		t.Fatalf("one platform: files = %v, folders = %v, why = %q, want the folder", files, folders, why)
+	}
+	if !hasOSFilePolicy(m) {
+		t.Fatal("one platform: no os file policy")
+	}
+	m.ReferenceValues = append(m.ReferenceValues, platform("B"))
+	files, folders, why := osFilePolicy(m)
+	if files != nil || folders != nil || !strings.HasPrefix(why, "not evaluated: ") || !strings.Contains(why, "platform") {
+		t.Fatalf("two platforms: files = %v, folders = %v, why = %q, want not evaluated", files, folders, why)
+	}
+	if hasOSFilePolicy(m) {
+		t.Fatal("two platforms: the os file policy replaces register 10")
 	}
 }

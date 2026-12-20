@@ -115,6 +115,62 @@ func sameEnvironment(a, b Environment) bool {
 		bytes.Equal(a.GroupBytes, b.GroupBytes)
 }
 
+
+// ErrFilePolicyUnbound reports a manifest whose os file policy the
+// Verifier cannot bind to the attester under appraisal: see
+// Manifest.BindFilePolicy.
+var ErrFilePolicyUnbound = errors.New("refvalue: the os file policy is not bound to one platform")
+
+// BindFilePolicy reports whether the manifest's os file and folder entries
+// can be applied to the attester whose registers it judges. Nothing in the
+// evidence names the attester's operating system class, vendor or model,
+// and PCRDigests pools the register values of every environment, so the
+// one binding the Verifier has is the signed document itself: when its
+// register (PCR) entries name one platform environment, an attester whose
+// quoted registers match them is that platform, and the os entries signed
+// beside them are its policy. A manifest whose register entries name two
+// or more environments leaves it unknown which platform the attester is,
+// and a folder or file signed for one platform's operating system could
+// then affirm the other's: it is refused with ErrFilePolicyUnbound, and
+// the policy is left unevaluated.
+func (m *Manifest) BindFilePolicy() error {
+	var first *Environment
+	for i := range m.ReferenceValues {
+		rv := &m.ReferenceValues[i]
+		if rv.Environment.Index != nil || !hasUintKey(rv.Measurements) {
+			continue // a component's digests, or no register entry
+		}
+		if first == nil {
+			first = &rv.Environment
+			continue
+		}
+		if !samePlatform(*first, rv.Environment) {
+			return &errs.Detail{Err: ErrFilePolicyUnbound, Detail: "the register entries name two or more platform environments, and the Verifier cannot tell which of them the attester is"}
+		}
+	}
+	return nil
+}
+
+// hasUintKey reports whether any of ms is keyed by a register index.
+func hasUintKey(ms []Measurement) bool {
+	for _, meas := range ms {
+		if meas.Key.Kind == KeyKindUint {
+			return true
+		}
+	}
+	return false
+}
+
+
+// samePlatform reports whether a and b identify one platform: one class,
+// vendor and model, an instance and group alike. The layer is not
+// compared, so one platform may sign its firmware and boot registers as
+// environments of their own layers.
+func samePlatform(a, b Environment) bool {
+	a.Layer, b.Layer = nil, nil
+	return sameEnvironment(a, b)
+}
+
 // ErrFileEntry reports a file entry that is not usable: a path that is not
 // absolute, holds a NUL byte, is longer than any path an IMA entry names
 // or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or

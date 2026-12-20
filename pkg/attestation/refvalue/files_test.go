@@ -453,6 +453,51 @@ func TestFiles_TwoOSEnvironmentsAreRefused(t *testing.T) {
 	}
 }
 
+// bindingManifest is a manifest whose register entries are signed for the
+// platforms given, beside one os environment's folder.
+func bindingManifest(platforms ...Environment) *Manifest {
+	os := LayerOS
+	m := &Manifest{ReferenceValues: []ReferenceValue{{
+		Environment:  Environment{ClassID: "os", ClassIDType: "oid", Vendor: "Vendor", Model: "OS", Layer: &os},
+		Measurements: []Measurement{{Key: MeasurementKey{Kind: KeyKindPath, String: "/opt/"}}},
+	}}}
+	for _, p := range platforms {
+		m.ReferenceValues = append(m.ReferenceValues, ReferenceValue{
+			Environment:  p,
+			Measurements: []Measurement{{Key: MeasurementKey{Kind: KeyKindUint, Uint: 0}, Digests: []Digest{{Algorithm: 1, Value: make([]byte, 32)}}}},
+		})
+	}
+	return m
+}
+
+// The os file policy binds to the attester only through the one platform
+// the register entries name: register entries of two platforms leave the
+// attester's platform, and so its os policy, unknown.
+func TestBindFilePolicy_RegistersOfOnePlatformOnly(t *testing.T) {
+	firmware, boot := uint64(1), uint64(2)
+	a := Environment{ClassID: "platform-a", ClassIDType: "oid", Vendor: "Vendor", Model: "A", Layer: &firmware}
+	aBoot := a
+	aBoot.Layer = &boot
+	b := Environment{ClassID: "platform-b", ClassIDType: "oid", Vendor: "Vendor", Model: "B", Layer: &firmware}
+	for name, platforms := range map[string][]Environment{
+		"no registers":             nil,
+		"one platform":             {a},
+		"one platform, two layers": {a, aBoot},
+	} {
+		if err := bindingManifest(platforms...).BindFilePolicy(); err != nil {
+			t.Fatalf("%s: BindFilePolicy = %v, want nil", name, err)
+		}
+	}
+	m := bindingManifest(a, b)
+	if err := m.BindFilePolicy(); !errors.Is(err, ErrFilePolicyUnbound) {
+		t.Fatalf("two platforms: BindFilePolicy = %v, want ErrFilePolicyUnbound", err)
+	}
+	// The folder itself stays well formed: the refusal is the binding's.
+	if _, err := m.Folders(); err != nil {
+		t.Fatalf("Folders = %v", err)
+	}
+}
+
 // TestConvertEnvironment_KeepsTheGroup keeps the signed group identifier
 // and its type, so two environments of distinct groups never compare equal
 // (#3376).
