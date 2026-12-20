@@ -27,7 +27,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
-	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -808,7 +807,7 @@ func TestVerify_RejectionIsMarked(t *testing.T) {
 		rejected bool
 	}{
 		{name: "signature not valid", out: &kms.VerifyOutput{SignatureValid: false}, rejected: true},
-		{name: "invalid signature exception", err: &awstypes.KMSInvalidSignatureException{Message: aws.String("invalid")}, rejected: true},
+		{name: "invalid signature exception", err: &kmstypes.KMSInvalidSignatureException{Message: aws.String("invalid")}, rejected: true},
 		{name: "service fault", err: errors.New("KMS unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
