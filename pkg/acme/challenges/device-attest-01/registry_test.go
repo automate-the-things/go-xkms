@@ -245,6 +245,109 @@ func TestVerifyRegisteredDeviceRawKey(t *testing.T) {
 	})
 }
 
+
+// mintDeviceIDCertificate is a CN=tfw DeviceID certificate for key, the
+// issuer of the two-tier chain trusted-firmware's TF-M partition path emits
+// (issue #2673). The raw-key record never holds it; it only names the
+// alias's issuer.
+func mintDeviceIDCertificate(t *testing.T, key *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "tfw DeviceID"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// mintTwoTierAlias is a CN=tfw Alias certificate for alias, issued by
+// deviceID and signed by signer.
+func mintTwoTierAlias(t *testing.T, alias *ecdsa.PublicKey, deviceID *x509.Certificate, signer *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	return mintAliasWithTcbInfo(t, alias, deviceID, signer, x509.ECDSAWithSHA256, &dice.TcbInfo{
+		Vendor: "Automate The Things",
+		FWIDs:  []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}},
+	})
+}
+
+// TestVerifyRegisteredDeviceRawKeyAlias pins issue #2673: on a raw
+// DeviceIDKey record, an alias for another key that the provisioned DeviceID
+// key signed is anchored, and the attested key is the alias key.
+func TestVerifyRegisteredDeviceRawKeyAlias(t *testing.T) {
+	ctx := context.Background()
+	deviceKey := newP256Key(t)
+	aliasKey := newP256Key(t)
+	deviceID := mintDeviceIDCertificate(t, deviceKey)
+	verifier := provisionedFor(t, deviceKey)
+	ueid := hex.EncodeToString(diceUeid)
+
+	t.Run("an alias the provisioned DeviceID key signed is accepted for the alias key", func(t *testing.T) {
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		attested, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err)
+		assert.Equal(t, spkiOf(t, aliasKey), attested.AttestedSPKI, "the possession CSR carries the alias key")
+		assert.Same(t, leaf, attested.Leaf)
+		assert.Equal(t, dice.RootTypeUnreported, attested.RootType, "no root vouched for the chain")
+
+		require.NoError(t, verifier.ConfirmRegisteredDevice(ctx, nil, ueid, attested.AttestedSPKI, leaf), "finalization confirms the alias")
+		err = verifier.ConfirmRegisteredDevice(ctx, nil, ueid, spkiOf(t, deviceKey), leaf)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch, "the DeviceID key is not the attested key on this shape")
+		err = provisionedFor(t, newP256Key(t)).ConfirmRegisteredDevice(ctx, nil, ueid, attested.AttestedSPKI, leaf)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized, "a re-keyed device is refused at finalization")
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+
+	t.Run("an alias for the challenge of another order is refused", func(t *testing.T) {
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		_, err := verifier.VerifyRegisteredDevice(ctx, leaf, "another-token.thumbprint")
+		assert.ErrorIs(t, err, ErrCertificateChainInvalid)
+		assert.ErrorIs(t, err, dice.ErrNonceMismatch)
+	})
+
+	t.Run("an alias the DeviceID key did not sign is refused", func(t *testing.T) {
+		// Same issuer name and alias key, another signer: a host cannot
+		// mint an alias for a key of its own under a device's UEID.
+		impostor := &x509.Certificate{Subject: deviceID.Subject}
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, impostor, newP256Key(t))
+		require.Equal(t, deviceID.RawSubject, leaf.RawIssuer, "the fixture must name the DeviceID issuer")
+		_, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+		assert.ErrorIs(t, err, ErrAliasSignatureInvalid)
+
+		err = verifier.ConfirmRegisteredDevice(ctx, nil, ueid, spkiOf(t, aliasKey), leaf)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch, "finalization holds the alias to the same anchor")
+	})
+
+	t.Run("an alias changed after the DeviceID key signed it is refused", func(t *testing.T) {
+		signed := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		other := newP256Key(t)
+		forged := mintTwoTierAlias(t, &other.PublicKey, &x509.Certificate{Subject: deviceID.Subject}, other)
+		// The forged alias keeps the genuine signature over its own key.
+		forged.Signature = signed.Signature
+		_, err := verifier.VerifyRegisteredDevice(ctx, forged, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+
+	t.Run("an alias for a key other than ECDSA P-256 is refused", func(t *testing.T) {
+		p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		require.NoError(t, err)
+		leaf := mintTwoTierAlias(t, &p384.PublicKey, deviceID, deviceKey)
+		_, err = verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+}
+
 func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 	ctx := context.Background()
 	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
