@@ -1,13 +1,14 @@
 # Transparency Log — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-20
 
 This page covers the checkpoint format of the `transparency-log` SPEC row
 (owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
 go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
-`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. What is not on
-main is go-xkms's side: the CA log, the append verbs and the head signer over
-the CA key are not yet wired (plan: `docs/plans/1601.md`). One blocker remains
+`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The node CA's
+issuance log is wired (see [CA issuance log](#ca-issuance-log) below); the
+append verbs and the head signer over the CA key are not yet (plan:
+`docs/plans/1601.md`). One blocker remains
 upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
 a go-qrdb release accepts every algorithm go-xkms offers and those an
 application registers, a configured log key of another algorithm is refused at
@@ -53,6 +54,35 @@ func Register(alg Algorithm) error
 `VerifierKey` at `:107` and `NewVerifier` at `:143`. `Sign` is at
 `note.go:72` and `Open` at `:112`. `Algorithm` is at `algorithm.go:57` and
 `Register` at `:169`.
+
+## CA issuance log
+
+The node's CA writes the `cert-issued` entry of every certificate it issues
+before it hands the certificate out (#2661). `pkg/ca/tlog.IssuanceLog`
+implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
+
+- One log per tenant, `ca-issuance` (`tlog.IssuanceLogName`), in the CA's
+  database (`certstore.DatabaseName`), inside the tenant the entry names; an
+  entry with no tenant goes to the system tenant. Each log's origin is
+  `go-xkms/ca-issuance/<tenant>` (`tlog.IssuanceLogOrigin`).
+- The log is created on first use: list, then create, then list again when
+  the create fails, so a log another node created is used. A failed create
+  is retried on the next append.
+- The entry body is JSON: `kind` (`cert-issued`), `certificate_sha256` (hex),
+  `serial` (hex), `profile` and `tenant` when set. An append must answer one
+  entry written; any other answer, and every list, create or append error,
+  refuses the issuance.
+- Calls run under the node's service context (`qrdb-service:xkms`) bound to
+  the tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
+  and `vlog:get`.
+- go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
+  Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`
+  carry it; a build without it has no log service, and its CA refuses to
+  issue.
+- A server without a go-qrdb node has no log: `initializeCA` refuses with
+  `server.ErrCAIssuanceLogUnavailable`. The bootstrap CAs that run before
+  the node exists (the init ceremony, cluster ACME first-node provisioning)
+  keep the internal `UnloggedIssuance` opt-out and log a warning.
 
 ## Checkpoint body
 
