@@ -9,6 +9,19 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.21.1 (Tenant order): CONTINUATION PASSES REPEAT. Changed files codex
+# leaves unread after a pass get another pass, on those files only, while
+# three things hold: files of the change are still unread, the job has time
+# for a pass (what is left after the lock reserve, at most the first pass's
+# limit, none under 600 s), and the last pass read at least one of the files
+# it was given (the unread set is strictly smaller). Each pass is a
+# codex_pass with the same prompt, model and effort, and appends its seconds
+# and tokens as before. The findings of every pass are merged and
+# de-duplicated; a path codex invents, or one it was not given, never counts
+# as unread. Stopped with files still unread and none of the blocking set,
+# the round posts no verdict and fails, naming the files and the last pass
+# ("still unread after codex pass <n>").
+# Tests: code-review-v5211-tests.py.
 # v5.21.0 (Tenant order, owner ruling 2029): THE REVIEW GUARDS.
 # Code only: NON_CODE_PATHS, one extended regex (CI configuration, build and
 # image files, build and CI scripts, dependency manifests and lockfiles,
