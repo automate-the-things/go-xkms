@@ -373,6 +373,31 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
 	}
 }
 
+
+// TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature: retiring the
+// one signature a P-256 CA issues certificates with for the
+// certificate-issuer use is refused, though signed documents stay
+// unrestricted (finding 4 of #3319 round 11).
+func TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Issuer Root", ecKey)})
+	issuerPolicy := func(u transport.CryptoPolicyUse) *transport.CryptoPolicyDocument {
+		u.Use = string(cryptoagility.UseCertificateIssuerSignature)
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{u}}
+	}
+
+	refused := issuerPolicy(transport.CryptoPolicyUse{Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigECDSAWithSHA256)}}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, refused)
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature))
+
+	allowed := issuerPolicy(transport.CryptoPolicyUse{Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigECDSAWithSHA384)}}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, allowed)
+	assert.NoError(t, err, "a policy that leaves the CA's issuer signature allowed is written")
+}
+
 // TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
 // CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
 // minimum modulus and a 128-bit minimum strength, which a key rated at the

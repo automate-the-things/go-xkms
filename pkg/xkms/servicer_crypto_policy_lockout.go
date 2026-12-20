@@ -76,7 +76,8 @@ func (s *XKMSService) sealingBackendNames() []string {
 }
 
 // caKeyPermitted refuses policy when no signed-document signature the CA
-// key can make is allowed by it, or when it refuses the key's RSA modulus.
+// key can make is allowed by it, when it refuses the key's RSA modulus, or
+// when the certificate-issuer use refuses the signature the CA issues with.
 // A key of a type with no signature of the contract is refused too: the
 // check cannot show the CA would keep working.
 func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error {
@@ -128,6 +129,16 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 	if len(allowed) == 0 {
 		return fmt.Errorf("%w: the %s (%s) could sign with no signature use %s would allow",
 			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseSignedDocument)
+	}
+	// The CA issues certificates with the one signature pkg/ca selects
+	// for its key, which the certificate-issuer use must still allow.
+	issuer, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, supported, policy, nil, caKey)
+	if err != nil {
+		return err
+	}
+	if len(issuer) == 0 {
+		return fmt.Errorf("%w: the %s (%s) issues certificates with a signature use %s would not allow",
+			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
 	}
 	return nil
 }
