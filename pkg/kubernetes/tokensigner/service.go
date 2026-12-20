@@ -394,29 +394,57 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 // RS256 instead: the API server verifies every token under an RSA key as
 // RS256, whatever scheme the version records (an older version bound to
 // PSS records PS256, which is no token algorithm). Each policy must leave
-// that name verifiable (verifiableUnder).
+// that name verifiable (verifiableUnder). A recorded scheme other than
+// RS256 must in addition not be retired past its grace period by either
+// policy (retiredUnder), so retiring it still withdraws the key.
 func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
-	algs := []string{key.Algorithm}
-	if _, ok := key.PublicKey.(*rsa.PublicKey); ok {
-		algs = []string{"RS256"}
-	}
-	for _, alg := range algs {
-		name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+	alg := key.Algorithm
+	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && alg != "RS256" {
+		recorded, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
 		if err != nil {
 			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
 		}
-		pub, err := policyKey(key)
-		if err != nil {
-			return false, err
-		}
 		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
-			ok, err := verifiableUnder(p, name, pub, now)
-			if err != nil || !ok {
-				return false, err
+			if retiredUnder(p, recorded, now) {
+				return false, nil
 			}
+		}
+		alg = "RS256"
+	}
+	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+	if err != nil {
+		return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
+	}
+	pub, err := policyKey(key)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
+		ok, err := verifiableUnder(p, name, pub, now)
+		if err != nil || !ok {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+// retiredUnder reports whether p retires name for service-account tokens
+// with no verification grace left at now. A nil policy retires nothing.
+func retiredUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	for _, up := range p.Uses {
+		if up.Use != cryptoagility.UseServiceAccountToken {
+			continue
+		}
+		for _, r := range up.Retired {
+			if r.Name == name && !now.Before(r.VerifyUntil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // verifiableUnder reports whether p leaves tokens signed with name

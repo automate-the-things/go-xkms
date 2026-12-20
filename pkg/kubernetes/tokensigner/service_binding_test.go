@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -447,5 +448,46 @@ func TestFetchKeys_RSAVersionNotPublishedWhenRS256Denied(t *testing.T) {
 	}
 	if got := fetchedKeyIDs(t, svc); len(got) != 0 {
 		t.Fatalf("FetchKeys %v, want no RSA version while RS256 is denied", got)
+	}
+}
+
+
+// A rotated RSA version listed as PS256 is published while RS256 is
+// allowed, but not once a policy retires PS256 with its grace period over:
+// the recorded scheme's retirement is checked beside RS256 (finding 3 of
+// #3319 round 11).
+func TestFetchKeys_RSAVersionWithdrawnWhenRecordedPSSRetired(t *testing.T) {
+	ps256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "PS256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
+		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseServiceAccountToken, Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: deadline}},
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	now := deadline.Add(-time.Minute)
+	tokensigner.SetNow(svc, func() time.Time { return now })
+	if got := strings.Join(fetchedKeyIDs(t, svc), ","); !strings.Contains(got, "rsa/1") {
+		t.Fatalf("in the PS256 grace period FetchKeys %v, want rsa/1 published", got)
+	}
+	now = deadline
+	if got := fetchedKeyIDs(t, svc); slices.Contains(got, "rsa/1") {
+		t.Fatalf("after the PS256 retirement FetchKeys %v, want rsa/1 withdrawn", got)
 	}
 }
