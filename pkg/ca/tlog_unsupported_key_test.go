@@ -69,6 +69,9 @@ func newKeyedTlogHierarchyCA(t *testing.T, keys []*types.KeyConfig, appender tlo
 		RevocationStore: storage.NewMemory(),
 		CertStore:       cs,
 		TransparencyLog: appender,
+		// The node log only: main's fail-closed IssuanceLog is opted out,
+		// as the server does until the node log is connected as it.
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	return iface.(*CA)

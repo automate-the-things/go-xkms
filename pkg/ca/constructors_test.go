@@ -181,6 +181,9 @@ func TestNewCA_KeepsTransparencyLog(t *testing.T) {
 		RevocationStore: storage.NewMemory(),
 		CertStore:       newInMemoryCertStore(t),
 		TransparencyLog: rec,
+		// The node log only: main's fail-closed IssuanceLog is opted out,
+		// as the server does until the node log is connected as it.
+		UnloggedIssuance: true,
 	}
 
 	root, intermediate, err := NewCA(ctx, params)
