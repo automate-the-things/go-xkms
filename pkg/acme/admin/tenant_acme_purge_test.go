@@ -54,7 +54,7 @@ func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, scopedAccounts.Save(ctx, &entities.ACMEAccount{ID: 202, TenantID: reused, Key: "k2"}))
 
-	_, err = svc.CreateTenant(ctx, CreateTenantRequest{ID: reused, Name: "again"})
+	_, err = svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: reused, Name: "again"})
 	require.NoError(t, err)
 
 	assert.Zero(t, countAll(t, shared), "an account left under the tenant ID passed to the new tenant")
@@ -70,7 +70,7 @@ func TestDeleteTenant_RemovesAccountOrders(t *testing.T) {
 	const gone = "tenant-orders"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: gone, Name: gone})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: gone, Name: gone})
 	require.NoError(t, err)
 	shared, err := f.factory.AccountDAO()
 	require.NoError(t, err)

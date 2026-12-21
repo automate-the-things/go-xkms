@@ -95,7 +95,7 @@ func TestTenantCA_SignsAfterRestart(t *testing.T) {
 	const tenantID = "tenant-restart"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Restart"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Restart"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Restart Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -134,7 +134,7 @@ func TestTenantCA_TwoIntermediatesTwoKeys(t *testing.T) {
 	const tenantID = "tenant-two-ints"
 
 	svc, keys := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Two"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Two"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Two Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestTenantCA_MissingKeyIsReplaced(t *testing.T) {
 	const tenantID = "tenant-missing-keys"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Missing"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Missing"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -290,7 +290,7 @@ func TestTenantCA_UnreadableKeyRefused(t *testing.T) {
 	const tenantID = "tenant-unreadable"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Unreadable"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Unreadable"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
 	tenants := newFakeTenantServicer()
 	svc, _ := f.lifetime(t)
 	svc.SetTenantService(tenants)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Deleted"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Deleted"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Gone Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -334,7 +334,7 @@ func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
 		assert.ErrorIs(t, err, kms.ErrNotFound, "CA %s certificate outlived its tenant", caID)
 	}
 
-	_, err = svc2.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Again"})
+	_, err = svc2.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Again"})
 	require.NoError(t, err)
 	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Again Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -362,7 +362,7 @@ func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
 	tenants := newFakeTenantServicer()
 	svc, keys := f.lifetime(t)
 	svc.SetTenantService(tenants)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Kept"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Kept"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Kept Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -393,7 +393,7 @@ func TestTenantCA_IntermediatePurposeStrictCharset(t *testing.T) {
 
 	svc, keys := f.lifetime(t)
 	svc.SetTenantService(newFakeTenantServicer())
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Purpose"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Purpose"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Purpose Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)

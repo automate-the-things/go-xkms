@@ -35,7 +35,7 @@ func TestDeleteTenant_RecreatedTenantInheritsNoAccounts(t *testing.T) {
 	tenants := newFakeTenantServicer()
 	svc.SetTenantService(tenants)
 	for _, id := range []string{gone, other} {
-		_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
+		_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: id})
 		require.NoError(t, err)
 		_, err = svc.CreateTenantEAB(ctx, id, CreateEABRequest{})
 		require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestDeleteTenant_RecreatedTenantInheritsNoAccounts(t *testing.T) {
 	require.NoError(t, scopedAccounts.Save(ctx, &entities.ACMEAccount{ID: 103, TenantID: gone, Key: "k3"}))
 
 	require.NoError(t, svc.DeleteTenant(ctx, gone))
-	_, err = svc.CreateTenant(ctx, CreateTenantRequest{ID: gone, Name: "again"})
+	_, err = svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: gone, Name: "again"})
 	require.NoError(t, err)
 
 	tenantOf := func(d qrdbsdk.GenericDAO[*entities.ACMEAccount]) []uint64 {

@@ -56,7 +56,7 @@ func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
 	const tenantID = "tenant-read-fail"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Read Fail"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Read Fail"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Read Fail Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
 	const tenantID = "tenant-stale-marker"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Stale"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Stale"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
 	const tenantID = "tenant-global-parent"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Global Parent"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Global Parent"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Tenant Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
 	const tenantID = "tenant-no-linkage"
 
 	svc, _ := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "No Linkage"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "No Linkage"})
 	require.NoError(t, err)
 	dao := &failingGetTenantDAO{GenericDAO: svc.tenantDAO, getErr: errors.New("tenant store unavailable"), okCalls: 1}
 	svc.tenantDAO = dao
@@ -185,7 +185,7 @@ func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
 	const purpose = "server-auth"
 
 	svc, keys := f.lifetime(t)
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: tenantID, Name: "Purpose"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Purpose"})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Purpose Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)

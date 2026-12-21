@@ -47,6 +47,7 @@ import (
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -139,6 +140,12 @@ func svidAdmin(t *testing.T, l *svidLifetime, logger *slog.Logger) *admin.Tenant
 	}
 	adminSvc.SetTenantService(l.srv.TenantService())
 	adminSvc.SetTenantCAKeys(l.srv.TenantCAKeys())
+	// go-qrdb v0.59 creates a tenant only together with its first admin,
+	// whom the xkms service binds, as xkmsd's admin module wires it.
+	if l.srv.XKMSService() == nil {
+		t.Fatal("the server publishes no xkms service")
+	}
+	adminSvc.SetFirstAdminBinder(l.srv.XKMSService().FirstAdminBinder)
 	return adminSvc
 }
 
@@ -147,7 +154,7 @@ func makeTenantCA(t *testing.T, l *svidLifetime, logger *slog.Logger) (*admin.Te
 	adminSvc := svidAdmin(t, l, logger)
 
 	ctx := svidSystemAdminCtx()
-	if _, err := adminSvc.CreateTenant(ctx, admin.CreateTenantRequest{ID: svidE2ETenant, Name: "SVID tenant"}); err != nil {
+	if _, err := adminSvc.CreateTenant(ctx, admin.CreateTenantRequest{AdminUsername: "tenant-admin", AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), ID: svidE2ETenant, Name: "SVID tenant"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := adminSvc.CreateTenantRootCA(ctx, svidE2ETenant, admin.CreateTenantRootCARequest{
