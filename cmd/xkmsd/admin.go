@@ -182,6 +182,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		}
 	}
 	xkmsService.SetTenantRecords(adminSvc)
+	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
 
 	handlers := admin.NewHandlers(adminSvc, logger)
 	tenantHandlers := admin.NewTenantHandlers(adminSvc, logger)

@@ -115,6 +115,22 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	admin, err := firstAdminFromRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.CreateTenantWithAdmin(ctx, req, admin, settings)
+}
+
+// CreateTenantWithAdmin is CreateTenantDetail with the tenant's first admin
+// named apart from the request. A create naming no admin username or no key
+// fingerprint is refused with *FirstAdminRequiredError before go-qrdb is asked;
+// go-qrdb runs the admin's binding inside the create and undoes the create when
+// the binding fails.
+func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.CreateTenantRequest, admin TenantFirstAdmin, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
 	if req.ID == "" {
 		return nil, ErrTenantIDRequired
 	}
@@ -140,6 +156,9 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if records == nil && settings != nil {
 		return nil, ErrTenantRecordsNotConfigured
 	}
+	if err := admin.validate(tenantID); err != nil {
+		return nil, err
+	}
 
 	// Delegate to go-qrdb's TenantService, which owns the entitlement-gated
 	// isolation modes (prefix/barrier/volume/raft) and the system-managed
@@ -151,6 +170,7 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 		ctx, tenantID, req.Name,
 		qrdbsdk.TenantIsolationType(req.IsolationType),
 		qrdbsdk.WithBarrierAutoUnseal(req.BarrierAutoUnseal),
+		qrdbsdk.WithFirstAdmin(s.firstAdminBinder(admin)),
 	)
 	if err != nil {
 		return nil, err

@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // fakeTenantServicer is a partial ServiceTenantServicer. Embedding the
@@ -89,7 +91,7 @@ func TestCreateTenant_DelegatesToTenantService(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	resp, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:                "acme",
 		Name:              "Acme Corp",
 		IsolationType:     transport.TenantIsolationType(qrdbsdk.TenantIsolationBarrier),
@@ -99,7 +101,7 @@ func TestCreateTenant_DelegatesToTenantService(t *testing.T) {
 	assert.Equal(t, "acme", fake.createID)
 	assert.Equal(t, "Acme Corp", fake.createName)
 	assert.Equal(t, qrdbsdk.TenantIsolationBarrier, fake.createIsolation)
-	assert.Equal(t, 1, fake.createOptCount, "WithBarrierAutoUnseal option must be forwarded")
+	assert.Equal(t, 2, fake.createOptCount, "WithBarrierAutoUnseal and WithFirstAdmin options must be forwarded")
 	assert.Equal(t, "acme", resp.Tenant.ID)
 	assert.Equal(t, transport.TenantIsolationType(qrdbsdk.TenantIsolationBarrier), resp.Tenant.IsolationType)
 }

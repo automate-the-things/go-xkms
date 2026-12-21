@@ -23,7 +23,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // keystoreServiceFullName is the proto full name of the service whose method
@@ -42,7 +45,67 @@ func goldenProtoPermissions(t *testing.T) map[string]string {
 	for method, perm := range goldenRPCPermissions {
 		expanded[method] = perm
 	}
+	for method, perm := range interceptorOnlyRPCs {
+		_, dup := goldenRPCPermissions[method]
+		require.False(t, dup, "%s is both handler-gated and interceptor-only", method)
+		expanded[method] = perm
+	}
 	return expanded
+}
+
+// TestInterceptorOnlyRPCs_EachHoldsItsOwnPermission pins the review finding on
+// PR #3446: each interceptor-only RPC names its own xkms-owned keys:*
+// permission (the pkg/xkms constant), shared with no other RPC and with no
+// go-qrdb permission, so a role granted keys:create, keys:get, keys:verify,
+// keys:derive or keys:delete reaches none of them, and granting one of them
+// grants no key operation.
+func TestInterceptorOnlyRPCs_EachHoldsItsOwnPermission(t *testing.T) {
+	want := map[string]qrdbsdk.Permission{
+		"Health":                   xkms.PermissionKeysHealth,
+		"Algorithms":               xkms.PermissionKeysAlgorithms,
+		"DeriveKeyECDHSecure":      xkms.PermissionKeysDeriveECDHSecure,
+		"UseResidentKey":           xkms.PermissionKeysUseResident,
+		"DestroyResidentKey":       xkms.PermissionKeysDestroyResident,
+		"GenerateEphemeralECDH":    xkms.PermissionKeysGenerateEphemeralECDH,
+		"BeginRegistration":        xkms.PermissionKeysWebAuthnBeginRegistration,
+		"FinishRegistration":       xkms.PermissionKeysWebAuthnFinishRegistration,
+		"BeginAuthentication":      xkms.PermissionKeysWebAuthnBeginAuthentication,
+		"FinishAuthentication":     xkms.PermissionKeysWebAuthnFinishAuthentication,
+		"GetInvite":                xkms.PermissionKeysInviteGet,
+		"BeginInviteRegistration":  xkms.PermissionKeysInviteBeginRegistration,
+		"FinishInviteRegistration": xkms.PermissionKeysInviteFinishRegistration,
+		"ActivateInvitePIV":        xkms.PermissionKeysInviteActivatePIV,
+	}
+	require.Len(t, interceptorOnlyRPCs, len(want))
+
+	qrdbOwned := make(map[qrdbsdk.Permission]bool)
+	for _, p := range qrdbsdk.AllPermissions() {
+		qrdbOwned[p] = true
+	}
+	annotated := make(map[string]string)
+	methods := keystoreMethodDescriptors(t)
+	for i := 0; i < methods.Len(); i++ {
+		if perm, ok := methodPermissionOption(t, methods.Get(i)); ok {
+			annotated[string(methods.Get(i).Name())] = perm
+		}
+	}
+
+	seen := make(map[qrdbsdk.Permission]string, len(want))
+	for method, perm := range want {
+		assert.Equal(t, string(perm), interceptorOnlyRPCs[method], "%s: golden entry", method)
+		assert.Equal(t, string(perm), annotated[method], "%s: proto option", method)
+		assert.Equal(t, "keys", qrdbsdk.PermissionResource(perm), "%s: keys family", method)
+		assert.False(t, qrdbOwned[perm], "%s: %s must not be a go-qrdb permission", method, perm)
+		if other, dup := seen[perm]; dup {
+			t.Errorf("%s and %s share %s", method, other, perm)
+		}
+		seen[perm] = method
+		for other, otherPerm := range annotated {
+			if other != method {
+				assert.NotEqual(t, string(perm), otherPerm, "%s's permission is also held by %s", method, other)
+			}
+		}
+	}
 }
 
 // keystoreMethodDescriptors returns every RPC method descriptor of the
@@ -116,47 +179,17 @@ func TestRPCPermissions_ProtoOptionMatchesGoldenTable(t *testing.T) {
 	}
 }
 
-// TestRPCPermissions_UnannotatedRPCsAreTheUngatedOnes pins the complement: the
-// RPCs WITHOUT the proto option are exactly the RPCs without an in-handler
-// authorization gate. On the unified server an unannotated RPC is DEFAULT-DENY
-// until deliberately annotated, so this list is the explicit register of that
-// exposure — an RPC cannot silently join it.
-func TestRPCPermissions_UnannotatedRPCsAreTheUngatedOnes(t *testing.T) {
-	// The ungated surface: health/discovery, secure-ECDH session RPCs, the
-	// WebAuthn ceremony (which authenticates by ceremony, not by RBAC
-	// permission), and enrollment-invitation redemption (which
-	// authenticates by the single-use invitation token, not by RBAC
-	// permission — there is no credential yet to hold one; go-xkms#1294
-	// part B). The key-version RPCs left it when they were implemented.
-	wantUnannotated := map[string]struct{}{
-		"Health":                   {},
-		"Algorithms":               {},
-		"DeriveKeyECDHSecure":      {},
-		"GenerateEphemeralECDH":    {},
-		"UseResidentKey":           {},
-		"DestroyResidentKey":       {},
-		"BeginRegistration":        {},
-		"FinishRegistration":       {},
-		"BeginAuthentication":      {},
-		"FinishAuthentication":     {},
-		"GetInvite":                {},
-		"BeginInviteRegistration":  {},
-		"FinishInviteRegistration": {},
-		"ActivateInvitePIV":        {},
-	}
-
+// TestRPCPermissions_NoRPCIsUnannotated pins the complement: every
+// KeystoreService RPC carries the proto option. go-qrdb refuses to start a
+// module that leaves an RPC unannotated and outside PublicGRPCMethods, and
+// the keystore module lists no public RPC, so an RPC cannot join the
+// ungated surface at all.
+func TestRPCPermissions_NoRPCIsUnannotated(t *testing.T) {
 	methods := keystoreMethodDescriptors(t)
 	for i := 0; i < methods.Len(); i++ {
 		m := methods.Get(i)
-		name := string(m.Name())
 		_, hasOption := methodPermissionOption(t, m)
-		_, expectedUngated := wantUnannotated[name]
-		if expectedUngated {
-			assert.False(t, hasOption,
-				"method %q is registered as ungated but carries option (qrdb.v1.permission); update the register", name)
-		} else {
-			assert.True(t, hasOption,
-				"method %q lost its option (qrdb.v1.permission) annotation (it would be DEFAULT-DENY on the unified server)", name)
-		}
+		assert.True(t, hasOption,
+			"method %q has no option (qrdb.v1.permission); xkmsd would refuse to start", m.Name())
 	}
 }

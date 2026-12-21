@@ -116,6 +116,11 @@ type CreateTenantRequest struct {
 	ID       string              `json:"id"`
 	Name     string              `json:"name"`
 	Settings *TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername and AdminKeyFingerprint name the tenant's first admin
+	// (required): the key fingerprint is the lowercase hex SHA-256 of the
+	// admin key's DER SubjectPublicKeyInfo.
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint"`
 }
 
 // UpdateTenantRequest contains parameters for updating a tenant.

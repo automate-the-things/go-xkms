@@ -32,6 +32,7 @@ import (
 	"math/big"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,6 +138,37 @@ type TenantAwareAdminService struct {
 	// caKeys holds tenant CA keys and certificates in a key backend
 	// (SetTenantCAKeys). Without it no tenant CA is made.
 	caKeys kms.TenantCAKeys
+
+	// firstAdminBinder returns the go-qrdb binder that creates a new tenant's
+	// first admin; wired by SetFirstAdminBinder. Unset, CreateTenant names no
+	// binder and go-qrdb refuses the create.
+	firstAdminBinder FirstAdminBinderFactory
+}
+
+// FirstAdminBinderFactory returns the go-qrdb binder that creates a new
+// tenant's first admin from its username and key fingerprint.
+type FirstAdminBinderFactory func(username, keyFingerprint string) qrdbsdk.FirstAdminBinder
+
+// SetFirstAdminBinder wires the binder CreateTenant passes to go-qrdb.
+func (s *TenantAwareAdminService) SetFirstAdminBinder(f FirstAdminBinderFactory) {
+	s.firstAdminBinder = f
+}
+
+// FirstAdminRequiredError refuses a tenant create that names no first admin
+// (Field admin_username) or no key fingerprint for it (admin_key_fingerprint).
+// It reads as malformed input.
+type FirstAdminRequiredError struct {
+	TenantID string
+	Field    string
+}
+
+func (e *FirstAdminRequiredError) Error() string {
+	return fmt.Sprintf("admin: creating tenant %q requires its first admin (%s)", e.TenantID, e.Field)
+}
+
+// Unwrap returns the malformed-input error the transports map to a 400.
+func (e *FirstAdminRequiredError) Unwrap() error {
+	return wrapInputError(e.Field, "the tenant's first admin is required")
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -250,6 +282,12 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	if req.Name == "" {
 		return nil, wrapInputError("name", "tenant name is required")
 	}
+	if strings.TrimSpace(req.AdminUsername) == "" {
+		return nil, &FirstAdminRequiredError{TenantID: req.ID, Field: "admin_username"}
+	}
+	if strings.TrimSpace(req.AdminKeyFingerprint) == "" {
+		return nil, &FirstAdminRequiredError{TenantID: req.ID, Field: "admin_key_fingerprint"}
+	}
 	if s.tenantSvc == nil {
 		return nil, ErrTenantServiceUnavailable
 	}
@@ -277,7 +315,11 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 		return nil, caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", req.ID, err)
 	}
 
-	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "")
+	var opts []qrdbsdk.CreateTenantOption
+	if s.firstAdminBinder != nil {
+		opts = append(opts, qrdbsdk.WithFirstAdmin(s.firstAdminBinder(req.AdminUsername, req.AdminKeyFingerprint)))
+	}
+	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "", opts...)
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantExists) {
 			return nil, ErrTenantAlreadyExists
@@ -605,6 +647,11 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 			info.CreatedAt = qt.CreatedAt
 			info.UpdatedAt = qt.UpdatedAt
 		}
+	}
+	// The status is qrdb's: UpdateTenantStatus moves it there, never on the
+	// linkage row, whose status only marks a local soft delete (refused above).
+	if qt.Status != "" {
+		info.Status = string(qt.Status)
 	}
 	return info, nil
 }
