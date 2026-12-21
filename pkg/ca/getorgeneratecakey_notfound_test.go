@@ -61,11 +61,12 @@ func setupUninitializedCAWithKeyProvider(t *testing.T, kp types.KeyProvider) *CA
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	if err != nil {
 		t.Fatalf("Failed to create CA: %v", err)

@@ -147,6 +147,40 @@ func TestReplayAndVerifyEventLog(t *testing.T) {
 	}
 }
 
+// The startup locality sets PCR 0's starting value once, before any
+// extend. A later one would discard the events before it from the replayed
+// value, so a quote of PCR 0 would vouch only for the suffix after it: the
+// replay refuses it, after an extend and when repeated.
+func TestReplay_LateStartupLocalityIsForged(t *testing.T) {
+	locality := append(append([]byte(nil), startupLocalitySignature...), 3)
+	for _, tc := range []struct {
+		name  string
+		build func(b *logBuilder)
+	}{
+		{"AfterAnExtend", func(b *logBuilder) {
+			b.event(0, evPostCode, []byte("hidden"))
+			b.event(0, EventNoAction, locality)
+			b.event(0, evPostCode, []byte("crtm"))
+		}},
+		{"Repeated", func(b *logBuilder) {
+			b.event(0, EventNoAction, locality)
+			b.event(0, EventNoAction, locality)
+			b.event(0, evPostCode, []byte("crtm"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newLog(tpm2.TPMAlgSHA256)
+			tc.build(b)
+			log, err := ParseEventLog(b.buf.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = log.Replay(tpm2.TPMAlgSHA256)
+			wantClass(t, err, ClassForged, CheckEventLog, "startup locality")
+		})
+	}
+}
+
 func TestReplay_Failures(t *testing.T) {
 	log, err := ParseEventLog(sampleLog())
 	if err != nil {

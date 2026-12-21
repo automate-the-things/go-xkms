@@ -50,6 +50,13 @@ var (
 	// ErrKeyIDRequired indicates KeySet was given no key name
 	ErrKeyIDRequired = errors.New("signing: key identifier is required")
 
+	// ErrBackendRequired indicates KeySet was given no backend name
+	ErrBackendRequired = errors.New("signing: key backend is required")
+
+	// ErrKeyStatusMissing indicates a key version listing that does not
+	// report the key's own status, so a revoked key cannot be told apart
+	ErrKeyStatusMissing = errors.New("signing: key version listing has no key status")
+
 	// ErrPublicKeyMissing indicates an enabled key version has no public key
 	ErrPublicKeyMissing = errors.New("signing: enabled key version has no public key")
 
@@ -60,4 +67,9 @@ var (
 	// ErrKeyAlgorithmUnsupported indicates a key whose public key maps to no
 	// JOSE signature algorithm
 	ErrKeyAlgorithmUnsupported = errors.New("signing: key algorithm has no JOSE name")
+
+	// ErrSignatureSchemeMismatch indicates a key version whose recorded
+	// signature scheme does not fit its public key, such as an RSA scheme on
+	// an elliptic-curve key
+	ErrSignatureSchemeMismatch = errors.New("signing: key version signature scheme does not fit its public key")
 )

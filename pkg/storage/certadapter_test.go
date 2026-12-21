@@ -156,6 +156,24 @@ func TestCertAdapter_ListCerts(t *testing.T) {
 	assert.Contains(t, ids, "id3")
 }
 
+// ListCertChains lists the chains ListCerts leaves out, a chain saved with
+// no certificate of its own among them (#3383).
+func TestCertAdapter_ListCertChains(t *testing.T) {
+	ctx := context.Background()
+	adapter := storage.NewCertAdapter(storage.New())
+	defer func() { _ = adapter.Close() }()
+
+	require.NoError(t, adapter.SaveCert(ctx, "leaf", createTestCert(t, "leaf")))
+	require.NoError(t, adapter.SaveCertChain(ctx, "chained", []*x509.Certificate{createTestCert(t, "chained")}))
+
+	ids, err := adapter.ListCertChains(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"chained"}, ids)
+	certs, err := adapter.ListCerts(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"leaf"}, certs)
+}
+
 func TestCertAdapter_CertExists(t *testing.T) {
 	ctx := context.Background()
 	backend := storage.New()

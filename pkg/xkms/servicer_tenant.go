@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -48,6 +49,26 @@ type TenantRecords interface {
 	ReleaseTenant(ctx context.Context, tenantID string)
 	// DeleteTenantRecord removes the record of a deleted tenant.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
+}
+
+// TenantEndorsementRecords is the optional part of TenantRecords that reads
+// a tenant's TPM endorsement intermediate CAs, split into active and
+// revoked by the record's current status.
+type TenantEndorsementRecords interface {
+	TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error)
+}
+
+// TenantEndorsementIntermediates reads the tenant's TPM endorsement
+// intermediates from the tenant records wired with SetTenantRecords. It is
+// read at each call, so the attestation appraiser installed with it applies
+// a revocation as soon as the record carries it. Without records, or
+// records that keep no endorsement intermediates, a tenant has none.
+func (s *XKMSService) TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error) {
+	records, ok := s.tenantRecords.load().(TenantEndorsementRecords)
+	if !ok || records == nil {
+		return nil, nil, nil
+	}
+	return records.TenantEndorsementIntermediates(ctx, tenantID)
 }
 
 // CreateTenant provisions a SEALED tenant shell (Phase 1 of the two-phase
@@ -92,6 +113,22 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	admin, err := firstAdminFromRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.CreateTenantWithAdmin(ctx, req, admin, settings)
+}
+
+// CreateTenantWithAdmin is CreateTenantDetail with the tenant's first admin
+// named apart from the request. A create naming no admin username or no key
+// fingerprint is refused with *FirstAdminRequiredError before go-qrdb is asked;
+// go-qrdb runs the admin's binding inside the create and undoes the create when
+// the binding fails.
+func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.CreateTenantRequest, admin TenantFirstAdmin, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
 	if req.ID == "" {
 		return nil, ErrTenantIDRequired
 	}
@@ -117,6 +154,9 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if records == nil && settings != nil {
 		return nil, ErrTenantRecordsNotConfigured
 	}
+	if err := admin.validate(tenantID); err != nil {
+		return nil, err
+	}
 
 	// Delegate to go-qrdb's TenantService, which owns the entitlement-gated
 	// isolation modes (prefix/barrier/volume/raft) and the system-managed
@@ -128,6 +168,7 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 		ctx, tenantID, req.Name,
 		qrdbsdk.TenantIsolationType(req.IsolationType),
 		qrdbsdk.WithBarrierAutoUnseal(req.BarrierAutoUnseal),
+		qrdbsdk.WithFirstAdmin(s.firstAdminBinder(admin)),
 	)
 	if err != nil {
 		return nil, err

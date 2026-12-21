@@ -127,6 +127,9 @@ func (tpm *TPM2) applySealedPCRSelection(keyAttrs *types.KeyAttributes, sealed *
 // then returns the data only for the same AAD. It costs 48 of the sealed
 // object's 128 bytes, so at most 80 bytes of data seal with AAD.
 //
+// Seal and Unseal on one TPM2 run their TPM command sequences one at a
+// time (sealMu), taken after a TPM-backed password is resolved.
+//
 // Returns SealedData containing the TPM public/private areas, or error.
 func (tpm *TPM2) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
 	if opts == nil {

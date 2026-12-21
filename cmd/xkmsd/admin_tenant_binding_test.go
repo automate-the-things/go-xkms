@@ -52,6 +52,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/server"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // tenantBindingFixture is an embedded qrdb node with the node barrier
@@ -104,7 +106,7 @@ func newTenantBindingFixture(t *testing.T) *tenantBindingFixture {
 
 	ctx := oracleContext(qrdbsdk.SystemTenantID)
 	for _, id := range []string{bindingTenantA, bindingTenantB} {
-		_, err := srv.TenantService().CreateTenant(ctx, id, id, qrdbsdk.TenantIsolationPrefix)
+		_, err := srv.TenantService().CreateTenant(ctx, id, id, qrdbsdk.TenantIsolationPrefix, testutil.NoFirstAdmin())
 		require.NoError(t, err)
 	}
 

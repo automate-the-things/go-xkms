@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -50,8 +51,61 @@ const PeerContainerEnv = "XKMS_K8S_PEER_CONTAINER"
 // container. They are copied in before it starts, so they need no mount.
 const configDir = "/etc/xkms-harness"
 
-// harnessLabel labels every container one harness starts.
+// harnessLabel labels every container one harness starts, with the
+// harness's own id.
 const harnessLabel = "xkms-kubernetes-harness"
+
+// RunEnv names the run that owns the harness's containers: the Makefile sets
+// it to the run's compose namespace, go-xkms-<run id> (go-xkms-ci-<run>-... on
+// CI). Every container name starts with it, so the CI stale-stack reaper
+// (scripts/reap-stale-ci-stacks.sh, prefix go-xkms-ci-) recovers a stopped one
+// a dead job left (a timeout or a cancellation the test process could not
+// clean up after), and every container carries it in harnessRunLabel. The
+// reaper leaves a running container alone: reapOrphans removes that one once
+// its peer has ended (harnessPeerLabel).
+const RunEnv = "XKMS_K8S_RUN"
+
+// harnessRunLabel labels every container with the run that owns it (RunEnv).
+const harnessRunLabel = harnessLabel + ".run"
+
+// harnessPeerLabel labels every container that shares a peer container
+// (PeerContainerEnv) with that container's full id. The CI stale-stack reaper
+// never removes a running container, and a harness container whose test
+// process died keeps running; once its peer, the test's own container, is
+// gone or stopped, the job that owned it has ended, and reapOrphans removes
+// it.
+const harnessPeerLabel = harnessLabel + ".peer"
+
+// defaultRun is the run outside make: the Makefile's own default namespace.
+const defaultRun = "go-xkms-local"
+
+// runScope returns the run that owns this test's containers (RunEnv).
+func runScope() (string, error) {
+	run := os.Getenv(RunEnv)
+	if run == "" {
+		return defaultRun, nil
+	}
+	for _, r := range run {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-') {
+			return "", fmt.Errorf("%s=%q: a run is [A-Za-z0-9_.-]", RunEnv, run)
+		}
+	}
+	return run, nil
+}
+
+// containerNames are the etcd and API server containers of harness id in run.
+func containerNames(run, id string) (etcd, api string) {
+	return run + "-k8s-etcd-" + id, run + "-k8s-apiserver-" + id
+}
+
+// ownerLabels are the labels of every container of harness id in run.
+func ownerLabels(run, id, peer string) []string {
+	labels := []string{"--label", harnessLabel + "=" + id, "--label", harnessRunLabel + "=" + run}
+	if peer != "" {
+		labels = append(labels, "--label", harnessPeerLabel+"="+peer)
+	}
+	return labels
+}
 
 // Config is one API server to start.
 type Config struct {
@@ -103,14 +157,24 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
+	run, err := runScope()
+	if err != nil {
+		return nil, err
+	}
 	peer, err := peerContainer(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if err := reapOrphans(ctx); err != nil {
+		return nil, fmt.Errorf("remove the containers of ended jobs: %w", err)
 	}
 	ports, err := freePorts(3)
 	if err != nil {
 		return nil, err
 	}
+	// Released after the harness's containers are gone: cleanups run last
+	// registered first, and h.Stop's is registered below.
+	t.Cleanup(func() { releasePorts(ports) })
 	idBytes := make([]byte, 4)
 	if _, err := rand.Read(idBytes); err != nil {
 		return nil, err
@@ -128,11 +192,12 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
+	etcdName, apiName := containerNames(run, id)
 	h := &Harness{
 		cfg:     cfg,
 		id:      id,
-		etcd:    "xkms-k8s-etcd-" + id,
-		api:     "xkms-k8s-apiserver-" + id,
+		etcd:    etcdName,
+		api:     apiName,
 		port:    ports[0],
 		peer:    peer,
 		baseURL: "https://127.0.0.1:" + strconv.Itoa(ports[0]),
@@ -153,7 +218,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
-	etcdArgs := append([]string{"run", "--detach", "--name", h.etcd, "--label", harnessLabel + "=" + id},
+	etcdArgs := append(append([]string{"run", "--detach", "--name", h.etcd}, ownerLabels(run, id, peer)...),
 		h.networkArgs()...)
 	etcdArgs = append(etcdArgs, "--tmpfs", "/var/lib/etcd", "--entrypoint", "/usr/local/bin/etcd", cfg.Minor.EtcdImage,
 		"--name=harness",
@@ -168,7 +233,7 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		return nil, fmt.Errorf("start etcd: %w", err)
 	}
 
-	apiArgs := append([]string{"create", "--name", h.api, "--label", harnessLabel + "=" + id}, h.networkArgs()...)
+	apiArgs := append(append([]string{"create", "--name", h.api}, ownerLabels(run, id, peer)...), h.networkArgs()...)
 	apiArgs = append(apiArgs, h.mountArgs()...)
 	apiArgs = append(apiArgs, "--entrypoint", "/usr/local/bin/kube-apiserver", cfg.Minor.APIServerImage)
 	apiArgs = append(apiArgs, apiServerFlags(cfg, ports[0], ports[1])...)
@@ -380,38 +445,183 @@ func docker(ctx context.Context, args ...string) (string, error) {
 // peerContainer is the container whose network and mounts the harness's
 // containers share, or "" to use the host network.
 func peerContainer(ctx context.Context) (string, error) {
-	if v := os.Getenv(PeerContainerEnv); v != "" {
-		return v, nil
+	name := os.Getenv(PeerContainerEnv)
+	if name == "" {
+		if _, err := os.Stat("/.dockerenv"); err != nil {
+			return "", nil
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			return "", err
+		}
+		name = host
 	}
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		return "", nil
-	}
-	host, err := os.Hostname()
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.Id}}", name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the test runs in a container docker does not know as %q; set %s: %w", name, PeerContainerEnv, err)
 	}
-	if _, err := docker(ctx, "inspect", "--format", "{{.Id}}", host); err != nil {
-		return "", fmt.Errorf("the test runs in a container docker does not know by its hostname %q; set %s: %w", host, PeerContainerEnv, err)
-	}
-	return host, nil
+	return strings.TrimSpace(out), nil
 }
 
-// freePorts returns n distinct loopback ports that were free a moment ago.
-func freePorts(n int) ([]int, error) {
-	var ls []net.Listener
-	defer func() {
-		for _, l := range ls {
-			_ = l.Close()
+// reapOrphans removes every harness container whose peer container
+// (harnessPeerLabel) docker no longer has, or has exited or dead: the job
+// that ran the test in it has ended, and nothing else removes a container
+// that still runs. It selects by harnessPeerLabel alone, so it never touches
+// a container the harness did not start, and it removes nothing when docker
+// cannot say what became of a peer.
+func reapOrphans(ctx context.Context) error {
+	out, err := docker(ctx, "ps", "-a", "--filter", "label="+harnessPeerLabel,
+		"--format", `{{.ID}} {{.Label "`+harnessPeerLabel+`"}}`)
+	if err != nil {
+		return err
+	}
+	byPeer := map[string][]string{}
+	var peers []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
 		}
-	}()
-	ports := make([]int, 0, n)
-	for range n {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if _, ok := byPeer[f[1]]; !ok {
+			peers = append(peers, f[1])
+		}
+		byPeer[f[1]] = append(byPeer[f[1]], f[0])
+	}
+	for _, peer := range peers {
+		ended, err := peerEnded(ctx, peer)
 		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		if _, err := docker(ctx, append([]string{"rm", "-f", "-v"}, byPeer[peer]...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// peerEnded reports whether docker has no container peer, or has it exited
+// or dead.
+func peerEnded(ctx context.Context, peer string) (bool, error) {
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.State.Status}}", peer)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return true, nil
+		}
+		return false, err
+	}
+	switch strings.TrimSpace(out) {
+	case "exited", "dead":
+		return true, nil
+	}
+	return false, nil
+}
+
+// freePorts returns n distinct loopback ports that were free a moment ago and
+// that no other live harness of this process holds. The containers bind them
+// only later, after the probe listener is closed, so without the reservation
+// two harnesses started in parallel could be handed the same port.
+// portsMu guards reservedPorts, the loopback ports the live harnesses of this
+// process were handed (freePorts) and have not released (releasePorts).
+var (
+	portsMu       sync.Mutex
+	reservedPorts = map[int]bool{}
+)
+
+// maxPortProbes bounds how many ports one freePorts call probes.
+const maxPortProbes = 1000
+
+// lowestPort is the first port probePort draws from, above the well-known
+// ports and those most services listen on.
+const lowestPort = 10000
+
+// ephemeralRangeFile names the range the kernel draws a port from for a socket
+// that does not choose one (connect, or bind to port 0).
+const ephemeralRangeFile = "/proc/sys/net/ipv4/ip_local_port_range"
+
+// ephemeralLow returns the first port of the kernel's ephemeral range, or
+// 32768, at or below the first port of the common defaults, where the kernel
+// does not publish it.
+func ephemeralLow() (int, error) {
+	b, err := os.ReadFile(ephemeralRangeFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return 32768, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return 0, fmt.Errorf("%s holds %q, want two ports", ephemeralRangeFile, b)
+	}
+	return strconv.Atoi(f[0])
+}
+
+// probePort returns a loopback port the kernel reports free now, drawn from
+// below the ephemeral range: the containers bind it only after the probe
+// listener closes, and in that time the kernel hands an ephemeral port to any
+// socket that asks for one (a plugin connection, an image pull), never a port
+// outside the range. A variable, so a test can hand out a port twice as the
+// kernel may.
+var probePort = func() (int, error) {
+	lo, err := ephemeralLow()
+	if err != nil {
+		return 0, err
+	}
+	if lo <= lowestPort {
+		return 0, fmt.Errorf("the ephemeral port range starts at %d, at or below %d: no port outside it to probe", lo, lowestPort)
+	}
+	for range maxPortProbes {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(lo-lowestPort)))
+		if err != nil {
+			return 0, err
+		}
+		p := lowestPort + int(n.Int64())
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p)))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		return p, nil
+	}
+	return 0, fmt.Errorf("no free loopback port between %d and %d after %d probes", lowestPort, lo, maxPortProbes)
+}
+
+// releasePorts returns ports from freePorts for another harness to use.
+func releasePorts(ports []int) {
+	portsMu.Lock()
+	defer portsMu.Unlock()
+	for _, p := range ports {
+		delete(reservedPorts, p)
+	}
+}
+
+func freePorts(n int) ([]int, error) {
+	portsMu.Lock()
+	defer portsMu.Unlock()
+	ports := make([]int, 0, n)
+	unreserve := func() {
+		for _, p := range ports {
+			delete(reservedPorts, p)
+		}
+	}
+	for tries := 0; len(ports) < n; tries++ {
+		if tries >= maxPortProbes {
+			unreserve()
+			return nil, fmt.Errorf("no %d free loopback ports outside the %d reserved after %d probes", n, len(reservedPorts), tries)
+		}
+		p, err := probePort()
+		if err != nil {
+			unreserve()
 			return nil, err
 		}
-		ls = append(ls, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
+		if reservedPorts[p] {
+			continue
+		}
+		reservedPorts[p] = true
+		ports = append(ports, p)
 	}
 	return ports, nil
 }

@@ -20,7 +20,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,9 +36,7 @@ import (
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
-	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
 // unprivilegedRole names a role that is not a canonical go-qrdb role and so
@@ -123,35 +120,36 @@ func okHandler(ran *bool) grpc.UnaryHandler {
 // at build time.
 func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 	expected := map[string]qrdbsdk.Permission{
-		adminv1.AdminService_CreateTenant_FullMethodName:      "tenants:create",
-		adminv1.AdminService_UpdateTenant_FullMethodName:      "tenants:update",
-		adminv1.AdminService_DeleteTenant_FullMethodName:      "tenants:delete",
-		adminv1.AdminService_GetTenant_FullMethodName:         "tenants:read",
-		adminv1.AdminService_ListTenants_FullMethodName:       "tenants:list",
-		adminv1.AdminService_CreateEAB_FullMethodName:         "acme_eab:create",
-		adminv1.AdminService_DeleteEAB_FullMethodName:         "acme_eab:delete",
-		adminv1.AdminService_GetEAB_FullMethodName:            "acme_eab:read",
-		adminv1.AdminService_ListEABs_FullMethodName:          "acme_eab:list",
-		adminv1.AdminService_CreateTenantRole_FullMethodName:  "roles:create",
-		adminv1.AdminService_UpdateTenantRole_FullMethodName:  "roles:update",
-		adminv1.AdminService_DeleteTenantRole_FullMethodName:  "roles:delete",
-		adminv1.AdminService_GetTenantRole_FullMethodName:     "roles:read",
-		adminv1.AdminService_ListTenantRoles_FullMethodName:   "roles:list",
-		adminv1.AdminService_CreateTenantUser_FullMethodName:  "users:create",
-		adminv1.AdminService_UpdateTenantUser_FullMethodName:  "users:update",
-		adminv1.AdminService_DeleteTenantUser_FullMethodName:  "users:delete",
-		adminv1.AdminService_GetTenantUser_FullMethodName:     "users:read",
-		adminv1.AdminService_ListTenantUsers_FullMethodName:   "users:list",
-		adminv1.AdminService_RevokeCertificate_FullMethodName: "certs:revoke",
-		adminv1.AdminService_GetCertificate_FullMethodName:    "certs:read",
-		adminv1.AdminService_ListCertificates_FullMethodName:  "certs:list",
-		adminv1.AdminService_ListAccounts_FullMethodName:      "acme_accounts:list",
-		adminv1.AdminService_GetAccount_FullMethodName:        "acme_accounts:read",
-		adminv1.AdminService_DisableAccount_FullMethodName:    "acme_accounts:disable",
-		adminv1.AdminService_ListOrders_FullMethodName:        "acme_orders:list",
-		adminv1.AdminService_GetOrder_FullMethodName:          "acme_orders:read",
-		adminv1.AdminService_GetStatus_FullMethodName:         "admin:status",
-		adminv1.AdminService_GetStats_FullMethodName:          "admin:status",
+		adminv1.AdminService_CreateTenant_FullMethodName:       "tenants:create",
+		adminv1.AdminService_UpdateTenant_FullMethodName:       "tenants:update",
+		adminv1.AdminService_UpdateTenantStatus_FullMethodName: "tenants:update",
+		adminv1.AdminService_DeleteTenant_FullMethodName:       "tenants:delete",
+		adminv1.AdminService_GetTenant_FullMethodName:          "tenants:read",
+		adminv1.AdminService_ListTenants_FullMethodName:        "tenants:list",
+		adminv1.AdminService_CreateEAB_FullMethodName:          "acme_eab:create",
+		adminv1.AdminService_DeleteEAB_FullMethodName:          "acme_eab:delete",
+		adminv1.AdminService_GetEAB_FullMethodName:             "acme_eab:read",
+		adminv1.AdminService_ListEABs_FullMethodName:           "acme_eab:list",
+		adminv1.AdminService_CreateTenantRole_FullMethodName:   "roles:create",
+		adminv1.AdminService_UpdateTenantRole_FullMethodName:   "roles:update",
+		adminv1.AdminService_DeleteTenantRole_FullMethodName:   "roles:delete",
+		adminv1.AdminService_GetTenantRole_FullMethodName:      "roles:read",
+		adminv1.AdminService_ListTenantRoles_FullMethodName:    "roles:list",
+		adminv1.AdminService_CreateTenantUser_FullMethodName:   "users:create",
+		adminv1.AdminService_UpdateTenantUser_FullMethodName:   "users:update",
+		adminv1.AdminService_DeleteTenantUser_FullMethodName:   "users:delete",
+		adminv1.AdminService_GetTenantUser_FullMethodName:      "users:read",
+		adminv1.AdminService_ListTenantUsers_FullMethodName:    "users:list",
+		adminv1.AdminService_RevokeCertificate_FullMethodName:  "certs:revoke",
+		adminv1.AdminService_GetCertificate_FullMethodName:     "certs:read",
+		adminv1.AdminService_ListCertificates_FullMethodName:   "certs:list",
+		adminv1.AdminService_ListAccounts_FullMethodName:       "acme_accounts:list",
+		adminv1.AdminService_GetAccount_FullMethodName:         "acme_accounts:read",
+		adminv1.AdminService_DisableAccount_FullMethodName:     "acme_accounts:disable",
+		adminv1.AdminService_ListOrders_FullMethodName:         "acme_orders:list",
+		adminv1.AdminService_GetOrder_FullMethodName:           "acme_orders:read",
+		adminv1.AdminService_GetStatus_FullMethodName:          "admin:status",
+		adminv1.AdminService_GetStats_FullMethodName:           "admin:status",
 	}
 
 	for full, want := range expected {
@@ -199,26 +197,13 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 // ACME admin gRPC interceptor and MCP dispatcher authorize each AdminService
 // method with exactly the permission the unified xkmsd listener does: the
 // qrdb.v1.permission option of api/proto/admin.proto, which qrdb's chain
-// reads for the unified gRPC service and apimodule.AdminModule reports for
-// the unified MCP tools. A method gated differently on one listener than on
-// the other would let a grant reach it on one and not the other.
+// reads both for the unified gRPC service and for the MCP tools go-qrdb
+// derives from it. A method gated differently on one listener than on the
+// other would let a grant reach it on one and not the other.
 func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
 	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
 	assert.Equal(t, declared, adminRPCPermissions, "the standalone gate must be the descriptor option, as on the unified listener")
-
-	unified, err := apimodule.NewAdminModule(
-		func() http.Handler { return nil },
-		[]apimodule.AdminRoute{{Method: http.MethodGet, Path: "/api/v1/status", Permission: qrdbsdk.PermissionAdminStatus}},
-		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return nil }))
-	require.NoError(t, err)
-	unifiedMCP := unified.MCPToolPermissions()
-	require.Len(t, unifiedMCP, len(declared))
-	for _, md := range adminv1.AdminService_ServiceDesc.Methods {
-		full := "/" + adminv1.AdminService_ServiceDesc.ServiceName + "/" + md.MethodName
-		tool := mcptool.ToolName("admin." + strings.ToLower(md.MethodName[:1]) + md.MethodName[1:])
-		assert.Equal(t, adminRPCPermissions[full], unifiedMCP[tool], "%s is gated differently on the unified MCP surface", md.MethodName)
-	}
 }
 
 // TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates
@@ -348,6 +333,7 @@ func grpcPermCase(method string, p qrdbsdk.Permission, allowedRole, deniedRole s
 var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_CreateTenant_FullMethodName, auth.ResourceTenants, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{adminv1.AdminService_UpdateTenant_FullMethodName, auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_UpdateTenantStatus_FullMethodName, auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{adminv1.AdminService_DeleteTenant_FullMethodName, auth.ResourceTenants, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{adminv1.AdminService_GetTenant_FullMethodName, auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenants_FullMethodName, auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},

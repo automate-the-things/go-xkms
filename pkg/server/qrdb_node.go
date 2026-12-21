@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -29,7 +30,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/webui"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -212,6 +215,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// cannot latch nil. NOTE for the Phase 4 cutover: an RPC arriving during
 	// server composition reads s.xkmsService without synchronization; the
 	// cutover must publish it safely (or enable transports post-composition).
+	var gateRegistry atomic.Pointer[seal.BarrierRegistry]
 	moduleOpts := []apimodule.Option{
 		apimodule.WithSSHClient(func() sdkssh.Client { return s.ensureSSHClient() }),
 		apimodule.WithRESTServer(func() *rest.Server { return s.ModuleRESTServer() }),
@@ -219,6 +223,11 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// The unified surface applies the same cors policy as the REST
 		// router (#2329).
 		apimodule.WithCORS(s.corsOptions()),
+		// The tenant gate on every KeystoreService method, gRPC and the
+		// MCP tools go-qrdb derives from them: the registry adopted below
+		// once the node barrier is unsealed, published through an atomic
+		// because the node serves before this function returns.
+		apimodule.WithBarrierRegistry(gateRegistry.Load),
 	}
 	// Embedded web UI: registration is config-driven (assets are installed
 	// after construction via SetUIAssets and late-bind through the REST
@@ -275,6 +284,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
 	// the same condition as the cluster CA.
 	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
+	// Every verifiable log's head is signed by the CA key (row
+	// transparency-log), resolved once initializeCA binds the CA.
+	nodeOpts = append(nodeOpts, s.tlogHeadSignerOptions()...)
 
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
 	// standalone node; the -tags raft build hosts a clustered node when
@@ -313,6 +325,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		}
 		if registry := node.BarrierRegistry(); registry != nil {
 			s.barrierRegistry = registry
+			gateRegistry.Store(registry)
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
@@ -341,6 +354,34 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// identity nobody can authenticate as. New calls runFirstBoot once both are
 	// ready.
 	return nil
+}
+
+// tlogHeadSignerOptions passes the node a head signer over the CA key, so the
+// heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
+// type are signed by the CA. The node is built before the CA: the provider
+// resolves s.CA() on each use and answers *tlog.CAUnboundError until
+// initializeCA sets it. A server without a CA passes nothing.
+func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
+	provider := s.tlogHeadSignerProvider()
+	if provider == nil {
+		return nil
+	}
+	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
+}
+
+// tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the
+// node, over the CA s.CA() returns; nil for a server without a CA.
+func (s *Server) tlogHeadSignerProvider() *tlog.HeadSignerProvider {
+	if s.config.CA == nil {
+		return nil
+	}
+	return tlog.NewHeadSignerProvider(func(context.Context) (tlog.CA, error) {
+		trustedCA := s.CA()
+		if trustedCA == nil {
+			return nil, nil
+		}
+		return trustedCA, nil
+	})
 }
 
 // waitForClusterLeader blocks until the cluster elects a leader for the
