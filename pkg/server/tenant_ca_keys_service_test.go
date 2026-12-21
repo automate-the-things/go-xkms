@@ -25,6 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -51,9 +54,15 @@ func TestTenantCAKeys_OneInstanceForACMEAndXKMSService(t *testing.T) {
 
 	ctx := context.Background()
 	const tenantID = "tenant-one-instance"
-	tenants, err := admin.NewTenantAwareAdminService(nil, nil, nil, slog.Default(), "test")
+	// A tenant CA is made only in a tenant record it is listed in.
+	kv, err := kvadapter.New(storage.NewMemory())
+	require.NoError(t, err)
+	records, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	require.NoError(t, err)
+	tenants, err := admin.NewTenantAwareAdminService(nil, records, nil, slog.Default(), "test")
 	require.NoError(t, err)
 	tenants.SetTenantCAKeys(keys)
+	require.NoError(t, tenants.CreateTenantRecord(ctx, tenantID, "One Instance", nil))
 	_, err = tenants.CreateTenantRootCA(ctx, tenantID, admin.CreateTenantRootCARequest{CommonName: "One Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
 
