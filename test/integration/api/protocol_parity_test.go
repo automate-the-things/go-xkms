@@ -179,6 +179,15 @@ func TestProtocolParity_KeyLifecycle(t *testing.T) {
 					"--key-type", "ecdsa",
 				}
 				stdout, stderr, err := runner.RunCommandWithProtocol(t, protocol, args...)
+				if protocol == commands.ProtocolEmbedded {
+					// commands.ReasonEmbeddedNoKeyPolicies: the embedded
+					// service refuses the delete it cannot schedule.
+					if err == nil || !strings.Contains(stdout+stderr, commands.EmbeddedNoKeyPoliciesError) {
+						t.Fatalf("[%s] key delete: want the refusal %q (%s), got err=%v\nstdout: %s\nstderr: %s",
+							protocol, commands.EmbeddedNoKeyPoliciesError, commands.ReasonEmbeddedNoKeyPolicies, err, stdout, stderr)
+					}
+					return
+				}
 				if err != nil {
 					t.Logf("stdout: %s", stdout)
 					t.Logf("stderr: %s", stderr)

@@ -94,6 +94,17 @@ const (
 	// certificate storage only, with no key version (rotation) service.
 	ReasonEmbeddedNoKeyVersions = "embedded service installs no key version (rotation) service (sdk/go/embedded.go)"
 
+	// ReasonEmbeddedNoKeyPolicies: key delete schedules the deletion in the
+	// key-policy store (pkg/xkms/servicer_key.go DeleteKey), and refuses it
+	// without one. xkmsctl's embedded service (cmd/xkmsctl/config.go) sets
+	// no EmbeddedServiceConfig.KeyPolicies: the store needs a go-qrdb DAO
+	// factory (pkg/keypolicy.NewStore) the local CLI does not have.
+	ReasonEmbeddedNoKeyPolicies = "embedded service installs no key policy store, and key delete schedules the deletion there (sdk/go/embedded.go)"
+
+	// EmbeddedNoKeyPoliciesError is the refusal the embedded key delete
+	// returns (pkg/xkms.ErrKeyPoliciesNotConfigured).
+	EmbeddedNoKeyPoliciesError = "subsystem not configured: key policy store"
+
 	// ReasonEmbeddedNoAdmin, ReasonEmbeddedNoTenant, ReasonEmbeddedNoUser and
 	// ReasonEmbeddedNoCredential name the account and credential services
 	// sdk/go/embedded.go does not install.
