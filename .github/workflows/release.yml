@@ -1242,7 +1242,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm pkg set "version=${VERSION}"
           npm run build
-          tgz="$("$GITHUB_WORKSPACE/.release-tools/scripts/release-assets.sh" sdk "$VERSION" | head -n 1)"
+          # Read every name, then take the first: a `| head -n 1` closes the
+          # pipe while the script still writes, and pipefail fails the step.
+          mapfile -t sdk < <("$GITHUB_WORKSPACE/.release-tools/scripts/release-assets.sh" sdk "$VERSION")
+          tgz="${sdk[0]}"
           npm pack --pack-destination "$GITHUB_WORKSPACE"
           cd "$GITHUB_WORKSPACE"
           if [ ! -f "$tgz" ]; then
