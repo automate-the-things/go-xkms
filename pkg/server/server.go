@@ -2042,23 +2042,22 @@ func (s *Server) QRDBUserStore() *auth.QRDBUserStore {
 	if s.qrdbNode == nil {
 		return auth.NewQRDBUserStore(s.qrdbClient.Users())
 	}
-	return auth.NewQRDBServiceUserStore(nodeCertUsers{node: s.qrdbNode})
+	return auth.NewNodeServiceUserStore(nodeCertUsers(s.qrdbNode))
 }
 
-// nodeCertUsers resolves certificates through the embedded node's user
-// service, read at each lookup: the node publishes the service only once it
-// has completed boot, which a sealed node does after it is unsealed.
-type nodeCertUsers struct {
-	node *qrdbnode.Node
-}
-
-// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
-func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
-	users := n.node.UserService()
-	if users == nil {
-		return nil, ErrQRDBNodeNotServing
+// nodeCertUsers returns the embedded node's user service, read at each
+// lookup: the node publishes the service only once it has completed boot,
+// which a sealed node does after it is unsealed. A lookup before then fails
+// with ErrQRDBNodeNotServing. A module host passes the same function as
+// rest.HostConfig.CertUserService.
+func nodeCertUsers(node *qrdbnode.Node) func() auth.CertUserResolver {
+	return func() auth.CertUserResolver {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
-	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
 // ceremonyUsers returns the function giving the tenant-confined user

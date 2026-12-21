@@ -16,6 +16,8 @@ package server
 import (
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // Sentinel errors for static conditions.
@@ -53,7 +55,9 @@ var (
 
 	// ErrQRDBNodeNotServing is returned by a certificate lookup made before
 	// the embedded qrdb node has completed boot (a sealed node, for example).
-	ErrQRDBNodeNotServing = errors.New("server: the embedded qrdb node has not completed boot")
+	// It is the shared node store's error (auth.NewNodeServiceUserStore),
+	// the same one a module host's certificate lookup returns.
+	ErrQRDBNodeNotServing = auth.ErrNodeUserServiceNotServing
 
 	// ErrBootstrapCABundleUnavailable is returned by the GET /v1/ca/bootstrap
 	// provider before Start has computed the CA bundle.
