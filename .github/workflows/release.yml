@@ -1252,7 +1252,10 @@ jobs:
             echo "::error::npm pack did not produce ${tgz}"
             exit 1
           fi
-          if ! tar -tzf "$tgz" | grep -qx 'package/dist/index.js'; then
+          # List to a file, then search it: `tar | grep -q` closes the pipe at
+          # the first match and pipefail fails the step on tar's write error.
+          tar -tzf "$tgz" > "$RUNNER_TEMP/sdk-tarball.list"
+          if ! grep -qx 'package/dist/index.js' "$RUNNER_TEMP/sdk-tarball.list"; then
             echo "::error::${tgz} carries no dist/index.js"
             exit 1
           fi
