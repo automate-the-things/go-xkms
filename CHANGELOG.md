@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0-alpha] - 2026-12-21
+
+### Fixed
+
+- **The release's SDK pack step checks the tarball without closing a pipe early.** v0.68.1-alpha fixed the first early-closed pipe of the "Pack TypeScript SDK" step and failed on the second: `tar -tzf … | grep -qx package/dist/index.js` under `pipefail` ends `tar` with a write error once `grep` has its match, so the step reported a tarball that "carries no dist/index.js" and the release again shipped without `go-xkms-sdk-<version>.tgz` and `checksums.txt`. The step now lists the tarball to a file and searches the file (`.github/workflows/release.yml`); no other step of the release workflow pipes a command that keeps writing into `grep -q` or `head`.
+
 ### Added
 
 - **A module host resolves the PIV login user on the node's own User service.** `rest.HostConfig.CertUserService` carries the embedded go-qrdb node's user service (`Node.UserService`), and `POST /api/v1/auth/login/piv` resolves the certificate's user on it rather than on the host's go-qrdb client, which a node with authorization required refuses on that caller-less route (a valid certificate login answered 401). Only that lookup uses it. xkmsd and the module build the store with the one constructor `auth.NewNodeServiceUserStore`; a lookup before the node publishes the service fails with `auth.ErrNodeUserServiceNotServing`. Without the option the lookup is unchanged. (#3591)
