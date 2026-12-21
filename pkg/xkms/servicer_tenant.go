@@ -47,9 +47,11 @@ type TenantRecords interface {
 	// PrepareTenantRelease reads the inventory of the CA data kept for a
 	// tenant about to be deleted (roles, CA material) and removes nothing.
 	// The returned release removes it, best-effort, and is called only
-	// after the tenant's deletion has committed.
+	// after the tenant's deletion has committed. It removes nothing a
+	// tenant made again under the ID meanwhile holds.
 	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
-	// DeleteTenantRecord removes the record of a deleted tenant.
+	// DeleteTenantRecord removes the record of a deleted tenant, never that
+	// of a tenant made again under the ID.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
 

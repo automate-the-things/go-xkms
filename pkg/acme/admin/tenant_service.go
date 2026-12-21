@@ -433,8 +433,32 @@ func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tena
 	}
 	caIDs := s.tenantCAKeyInventory(ctx, tenantID)
 	return func(ctx context.Context) {
+		// The ID is reusable: a tenant made again under it once the
+		// deletion committed holds what is kept under the ID now, and the
+		// deleted tenant's release would purge it.
+		if s.tenantLiveAgain(ctx, tenantID) {
+			s.logger.Warn("tenant made again under a deleted tenant's ID: release skipped",
+				slog.String("tenant_id", tenantID))
+			return
+		}
 		s.releaseTenant(ctx, tenantID, roleIDs, caIDs)
 	}
+}
+
+// tenantLiveAgain reports whether go-qrdb holds a tenant under tenantID
+// after a deletion of it committed, that is a tenant made again under the
+// ID. An answer that cannot be read counts as live, so nothing is removed on
+// doubt; what a deleted tenant leaves is removed before a tenant is made
+// again under the ID (purgeTenantACME, and the leftover CA key sweep).
+func (s *TenantAwareAdminService) tenantLiveAgain(ctx context.Context, tenantID string) bool {
+	if s.tenantSvc == nil {
+		return false
+	}
+	_, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if err == nil {
+		return true
+	}
+	return !errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)
 }
 
 // releaseTenant removes the roles and CA keys of the inventory
@@ -455,16 +479,23 @@ func (s *TenantAwareAdminService) releaseTenant(ctx context.Context, tenantID st
 
 	// A tenant made again under the same ID must not inherit the deleted
 	// tenant's ACME accounts or its external account binding records.
+	// Each removal first checks the ID was not taken again meanwhile.
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return
+	}
 	s.releaseTenantACME(ctx, tenantID)
 
 	// Remove the tenant's CA keys from the backend, then the cache.
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return
+	}
 	s.releaseTenantCAKeys(ctx, tenantID, caIDs)
 	s.mu.Lock()
 	delete(s.tenantCAs, tenantID)
 	s.mu.Unlock()
 
 	// Clean up tenant CA data from KV storage
-	if s.qrdbService != nil && s.qrdbService.KV() != nil {
+	if s.qrdbService != nil && s.qrdbService.KV() != nil && !s.tenantLiveAgain(ctx, tenantID) {
 		// Delete CA metadata stored in KV
 		caPrefix := fmt.Sprintf("tenants/%s/cas/", tenantID)
 		keys, err := s.qrdbService.KV().List(ctx, caPrefix)
@@ -587,7 +618,11 @@ func deleteEach[T qrdbsdk.Entity](ctx context.Context, d qrdbsdk.GenericDAO[T], 
 }
 
 // DeleteTenantRecord removes the CA record of a tenant already deleted from
-// go-qrdb. A tenant without a record has nothing to remove.
+// go-qrdb. A tenant without a record has nothing to remove. The record a
+// tenant made again under the ID has saved is its own and is kept: the
+// record is read first and then go-qrdb is asked whether a tenant holds the
+// ID (a record is saved only after its tenant is made), and the delete is
+// conditional on the record read, so a record saved in between is kept too.
 func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenantID string) error {
 	if s.tenantDAO == nil {
 		return nil
@@ -599,7 +634,10 @@ func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenant
 		}
 		return caerrors.StorageFailureError("admin: failed to load tenant record for deletion: %s", err)
 	}
-	if err := s.tenantDAO.Delete(ctx, tenant); err != nil {
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return nil
+	}
+	if _, err := s.tenantDAO.DeleteIfMatch(ctx, tenant); err != nil {
 		return caerrors.StorageFailureError("admin: failed to delete tenant record: %s", err)
 	}
 	return nil

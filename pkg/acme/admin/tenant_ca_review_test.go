@@ -395,3 +395,54 @@ func TestTenantCA_ConcurrentIntermediatesAcrossReplicasAreKept(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{intA.ID, intB.ID}, ids, "an intermediate another replica created meanwhile is kept")
 }
+
+// recreatingDeleteTenants is a tenant service on which, right after a
+// deletion commits, another replica makes a tenant again under the ID.
+type recreatingDeleteTenants struct {
+	*fakeTenantServicer
+	after func()
+}
+
+func (d recreatingDeleteTenants) DeleteTenant(ctx context.Context, tenantID string) error {
+	err := d.fakeTenantServicer.DeleteTenant(ctx, tenantID)
+	if err == nil {
+		d.after()
+	}
+	return err
+}
+
+// TestTenantCA_DeleteKeepsTenantMadeAgainUnderTheID: a tenant made again
+// under the ID between the deletion's commit and its release keeps its
+// record and its root CA key; the deleted tenant's release removes neither.
+func TestTenantCA_DeleteKeepsTenantMadeAgainUnderTheID(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "reused"
+	f := newTenantCARestartFixture(t)
+	tenants := newFakeTenantServicer()
+
+	svcA, _ := f.lifetime(t)
+	svcA.SetTenantService(tenants)
+	_, err := svcA.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Old"})
+	require.NoError(t, err)
+	_, err = svcA.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Old Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	svcB, keysB := f.lifetime(t)
+	svcB.SetTenantService(tenants)
+	var errB error
+	svcA.SetTenantService(recreatingDeleteTenants{fakeTenantServicer: tenants, after: func() {
+		if _, errB = svcB.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "New"}); errB != nil {
+			return
+		}
+		_, errB = svcB.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "New Root", KeyAlgorithm: "ECDSA"})
+	}})
+	require.NoError(t, svcA.DeleteTenant(ctx, tenantID))
+	require.NoError(t, errB)
+
+	record, err := svcB.TenantRecord(ctx, tenantID)
+	require.NoError(t, err)
+	require.NotNil(t, record, "the deleted tenant's cleanup removed the record of the tenant made again")
+	require.NotNil(t, record.RootCA)
+	_, err = keysB.CASigner(ctx, tenantID, kms.TenantRootCAID)
+	require.NoError(t, err, "the deleted tenant's release removed the root key of the tenant made again")
+}
