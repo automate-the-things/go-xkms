@@ -3185,6 +3185,21 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
+	// A request the resolved profile refuses, or a lifetime above its
+	// maximum, is refused here: CreateCSR below may generate and persist a
+	// key, and a key left behind by a refusal has no issued-key record to
+	// clean it up by.
+	if resolvedProfile != nil {
+		if validator, ok := resolvedProfile.(requestValidator); ok {
+			if err := validator.validateRequest(request); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := resolveLifetime(resolvedProfile, 0, request.Valid); err != nil {
+			return nil, err
+		}
+	}
+
 	// Hold the name and the key from the existence check until the issued
 	// key is recorded, so a revocation cleanup under the same name or key
 	// waits for this issuance and then sees what it published.
