@@ -164,6 +164,10 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 				writeError(w, common.MalformedError("Invalid external account binding format", nil))
 			case caerrors.IsType(err, caerrors.Unauthorized):
 				writeError(w, common.Unauthorized(err.Error()))
+			case caerrors.IsType(err, caerrors.StorageFailure):
+				// The binding store could not be read: the client may
+				// retry once it is back.
+				writeError(w, common.ServerInternal("External account binding could not be checked"))
 			default:
 				writeError(w, common.Unauthorized("Invalid external account binding"))
 			}
@@ -181,6 +185,15 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 			verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
 			var verifyErr error
 			verifiedBinding, verifyErr = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
+			if caerrors.IsType(verifyErr, caerrors.StorageFailure) {
+				// A binding that was supplied but cannot be checked is
+				// not dropped: the account would be saved unbound, and a
+				// retry would return it without checking the binding.
+				// The client retries once the store is back.
+				s.logger.Error("external account binding could not be checked", "error", verifyErr.Error())
+				writeError(w, common.ServerInternal("External account binding could not be checked"))
+				return
+			}
 			if verifyErr != nil {
 				// The binding is optional here, so verification failure
 				// does not fail the request, but it's still reported: an

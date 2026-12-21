@@ -79,8 +79,15 @@ func (l *bindingLookup) storeFor(kid string) (qrdbsdk.GenericDAO[*entities.Exter
 	}
 	tenantFactory, err := tenantAware.ForTenant(tenantID)
 	if err != nil {
-		// An ID no tenant store accepts names no binding.
-		return nil, "", errBindingNotFound
+		// An ID no tenant store accepts names no binding. Any other error
+		// is the store's (unavailable, say) and is returned as it is: a
+		// binding that cannot be checked is never read as one that is not
+		// there.
+		var invalid qrdbsdk.DAOInvalidConfigError
+		if errors.As(err, &invalid) {
+			return nil, "", errBindingNotFound
+		}
+		return nil, "", err
 	}
 	dao, err := tenantFactory.ExternalAccountBindingDAO()
 	return dao, tenantID, err
