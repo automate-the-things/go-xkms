@@ -374,9 +374,9 @@ type Server struct {
 	// TrustedCA is not the cluster CA (see trustedCAIsClusterCA).
 	clusterCAKeyProvider *clustercapkg.KeyProvider
 
-	// headSignerProvider signs verifiable-log checkpoints with the CA key;
-	// built with the node, bound to the cluster CA identity of the
-	// TrustedCA once the CA is built (bindCAProviders).
+	// headSignerProvider signs verifiable-log checkpoints with the key of
+	// the CA s.CA() returns; built with the node (tlogHeadSignerOptions),
+	// it answers *tlog.CAUnboundError until initializeCA sets the CA.
 	headSignerProvider *tlog.HeadSignerProvider
 
 	// tenantService is the node's go-qrdb TenantService, built over the
@@ -2638,13 +2638,9 @@ func (s *Server) initializeHealth() error {
 	return nil
 }
 
-// initializeCA creates and initializes a Certificate Authority from config.
-// If config.CA is nil, the CA is not configured and initialization is skipped.
-// On first startup (no existing CA data), Init() creates new root/intermediate certificates.
-// On subsequent startups, Load() restores the CA from stored certificates and keys.
 // transparencyLog returns the appender the CA writes its transparency-log
 // entries through: the node's verifiable logs of the system tenant, signed
-// by the key headSignerProvider binds. It is nil, and the CA appends
+// by the CA key headSignerProvider resolves. It is nil, and the CA appends
 // nothing, when the node has no verifiable-log service (built without
 // qrdb_vlog) or no head signer.
 func (s *Server) transparencyLog() tlog.Appender {
@@ -2663,6 +2659,10 @@ func (s *Server) transparencyLog() tlog.Appender {
 	})
 }
 
+// initializeCA creates and initializes a Certificate Authority from config.
+// If config.CA is nil, the CA is not configured and initialization is skipped.
+// On first startup (no existing CA data), Init() creates new root/intermediate certificates.
+// On subsequent startups, Load() restores the CA from stored certificates and keys.
 func (s *Server) initializeCA() error {
 	if s.config.CA == nil {
 		return nil

@@ -93,7 +93,7 @@ func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cfg.Keys == nil {
-		return ErrCANotBound
+		return &CAUnboundError{}
 	}
 	typ, err := a.cfg.Keys.KeyType(ctx)
 	if err != nil {

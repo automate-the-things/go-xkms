@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -51,17 +52,11 @@ type fakeClient struct{ v *fakeVlog }
 
 func (c fakeClient) Vlog() transport.VlogClient { return c.v }
 
-type appenderCA struct{ s *ecdsa.PrivateKey }
-
-func (c appenderCA) Signer(context.Context) (crypto.Signer, error) { return c.s, nil }
-
 func newBoundProvider(t *testing.T) *HeadSignerProvider {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	p := NewHeadSignerProvider()
-	require.NoError(t, p.Bind(appenderCA{s: k}))
-	return p
+	return NewHeadSignerProvider(fixedCA(newTestCA(t, "appender-ca", k)))
 }
 
 func TestNodeAppender_CreatesMissingLogThenAppendsOneEntry(t *testing.T) {
@@ -99,11 +94,18 @@ func TestNodeAppender_ExistingLogSkipsCreate(t *testing.T) {
 }
 
 func TestNodeAppender_UnboundCAFails(t *testing.T) {
-	fv := &fakeVlog{exists: map[string]bool{}}
-	a := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: NewHeadSignerProvider()})
-	err := a.Append(context.Background(), LogIssuance, []byte("e"))
-	require.ErrorIs(t, err, ErrCANotBound)
-	require.Empty(t, fv.appended)
+	unbound := NewHeadSignerProvider(func(context.Context) (CA, error) { return nil, nil })
+	for name, keys := range map[string]KeyTypeSource{"unbound provider": unbound, "no key source": nil} {
+		t.Run(name, func(t *testing.T) {
+			fv := &fakeVlog{exists: map[string]bool{}}
+			a := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: keys})
+			err := a.Append(context.Background(), LogIssuance, []byte("e"))
+			var unboundErr *CAUnboundError
+			require.ErrorAs(t, err, &unboundErr)
+			require.Empty(t, fv.created)
+			require.Empty(t, fv.appended)
+		})
+	}
 }
 
 func TestNodeAppender_ContextErrorFails(t *testing.T) {
@@ -127,8 +129,7 @@ func TestNodeAppender_UnsupportedKeyAppendsNothing(t *testing.T) {
 	require.NoError(t, err)
 	for name, key := range map[string]crypto.Signer{"RSA": rsaKey, "ECDSA P-384": p384} {
 		t.Run(name, func(t *testing.T) {
-			p := NewHeadSignerProvider()
-			require.NoError(t, p.Bind(signerCA{s: key}))
+			p := NewHeadSignerProvider(fixedCA(newTestCA(t, "log-ca", key)))
 			_, kerr := p.KeyType(context.Background())
 			require.True(t, IsUnsupportedKey(kerr), "the provider reports the key unsupported: %v", kerr)
 
@@ -145,10 +146,41 @@ func TestNodeAppender_UnsupportedKeyAppendsNothing(t *testing.T) {
 func TestIsUnsupportedKey(t *testing.T) {
 	require.True(t, IsUnsupportedKey(&UnsupportedKeyError{Key: "RSA"}))
 	require.True(t, IsUnsupportedKey(fmt.Errorf("wrapped: %w", &UnsupportedKeyError{Key: "RSA"})))
-	require.False(t, IsUnsupportedKey(ErrCANotBound))
+	require.False(t, IsUnsupportedKey(&CAUnboundError{}))
 	require.False(t, IsUnsupportedKey(nil))
 }
 
-type signerCA struct{ s crypto.Signer }
+// KeyType reports the CA key's head signature type, refuses while no CA is
+// bound, and names a key go-qrdb cannot sign heads with as unsupported.
+func TestHeadSignerProvider_KeyType(t *testing.T) {
+	ctx := context.Background()
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
 
-func (c signerCA) Signer(context.Context) (crypto.Signer, error) { return c.s, nil }
+	typ, err := NewHeadSignerProvider(fixedCA(newTestCA(t, "ec-ca", ecKey))).KeyType(ctx)
+	require.NoError(t, err)
+	require.Equal(t, qrdbsdk.HeadSignatureECDSAP256SHA256, typ)
+
+	typ, err = NewHeadSignerProvider(fixedCA(newTestCA(t, "ed-ca", edKey))).KeyType(ctx)
+	require.NoError(t, err)
+	require.Equal(t, qrdbsdk.HeadSignatureEd25519, typ)
+
+	_, err = NewHeadSignerProvider(fixedCA(newTestCA(t, "rsa-ca", rsaKey))).KeyType(ctx)
+	var unsupported *UnsupportedKeyError
+	require.ErrorAs(t, err, &unsupported)
+	require.Equal(t, "rsa-ca", unsupported.CA)
+	require.Equal(t, "RSA-2048", unsupported.Key)
+
+	_, err = NewHeadSignerProvider(func(context.Context) (CA, error) { return nil, nil }).KeyType(ctx)
+	var unbound *CAUnboundError
+	require.ErrorAs(t, err, &unbound)
+
+	cause := errors.New("resolver down")
+	_, err = NewHeadSignerProvider(func(context.Context) (CA, error) { return nil, cause }).KeyType(ctx)
+	require.ErrorIs(t, err, cause)
+	require.False(t, IsUnsupportedKey(err))
+}

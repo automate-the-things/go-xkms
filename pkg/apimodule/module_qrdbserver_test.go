@@ -38,8 +38,8 @@ func TestModules_AreQRDBServerModules(t *testing.T) {
 	require.True(t, ok, "Module is a qrdbserver.ServiceModule")
 	_, ok = mod.(qrdbserver.ModuleAuthFallback)
 	require.True(t, ok, "Module is a qrdbserver.ModuleAuthFallback")
-	_, ok = mod.(qrdbserver.ModuleMCPToolPermissioner)
-	require.True(t, ok, "Module is a qrdbserver.ModuleMCPToolPermissioner")
+	_, ok = mod.(qrdbserver.ModuleTenantTargetAware)
+	require.True(t, ok, "Module is a qrdbserver.ModuleTenantTargetAware")
 
 	var adminMod any = admin
 	_, ok = adminMod.(qrdbserver.ServiceModule)

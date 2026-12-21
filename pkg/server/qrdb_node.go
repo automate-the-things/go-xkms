@@ -280,7 +280,6 @@ func (s *Server) initEmbeddedQRDBNode() error {
 
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
-	nodeOpts = append(nodeOpts, s.headSignerProviderOptions()...)
 	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
 	// the same condition as the cluster CA.
 	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
@@ -360,12 +359,15 @@ func (s *Server) initEmbeddedQRDBNode() error {
 // heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
 // type are signed by the CA. The node is built before the CA: the provider
 // resolves s.CA() on each use and answers *tlog.CAUnboundError until
-// initializeCA sets it. A server without a CA passes nothing.
+// initializeCA sets it. A server without a CA passes nothing. The provider is
+// kept in s.headSignerProvider: the CA's log appender reads the log key type
+// from it (transparencyLog).
 func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
 	provider := s.tlogHeadSignerProvider()
 	if provider == nil {
 		return nil
 	}
+	s.headSignerProvider = provider
 	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
 }
 

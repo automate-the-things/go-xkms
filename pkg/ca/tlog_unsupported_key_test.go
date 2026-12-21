@@ -103,7 +103,10 @@ func TestTlogHook_UnsupportedCAKeyKeepsIssuing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			vl := &countingVlog{}
-			provider := tlog.NewHeadSignerProvider()
+			// The head signer resolves the CA on each use and answers
+			// unbound until it is set, as the server's does.
+			var bound tlog.CA
+			provider := tlog.NewHeadSignerProvider(func(context.Context) (tlog.CA, error) { return bound, nil })
 			appender := tlog.NewNodeAppender(countingVlogClient{v: vl}, tlog.NodeAppenderConfig{Tenant: "system", Keys: provider})
 			c := newKeyedTlogHierarchyCA(t, keys(), appender)
 
@@ -111,7 +114,7 @@ func TestTlogHook_UnsupportedCAKeyKeepsIssuing(t *testing.T) {
 			// server does: the CA certificates' entries are deferred.
 			require.NoError(t, c.Init(ctx))
 			require.Equal(t, 2, deferredIssuanceCount(t, c), "root and intermediate entries wait for the log")
-			require.NoError(t, provider.Bind(c))
+			bound = c
 			_, err := provider.KeyType(ctx)
 			require.True(t, tlog.IsUnsupportedKey(err), "the CA key cannot sign a checkpoint: %v", err)
 			creates, appends := vl.creates, vl.appends
