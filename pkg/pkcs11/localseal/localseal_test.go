@@ -404,3 +404,35 @@ func TestController_Rekey_WrongOldPINWhileUnsealedSurfacesError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Error(t, ctrlNew.Unseal([]byte("new-pin")), "the new PIN must not open the barrier after a refused rekey")
 }
+
+// TestController_UnsealWrongPINWhileUnsealedSurfacesError pins that an
+// already-unsealed barrier is not proof the caller knows the PIN: Unseal with
+// a PIN that does not open the barrier is refused, the barrier stays as it
+// was, and the PIN that opens it is unchanged.
+func TestController_UnsealWrongPINWhileUnsealedSurfacesError(t *testing.T) {
+	base := storage.NewMemory()
+	ctx := context.Background()
+	ctrl, sealed, err := New(base, testRootKeyPath, nil)
+	require.NoError(t, err)
+	require.NoError(t, ctrl.Unseal([]byte("correct-pin")))
+	require.NoError(t, sealed.Put(ctx, "keys/priv", []byte("material")))
+
+	for _, pin := range [][]byte{[]byte("wrong-pin"), nil, {}} {
+		assert.Error(t, ctrl.Unseal(pin), "an unverified PIN must be refused by an unsealed barrier")
+		assert.False(t, ctrl.barrier.IsSealed(), "a refused PIN must leave an unsealed barrier unsealed")
+	}
+	require.NoError(t, ctrl.Unseal([]byte("correct-pin")), "the PIN that opens the barrier is still accepted")
+	require.NoError(t, ctrl.Seal())
+
+	ctrlOld, sealedOld, err := New(base, testRootKeyPath, nil)
+	require.NoError(t, err)
+	require.NoError(t, ctrlOld.Unseal([]byte("correct-pin")), "the PIN must still open the barrier")
+	got, err := sealedOld.Get(ctx, "keys/priv")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("material"), got)
+	require.NoError(t, ctrlOld.Seal())
+
+	ctrlWrong, _, err := New(base, testRootKeyPath, nil)
+	require.NoError(t, err)
+	assert.Error(t, ctrlWrong.Unseal([]byte("wrong-pin")), "the refused PIN must not open the barrier")
+}
