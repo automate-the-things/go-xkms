@@ -336,7 +336,6 @@ func TestTenantCA_NoRecordStoreMakesNoKey(t *testing.T) {
 	require.Error(t, err, "a root key was made with no record store to find it")
 }
 
-
 // interleavingWriteTenantDAO runs between once, just before its first record
 // write: another replica's update lands between this replica's read of the
 // record and its write.
