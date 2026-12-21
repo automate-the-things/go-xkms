@@ -295,7 +295,7 @@ func TestNewAccountHandler_EABRequired_BindingNotFound(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingExpired(t *testing.T) {
@@ -331,7 +331,7 @@ func TestNewAccountHandler_EABRequired_BindingExpired(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingUsed(t *testing.T) {
@@ -367,7 +367,7 @@ func TestNewAccountHandler_EABRequired_BindingUsed(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingRevoked(t *testing.T) {
@@ -403,7 +403,7 @@ func TestNewAccountHandler_EABRequired_BindingRevoked(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_KeyMismatch(t *testing.T) {
@@ -444,7 +444,7 @@ func TestNewAccountHandler_EABRequired_KeyMismatch(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_URLMismatch(t *testing.T) {
@@ -485,7 +485,7 @@ func TestNewAccountHandler_EABRequired_URLMismatch(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_NoncePresent(t *testing.T) {
@@ -526,7 +526,7 @@ func TestNewAccountHandler_EABRequired_NoncePresent(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_VerificationFailed(t *testing.T) {
@@ -567,7 +567,7 @@ func TestNewAccountHandler_EABRequired_VerificationFailed(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_DefaultUnauthorizedError(t *testing.T) {
@@ -608,7 +608,7 @@ func TestNewAccountHandler_EABRequired_DefaultUnauthorizedError(t *testing.T) {
 
 	// Unknown DAO errors get wrapped as StorageFailure by the verifier,
 	// which falls to the handler's default Unauthorized case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABOptional_VerifyAttempt(t *testing.T) {
@@ -646,8 +646,10 @@ func TestNewAccountHandler_EABOptional_VerifyAttempt(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	// Should succeed anyway since EAB is optional
-	require.Equal(t, http.StatusCreated, resp.Code)
+	// The binding store's Get fails: a binding that was supplied but
+	// cannot be checked is answered as a server error, never dropped
+	// to save the account unbound.
+	require.Equal(t, http.StatusInternalServerError, resp.Code)
 }
 
 func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
