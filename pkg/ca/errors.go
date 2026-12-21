@@ -18,6 +18,45 @@ var (
 
 	// ErrAlreadyInitialized indicates the CA has already been initialized.
 	ErrAlreadyInitialized = errors.New("ca: already initialized")
+
+	// ErrCAIncomplete is returned by Load when the store holds only part of
+	// the configured CA: the root certificate is stored but a later part
+	// (the root key, an intermediate certificate or an intermediate key) is
+	// missing, or the root certificate is missing while another configured
+	// certificate is stored. The accompanying detail names the missing part.
+	// It never satisfies errors.Is(_, ErrCertificateNotFound): a partly
+	// stored CA is not an empty store, and Init must not run over it.
+	ErrCAIncomplete = errors.New("ca: the stored certificate authority is incomplete")
+
+	// ErrCAStateExists is returned by Init when the store already holds a
+	// certificate of a configured identity (the root or any intermediate) or
+	// the root key. Init checks this before it writes anything, so it never
+	// creates a root over existing state. The accompanying detail names what
+	// is stored.
+	ErrCAStateExists = errors.New("ca: certificate authority state is already stored")
+
+	// ErrAwaitingIssuedCA is returned by Init and Load of a CA under an
+	// offline root (Identity.CertificateFile) while a child of the root
+	// still waits for the certificate the offline root signs, and joined
+	// with ErrNotInitialized by every operation that needs a working CA.
+	// It is a state, not a failed start: OfflineSigningRequests gives the
+	// requests and ImportIssuedCA takes the signed certificates.
+	ErrAwaitingIssuedCA = errors.New("ca: waiting for the certificates the offline root issues")
+
+	// ErrNotOfflineRoot is returned by OfflineSigningRequests and
+	// ImportIssuedCA on a CA whose root key is on this node.
+	ErrNotOfflineRoot = errors.New("ca: the root is not an offline root")
+
+	// ErrIssuedCARefused is returned by ImportIssuedCA when the certificate
+	// is not one the CA waits for: another key, another root, not a CA, a
+	// path length longer than the identity's, or outside its validity. The
+	// accompanying detail names the reason. Nothing is stored.
+	ErrIssuedCARefused = errors.New("ca: issued CA certificate refused")
+
+	// ErrOfflineRootCertificate is returned by Init when the offline root's
+	// certificate file cannot be read or is not a self-signed CA
+	// certificate for the root identity.
+	ErrOfflineRootCertificate = errors.New("ca: offline root certificate is not usable")
 )
 
 // CSR errors indicate issues with certificate signing requests.

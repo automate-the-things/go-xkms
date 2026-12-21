@@ -94,6 +94,8 @@ what.
 
 ## Where to go next
 
+- Reporting a device's boot stage by stage with a signed stage table:
+  [`stage-table.md`](stage-table.md)
 - The CSR route this gates, and its error responses on the wire:
   [`../certificate-authority/api.md`](../certificate-authority/api.md)
 - Generating an attestation to submit in the first place:

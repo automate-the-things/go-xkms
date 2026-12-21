@@ -227,6 +227,7 @@ const maxPendingEnrollments = 4096
 // pendingEnrollment is an enrollment awaiting its activation secret.
 type pendingEnrollment struct {
 	csr          *tpm2.TCG_CSR_IDEVID
+	vtpmEK       *VTPMEKRequest
 	request      *CertificateRequest
 	tenantID     string
 	secretDigest [sha256.Size]byte
@@ -236,6 +237,12 @@ type pendingEnrollment struct {
 	// (BeginAKActivation) certifies once the secret matches. Unset for a
 	// device enrollment.
 	akPublicKey crypto.PublicKey
+	// akEK is what the AK certificate records of the EK certificate
+	// BeginAKActivation verified and sealed the challenge to. It is
+	// computed there, so it holds no reference to the caller's input
+	// buffer: a caller reusing that buffer after Begin returns cannot
+	// change the EK the issued AK certificate names (#3523).
+	akEK *verifiedEK
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value

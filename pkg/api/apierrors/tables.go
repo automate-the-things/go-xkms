@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/symmetric"
@@ -38,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -145,6 +147,19 @@ var TrustRootSentinelClasses = []SentinelClass{
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel.
+	{qrdbsdk.ErrTenantMissing, ClassNotFound},
+}
+
+// CryptoPolicySentinelClasses classifies the errors the CryptoPolicy* verbs
+// return (pkg/cryptoagility/policystore).
+var CryptoPolicySentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	{xkms.ErrNilRequest, ClassInvalidArgument},
+	{xkms.ErrInvalidCryptoPolicy, ClassInvalidArgument},
+	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
+	// A caller reaching another tenant's policy, or a tenant writing the
+	// operator's, is refused with xkms.TenantBindingError, which unwraps to
+	// go-qrdb's unknown-tenant sentinel.
 	{qrdbsdk.ErrTenantMissing, ClassNotFound},
 }
 
@@ -608,6 +623,10 @@ func KeyVersionClassOf(err error) (Class, bool) {
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
+	// An RSA key outside the supported size range -- a wrapping key the
+	// caller supplied, or a source key a copy would carry -- is a request
+	// the caller can correct, whichever wrapper carries it.
+	{As[*types.RSAKeySizeError], ClassInvalidArgument},
 	{As[*keypolicy.InvalidRecordKeyError], ClassInvalidArgument},
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
