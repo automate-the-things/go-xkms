@@ -698,25 +698,27 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 		UpdatedAt: qt.UpdatedAt,
 	}
 	if s.tenantDAO != nil {
-		local, lerr := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if lerr != nil {
-			if !isNotFoundError(lerr) {
-				return nil, caerrors.StorageFailureError("admin: failed to load tenant linkage record: %s", lerr)
+		// The record is changed only as stored now, so a CA another
+		// replica linked meanwhile is kept.
+		local, err := s.updateTenantRecord(ctx, tenantID, func() *entities.Tenant {
+			return &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
+		}, func(local *entities.Tenant) error {
+			if local.Status == entities.TenantStatusDeleted {
+				return ErrTenantDeleted
 			}
-			local = &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
-		}
-		if local.Status == entities.TenantStatusDeleted {
+			local.Name = qt.Name
+			if req.Settings != nil {
+				local.Settings = tenantSettingsInfoToEntity(req.Settings)
+			}
+			local.UpdatedAt = time.Now()
+			return nil
+		})
+		switch {
+		case errors.Is(err, ErrTenantDeleted):
 			return nil, ErrTenantDeleted
-		}
-		local.Name = qt.Name
-		if req.Settings != nil {
-			local.Settings = tenantSettingsInfoToEntity(req.Settings)
-		}
-		local.UpdatedAt = time.Now()
-		if err := s.tenantDAO.Save(ctx, local); err != nil {
-			s.logger.Warn("failed to update tenant linkage record",
-				slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		} else {
+		case err != nil:
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant linkage record: %s", err)
+		default:
 			info = tenantEntityToInfo(local)
 			info.CreatedAt = qt.CreatedAt
 			info.UpdatedAt = qt.UpdatedAt
@@ -1030,10 +1032,79 @@ func (s *TenantAwareAdminService) caInventoryRecord(ctx context.Context, tenantI
 		name = qt.Name
 	}
 	record := newTenantEntity(tenantID, name, nil)
-	if err := s.tenantDAO.Save(ctx, record); err != nil {
+	stored, err := s.tenantDAO.SaveIfAbsent(ctx, record)
+	if err != nil {
 		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to write the tenant record: %s", err)
 	}
+	if !stored {
+		// Another writer made the record first: it is the one kept.
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil || tenant == nil {
+			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record: %v", err)
+		}
+		return tenant, nil
+	}
 	return record, nil
+}
+
+// tenantRecordUpdateAttempts bounds the rounds of a tenant record update that
+// keeps losing to concurrent writers.
+const tenantRecordUpdateAttempts = 16
+
+// errTenantRecordContended is returned when a tenant record update lost
+// every round to concurrent writers.
+var errTenantRecordContended = errors.New("admin: the tenant record kept changing under concurrent updates")
+
+// updateTenantRecord applies change to the stored record of tenantID and
+// writes it only while the store still holds the record change was applied
+// to (CompareAndSwap), so an update made meanwhile by another replica --
+// an intermediate CA it added, say -- is never overwritten: change runs
+// again on the record as it now is. A change error is returned as it is
+// and nothing is written. When there is no record, create (if not nil)
+// makes the one change is applied to, written only if still absent; a nil
+// create returns the store's not-found error.
+func (s *TenantAwareAdminService) updateTenantRecord(ctx context.Context, tenantID string, create func() *entities.Tenant, change func(*entities.Tenant) error) (*entities.Tenant, error) {
+	id := entities.StringToEntityID(tenantID)
+	for range tenantRecordUpdateAttempts {
+		expected, err := s.tenantDAO.Get(ctx, id)
+		if err != nil && (!isNotFoundError(err) || create == nil) {
+			return nil, err
+		}
+		if err != nil || expected == nil {
+			if create == nil {
+				return nil, fmt.Errorf("%w: tenant %s has no record", ErrTenantNotFound, tenantID)
+			}
+			next := create()
+			if err := change(next); err != nil {
+				return nil, err
+			}
+			stored, err := s.tenantDAO.SaveIfAbsent(ctx, next)
+			if err != nil {
+				return nil, err
+			}
+			if stored {
+				return next, nil
+			}
+			continue
+		}
+		// A second read is the copy change edits; expected stays as
+		// stored for the compare.
+		next, err := s.tenantDAO.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := change(next); err != nil {
+			return nil, err
+		}
+		swapped, err := s.tenantDAO.CompareAndSwap(ctx, expected, next)
+		if err != nil {
+			return nil, err
+		}
+		if swapped {
+			return next, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: tenant %s", errTenantRecordContended, tenantID)
 }
 
 func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenantID string, req CreateTenantRootCARequest) (*TenantRootCAInfo, error) {
@@ -1189,11 +1260,7 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	// Link the root in the tenant record, then cache it: a root the record
 	// does not name is not loaded after a restart, so it is not created.
 	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err != nil || tenant == nil {
-			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record for the root CA: %v", err)
-		}
-		tenant.RootCA = &entities.TenantRootCA{
+		rootCA := &entities.TenantRootCA{
 			CommonName:     cert.Subject.CommonName,
 			SerialNumber:   serialNumber.String(),
 			KeyAlgorithm:   req.KeyAlgorithm,
@@ -1203,8 +1270,11 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 			CreatedAt:      now,
 		}
-		tenant.UpdatedAt = now
-		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+		if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			tenant.RootCA = rootCA
+			tenant.UpdatedAt = now
+			return nil
+		}); err != nil {
 			return nil, caerrors.StorageFailureError("admin: failed to update tenant with root CA info: %s", err)
 		}
 	}
@@ -1396,10 +1466,6 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	// intermediate the record does not name is not loaded after a restart,
 	// so it is not created.
 	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err != nil || tenant == nil {
-			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record for the intermediate CA: %v", err)
-		}
 		intCA := &entities.TenantIntermediateCA{
 			ID:             caID,
 			CommonName:     cert.Subject.CommonName,
@@ -1413,31 +1479,36 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 			CreatedAt:      now,
 		}
-		// A CA of the same purpose whose key is missing is replaced by
-		// this one: it is revoked so that no selection picks it, and if it
-		// was the default the new CA takes its place.
-		defaultMissing := false
-		s.mu.RLock()
-		if entry := s.tenantCAs[tenantID]; entry != nil {
-			for _, ica := range tenant.IntermediateCAs {
-				if ica == nil || !entry.isMissing(ica.ID) {
-					continue
-				}
-				if ica.ID == tenant.DefaultIntermediateCAID {
-					defaultMissing = true
-				}
-				if ica.Purpose == req.Purpose && ica.Status == entities.CAStatusActive {
-					ica.Status = entities.CAStatusRevoked
+		// The record is updated only as stored now: an intermediate another
+		// replica added meanwhile is kept.
+		_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			// A CA of the same purpose whose key is missing is replaced by
+			// this one: it is revoked so that no selection picks it, and if it
+			// was the default the new CA takes its place.
+			defaultMissing := false
+			s.mu.RLock()
+			if entry := s.tenantCAs[tenantID]; entry != nil {
+				for _, ica := range tenant.IntermediateCAs {
+					if ica == nil || !entry.isMissing(ica.ID) {
+						continue
+					}
+					if ica.ID == tenant.DefaultIntermediateCAID {
+						defaultMissing = true
+					}
+					if ica.Purpose == req.Purpose && ica.Status == entities.CAStatusActive {
+						ica.Status = entities.CAStatusRevoked
+					}
 				}
 			}
-		}
-		s.mu.RUnlock()
-		tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
-		if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" || defaultMissing {
-			tenant.DefaultIntermediateCAID = caID
-		}
-		tenant.UpdatedAt = now
-		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+			s.mu.RUnlock()
+			tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
+			if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" || defaultMissing {
+				tenant.DefaultIntermediateCAID = caID
+			}
+			tenant.UpdatedAt = now
+			return nil
+		})
+		if err != nil {
 			return nil, caerrors.StorageFailureError("admin: failed to update tenant with intermediate CA info: %s", err)
 		}
 	}
@@ -1606,31 +1677,33 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 	// once the new status is committed, so a failed save neither reports
 	// success nor leaves a signer state the store does not hold.
 	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err != nil {
-			if qrdbsdk.IsDAONotFound(err) {
-				return ErrTenantNotFound
-			}
-			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: read tenant %s: %s", tenantID, err)
-		}
-		found := false
 		now := time.Now()
-		for _, ca := range tenant.IntermediateCAs {
-			if ca.ID == caID {
-				ca.Status = status
-				ca.UpdatedAt = now
-				found = true
-				break
+		_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			found := false
+			for _, ca := range tenant.IntermediateCAs {
+				if ca.ID == caID {
+					ca.Status = status
+					ca.UpdatedAt = now
+					found = true
+					break
+				}
 			}
-		}
-		if !found {
+			if !found {
+				return ErrTenantIntCANotFound
+			}
+			if status != "active" && tenant.DefaultIntermediateCAID == caID {
+				tenant.DefaultIntermediateCAID = ""
+			}
+			tenant.UpdatedAt = now
+			return nil
+		})
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrTenantNotFound), isNotFoundError(err):
+			return ErrTenantNotFound
+		case errors.Is(err, ErrTenantIntCANotFound):
 			return ErrTenantIntCANotFound
-		}
-		if status != "active" && tenant.DefaultIntermediateCAID == caID {
-			tenant.DefaultIntermediateCAID = ""
-		}
-		tenant.UpdatedAt = now
-		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+		default:
 			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: save tenant %s CA status: %s", tenantID, err)
 		}
 	}
@@ -1700,15 +1773,14 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 
 	// Update tenant entity
 	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
+		if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 			tenant.DefaultIntermediateCAID = caID
 			tenant.UpdatedAt = time.Now()
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant default CA",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
+			return nil
+		}); err != nil && !isNotFoundError(err) && !errors.Is(err, ErrTenantNotFound) {
+			s.logger.Warn("failed to update tenant default CA",
+				slog.String("tenant_id", tenantID),
+				slog.String("error", err.Error()))
 		}
 	}
 

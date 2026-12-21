@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -212,7 +213,8 @@ func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
 	require.Equal(t, newInt.ID, def.ID, "the default still names the CA with no key")
 }
 
-// failingSaveTenantDAO fails every Save while saveErr is set.
+// failingSaveTenantDAO fails every record write (Save and CompareAndSwap)
+// while saveErr is set.
 type failingSaveTenantDAO struct {
 	qrdbsdk.GenericDAO[*entities.Tenant]
 	saveErr error
@@ -223,6 +225,13 @@ func (d *failingSaveTenantDAO) Save(ctx context.Context, tenant *entities.Tenant
 		return d.saveErr
 	}
 	return d.GenericDAO.Save(ctx, tenant)
+}
+
+func (d *failingSaveTenantDAO) CompareAndSwap(ctx context.Context, expected, next *entities.Tenant) (bool, error) {
+	if d.saveErr != nil {
+		return false, d.saveErr
+	}
+	return d.GenericDAO.CompareAndSwap(ctx, expected, next)
 }
 
 // Review finding 5: a status change the tenant record did not take is an
@@ -325,4 +334,65 @@ func TestTenantCA_NoRecordStoreMakesNoKey(t *testing.T) {
 	require.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
 	_, err = keys.CASigner(ctx, tenantID, kms.TenantRootCAID)
 	require.Error(t, err, "a root key was made with no record store to find it")
+}
+
+
+// interleavingWriteTenantDAO runs between once, just before its first record
+// write: another replica's update lands between this replica's read of the
+// record and its write.
+type interleavingWriteTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	once    sync.Once
+	between func()
+}
+
+func (d *interleavingWriteTenantDAO) Save(ctx context.Context, tenant *entities.Tenant) error {
+	d.once.Do(d.between)
+	return d.GenericDAO.Save(ctx, tenant)
+}
+
+func (d *interleavingWriteTenantDAO) CompareAndSwap(ctx context.Context, expected, next *entities.Tenant) (bool, error) {
+	d.once.Do(d.between)
+	return d.GenericDAO.CompareAndSwap(ctx, expected, next)
+}
+
+// TestTenantCA_ConcurrentIntermediatesAcrossReplicasAreKept: two replicas
+// sharing the tenant record store each create an intermediate, the second
+// one's landing between the first's read of the record and its write. Both
+// intermediates stay in the durable inventory.
+func TestTenantCA_ConcurrentIntermediatesAcrossReplicasAreKept(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "replicas"
+	f := newTenantCARestartFixture(t)
+
+	svcA, _ := f.lifetime(t)
+	_, err := svcA.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Replicas"})
+	require.NoError(t, err)
+	_, err = svcA.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Replicas Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	svcB, _ := f.lifetime(t)
+	var intB *TenantIntCAInfo
+	var errB error
+	svcA.tenantDAO = &interleavingWriteTenantDAO{GenericDAO: svcA.tenantDAO, between: func() {
+		intB, errB = svcB.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+			CommonName: "Replica B Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+		})
+	}}
+	intA, err := svcA.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Replica A Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+	require.NoError(t, errB)
+	require.NotNil(t, intB)
+
+	dao, err := f.factory.TenantDAO()
+	require.NoError(t, err)
+	record, err := dao.Get(ctx, entities.StringToEntityID(tenantID))
+	require.NoError(t, err)
+	ids := make([]string, 0, len(record.IntermediateCAs))
+	for _, ica := range record.IntermediateCAs {
+		ids = append(ids, ica.ID)
+	}
+	require.ElementsMatch(t, []string{intA.ID, intB.ID}, ids, "an intermediate another replica created meanwhile is kept")
 }
