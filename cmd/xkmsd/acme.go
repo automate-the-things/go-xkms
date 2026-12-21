@@ -766,7 +766,6 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	return r
 }
 
-
 // mountClusterSecretDelivery mounts the cluster CA secret-delivery endpoint
 // (POST clustercasdk.SecretDeliveryPath) on the ACME router. It reports false,
 // mounting nothing, when router is not the *mux.Router buildACMERouter
