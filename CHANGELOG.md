@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A module host resolves the PIV login user on the node's own User service.** `rest.HostConfig.CertUserService` carries the embedded go-qrdb node's user service (`Node.UserService`), and `POST /api/v1/auth/login/piv` resolves the certificate's user on it rather than on the host's go-qrdb client, which a node with authorization required refuses on that caller-less route (a valid certificate login answered 401). Only that lookup uses it. xkmsd and the module build the store with the one constructor `auth.NewNodeServiceUserStore`; a lookup before the node publishes the service fails with `auth.ErrNodeUserServiceNotServing`. Without the option the lookup is unchanged. (#3591)
+
 ## [0.68.1-alpha] - 2026-12-21
 
 ### Fixed
