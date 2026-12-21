@@ -383,6 +383,45 @@ func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
 	assert.NoError(t, err, "a live tenant's intermediate CA must stay readable")
 }
 
+
+// committedDeleteFailsCleanup is a tenant service whose deletion commits and
+// then reports an error from its cleanup, as go-qrdb's RemoveTenant of the
+// login keys after the identity is gone.
+type committedDeleteFailsCleanup struct {
+	*fakeTenantServicer
+}
+
+func (c committedDeleteFailsCleanup) DeleteTenant(ctx context.Context, tenantID string) error {
+	if err := c.fakeTenantServicer.DeleteTenant(ctx, tenantID); err != nil {
+		return err
+	}
+	return errTenantDeleteDown
+}
+
+// A tenant whose deletion committed in go-qrdb before its cleanup failed is
+// released all the same by the admin path: its CA keys and its record go.
+func TestTenantCA_CommittedDeleteWithCleanupErrorReleases(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-committed"
+
+	tenants := newFakeTenantServicer()
+	svc, keys := f.lifetime(t)
+	svc.SetTenantService(tenants)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Committed"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Committed Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+
+	svc.SetTenantService(committedDeleteFailsCleanup{tenants})
+	require.Error(t, svc.DeleteTenant(ctx, tenantID), "the cleanup error is still reported")
+	_, err = keys.CASigner(ctx, tenantID, kms.TenantRootCAID)
+	assert.ErrorIs(t, err, kms.ErrKeyNotFound, "a committed delete kept the root CA key")
+	record, err := svc.TenantRecord(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Nil(t, record, "a committed delete kept the tenant record")
+}
+
 // An intermediate CA's purpose becomes part of its backend key name, so a
 // purpose with a separator, or any character outside the strict set, is
 // refused before a key is made; a purpose of the set is accepted.

@@ -373,6 +373,13 @@ func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *
 // the service is the xkms.TenantRecords the core /api/v1/tenants routes
 // compose.
 func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, name string, settings *TenantSettingsInfo) error {
+	// The core tenant route makes the tenant here as createTenantQRDB does,
+	// so it removes what a tenant deleted earlier under the ID left behind
+	// the same way: the record is not saved, and the core route deletes the
+	// tenant again, until no account, order or binding under the ID remains.
+	if err := s.purgeTenantACME(ctx, id); err != nil {
+		return caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", id, err)
+	}
 	return s.saveTenantEntity(ctx, newTenantEntity(id, name, settings))
 }
 
@@ -798,12 +805,16 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 	release := s.PrepareTenantRelease(ctx, tenantID)
 
 	// Canonical deletion: hard delete of the tenant's identity record in qrdb.
-	if err := s.tenantSvc.DeleteTenant(ctx, tenantID); err != nil {
-		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+	deleteErr := s.tenantSvc.DeleteTenant(ctx, tenantID)
+	if deleteErr != nil && !tenantDeleteCommitted(ctx, s.tenantSvc, tenantID) {
+		if errors.Is(deleteErr, qrdbsdk.ErrTenantMissing) {
 			return ErrTenantNotFound
 		}
-		return caerrors.StorageFailureError("admin: failed to delete tenant: %s", err)
+		return caerrors.StorageFailureError("admin: failed to delete tenant: %s", deleteErr)
 	}
+	// A deletion that committed is released even when go-qrdb reported an
+	// error from cleanup after the commit (its login keys, say): a tenant
+	// made again under the ID inherits nothing.
 	release(ctx)
 
 	// Remove the local linkage row (best-effort: the tenant is already gone
@@ -813,9 +824,22 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 			slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
 	}
 
+	if deleteErr != nil {
+		return caerrors.StorageFailureError("admin: tenant deleted, but its cleanup failed: %s", deleteErr)
+	}
 	s.logger.Info("tenant deleted", slog.String("id", tenantID))
 
 	return nil
+}
+
+// tenantDeleteCommitted reports whether a tenant whose DeleteTenant returned
+// an error is gone all the same: the error then came from cleanup after the
+// deletion committed. A tenant that still reads, or that cannot be read, is
+// taken as not deleted. The core deletion path (XKMSService.DeleteTenant)
+// draws the same line.
+func tenantDeleteCommitted(ctx context.Context, svc qrdbsdk.ServiceTenantServicer, tenantID string) bool {
+	_, err := svc.GetTenant(ctx, tenantID)
+	return err != nil && (errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err))
 }
 
 // ListTenants lists, with pagination, the tenants the caller may see: every

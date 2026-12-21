@@ -62,6 +62,35 @@ func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	assert.Zero(t, countAll(t, orders), "an order left under the tenant ID passed to the new tenant")
 }
 
+
+// TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID: the core tenant
+// route, which saves the tenant's record through CreateTenantRecord, leaves
+// no account or order a failed cleanup left under the ID to the new tenant.
+func TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const reused = "tenant-leftover-core"
+
+	svc, _ := f.lifetime(t)
+	shared, err := f.factory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, shared.Save(ctx, &entities.ACMEAccount{ID: 211, TenantID: reused, Key: "k1"}))
+	orders, err := f.factory.OrderDAO(211)
+	require.NoError(t, err)
+	require.NoError(t, orders.Save(ctx, &entities.ACMEOrder{ID: 311, AccountID: 211, Status: "ready"}))
+	scoped, err := f.factory.ForTenant(reused)
+	require.NoError(t, err)
+	scopedAccounts, err := scoped.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, scopedAccounts.Save(ctx, &entities.ACMEAccount{ID: 212, TenantID: reused, Key: "k2"}))
+
+	require.NoError(t, svc.CreateTenantRecord(ctx, reused, "again", nil))
+
+	assert.Zero(t, countAll(t, shared), "an account left under the tenant ID passed to the new tenant")
+	assert.Zero(t, countAll(t, scopedAccounts), "an own-store account left under the tenant ID passed to the new tenant")
+	assert.Zero(t, countAll(t, orders), "an order left under the tenant ID passed to the new tenant")
+}
+
 // TestDeleteTenant_RemovesAccountOrders: deleting a tenant removes the
 // orders of its accounts with them.
 func TestDeleteTenant_RemovesAccountOrders(t *testing.T) {
