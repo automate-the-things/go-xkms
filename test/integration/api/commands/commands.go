@@ -1301,9 +1301,14 @@ func UserCommands() []CommandDefinition {
 			Description:    "Show user setup status",
 			RequiresServer: true,
 		}, ReasonEmbeddedNoUser),
-		chain("user-credentials", []string{"user", "credentials"}, "List a user's credentials"),
+		func() CommandDefinition {
+			def := chain("user-credentials", []string{"user", "credentials"}, "List a user's credentials")
+			def.SkipWhenOutputContains = []string{"has no credentials"}
+			def.SkipWhenReason = ReasonUserNoWebAuthnCredential
+			return def
+		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "abababababababababababababababababababababababababababababababab", Description: "SPKI SHA-256 thumbprint"},
+			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{
@@ -1360,10 +1365,11 @@ func AuthCommands() []CommandDefinition {
 }
 
 // CredentialCommands returns the credential family (cmd/xkmsctl/credential.go
-// and the verbs augmentCanonicalCredentialCmd adds in canonical.go).
+// and the verbs augmentCanonicalCredentialCmd adds in canonical.go). The
+// verbs call the REST credential routes, so they run on REST alone.
 func CredentialCommands() []CommandDefinition {
 	return []CommandDefinition{
-		limitToServer(CommandDefinition{
+		limitToREST(CommandDefinition{
 			Name: "credential-submit", Category: CategoryCredential,
 			Command:        []string{"credential", "submit"},
 			Description:    "Submit a backend credential",
@@ -1372,19 +1378,19 @@ func CredentialCommands() []CommandDefinition {
 				{Flag: "name", Value: "it-credential", Description: "Credential name"},
 				{Flag: "value", Value: "it-secret", Description: "Credential value"},
 			},
-		}, ReasonEmbeddedNoCredential),
-		limitToServer(CommandDefinition{
+		}, ReasonCredentialRESTOnly),
+		limitToREST(CommandDefinition{
 			Name: "credential-list", Category: CategoryCredential,
 			Command:        []string{"credential", "list"},
 			Description:    "List the credentials the server holds",
 			RequiresServer: true,
-		}, ReasonEmbeddedNoCredential),
-		limitToServer(CommandDefinition{
+		}, ReasonCredentialRESTOnly),
+		limitToREST(CommandDefinition{
 			Name: "credential-strategy", Category: CategoryCredential,
 			Command:        []string{"credential", "strategy"},
 			Description:    "Show the configured credential strategy",
 			RequiresServer: true,
-		}, ReasonEmbeddedNoCredential),
+		}, ReasonCredentialRESTOnly),
 		{
 			Name: "credential-rotate", Category: CategoryCredential,
 			Command:        []string{"credential", "rotate"},

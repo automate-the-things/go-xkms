@@ -53,7 +53,6 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 		{"tenant-create", []string{"tenant-show", "tenant-update-entitlements", "tenant-update-quotas", "tenant-delete"}, ReasonEmbeddedNoTenant},
 		{"user-register", []string{"user-get", "user-update", "user-disable", "user-enable", "user-credentials", "user-bind-cert", "user-delete"}, ReasonEmbeddedNoUser},
 		{"oidc-create", []string{"oidc-import", "oidc-get", "oidc-token", "oidc-delete"}, ReasonEmbeddedNoOIDC},
-		{"credential-submit", nil, ReasonEmbeddedNoCredential},
 		{"admin-create", []string{"admin-get", "admin-disable", "admin-enable", "admin-delete"}, ReasonEmbeddedNoAdmin},
 	}
 	all := AllCommands()
