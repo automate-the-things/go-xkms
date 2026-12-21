@@ -222,6 +222,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **attestation-results** — per-layer attestation results with a trust vector and a class and proof per claim — [#2820](../../issues/2820) — open
 - **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — [#3550](../../issues/3550), [docs/plans/3550.md](docs/plans/3550.md) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — [#3551](../../issues/3551), [docs/plans/3551.md](docs/plans/3551.md) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`
+- **publisher-identity** — a publisher certificate for a DNS name, issued on DNS-01, with its key in a KMS backend; consumer go-quicbaas — [#3556](../../issues/3556), [docs/publisher-identity/](docs/publisher-identity/) — open
+- **package-signing** — package manifests signed and verified by the image-signing service, each release in the transparency log; consumer go-quicbaas — [#3557](../../issues/3557), [docs/package-signing/](docs/package-signing/) — blocked: `publisher-identity`, `image-signing`, `transparency-log`
+- **key-ring-namespaces** — keys under a plugin's prefix usable only by its identity, destroyed together on uninstall; consumer go-quicbaas — [#3558](../../issues/3558), [docs/key-ring-namespaces/](docs/key-ring-namespaces/) — blocked: `attested-key-release`
+- **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3559](../../issues/3559), [docs/plans/3559.md](docs/plans/3559.md) — open
 
 ## Future
 

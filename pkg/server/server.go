@@ -136,10 +136,20 @@ func noiseStopDrained(stopErr error) bool {
 
 // Server represents the unified xkms server that runs all protocols
 type Server struct {
-	config       *config.Config
-	mu           sync.RWMutex
-	backends     map[string]xkms.Backend
-	keyProviders map[string]types.KeyProvider
+	config *config.Config
+	mu     sync.RWMutex
+	// startOnce runs Start's setup once and startErr holds its result: a
+	// repeated or concurrent Start waits for that setup and returns the same
+	// result, without initialising metrics or starting goroutines again.
+	// Running them twice replaced the metrics resource collector and put a
+	// second metrics server on the listener that Shutdown never stopped.
+	startOnce sync.Once
+	startErr  error
+	// shutdownCalled is set when Shutdown begins, so a later Start reports
+	// ErrServerShutdown instead of the first Start's result.
+	shutdownCalled atomic.Bool
+	backends       map[string]xkms.Backend
+	keyProviders   map[string]types.KeyProvider
 
 	// backendPIN holds the PKCS#11 backend PIN under the resolved
 	// backend_pin strategy (#2262); nil when no PKCS#11 backend is enabled.
@@ -3112,8 +3122,33 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
-// Start starts all enabled protocol servers
+// ErrServerShutdown is returned by Start once Shutdown has been called: a
+// server is not restarted after Shutdown.
+var ErrServerShutdown = errors.New("server: start after shutdown")
+
+// Start starts all enabled protocol servers. The setup runs once: a repeated
+// or concurrent call waits until the first call's setup has finished and
+// returns that call's result. A failed first Start is final: later calls
+// return the same error and never retry the setup; build a new Server to try
+// again. A panic during the setup is recovered and returned as the error.
+// Start after Shutdown returns ErrServerShutdown.
 func (s *Server) Start() error {
+	if s.shutdownCalled.Load() {
+		return ErrServerShutdown
+	}
+	s.startOnce.Do(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.startErr = fmt.Errorf("server: start panicked: %v", r)
+			}
+		}()
+		s.startErr = s.start()
+	})
+	return s.startErr
+}
+
+// start is Start's setup, run once per server by Start.
+func (s *Server) start() error {
 	s.logger.Info("Starting xkms server...")
 
 	// Initialize CA bundler from TLS configuration so REST, gRPC, and Noise
@@ -4222,6 +4257,7 @@ func (s *Server) Shutdown() error {
 	// bootstrap server and could destroy the same protected key twice. Now
 	// the first caller performs the shutdown and everyone receives its
 	// result.
+	s.shutdownCalled.Store(true)
 	s.shutdownOnce.Do(func() { s.shutdownErr = s.shutdown() })
 	return s.shutdownErr
 }
