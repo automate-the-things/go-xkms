@@ -14,6 +14,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -489,6 +491,63 @@ func TestMatrix_SliceETransports(t *testing.T) {
 // TestMatrix_CryptoPolicyFamily pins the crypto-policy cells: both get
 // scopes run on every server transport, set is a named skip, and embedded,
 // which installs no crypto policy store, names that reason.
+// TestMatrix_CredentialCellsRESTOnly: the credential verbs call the REST
+// credential routes over HTTPS, so their cells run on REST and every other
+// transport (where the CLI refuses the server URL's scheme) skips naming why.
+func TestMatrix_CredentialCellsRESTOnly(t *testing.T) {
+	defs := map[string]CommandDefinition{}
+	for _, def := range AllCommands() {
+		defs[def.Name] = def
+	}
+	for _, name := range []string{"credential-submit", "credential-list", "credential-strategy"} {
+		def, ok := defs[name]
+		if !ok {
+			t.Fatalf("no definition for %s", name)
+		}
+		for _, p := range CLIProtocols() {
+			r, skip := MatrixSkipReason(def, p, nil)
+			if p == ProtocolREST {
+				if skip {
+					t.Errorf("(%s, rest) skips: %s", name, r)
+				}
+				continue
+			}
+			if p == ProtocolEmbedded && !strings.Contains(r, "credential service (sdk/go/embedded.go)") {
+				t.Errorf("(%s, embedded): reason %q does not name the missing credential service", name, r)
+			}
+			if !skip || r != ReasonCredentialRESTOnly {
+				t.Errorf("(%s, %s): skip=%v reason=%q, want the REST-only reason", name, p, skip, r)
+			}
+		}
+	}
+}
+
+// TestMatrix_UserCredentialCells: user bind-cert passes a base64url SHA-256
+// SPKI thumbprint (the user store refuses any other form), and user
+// credentials names the no-WebAuthn-credential skip for the CLI's only
+// output on the fixture user.
+func TestMatrix_UserCredentialCells(t *testing.T) {
+	defs := map[string]CommandDefinition{}
+	for _, def := range AllCommands() {
+		defs[def.Name] = def
+	}
+	bind := defs["user-bind-cert"]
+	var thumb string
+	for _, a := range bind.RequiredArgs {
+		if a.Flag == "thumbprint" {
+			thumb = a.Value
+		}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(thumb)
+	if err != nil || len(raw) != sha256.Size {
+		t.Errorf("user-bind-cert --thumbprint %q is not a base64url SHA-256 digest (err=%v, %d bytes)", thumb, err, len(raw))
+	}
+	creds := defs["user-credentials"]
+	if !slices.Contains(creds.SkipWhenOutputContains, "has no credentials") || creds.SkipWhenReason != ReasonUserNoWebAuthnCredential {
+		t.Errorf("user-credentials: SkipWhenOutputContains=%v SkipWhenReason=%q, want the no-WebAuthn-credential skip", creds.SkipWhenOutputContains, creds.SkipWhenReason)
+	}
+}
+
 func TestMatrix_CryptoPolicyFamily(t *testing.T) {
 	if !slices.Contains(CommandFamilies(), CategoryCryptoPolicy) {
 		t.Fatalf("family %s is not in CommandFamilies", CategoryCryptoPolicy)
@@ -694,7 +753,8 @@ func TestMatrix_FixtureServicesDeclared(t *testing.T) {
 // TestMatrix_EmbeddedCellsNameMissingSubsystem checks the commands whose
 // service sdk/go/embedded.go does not wire (it installs key and certificate
 // storage only) skip on embedded with a reason naming that subsystem, and
-// still run on the server transports.
+// still run on the server transports. The credential verbs, which run on
+// REST alone, are TestMatrix_CredentialCellsRESTOnly's.
 func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 	cases := map[string]string{
 		"key-rotate":              "key version",
@@ -707,8 +767,6 @@ func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 		"admin-list":              "admin",
 		"tenant-list":             "tenant",
 		"user-list":               "user",
-		"credential-list":         "credential",
-		"credential-strategy":     "credential",
 		"admin-status":            "admin",
 		"user-status":             "user",
 		"oidc-list":               "OIDC",
