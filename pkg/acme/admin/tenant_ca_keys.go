@@ -76,7 +76,8 @@ func (s *TenantAwareAdminService) discardCAKey(ctx context.Context, tenantID, ca
 	if keys == nil {
 		return
 	}
-	if err := keys.DeleteCA(ctx, tenantID, caID); err != nil {
+	// A cancelled request still discards the key it made.
+	if err := keys.DeleteCA(context.WithoutCancel(ctx), tenantID, caID); err != nil {
 		s.logger.Error("failed to discard the key of a refused tenant CA",
 			slog.String("tenant_id", tenantID),
 			slog.String("ca_id", caID),

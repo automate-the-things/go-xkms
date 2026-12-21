@@ -57,6 +57,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
 		defaultIntCA: "int-1",
 	}
 	service.mu.Unlock()
+	saveTenantRecordWithIntermediates(t, service, "tenant-suspend", "int-1")
 
 	// Suspend the CA - should clear signer and default
 	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-suspend", "int-1", "suspended")

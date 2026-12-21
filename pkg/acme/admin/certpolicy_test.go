@@ -59,6 +59,7 @@ func newPolicyTestTenantService(t testing.TB) *TenantAwareAdminService {
 		tenantCAs: make(map[string]*tenantCAEntry),
 	}
 	svc.SetTenantCAKeys(newSoftwareTenantCAKeys(t))
+	withTenantRecordStore(t, svc)
 	return svc
 }
 

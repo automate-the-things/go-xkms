@@ -196,9 +196,11 @@ func TestTenantCA_StoreFailureRefused(t *testing.T) {
 	const tenantID = "tenant-store-fails"
 
 	svc, keys := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Store Fails"})
+	require.NoError(t, err)
 	svc.SetTenantCAKeys(failingCAKeys{TenantCAKeys: keys})
 
-	_, err := svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Refused Root", KeyAlgorithm: "ECDSA"})
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Refused Root", KeyAlgorithm: "ECDSA"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errCertStoreDown)
 

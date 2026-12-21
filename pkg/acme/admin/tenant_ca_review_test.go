@@ -16,6 +16,7 @@ package admin
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"testing"
@@ -255,4 +256,73 @@ func TestTenantCA_IntermediateStatusUpdateNeedsTheSave(t *testing.T) {
 	_, cert, err = svc.GetTenantSigningCA(ctx, tenantID)
 	require.NoError(t, err)
 	require.Equal(t, "Status Root", cert.Subject.CommonName)
+}
+
+// Review finding 8: a root key left by a creation that stopped before the
+// record linked it does not refuse the next creation.
+func TestTenantCA_UnlinkedRootKeyDoesNotBlockCreation(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-unlinked-root"
+
+	svc, keys := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Unlinked Root"})
+	require.NoError(t, err)
+	// The process stopped after the key was made, before the record named it.
+	_, err = keys.CreateCAKey(ctx, tenantID, kms.TenantRootCAID, x509.ECDSA)
+	require.NoError(t, err)
+
+	svc2, _ := f.lifetime(t)
+	svc2.SetTenantService(svc.tenantSvc)
+	_, err = svc2.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Retried Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err, "an unlinked root key refused the retry")
+	_, cert, err := svc2.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Retried Root", cert.Subject.CommonName)
+}
+
+// Review finding 10: a go-qrdb tenant with no ACME tenant record (made
+// before the ACME rows were) provisions a CA; its record is written then.
+func TestTenantCA_QRDBTenantWithoutRecordProvisions(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-pre-upgrade"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Pre Upgrade"})
+	require.NoError(t, err)
+	record, err := svc.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	require.NoError(t, err)
+	require.NoError(t, svc.tenantDAO.Delete(ctx, record))
+
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Upgraded Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err, "a go-qrdb tenant without an ACME record could not provision a root")
+	_, err = svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Upgraded Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+	record, err = svc.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	require.NoError(t, err)
+	require.NotNil(t, record.RootCA)
+	require.Len(t, record.IntermediateCAs, 1)
+
+	// A tenant go-qrdb does not hold is still not found.
+	_, err = svc.CreateTenantRootCA(ctx, "tenant-nowhere", CreateTenantRootCARequest{CommonName: "Nowhere", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantNotFound)
+}
+
+// Review finding 11: with no tenant record store, no tenant CA key is made:
+// the CA would not be found after a restart, and its key would refuse the
+// next creation.
+func TestTenantCA_NoRecordStoreMakesNoKey(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-no-store"
+
+	svc, keys := f.lifetime(t)
+	svc.tenantDAO = nil
+	_, err := svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Unstored Root", KeyAlgorithm: "ECDSA"})
+	require.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
+	_, err = keys.CASigner(ctx, tenantID, kms.TenantRootCAID)
+	require.Error(t, err, "a root key was made with no record store to find it")
 }

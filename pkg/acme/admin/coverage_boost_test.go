@@ -543,6 +543,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Revoke(t *testing.T) {
 		defaultIntCA: "int-1",
 	}
 	service.mu.Unlock()
+	saveTenantRecordWithIntermediates(t, service, "tenant-revoke", "int-1")
 
 	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-revoke", "int-1", "revoked")
 	require.NoError(t, err)

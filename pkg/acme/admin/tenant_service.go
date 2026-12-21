@@ -997,6 +997,45 @@ func (s *TenantAwareAdminService) parentIdentity(parentType string) *ca.Identity
 }
 
 // CreateTenantRootCA creates a root CA for a tenant.
+// caInventoryRecord returns the tenant record a new tenant CA is linked in.
+// It is read before any key is generated: a CA whose key exists but whose
+// record cannot be written is not found after a restart, and its key
+// blocks the next creation. With no record store no tenant CA is made. A
+// tenant go-qrdb holds whose ACME record was never written (one created
+// before the ACME rows were) gets its record here; a read error other than
+// absence is returned.
+func (s *TenantAwareAdminService) caInventoryRecord(ctx context.Context, tenantID string) (*entities.Tenant, error) {
+	if s.tenantDAO == nil {
+		return nil, fmt.Errorf("%w: no tenant record store holds the tenant CA inventory", ErrTenantCAKeysNotConfigured)
+	}
+	tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	if err == nil && tenant != nil {
+		return tenant, nil
+	}
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to read the tenant record: %s", err)
+	}
+	// Without go-qrdb's tenant service the record store is the tenant
+	// inventory itself, and the record is made here as before the ACME
+	// rows were required. With it, the tenant must exist there.
+	name := tenantID
+	if s.tenantSvc != nil {
+		qt, err := s.tenantSvc.GetTenant(ctx, tenantID)
+		if err != nil {
+			if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+				return nil, ErrTenantNotFound
+			}
+			return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to get tenant: %s", err)
+		}
+		name = qt.Name
+	}
+	record := newTenantEntity(tenantID, name, nil)
+	if err := s.tenantDAO.Save(ctx, record); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to write the tenant record: %s", err)
+	}
+	return record, nil
+}
+
 func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenantID string, req CreateTenantRootCARequest) (*TenantRootCAInfo, error) {
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
@@ -1061,6 +1100,22 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	keyAlgo, err := parseKeyAlgorithm(req.KeyAlgorithm)
 	if err != nil {
 		return nil, wrapInputError("key_algorithm", err.Error())
+	}
+
+	record, err := s.caInventoryRecord(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if record.RootCA == nil && !replacesMissing {
+		// The record names no root, so a root key under the tenant is what
+		// a creation that stopped before linking it left (a process exit,
+		// or a cancelled request whose cleanup did not run). It is removed,
+		// or it would refuse every later creation.
+		if keys := s.tenantCAKeys(); keys != nil {
+			if err := keys.DeleteCA(ctx, tenantID, kms.TenantRootCAID); err != nil {
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to remove an unlinked root CA key: %s", err)
+			}
+		}
 	}
 
 	// Generate the key in the key backend: no tenant CA key lives in memory.
@@ -1259,6 +1314,10 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	keyAlgo, err := parseKeyAlgorithm(req.KeyAlgorithm)
 	if err != nil {
 		return nil, wrapInputError("key_algorithm", err.Error())
+	}
+
+	if _, err := s.caInventoryRecord(ctx, tenantID); err != nil {
+		return nil, err
 	}
 
 	// Generate the intermediate's own key in the key backend.
