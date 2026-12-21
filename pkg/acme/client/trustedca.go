@@ -228,6 +228,12 @@ func (tca *TrustedCA) initialize() error {
 		if err != nil {
 			return caerrors.Wrap(caerrors.StorageFailure, err, "trustedca: failed to construct tenant-aware admin service: %s", err)
 		}
+		// The tenant CA keys come from the same KMS the handlers sign
+		// with; without them a tenant CA could not be created through
+		// the library.
+		if keys, ok := tca.kmsService.(kms.TenantCAKeys); ok {
+			tenantAwareAdminSvc.SetTenantCAKeys(keys)
+		}
 		tca.adminService = tenantAwareAdminSvc
 	} else {
 		// Single-tenant mode
