@@ -1244,9 +1244,14 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// Encode the certificate to PEM, followed by the issuing chain so the
 	// body matches the application/pem-certificate-chain media type it is
 	// served under (RFC 8555 §7.4.2).
-	if ekIssuerCert != nil {
+	switch {
+	case ekIssuerCert != nil:
 		pem = s.appendEndorsementChain(encodeCertificatePEM(cert.Raw), ekIssuerCert)
-	} else {
+	case issuerCert != nil:
+		// A tenant CA signed: the chain is that CA's and its parents',
+		// never the global CA's bundle, which lacks the tenant issuer.
+		pem = s.appendTenantIssuingChain(ctx, encodeCertificatePEM(cert.Raw), signingCAInfo, issuerCert)
+	default:
 		pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
 	}
 
@@ -2097,6 +2102,35 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 		return pem
 	}
 	return append(pem, bundle...)
+}
+
+
+// appendTenantIssuingChain appends the chain of the tenant CA that signed
+// the certificate(s) in pem: the issuer, then its parents up to a root. A
+// tenant root that signs is the whole chain; a tenant intermediate is
+// followed by the tenant root, or by the global CA's bundle when the global
+// CA is its parent. A parent that cannot be read is logged and left out, as
+// appendIssuingChain does: the certificate is already signed.
+func (s *RestService) appendTenantIssuingChain(ctx context.Context, pem []byte, signingCAInfo *entities.SigningCAInfo, issuer *x509.Certificate) []byte {
+	pem = append(pem, encodeCertificatePEM(issuer.Raw)...)
+	if signingCAInfo == nil || signingCAInfo.Type != entities.SigningCATypeIntermediate {
+		return pem
+	}
+	// The admin service signs an intermediate with the tenant root only
+	// when its parent type is "tenant"; any other parent is the global CA.
+	if signingCAInfo.IntermediateCA == nil || signingCAInfo.IntermediateCA.ParentType != "tenant" {
+		return s.appendIssuingChain(pem)
+	}
+	root, err := s.tenantIssuerCertificate(ctx, &entities.SigningCAInfo{
+		Type:     entities.SigningCATypeRoot,
+		TenantID: signingCAInfo.TenantID,
+	})
+	if err != nil {
+		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the root is unavailable",
+			"error", err, "tenant_id", signingCAInfo.TenantID)
+		return pem
+	}
+	return append(pem, encodeCertificatePEM(root.Raw)...)
 }
 
 // endorsementIssuerSource is the CA that names its TPM endorsement

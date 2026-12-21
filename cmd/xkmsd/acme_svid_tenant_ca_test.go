@@ -279,6 +279,26 @@ func TestACME_SVIDOrderUnderTenantCA(t *testing.T) {
 	if err := leaf.CheckSignatureFrom(issuer); err != nil {
 		t.Fatalf("the SVID is not signed by the tenant intermediate made before the restart: %v", err)
 	}
+	// A client that trusts only the tenant root builds the path from the
+	// chain the response carries: the tenant intermediate must be in it.
+	tenantRoot, err := second.srv.TenantCAKeys().CACertificate(context.Background(), svidE2ETenant, "root")
+	if err != nil {
+		t.Fatalf("tenant root certificate after restart: %v", err)
+	}
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(tenantRoot)
+	for _, c := range der[1:] {
+		ic, err := x509.ParseCertificate(c)
+		if err != nil {
+			t.Fatalf("parse chain certificate: %v", err)
+		}
+		intermediates.AddCert(ic)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		t.Fatalf("the SVID does not chain to the tenant root through the chain it was served with: %v", err)
+	}
 	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || !pub.Equal(&leafKey.PublicKey) {
 		t.Fatal("leaf does not carry the CSR's public key")
