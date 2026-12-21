@@ -1542,15 +1542,41 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		return ErrTenantIntCANotFound
 	}
 
-	// If suspending/revoking, remove from active signers
-	if status != "active" {
-		intCA.signer = nil
-		if entry.defaultIntCA == caID {
-			entry.defaultIntCA = ""
+	// The tenant record is written first, and its read and save errors are
+	// returned: the cache below, which decides what signs, changes only
+	// once the new status is committed, so a failed save neither reports
+	// success nor leaves a signer state the store does not hold.
+	if s.tenantDAO != nil {
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil {
+			if qrdbsdk.IsDAONotFound(err) {
+				return ErrTenantNotFound
+			}
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: read tenant %s: %s", tenantID, err)
+		}
+		found := false
+		now := time.Now()
+		for _, ca := range tenant.IntermediateCAs {
+			if ca.ID == caID {
+				ca.Status = status
+				ca.UpdatedAt = now
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ErrTenantIntCANotFound
+		}
+		if status != "active" && tenant.DefaultIntermediateCAID == caID {
+			tenant.DefaultIntermediateCAID = ""
+		}
+		tenant.UpdatedAt = now
+		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: save tenant %s CA status: %s", tenantID, err)
 		}
 	}
 
-	// Update status in KV storage
+	// The KV status key mirrors the record.
 	if s.qrdbService != nil && s.qrdbService.KV() != nil {
 		kvKey := fmt.Sprintf("tenants/%s/cas/%s/status", tenantID, caID)
 		if err := s.qrdbService.KV().Put(ctx, kvKey, []byte(status)); err != nil {
@@ -1559,26 +1585,11 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		}
 	}
 
-	// Update tenant entity
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			for _, ca := range tenant.IntermediateCAs {
-				if ca.ID == caID {
-					ca.Status = status
-					ca.UpdatedAt = time.Now()
-					break
-				}
-			}
-			if status != "active" && tenant.DefaultIntermediateCAID == caID {
-				tenant.DefaultIntermediateCAID = ""
-			}
-			tenant.UpdatedAt = time.Now()
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant CA status",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
+	// If suspending/revoking, remove from active signers
+	if status != "active" {
+		intCA.signer = nil
+		if entry.defaultIntCA == caID {
+			entry.defaultIntCA = ""
 		}
 	}
 

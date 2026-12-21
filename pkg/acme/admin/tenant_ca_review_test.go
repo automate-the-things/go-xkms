@@ -210,3 +210,49 @@ func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
 	require.NotNil(t, def)
 	require.Equal(t, newInt.ID, def.ID, "the default still names the CA with no key")
 }
+
+// failingSaveTenantDAO fails every Save while saveErr is set.
+type failingSaveTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	saveErr error
+}
+
+func (d *failingSaveTenantDAO) Save(ctx context.Context, tenant *entities.Tenant) error {
+	if d.saveErr != nil {
+		return d.saveErr
+	}
+	return d.GenericDAO.Save(ctx, tenant)
+}
+
+// Review finding 5: a status change the tenant record did not take is an
+// error, and the cached signer is left as the record holds it.
+func TestTenantCA_IntermediateStatusUpdateNeedsTheSave(t *testing.T) {
+	ctx := context.Background()
+	f := newTenantCARestartFixture(t)
+	const tenantID = "tenant-status-save"
+
+	svc, _ := f.lifetime(t)
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Status Save"})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "Status Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	intCA, err := svc.CreateTenantIntermediateCA(ctx, tenantID, CreateTenantIntermediateCARequest{
+		CommonName: "Status Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA", SetAsDefault: true,
+	})
+	require.NoError(t, err)
+
+	dao := &failingSaveTenantDAO{GenericDAO: svc.tenantDAO, saveErr: errors.New("tenant store unavailable")}
+	svc.tenantDAO = dao
+	err = svc.UpdateTenantIntermediateCAStatus(ctx, tenantID, intCA.ID, "revoked")
+	require.Error(t, err, "a status change the record did not take was reported done")
+
+	_, cert, err := svc.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Status Issuing", cert.Subject.CommonName, "the cache dropped a signer the record still holds active")
+
+	dao.saveErr = nil
+	require.NoError(t, svc.UpdateTenantIntermediateCAStatus(ctx, tenantID, intCA.ID, "revoked"))
+	_, cert, err = svc.GetTenantSigningCA(ctx, tenantID)
+	require.NoError(t, err)
+	require.Equal(t, "Status Root", cert.Subject.CommonName)
+}
