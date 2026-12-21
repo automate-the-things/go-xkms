@@ -80,9 +80,28 @@ func TestQRDBVlogInXkmsdAndTestTagSets(t *testing.T) {
 			}
 			return false
 		})
+		// A full-suite tag set is either written in the -tags list itself or
+		// assigned to tags= and listed as -tags="$tags" ./... within the next
+		// lines, so the race jobs keep one copy of their list (go-xkms#2588).
 		fullSuite := regexp.MustCompile(`-tags="[^"$]+"\s+\./\.\.\.`)
+		tagsVar := regexp.MustCompile(`^\s*tags=[A-Za-z0-9_,]+\s*$`)
+		fullSuiteVar := regexp.MustCompile(`-tags="\$tags"\s+\./\.\.\.`)
 		requireVlogOnMatches(t, rel, "full-suite -tags list", lines, 2, func(i int) bool {
-			return fullSuite.MatchString(lines[i])
+			if fullSuite.MatchString(lines[i]) {
+				return true
+			}
+			if !tagsVar.MatchString(lines[i]) {
+				return false
+			}
+			for j := i + 1; j < len(lines) && j <= i+4; j++ {
+				if tagsVar.MatchString(lines[j]) {
+					return false
+				}
+				if fullSuiteVar.MatchString(lines[j]) {
+					return true
+				}
+			}
+			return false
 		})
 	})
 
