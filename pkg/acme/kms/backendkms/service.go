@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -221,10 +222,12 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	name := KeyName(tenantID, caID)
 	unlock := s.creating.lock(name)
 	defer unlock()
-	if existing, err := findKey(ctx, b, name); err != nil {
+	existing, err := findKey(ctx, b, name)
+	if err != nil {
 		return nil, err
-	} else if existing != nil {
-		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
+	}
+	if existing != nil {
+		return s.renewDestroyedKey(ctx, b, tenantID, caID, existing, spec)
 	}
 	attrs, err := genAttrs(b.TenantScopedBackend, name, spec)
 	if err != nil {
@@ -250,6 +253,34 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
 		}
 		return nil, err
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+}
+
+// renewDestroyedKey answers a create for a CA whose key name is already
+// listed. A live key refuses the create. A cloud KMS (GCP) keeps a deleted
+// key's resource listed with every version destroyed, and its name cannot be
+// generated again; the backend reports that key as
+// backenderr.ErrKeyDestroyed. Such a key gets a fresh version through the
+// key provider's own rotation, as the login CA key factory does, so a
+// deleted CA can be created again under the same tenant ID.
+func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID, caID string, existing *types.KeyAttributes, spec keySpec) (crypto.Signer, error) {
+	if _, err := b.Signer(ctx, existing); err == nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
+	} else if !errors.Is(err, backenderr.ErrKeyDestroyed) {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s existing key: %w", tenantID, caID, err)
+	}
+	// The retained resource keeps its algorithm: a new version of it is a
+	// key of the requested algorithm only when the two agree.
+	if existing.KeyAlgorithm != spec.alg {
+		return nil, fmt.Errorf("%w: tenant %s CA %s: the destroyed key's resource is %s, not %s", kms.ErrInvalidInput, tenantID, caID, existing.KeyAlgorithm, spec.alg)
+	}
+	if err := b.base.KeyProvider().RotateKey(ctx, existing); err != nil {
+		return nil, fmt.Errorf("backendkms: new version of destroyed tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	signer, err := b.Signer(ctx, existing)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
 	}
 	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
 }
@@ -390,7 +421,9 @@ func (s *Service) DeleteCA(ctx context.Context, tenantID, caID string) error {
 	if err != nil || attrs == nil {
 		return err
 	}
-	if err := b.DeleteKey(ctx, attrs); err != nil {
+	// A cloud KMS keeps a deleted key's resource listed: a key whose
+	// versions are already destroyed is a key already deleted.
+	if err := b.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backenderr.ErrKeyDestroyed) {
 		return fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, err)
 	}
 	return nil
