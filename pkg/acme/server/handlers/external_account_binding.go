@@ -136,8 +136,10 @@ func (v *ExternalAccountBindingVerifier) Verify(
 		return nil, caerrors.StorageFailureError("failed to retrieve binding: %v", err)
 	}
 
-	// Verify binding is usable
-	if !binding.CanBeUsed() {
+	// Verify binding is usable. A binding the same account key claimed
+	// whose account was never saved is resumed: the caller found no
+	// account for this key, and the MAC below is still checked.
+	if !binding.CanBeUsed() && !pendingClaimOfKey(binding, accountJWK) {
 		if binding.IsExpired() {
 			return nil, storage.ErrExternalAccountBindingExpired
 		}
@@ -194,6 +196,19 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	return binding, nil
+}
+
+// pendingClaimOfKey reports whether binding is the pending claim of the
+// account accountJWK's key names.
+func pendingClaimOfKey(binding *entities.ExternalAccountBinding, accountJWK *jose.JSONWebKey) bool {
+	if accountJWK == nil || accountJWK.Key == nil {
+		return false
+	}
+	accountID, err := AccountIDFromPublicKey(accountJWK.Key)
+	if err != nil {
+		return false
+	}
+	return binding.IsPendingClaimOf(accountID)
 }
 
 // isSymmetricAlgorithm returns true if the algorithm is a symmetric MAC algorithm.

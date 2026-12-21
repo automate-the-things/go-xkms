@@ -122,3 +122,15 @@ func (l *bindingLookup) save(ctx context.Context, binding *entities.ExternalAcco
 	}
 	return dao.Save(ctx, binding)
 }
+
+// compareAndSwap writes next to the store its key identifier names only
+// while that store still holds expected, reporting whether it did. The
+// compare and the write are one store operation, so services on other
+// nodes sharing the store cannot both move one binding.
+func (l *bindingLookup) compareAndSwap(ctx context.Context, expected, next *entities.ExternalAccountBinding) (bool, error) {
+	dao, _, err := l.storeFor(next.ID)
+	if err != nil {
+		return false, err
+	}
+	return dao.CompareAndSwap(ctx, expected, next)
+}

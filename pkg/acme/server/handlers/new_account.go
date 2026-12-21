@@ -286,25 +286,43 @@ func (s *RestService) claimBinding(ctx context.Context, kid string, accountID ui
 		s.bindingClaimMu.Unlock()
 		return nil, nil, err
 	}
+	if current != nil && current.IsPendingClaimOf(accountID) {
+		// A claim this account key made whose account was never saved
+		// (the process stopped in between): the account is saved now.
+		return current, s.bindingClaimMu.Unlock, nil
+	}
 	if current == nil || !current.CanBeUsed() {
 		s.bindingClaimMu.Unlock()
 		return nil, nil, errBindingAlreadyUsed
 	}
-	current.MarkUsed(accountID)
-	if err := lookup.save(ctx, current); err != nil {
+	// The active-to-used move is conditional in the store: of two
+	// services sharing it, only one moves the binding.
+	next := *current
+	next.MarkUsed(accountID)
+	swapped, err := lookup.compareAndSwap(ctx, current, &next)
+	if err != nil {
 		s.bindingClaimMu.Unlock()
 		return nil, nil, err
 	}
-	return current, s.bindingClaimMu.Unlock, nil
+	if !swapped {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, errBindingAlreadyUsed
+	}
+	return &next, s.bindingClaimMu.Unlock, nil
 }
 
 // unclaimBinding returns a claimed binding to use when its account could not
 // be saved.
 func (s *RestService) unclaimBinding(ctx context.Context, binding *entities.ExternalAccountBinding) {
-	binding.Status = entities.EABStatusActive
-	binding.AccountID = 0
-	binding.UsedAt = nil
-	if err := newBindingLookup(s.storageFactory).save(ctx, binding); err != nil {
+	next := *binding
+	next.Status = entities.EABStatusActive
+	next.AccountID = 0
+	next.UsedAt = nil
+	// Only this claim is undone: a binding the store no longer holds as
+	// claimed by it is left as it is.
+	if swapped, err := newBindingLookup(s.storageFactory).compareAndSwap(ctx, binding, &next); err != nil {
 		s.logger.Error("Failed to return an unused external account binding", "error", err, "kid", binding.ID)
+	} else if !swapped {
+		s.logger.Warn("External account binding changed since its claim; not returned", "kid", binding.ID)
 	}
 }
