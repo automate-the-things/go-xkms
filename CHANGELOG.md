@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.2-alpha] - 2026-12-21
+
+### Fixed
+
+- **The release's SDK pack step checks the tarball without closing a pipe early.** v0.68.1-alpha fixed the first early-closed pipe of the "Pack TypeScript SDK" step and failed on the second: `tar -tzf … | grep -qx package/dist/index.js` under `pipefail` ends `tar` with a write error once `grep` has its match, so the step reported a tarball that "carries no dist/index.js" and the release again shipped without `go-xkms-sdk-<version>.tgz` and `checksums.txt`. The step now lists the tarball to a file and searches the file (`.github/workflows/release.yml`); no other step of the release workflow pipes a command that keeps writing into `grep -q` or `head`.
+
 ## [0.68.1-alpha] - 2026-12-21
 
 ### Fixed
