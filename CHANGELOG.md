@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.1-alpha] - 2026-12-21
+
+### Fixed
+
+- **Every release publishes the TypeScript SDK tarball and the master checksums again.** The release workflow's "Pack TypeScript SDK" step read the tarball name with `release-assets.sh sdk | head -n 1` under `pipefail`; `head` closed the pipe before the script had written its second line, the step failed with a broken pipe, and the checksum job failed after it, so v0.68.0-alpha shipped its binaries without `go-xkms-sdk-0.68.0-alpha.tgz` and `checksums.txt`. The step now reads the whole asset list and takes its first entry (`.github/workflows/release.yml`). (#3589)
+
 ## [0.68.0-alpha] - 2026-12-21
 
 ### Security
