@@ -168,7 +168,7 @@ func mockHandler() http.Handler {
 			respond(transport.PasswordStoreStatusResponse{AccessMode: "private", PasswordCount: 5})
 		case strings.Contains(path, "/password-vault/unlock"), strings.Contains(path, "/password-vault/lock"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})
