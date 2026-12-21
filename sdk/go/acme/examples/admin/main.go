@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
 	trustedca "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/client/admin"
@@ -53,6 +54,10 @@ func main() {
 	tenant, err := client.Admin().Tenant().Create(ctx, &admin.CreateTenantRequest{
 		ID:   "example-tenant",
 		Name: "Example Corp",
+		// The tenant's first admin: a username and the hex SHA-256 of the
+		// admin key's DER SubjectPublicKeyInfo.
+		AdminUsername:       "example-admin",
+		AdminKeyFingerprint: os.Getenv("EXAMPLE_ADMIN_KEY_FINGERPRINT"),
 	})
 	if err != nil {
 		log.Fatal(err)

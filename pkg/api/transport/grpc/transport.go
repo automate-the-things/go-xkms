@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpcauth"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -87,6 +88,23 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 	return &Transport{
 		config: cfg,
 	}, nil
+}
+
+// NewWithClient returns a connected Transport whose RPCs go through client
+// instead of a dialed connection: the MCP transport passes a
+// KeystoreServiceClient built on a connection whose RPCs are go-qrdb's
+// derived MCP tools, and so reuses this transport's request and response
+// conversion. Conn returns nil and Close closes nothing: the caller owns
+// whatever client is built on.
+func NewWithClient(cfg *transport.Config, client pb.KeystoreServiceClient) *Transport {
+	if cfg == nil {
+		cfg = transport.DefaultConfig()
+	}
+	return &Transport{
+		config:    cfg,
+		client:    client,
+		connected: client != nil,
+	}
 }
 
 // transportCredentialsOption builds the grpc.DialOption carrying this
@@ -277,16 +295,16 @@ func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transpor
 	}
 
 	return &transport.BackendInfo{
-		ID:             resp.Backend.Name,
-		Type:           resp.Backend.Type,
-		HardwareBacked: resp.Backend.HardwareBacked,
+		ID:             resp.GetBackend().GetName(),
+		Type:           resp.GetBackend().GetType(),
+		HardwareBacked: resp.GetBackend().GetHardwareBacked(),
 		Capabilities: transport.BackendCapabilities{
 			Keys:                true,
-			HardwareBacked:      resp.Backend.HardwareBacked,
-			Signing:             resp.Backend.SupportsSigning,
-			Decryption:          resp.Backend.SupportsDecryption,
-			KeyRotation:         resp.Backend.SupportsRotation,
-			SymmetricEncryption: resp.Backend.SupportsSymmetricEncryption,
+			HardwareBacked:      resp.GetBackend().GetHardwareBacked(),
+			Signing:             resp.GetBackend().GetSupportsSigning(),
+			Decryption:          resp.GetBackend().GetSupportsDecryption(),
+			KeyRotation:         resp.GetBackend().GetSupportsRotation(),
+			SymmetricEncryption: resp.GetBackend().GetSupportsSymmetricEncryption(),
 		},
 	}, nil
 }
@@ -365,13 +383,13 @@ func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transpo
 
 	return &transport.GetKeyResponse{
 		KeyInfo: transport.KeyInfo{
-			KeyID:      resp.Key.KeyId,
-			KeyType:    resp.Key.KeyType,
-			Algorithm:  resp.Key.Algorithm,
-			Backend:    resp.Key.Backend,
-			KeyVersion: resp.Key.KeyVersion,
+			KeyID:      resp.GetKey().GetKeyId(),
+			KeyType:    resp.GetKey().GetKeyType(),
+			Algorithm:  resp.GetKey().GetAlgorithm(),
+			Backend:    resp.GetKey().GetBackend(),
+			KeyVersion: resp.GetKey().GetKeyVersion(),
 		},
-		PublicKeyPEM: resp.PublicKeyPem,
+		PublicKeyPEM: resp.GetPublicKeyPem(),
 	}, nil
 }
 
@@ -592,12 +610,13 @@ func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string
 		return false, ErrNotConnected
 	}
 
-	// Try to get the certificate - if it fails, it doesn't exist
-	_, err := t.client.GetCert(ctx, &pb.GetCertRequest{KeyId: keyID})
+	// Ask the server: an error (a refusal, an unreachable server) is
+	// reported, never read as "no certificate".
+	resp, err := t.client.CertExists(ctx, &pb.CertExistsRequest{KeyId: keyID})
 	if err != nil {
-		return false, nil
+		return false, &errs.Wrapped{Msg: "certificate exists failed", Err: err}
 	}
-	return true, nil
+	return resp.GetExists(), nil
 }
 
 // ImportKey imports a key.
@@ -613,7 +632,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Algorithm:   req.Algorithm,
 		ImportToken: req.ImportToken,
 		KeyType:     req.KeyType,
-		KeySize:     int32(req.KeySize),
+		KeySize:     importKeySize(req),
 		Curve:       req.Curve,
 		Hash:        req.Hash,
 		Partition:   req.Partition,
@@ -633,6 +652,20 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Message:      resp.Message,
 		PublicKeyPEM: "", // Not returned in gRPC response
 	}, nil
+}
+
+// importKeySize is the key_size an ImportKeyRequest message carries: KeySize,
+// or, for a symmetric key sent with no KeySize, AESKeySize. The message has no
+// aes_key_size field, and the service reads AESKeySize only as that fallback
+// (pkg/xkms buildImportKeyAttributes), so folding it in here gives the call
+// the meaning over gRPC and MCP (whose derived tools carry this message) that
+// it has over REST and the legacy MCP handler. Without it a 128- or 192-bit
+// key named only by aes_key_size was imported as the AES-256 default.
+func importKeySize(req *transport.ImportKeyRequest) int32 {
+	if req.KeySize == 0 && (types.AlgorithmSymmetric.Equals(req.KeyType) || types.AlgorithmAES.Equals(req.KeyType)) {
+		return int32(req.AESKeySize)
+	}
+	return int32(req.KeySize)
 }
 
 // ExportKey exports a key.
@@ -813,6 +846,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		WrappingPublicKey: resp.WrappingPublicKey,
 		ImportToken:       resp.ImportToken,
 		Algorithm:         resp.Algorithm,
+		KeySpec:           resp.KeySpec,
 		ExpiresAt:         expiresAt,
 	}, nil
 }
@@ -829,6 +863,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		Algorithm:         req.Algorithm,
 		ImportToken:       req.ImportToken,
 		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
 	}
 
 	resp, err := t.client.WrapKey(ctx, pbReq)
@@ -849,10 +884,13 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	}
 
 	pbReq := &pb.UnwrapKeyRequest{
-		Backend:     req.Backend,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
+		Backend:           req.Backend,
+		WrappedKey:        req.WrappedKeyMaterial,
+		Algorithm:         req.Algorithm,
+		ImportToken:       req.ImportToken,
+		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
+		Metadata:          req.Metadata,
 	}
 
 	resp, err := t.client.UnwrapKey(ctx, pbReq)
@@ -1917,9 +1955,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)

@@ -531,12 +531,18 @@ func (x *TenantIntermediateCAInfo) GetUpdatedAt() *timestamppb.Timestamp {
 }
 
 type CreateTenantRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Settings      *TenantSettings        `protobuf:"bytes,3,opt,name=settings,proto3" json:"settings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name     string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Settings *TenantSettings        `protobuf:"bytes,3,opt,name=settings,proto3" json:"settings,omitempty"`
+	// admin_username names the tenant's first admin (required): the user
+	// created in the tenant with the Admin role.
+	AdminUsername string `protobuf:"bytes,4,opt,name=admin_username,json=adminUsername,proto3" json:"admin_username,omitempty"`
+	// admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+	// DER SubjectPublicKeyInfo (required), bound to the admin user.
+	AdminKeyFingerprint string `protobuf:"bytes,5,opt,name=admin_key_fingerprint,json=adminKeyFingerprint,proto3" json:"admin_key_fingerprint,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CreateTenantRequest) Reset() {
@@ -588,6 +594,20 @@ func (x *CreateTenantRequest) GetSettings() *TenantSettings {
 		return x.Settings
 	}
 	return nil
+}
+
+func (x *CreateTenantRequest) GetAdminUsername() string {
+	if x != nil {
+		return x.AdminUsername
+	}
+	return ""
+}
+
+func (x *CreateTenantRequest) GetAdminKeyFingerprint() string {
+	if x != nil {
+		return x.AdminKeyFingerprint
+	}
+	return ""
 }
 
 type GetTenantRequest struct {
@@ -3582,11 +3602,13 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"created_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"y\n" +
+	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xd4\x01\n" +
 	"\x13CreateTenantRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12>\n" +
-	"\bsettings\x18\x03 \x01(\v2\".trustedca.admin.v1.TenantSettingsR\bsettings\"/\n" +
+	"\bsettings\x18\x03 \x01(\v2\".trustedca.admin.v1.TenantSettingsR\bsettings\x12%\n" +
+	"\x0eadmin_username\x18\x04 \x01(\tR\radminUsername\x122\n" +
+	"\x15admin_key_fingerprint\x18\x05 \x01(\tR\x13adminKeyFingerprint\"/\n" +
 	"\x10GetTenantRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\x86\x01\n" +
 	"\x13UpdateTenantRequest\x12\x1b\n" +
