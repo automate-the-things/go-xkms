@@ -209,6 +209,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets — [#3496](../../issues/3496) — open
 - **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594) — open
 - **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, for the domain proof, DNS-01, CAA, DANE and plugin egress — [#3595](../../issues/3595) — open
+- **pin-management** — one PIN generator beside the password generator, exported in `sdk/go`, for go-xkey's setup wizard — [#3597](../../issues/3597) — open
 - **key-custody-claims** — where each key is stored, by proof — [#3498](../../issues/3498) — open
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
 - **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500) — open
