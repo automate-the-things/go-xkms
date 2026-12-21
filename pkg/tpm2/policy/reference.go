@@ -36,7 +36,12 @@ import (
 // attestation.PredictPCRs predicts the platform will hold once the images
 // the CoRIM describes are booted, every other PCR of the condition keeps its
 // approved value, and the branch records the CoRIM as its Reference (see
-// predictPCRs, which also covers the SHA-1 bank). Like ReapprovePolicy, it then
+// predictPCRs). An uncovered PCR keeps its value only while the branch holds
+// an approval the policy authority signed at the scope's epoch over its
+// stored values; a revoked branch, or one whose record no longer matches its
+// approval, is updated only from a CoRIM that covers every PCR of the branch
+// (ErrUncoveredPCRUnauthenticated). A branch in a bank signed reference
+// values state no digests in (sha1) is refused (ErrPCRBankNotReferenced). Like ReapprovePolicy, it then
 // moves the scope's counter to its next epoch and re-signs every approved
 // branch of the scope at it, the named branch included; the policy's other
 // branches keep their values, and a branch revoked with the policy, a password
@@ -62,13 +67,19 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
 	}
+	// The baseline is judged before the branch changes: only values the
+	// authority signed at the scope's epoch may be carried forward.
+	baseline, err := s.authenticatedValues(st, scope, p, idx, c)
+	if err != nil {
+		return nil, err
+	}
 	opts := *s.referenceSigner
 	opts.Now = s.clock()
 	manifest, err := refvalue.VerifySigned(corim, opts)
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "verify the signed CoRIM", Err: err}
 	}
-	values, err := s.predictPCRs(st, c, manifest)
+	values, err := s.predictPCRs(st, c, manifest, baseline)
 	if err != nil {
 		return nil, err
 	}
@@ -139,42 +150,38 @@ func branchPCRCondition(b *Branch) *Condition {
 // boot event log, so only final PCR values can update its branches.
 //
 // Only the PCRs m covers (a final value or a component) take a predicted
-// value. Every other PCR of c keeps the value c already approves: the CoRIM
-// is the branch's reference, so it must never carry live drift of a PCR it
-// does not describe into the approval. A covered set that is empty is
-// refused (attestation.ErrNoReferencedPCR).
+// value. Every other PCR of c keeps the value c already approves, and only
+// when baseline reports that an approval the policy authority signed covers
+// that value (see authenticatedValues); without one an uncovered PCR is
+// refused with ErrUncoveredPCRUnauthenticated. The CoRIM is the branch's
+// reference, so it must never carry live drift of a PCR it does not
+// describe, nor an unauthenticated stored value, into the approval. A
+// covered set that is empty is refused (attestation.ErrNoReferencedPCR).
 //
-// A SHA-1 branch is predicted in the SHA-256 bank, and is updated only when
-// the CoRIM also authenticates the SHA-1 bank itself (see sha1BankValues):
-// the banks extend independently, so the live SHA-1 values are re-signed only
-// when the CoRIM states SHA-1 values for every covered PCR and the live ones
-// equal them. Otherwise the update is refused.
-func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest) (map[uint][]byte, error) {
+// The prediction is made in c's own bank. Signed reference values state no
+// SHA-1 digests (refvalue selects SHA-256, SHA-384 and SHA-512), so a sha1
+// branch is refused with ErrPCRBankNotReferenced before the TPM is read:
+// its banks extend independently of SHA-256, so no SHA-256 statement
+// authenticates its values.
+func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest, baseline bool) (map[uint][]byte, error) {
 	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
 	if err != nil {
 		return nil, &InvalidPCRBankError{Bank: c.Bank}
 	}
-	predictBank, predictName := bank, c.Bank
-	legacy := bank == tpm2.TPMAlgSHA1
-	if legacy {
-		predictBank, predictName = tpm2.TPMAlgSHA256, "sha256"
-	}
-	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
+	hash, err := bank.Hash()
 	if err != nil {
-		return nil, err
-	}
-	hash, err := predictBank.Hash()
-	if err != nil {
-		return nil, &InvalidPCRBankError{Bank: predictName}
+		return nil, &InvalidPCRBankError{Bank: c.Bank}
 	}
 	covered, err := coveredPCRs(m, hash)
+	if errors.Is(err, refvalue.ErrUnsupportedHash) {
+		return nil, &ReferenceValuesError{Op: "update a " + c.Bank + " branch", Err: errors.Join(ErrPCRBankNotReferenced, err)}
+	}
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "read the CoRIM's PCR coverage", Err: err}
 	}
-	if legacy {
-		if predicted, err = sha1BankValues(st, c, m, bank, predicted, covered); err != nil {
-			return nil, err
-		}
+	predicted, err := s.predictBank(st, c.PCRs, bank, c.Bank, m)
+	if err != nil {
+		return nil, err
 	}
 	out := make(map[uint][]byte, len(c.PCRs))
 	for _, pcr := range c.PCRs {
@@ -182,16 +189,40 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 			out[pcr] = predicted[pcr]
 			continue
 		}
+		op := "keep the approved value of PCR " + strconv.FormatUint(uint64(pcr), 10)
+		if !baseline {
+			return nil, &ReferenceValuesError{Op: op, Err: ErrUncoveredPCRUnauthenticated}
+		}
 		approved := c.PCRValues[pcr]
 		if len(approved) == 0 {
 			return nil, &ReferenceValuesError{
-				Op:  "keep the approved value of PCR " + strconv.FormatUint(uint64(pcr), 10),
+				Op:  op,
 				Err: errors.New("the CoRIM does not cover the PCR and the branch approves no value for it"),
 			}
 		}
 		out[pcr] = bytes.Clone(approved)
 	}
 	return out, nil
+}
+
+// authenticatedValues reports whether branch i of p (whose pcr condition is
+// c) holds an approval the policy authority signed at the scope's epoch, and
+// c's stored values are the ones that approval covers (the PolicyPCR digest
+// it signs is the digest over them). Only then may a signed update carry an
+// uncovered PCR's stored value forward: a registry record is not itself
+// authenticated, and a revoked branch holds no approval at all.
+func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
+	if !p.approvedAt(i) {
+		return false, nil
+	}
+	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
+	if err != nil {
+		return false, &TPMError{Scope: st.name, Op: "read counter name", Err: err}
+	}
+	if !approvalSigned(scope, counterName, p, i, scope.Epoch) {
+		return false, nil
+	}
+	return bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
 }
 
 // predictBank runs attestation.PredictPCRs for pcrs in bank (named name)
@@ -222,78 +253,6 @@ func (s *Service) predictBank(st *scopeState, pcrs []uint, bank tpm2.TPMAlgID, n
 		out[uint(pcr)] = value
 	}
 	return out, nil
-}
-
-// sha1BankValues returns the live values in bank (c's bank) of c's covered
-// PCRs once the signed CoRIM m authenticates that bank: m must state, in
-// bank's own hash, a final value for every covered PCR, the live SHA-256
-// values of those PCRs must equal predicted (the values m predicts in that
-// bank), and the live values in bank must be ones m states. Banks extend
-// independently, so a SHA-256 match alone never authenticates SHA-1 values;
-// a CoRIM that states no SHA-1 values (refvalue selects no SHA-1 digest) is
-// refused with a ReferenceValuesError.
-func sha1BankValues(st *scopeState, c *Condition, m *refvalue.Manifest, bank tpm2.TPMAlgID, predicted map[uint][]byte, covered map[uint]bool) (map[uint][]byte, error) {
-	var pcrs []uint
-	for _, pcr := range c.PCRs {
-		if covered[pcr] {
-			pcrs = append(pcrs, pcr)
-		}
-	}
-	op := "update a " + c.Bank + " branch"
-	unauthenticated := errors.New("the CoRIM does not authenticate the " + c.Bank + " bank")
-	hash, err := bank.Hash()
-	if err != nil {
-		return nil, &InvalidPCRBankError{Bank: c.Bank}
-	}
-	stated, err := m.PCRDigests(hash)
-	if err != nil {
-		return nil, &ReferenceValuesError{Op: op, Err: errors.Join(unauthenticated, err)}
-	}
-	for _, pcr := range pcrs {
-		if len(stated[int(pcr)]) == 0 {
-			return nil, &ReferenceValuesError{
-				Op:  op,
-				Err: errors.Join(unauthenticated, errors.New("it states no "+c.Bank+" value for PCR "+strconv.FormatUint(uint64(pcr), 10))),
-			}
-		}
-	}
-	anchor, err := readPCRs(st.tpm.TPM, st.name, "sha256", pcrs)
-	if err != nil {
-		return nil, err
-	}
-	for _, pcr := range pcrs {
-		if !bytes.Equal(anchor[pcr], predicted[pcr]) {
-			return nil, &ReferenceValuesError{
-				Op: op,
-				Err: errors.New("the live sha256 value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
-					" is not the one the CoRIM predicts: boot the images it registers first"),
-			}
-		}
-	}
-	live, err := readPCRs(st.tpm.TPM, st.name, c.Bank, pcrs)
-	if err != nil {
-		return nil, err
-	}
-	for _, pcr := range pcrs {
-		if !containsDigest(stated[int(pcr)], live[pcr]) {
-			return nil, &ReferenceValuesError{
-				Op: op,
-				Err: errors.New("the live " + c.Bank + " value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
-					" is not one the CoRIM states"),
-			}
-		}
-	}
-	return live, nil
-}
-
-// containsDigest reports whether want is one of values.
-func containsDigest(values [][]byte, want []byte) bool {
-	for _, v := range values {
-		if bytes.Equal(v, want) {
-			return true
-		}
-	}
-	return false
 }
 
 // coveredPCRs reports the PCRs m states a final value or a component for in
