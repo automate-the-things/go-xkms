@@ -348,13 +348,13 @@ echo "EVENT=$event"
         check(re.match(r"# " + V + " ", body) is not None and len(e) == 2 and "\n# v5.21.1 " in e[1]
               and "code-review-v5212-tests.py" in e[1].split("\n# v5.21.1 ")[0],
               "W3 the changelog has the v5.21.2 entry, after any later ones, naming this suite, then v5.21.1")
+        # The template table and Docs Gate are the handbook's; a repository's copy (.github/workflows/testdata/) has neither.
+        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         rd = WORKFLOW.parent / "README.md"
-        if rd.is_file():
+        if handbook and rd.is_file():  # a repository README is not the template table
             t = rd.read_text()
             check(re.search(r"\| `code-review\.yml` \| " + V + r" \|", t) is not None and "testdata/code-review-v5212-tests.py" in t,
                   "W4 the README row is v5.21.2 or later and names this suite")
-        # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
-        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
         if docs is not None and docs.is_file():
             check("testdata/code-review-v5212-tests.py" in docs.read_text(), "W5 Docs Gate runs this suite")
