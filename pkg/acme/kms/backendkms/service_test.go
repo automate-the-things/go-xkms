@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -232,6 +233,28 @@ func TestCASigner_NeverHandsOutThePrivateKey(t *testing.T) {
 			_, isDecrypter := signer.(crypto.Decrypter)
 			assert.False(t, isDecrypter, "%s: the signer must expose only Public and Sign", alg)
 		}
+	}
+}
+
+
+// A tenant CA signer obtained before DeleteCA stops signing once the
+// backend key is deleted: no handle keeps the key in memory.
+func TestCASigner_StopsSigningAfterDeleteCA(t *testing.T) {
+	ctx := context.Background()
+	svc := NewForBackend(newSoftwareBase(t))
+	created, err := svc.CreateCAKey(ctx, "t-del", kms.TenantRootCAID, x509.ECDSA)
+	require.NoError(t, err)
+	found, err := svc.CASigner(ctx, "t-del", kms.TenantRootCAID)
+	require.NoError(t, err)
+	digest := make([]byte, 32)
+	for _, signer := range []crypto.Signer{created, found} {
+		_, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		require.NoError(t, err)
+	}
+	require.NoError(t, svc.DeleteCA(ctx, "t-del", kms.TenantRootCAID))
+	for _, signer := range []crypto.Signer{created, found} {
+		_, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		require.ErrorIs(t, err, kms.ErrKeyNotFound, "a signer obtained before deletion must stop signing")
 	}
 }
 

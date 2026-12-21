@@ -251,22 +251,43 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 		}
 		return nil, err
 	}
-	return opaqueSigner{signer}, nil
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
 }
 
-// opaqueSigner exposes only Public and Sign of a tenant CA key's signer: a
-// backend whose signer is the private key itself (the software backend)
-// hands no caller the key to read, copy or decrypt with.
+// opaqueSigner is a handle on a tenant CA key: its public key and the
+// backend name of the key, never the backend's signer. A backend whose
+// signer is the private key itself (the software backend) hands no caller
+// the key to read, copy or decrypt with, and no handle keeps the key alive:
+// each Sign resolves the key in the backend again, so once DeleteCA removes
+// the key, every handle obtained before stops signing.
 type opaqueSigner struct {
-	s crypto.Signer
+	svc      *Service
+	tenantID string
+	caID     string
+	pub      crypto.PublicKey
 }
 
 // Public returns the CA key's public key.
-func (o opaqueSigner) Public() crypto.PublicKey { return o.s.Public() }
+func (o opaqueSigner) Public() crypto.PublicKey { return o.pub }
 
-// Sign signs digest with the CA key.
+// Sign signs digest with the CA key the backend holds now under the CA's
+// name, refusing when the key is gone or is no longer the one this handle
+// was made for.
 func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return o.s.Sign(rand, digest, opts)
+	signer, err := o.svc.backendSigner(context.Background(), o.tenantID, o.caID)
+	if err != nil {
+		return nil, err
+	}
+	if !samePublicKey(signer.Public(), o.pub) {
+		return nil, fmt.Errorf("%w: tenant %s CA %s key was replaced", kms.ErrKeyNotFound, o.tenantID, o.caID)
+	}
+	return signer.Sign(rand, digest, opts)
+}
+
+// samePublicKey reports whether a and b are the same public key.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	k, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && k.Equal(b)
 }
 
 // findKey returns the attributes of the tenant's key named name, or nil when
@@ -285,8 +306,18 @@ func findKey(ctx context.Context, b *tenantView, name string) (*types.KeyAttribu
 	return nil, nil
 }
 
-// CASigner returns the signer of an existing tenant CA key.
+// CASigner returns a handle on an existing tenant CA key.
 func (s *Service) CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
+	signer, err := s.backendSigner(ctx, tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+}
+
+// backendSigner returns the backend's signer of an existing tenant CA key.
+// It never leaves this package.
+func (s *Service) backendSigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
 	b, err := s.tenant(tenantID, caID)
 	if err != nil {
 		return nil, err
@@ -302,7 +333,7 @@ func (s *Service) CASigner(ctx context.Context, tenantID, caID string) (crypto.S
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
 	}
-	return opaqueSigner{signer}, nil
+	return signer, nil
 }
 
 // StoreCACertificate saves a tenant CA's certificate beside its key.
