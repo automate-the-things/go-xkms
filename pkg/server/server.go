@@ -2744,11 +2744,14 @@ func (s *Server) initializeCA() error {
 		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
-		// Internal opt-out, never set from configuration: no node has a
-		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and BuildCA warns so on s.logger (#2661).
-		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes this opt-out.
+		// Internal opt-out, never set from configuration: the CA's
+		// fail-closed IssuanceLog (#2661) is not connected to the node's
+		// verifiable log yet, so BuildCA warns on s.logger. The node log
+		// above (TransparencyLog) receives the cert-issued, revoked and
+		// image-signed entries; it turns itself off, and issuance goes on,
+		// for a CA key no log checkpoint can be signed with. Connecting it
+		// as the IssuanceLog, which refuses an issuance it cannot log,
+		// removes this opt-out.
 		UnloggedIssuance: true,
 	})
 	if err != nil {
