@@ -236,7 +236,6 @@ func TestCASigner_NeverHandsOutThePrivateKey(t *testing.T) {
 	}
 }
 
-
 // A tenant CA signer obtained before DeleteCA stops signing once the
 // backend key is deleted: no handle keeps the key in memory.
 func TestCASigner_StopsSigningAfterDeleteCA(t *testing.T) {

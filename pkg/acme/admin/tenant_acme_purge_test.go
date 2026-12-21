@@ -62,7 +62,6 @@ func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	assert.Zero(t, countAll(t, orders), "an order left under the tenant ID passed to the new tenant")
 }
 
-
 // TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID: the core tenant
 // route, which saves the tenant's record through CreateTenantRecord, leaves
 // no account or order a failed cleanup left under the ID to the new tenant.

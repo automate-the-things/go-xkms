@@ -383,7 +383,6 @@ func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
 	assert.NoError(t, err, "a live tenant's intermediate CA must stay readable")
 }
 
-
 // committedDeleteFailsCleanup is a tenant service whose deletion commits and
 // then reports an error from its cleanup, as go-qrdb's RemoveTenant of the
 // login keys after the identity is gone.
