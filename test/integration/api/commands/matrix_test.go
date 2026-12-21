@@ -486,6 +486,47 @@ func TestMatrix_SliceETransports(t *testing.T) {
 	}
 }
 
+// TestMatrix_CryptoPolicyFamily pins the crypto-policy cells: both get
+// scopes run on every server transport, set is a named skip, and embedded,
+// which installs no crypto policy store, names that reason.
+func TestMatrix_CryptoPolicyFamily(t *testing.T) {
+	if !slices.Contains(CommandFamilies(), CategoryCryptoPolicy) {
+		t.Fatalf("family %s is not in CommandFamilies", CategoryCryptoPolicy)
+	}
+	verbs := map[string]bool{}
+	for _, def := range CommandsByCategory(CategoryCryptoPolicy) {
+		verbs[strings.Join(def.Command, " ")] = true
+	}
+	for _, v := range []string{"crypto-policy get", "crypto-policy set"} {
+		if !verbs[v] {
+			t.Errorf("no definition for %q", v)
+		}
+	}
+	for _, p := range CLIProtocols() {
+		cell := MatrixCellFor(CategoryCryptoPolicy, p, nil)
+		if p == ProtocolEmbedded {
+			if cell.Runs != 0 || !strings.Contains(cell.Reason, ReasonEmbeddedNoCryptoPolicy) {
+				t.Errorf("(crypto-policy, embedded): runs=%d reason=%q, want the no-store reason", cell.Runs, cell.Reason)
+			}
+			continue
+		}
+		if cell.Runs != 2 {
+			t.Errorf("(crypto-policy, %s): %d verbs run, want both get scopes", p, cell.Runs)
+		}
+	}
+	for _, def := range CommandsByCategory(CategoryCryptoPolicy) {
+		for _, p := range CLIProtocols() {
+			r, skip := MatrixSkipReason(def, p, nil)
+			if def.Name == "crypto-policy-set" && (!skip || r != ReasonCryptoPolicySetSharedServer) {
+				t.Errorf("(%s, %s): skip=%v reason=%q, want the shared-server reason", def.Name, p, skip, r)
+			}
+			if skip && r == "" {
+				t.Errorf("(%s, %s) skipped without a reason", def.Name, p)
+			}
+		}
+	}
+}
+
 // TestMatrix_WorkflowCommands: a workflow command is counted as a run in the
 // matrix but left out of the standalone run, which names its workflow.
 func TestMatrix_WorkflowCommands(t *testing.T) {
