@@ -185,13 +185,13 @@ func TestCopyKey_ParamsReachTheHandlerStruct(t *testing.T) {
 }
 
 // TestWrapKey_ResultCarriesTheCiphertext pins the response side of wrapKey:
-// the handler answers with xkmsmcp.WrapKeyResult ("wrapped_key"), the
-// transport response field is "wrapped_key_material". Decoding the one into
-// the other directly succeeds with empty material, and xkmsctl then writes a
-// wrapped file with no ciphertext.
+// the derived tool answers with the WrapKeyResponse message ("wrapped_key"),
+// the transport response field is "wrapped_key_material". Decoding the one
+// into the other directly succeeds with empty material, and xkmsctl then
+// writes a wrapped file with no ciphertext.
 func TestWrapKey_ResultCarriesTheCiphertext(t *testing.T) {
 	var resp *transport.WrapKeyResponse
-	captureParams(t, xkmsmcp.WrapKeyResult{
+	captureParams(t, &pb.WrapKeyResponse{
 		WrappedKey:  []byte("ciphertext"),
 		Algorithm:   "RSAES_OAEP_SHA_256",
 		ImportToken: []byte("token"),
@@ -218,7 +218,7 @@ func TestWrapKey_ResultCarriesTheCiphertext(t *testing.T) {
 // TestWrapKey_ResultCarriesTheCiphertext.
 func TestExportKey_ResultCarriesTheCiphertext(t *testing.T) {
 	var resp *transport.ExportKeyResponse
-	captureParams(t, xkmsmcp.ExportKeyResult{
+	captureParams(t, &pb.ExportKeyResponse{
 		WrappedKey:  []byte("ciphertext"),
 		Algorithm:   "RSAES_OAEP_SHA_256",
 		ImportToken: []byte("token"),
