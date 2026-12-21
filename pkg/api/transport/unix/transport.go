@@ -2674,9 +2674,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)

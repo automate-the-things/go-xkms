@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -1042,19 +1043,7 @@ func ensureTestSessionUser(t *testing.T, s *Server) {
 // bootstrap admin's certificate ("awaiting admin credential" otherwise), and
 // first boot issues that certificate from the CA.
 func testFirstBootCAConfig() *ca.MultiIdentityCAConfig {
-	return &ca.MultiIdentityCAConfig{
-		SelectedCA:          0,
-		DefaultValidityDays: 365,
-		Identity: []ca.Identity{{
-			IsRoot:  true,
-			Valid:   1,
-			Subject: ca.Subject{CommonName: "pkg/server test root CA", Organization: "go-xkms", Country: "US"},
-			Keys: []*types.KeyConfig{{
-				KeyAlgorithm: types.AlgorithmECDSA,
-				ECCConfig:    &types.ECCConfig{Curve: types.CurveP256},
-			}},
-		}},
-	}
+	return firstbootca.Config("pkg/server test root CA")
 }
 
 // Test WebAuthn configuration

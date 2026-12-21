@@ -269,6 +269,9 @@ var (
 
 	// ErrCreateTenantFailed is the sentinel error "failed to create tenant".
 	ErrCreateTenantFailed = errors.New("failed to create tenant")
+	// ErrReadAdminCertFailed reports a tenant create whose --admin-cert file
+	// could not be read.
+	ErrReadAdminCertFailed = errors.New("failed to read the first admin certificate")
 
 	// ErrCreateUserFailed is the sentinel error "failed to create user".
 	ErrCreateUserFailed = errors.New("failed to create user")
