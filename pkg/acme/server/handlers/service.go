@@ -552,9 +552,12 @@ type RestService struct {
 	// tenantCAKeys finds a tenant CA key and certificate by CA identifier,
 	// so a tenant may hold several intermediates; nil when KMSService does
 	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
-	tenantCAKeys   kms.TenantCAKeys
-	tenantStatus   tenantStatusFunc
-	kmsBreaker     *circuitbreaker.CircuitBreaker
+	tenantCAKeys kms.TenantCAKeys
+	tenantStatus tenantStatusFunc
+	kmsBreaker   *circuitbreaker.CircuitBreaker
+	// kmsTimeout bounds each tenant CA key call kmsBreaker guards: the
+	// breaker's configured operation timeout.
+	kmsTimeout     time.Duration
 	logger         *slog.Logger
 	nonceGenerator NonceGeneratorFunc
 
@@ -902,12 +905,14 @@ func NewRestService(params *Params) (RestServicer, error) {
 	kmsService := params.KMSService
 	tenantCAKeys, _ := params.KMSService.(kms.TenantCAKeys)
 	var kmsBreaker *circuitbreaker.CircuitBreaker
+	var kmsTimeout time.Duration
 	if params.Breakers != nil && kmsService != nil {
 		kmsBreakerCfg := params.KMSBreaker
 		if kmsBreakerCfg == nil {
 			kmsBreakerCfg = circuitbreaker.DefaultConfig("kms")
 		}
 		kmsBreaker = params.Breakers.GetOrCreate(kmsBreakerCfg)
+		kmsTimeout = kmsBreakerCfg.Timeout
 		kmsService = circuitbreaker.WrapKMSService(kmsBreaker, kmsService)
 	}
 
@@ -950,6 +955,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		tenantCAKeys:            tenantCAKeys,
 		tenantStatus:            params.TenantStatus,
 		kmsBreaker:              kmsBreaker,
+		kmsTimeout:              kmsTimeout,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
 		nonceService:            acmenonce.NewMultiService(epoch),

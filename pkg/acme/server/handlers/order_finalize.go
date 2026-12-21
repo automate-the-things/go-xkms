@@ -224,7 +224,7 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 	// key holds the purpose.
 	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
 		var signer crypto.Signer
-		err := s.withKMSBreaker(ctx, func() error {
+		err := s.withKMSBreaker(ctx, func(ctx context.Context) error {
 			var innerErr error
 			signer, innerErr = s.tenantCAKeys.CASigner(ctx, signingCAInfo.TenantID, caID)
 			return innerErr
@@ -297,18 +297,25 @@ func tenantCAID(signingCAInfo *entities.SigningCAInfo) (string, bool) {
 }
 
 // withKMSBreaker runs fn through the KMS circuit breaker when one is set.
-func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error {
+func (s *RestService) withKMSBreaker(ctx context.Context, fn func(context.Context) error) error {
 	if s.kmsBreaker == nil {
-		return fn()
+		return fn(ctx)
 	}
-	// fn runs synchronously, under the caller's context: it writes the
-	// caller's signer or certificate, so it must have returned before this
-	// does. ExecuteContext would abandon it running on a breaker timeout.
+	// fn runs synchronously: it writes the caller's signer or certificate,
+	// so it must have returned before this does. ExecuteContext would
+	// abandon it running on a breaker timeout. The configured operation
+	// timeout bounds it instead through its context, so a stalled backend
+	// releases the admission once the deadline passes.
 	adm, err := s.kmsBreaker.Allow()
 	if err != nil {
 		return err
 	}
-	err = fn()
+	if s.kmsTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.kmsTimeout)
+		defer cancel()
+	}
+	err = fn(ctx)
 	// A key or certificate one tenant lacks is that tenant's state, not a
 	// KMS fault: the backend answered, so it settles as a success and is
 	// never counted as a failure by the breaker every tenant shares.
@@ -331,7 +338,7 @@ func (s *RestService) withKMSBreaker(ctx context.Context, fn func() error) error
 func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo *entities.SigningCAInfo) (*x509.Certificate, error) {
 	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
 		var cert *x509.Certificate
-		err := s.withKMSBreaker(ctx, func() error {
+		err := s.withKMSBreaker(ctx, func(ctx context.Context) error {
 			var innerErr error
 			cert, innerErr = s.tenantCAKeys.CACertificate(ctx, signingCAInfo.TenantID, caID)
 			return innerErr
@@ -2103,7 +2110,6 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 	}
 	return append(pem, bundle...)
 }
-
 
 // appendTenantIssuingChain appends the chain of the tenant CA that signed
 // the certificate(s) in pem: the issuer, then its parents up to a root. A
