@@ -1,6 +1,6 @@
 # Reference specifications
 
-> **Status: REFERENCE** · Last verified: 2026-12-20
+> **Status: REFERENCE** · Last verified: 2026-12-21
 > Index of the public specifications kept in `docs/references/` and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
@@ -10,7 +10,8 @@ implementation work does not depend on the publisher's site staying up.
 - TCG documents. Every TCG PDF below is the publisher's file, added
   unmodified with its "Disclaimers, Notices, and License Terms" page in
   place. Each one's licence page (page ii, or page 1 of the v1.10 and later
-  layout) carries the same sentence, which is what allows the copy here:
+  layout) carries this sentence, which is what allows the copy here (the
+  2017 Provisioning Guidance words it "TCG documents"; its entry quotes it):
 
   > You may not copy or reproduce the document or distribute it to others
   > without written permission from TCG, except that you may freely do so for
@@ -79,6 +80,31 @@ implementation work does not depend on the publisher's site staying up.
     2.23.133.2.6) that `pkg/certstore/types.go` and `pkg/ca/tcg.go` use for
     tcg-at-platformManufacturer, tcg-at-platformModel and
     tcg-at-platformVersion.
+  - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
+    Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
+    Published: the TCG guidance on the TPM provisioning roles and the
+    credentials each one issues. PDF added under its own licence page, which
+    reads "You may not copy or reproduce the document or distribute it to
+    others without written permission from TCG, except that you may freely
+    do so for the purposes of (a) examining or implementing TCG documents or
+    (b) developing, testing, or promoting information technology standards
+    and best practices, so long as you distribute the document with these
+    disclaimers, notices, and license terms." It governs:
+    - who creates the EK and its EK certificate: §7.4.1 Endorsement Primary
+      Keys names the EK Creator (the TPM Manufacturer, the Platform
+      Manufacturer or the Platform Owner) and defers the EK template to the
+      EK Credential Profile above; `pkg/ca/tcg.go` (`IssueEKCertificate`)
+      issues as an EK Creator would;
+    - the reserved persistent handles of `pkg/tpm2/types.go` (`ekIndex`
+      0x81010001, `srkIndexRSA2048` 0x81000001, `idevIDKey` 0x81020000) and
+      `pkg/tpm2/config.go` defaults: §7.8 NV Memory, Table 2 (EK 0x81010001,
+      EK Certificate 0x01C00002, SRK 0x81000001, IDevID Key 0x81020000,
+      IDevID Certificate 0x01C90000). `pkg/tpm2/provision.go` also cites
+      Table 2 for 0x81010002 as the ECC EK; Table 2 lists only 0x81010001;
+    - `pkg/tpm2/provision.go` (`Provision`): §11.1 Provisioning the TPM, and
+      §7.6 Golden Measurements;
+    - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
+      (SRK) Templates; IDevID keys: §7.4.2.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
   Bus Device Class: Smart Card CCID", revision 1.10. USB CCID framing used by
   PIV/smart-card integration.
