@@ -114,15 +114,6 @@ func (l *bindingLookup) get(ctx context.Context, kid string) (*entities.External
 	return binding, nil
 }
 
-// save writes a binding back to the store its key identifier names.
-func (l *bindingLookup) save(ctx context.Context, binding *entities.ExternalAccountBinding) error {
-	dao, _, err := l.storeFor(binding.ID)
-	if err != nil {
-		return err
-	}
-	return dao.Save(ctx, binding)
-}
-
 // compareAndSwap writes next to the store its key identifier names only
 // while that store still holds expected, reporting whether it did. The
 // compare and the write are one store operation, so services on other
