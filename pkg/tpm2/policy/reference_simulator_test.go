@@ -616,7 +616,6 @@ func TestService_UpdateBranchKeepsUncoveredPCRs(t *testing.T) {
 	assert.Equal(t, approved, values[driftPCR], "the uncovered PCR keeps its approved value")
 }
 
-
 // TestService_UpdateBranchRefusesAnUnauthenticatedUncoveredValue proves a
 // signed update carries an uncovered PCR's stored value forward only when an
 // approval the policy authority signed covers it: a registry record whose
