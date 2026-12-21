@@ -62,6 +62,18 @@ func TestQRDBVlogInXkmsdAndTestTagSets(t *testing.T) {
 				return true
 			})
 		}
+		// The CI unit suite (make coverage-unit-shard, coverage-race-rest)
+		// builds with COVERAGE_UNIT_TAGS, so it must take TEST_TAGS whole.
+		unitTags := regexp.MustCompile(`^COVERAGE_UNIT_TAGS\s*:=.*\$\(TEST_TAGS\)`)
+		found := 0
+		for _, line := range lines {
+			if unitTags.MatchString(line) {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s: want one COVERAGE_UNIT_TAGS := line that takes $(TEST_TAGS), found %d", rel, found)
+		}
 	})
 
 	t.Run("ci.yml", func(t *testing.T) {
@@ -80,29 +92,22 @@ func TestQRDBVlogInXkmsdAndTestTagSets(t *testing.T) {
 			}
 			return false
 		})
-		// A full-suite tag set is either written in the -tags list itself or
-		// assigned to tags= and listed as -tags="$tags" ./... within the next
-		// lines, so the race jobs keep one copy of their list (go-xkms#2588).
-		fullSuite := regexp.MustCompile(`-tags="[^"$]+"\s+\./\.\.\.`)
-		tagsVar := regexp.MustCompile(`^\s*tags=[A-Za-z0-9_,]+\s*$`)
-		fullSuiteVar := regexp.MustCompile(`-tags="\$tags"\s+\./\.\.\.`)
-		requireVlogOnMatches(t, rel, "full-suite -tags list", lines, 2, func(i int) bool {
-			if fullSuite.MatchString(lines[i]) {
-				return true
-			}
-			if !tagsVar.MatchString(lines[i]) {
-				return false
-			}
-			for j := i + 1; j < len(lines) && j <= i+4; j++ {
-				if tagsVar.MatchString(lines[j]) {
-					return false
-				}
-				if fullSuiteVar.MatchString(lines[j]) {
-					return true
+		// The unit suite runs once, under -race, through the Makefile's
+		// coverage targets (#3475 removed the race jobs and their literal
+		// -tags lists): coverage-unit-shard and coverage-race-rest build with
+		// COVERAGE_UNIT_TAGS, which the Makefile subtest ties to TEST_TAGS.
+		for _, target := range []string{"coverage-unit-shard", "coverage-race-rest"} {
+			runs := regexp.MustCompile(`make ` + target + `\b`)
+			found := 0
+			for _, line := range lines {
+				if runs.MatchString(line) {
+					found++
 				}
 			}
-			return false
-		})
+			if found == 0 {
+				t.Errorf("%s: no step runs make %s, so the unit suite does not take the Makefile's qrdb_vlog tag set", rel, target)
+			}
+		}
 	})
 
 	t.Run("release.yml", func(t *testing.T) {
