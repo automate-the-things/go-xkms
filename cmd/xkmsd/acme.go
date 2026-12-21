@@ -31,6 +31,7 @@ import (
 	"github.com/gorilla/mux"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	dns01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01"
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
@@ -388,7 +389,6 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		AttestingVerifiers:          attestingVerifiers,
 		AuditLogger:                 auditLogger,
 		KMSService:                  acmeKMSService(srv),
-		TenantStatus:                acmeTenantStatus(srv),
 		BaseRESTURI:                 acmeCfg.ExternalURL,
 		CA:                          tcgCA,
 		CAAIdentities:               acmeCfg.CAAIdentities,
@@ -421,6 +421,12 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	})
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create REST service", Sentinel: ErrACMERestService, Err: err}
+	}
+	// go-qrdb's tenant status gates every tenant-bound order and tenant
+	// signing CA resolution. It is in-module wiring, not a Params field.
+	if status := acmeTenantStatus(srv); status != nil && !tenantca.InstallStatus(service, status) {
+		return nil, &acmeInitError{Stage: "wire tenant status", Sentinel: ErrACMERestService,
+			Err: errors.New("the ACME REST service took no tenant status check")}
 	}
 
 	// Build the HTTP router and mount the ACME routes.

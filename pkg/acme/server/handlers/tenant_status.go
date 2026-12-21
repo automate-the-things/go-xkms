@@ -16,7 +16,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 )
+
+// The tenant status check is in-module wiring (xkmsd installs go-qrdb's
+// tenant service through tenantca.InstallStatus), never a field of Params:
+// no SPEC row names it, so it is not public API.
+func init() {
+	tenantca.RegisterStatusInstaller(func(target any, fn tenantca.StatusFunc) bool {
+		s, ok := target.(*RestService)
+		if !ok || s == nil {
+			return false
+		}
+		s.tenantStatus = tenantStatusFunc(fn)
+		return true
+	})
+}
 
 // tenantStatusFunc reports whether a tenant is active in the authority that
 // owns tenant status. A non-nil error means the status could not be read.
