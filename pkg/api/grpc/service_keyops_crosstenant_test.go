@@ -119,6 +119,10 @@ type crossTenantRPC struct {
 
 func crossTenantRPCs() []crossTenantRPC {
 	return []crossTenantRPC{
+		{"sign", func(s *Service, ctx context.Context, keyID string) error {
+			_, err := s.Sign(ctx, &pb.SignRequest{KeyId: keyID, Backend: crossTenantSource, Data: []byte("d")})
+			return err
+		}},
 		{"delete", func(s *Service, ctx context.Context, keyID string) error {
 			_, err := s.DeleteKey(ctx, &pb.DeleteKeyRequest{KeyId: keyID, Backend: crossTenantSource})
 			return err

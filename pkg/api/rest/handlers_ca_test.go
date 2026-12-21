@@ -277,6 +277,17 @@ func TestHandleRevokeCertificate_MissingSerial(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+func TestHandleRevokeCertificate_UnassignedReason(t *testing.T) {
+	for _, reason := range []string{"7", "11", "-1"} {
+		h := newTestCAHandlers(&mockCAServicer{revokeCertErr: errors.New("must not reach the CA")})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/revoke",
+			strings.NewReader(`{"serial_number":"abc","reason":`+reason+`}`))
+		w := httptest.NewRecorder()
+		h.HandleRevokeCertificate(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "reason %s", reason)
+	}
+}
+
 func TestHandleRevokeCertificate_Error(t *testing.T) {
 	h := newTestCAHandlers(&mockCAServicer{revokeCertErr: errors.New("revoke failed")})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/revoke",
