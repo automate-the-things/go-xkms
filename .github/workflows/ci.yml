@@ -6892,7 +6892,7 @@ jobs:
     uses: ./.github/workflows/reproducible.yml
     with:
       ref: ${{ github.sha }}
-      runner: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}
+      runner: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.runner || '"bigdisk"' }}
       test-clock: true
 
   ci-gate:

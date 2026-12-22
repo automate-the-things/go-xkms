@@ -11,6 +11,7 @@
 
 # Base image: the Go toolchain, pinned by digest.
 GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+RELEASE_RUNTIME_IMAGE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
 # Go-installed gate tools (module proxy checksums cover them).
 GOLANGCI_VERSION=v2.14.0
