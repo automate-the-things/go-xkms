@@ -17,7 +17,15 @@ package handlers
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -151,4 +159,94 @@ func TestSigningPurpose_PublisherUsesCodeSigningIntermediate(t *testing.T) {
 	assert.Equal(t, "general", general.IntermediateCA.ID)
 
 	assert.Equal(t, entities.CAPurposeTPMEndorsement, signingPurpose(true, false))
+}
+
+
+// revocationCA is the global CA of a verifyIssuedPublisher test: it trusts
+// one root and answers revocation lookups as told.
+type revocationCA struct {
+	*MockCA
+	root       *x509.Certificate
+	revoked    bool
+	revokedErr error
+	lookups    int
+}
+
+func (c *revocationCA) TrustedRootCertPool(_ *x509.Certificate) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	pool.AddCert(c.root)
+	return pool, nil
+}
+
+func (c *revocationCA) IsRevoked(_ *big.Int) (bool, error) {
+	c.lookups++
+	return c.revoked, c.revokedErr
+}
+
+// publisherChain returns a root and a codeSigning leaf it signed.
+func publisherChain(t *testing.T) (root, leaf *x509.Certificate) {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "publisher test root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	root, err = x509.ParseCertificate(rootDER)
+	require.NoError(t, err)
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(0x3039),
+		Subject:      pkix.Name{CommonName: publisherTestName},
+		DNSNames:     []string{publisherTestName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	leaf, err = x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+	return root, leaf
+}
+
+// TestVerifyIssuedPublisher_GlobalChecksRevocation: a publisher
+// certificate of the global CA is delivered only when the CA's revocation
+// store answers and reports it unrevoked (review finding 6).
+func TestVerifyIssuedPublisher_GlobalChecksRevocation(t *testing.T) {
+	root, leaf := publisherChain(t)
+
+	cases := []struct {
+		name       string
+		revoked    bool
+		revokedErr error
+		wantErr    bool
+	}{
+		{name: "unrevoked", wantErr: false},
+		{name: "revoked", revoked: true, wantErr: true},
+		{name: "store error", revokedErr: errors.New("revocation store unavailable"), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			globalCA := &revocationCA{MockCA: &MockCA{}, root: root, revoked: tc.revoked, revokedErr: tc.revokedErr}
+			s := &RestService{ca: globalCA}
+			err := s.verifyIssuedPublisher(leaf, nil)
+			assert.Equal(t, 1, globalCA.lookups, "the global CA's revocation store must be consulted")
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
 }

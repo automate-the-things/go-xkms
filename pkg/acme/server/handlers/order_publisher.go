@@ -195,7 +195,8 @@ func (s *RestService) publisherFinalizeName(ctx context.Context, accountID uint6
 
 // verifyIssuedPublisher checks that a publisher certificate chains to the
 // CA that signed it, as verifyIssued does, for the codeSigning usage it is
-// issued for: every certificate of the chain must permit codeSigning.
+// issued for: every certificate of the chain must permit codeSigning. A
+// certificate of the global CA must also be reported unrevoked by its store.
 func (s *RestService) verifyIssuedPublisher(cert, tenantIssuer *x509.Certificate) error {
 	opts := x509.VerifyOptions{KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}
 	if tenantIssuer != nil {
@@ -214,6 +215,19 @@ func (s *RestService) verifyIssuedPublisher(cert, tenantIssuer *x509.Certificate
 	}
 	if _, err := cert.Verify(opts); err != nil {
 		return fmt.Errorf("publisher certificate %s: %w", cert.Subject.CommonName, err)
+	}
+	if tenantIssuer != nil {
+		return nil
+	}
+	// The global CA's own Verify checks revocation; the chain check above
+	// bypasses it to keep the codeSigning usage, so the lookup is made
+	// here, and a store that cannot answer refuses delivery.
+	revoked, err := s.ca.IsRevoked(cert.SerialNumber)
+	if err != nil {
+		return fmt.Errorf("publisher certificate %s: revocation lookup: %w", cert.Subject.CommonName, err)
+	}
+	if revoked {
+		return fmt.Errorf("publisher certificate %s: serial %s is revoked", cert.Subject.CommonName, cert.SerialNumber.Text(16))
 	}
 	return nil
 }
