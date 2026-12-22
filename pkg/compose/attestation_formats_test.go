@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package compose
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+)
+
+// The server registers its attestation formats at start from one list:
+// every shipped evidence and log format, and the root purposes their
+// endorsements may carry (SPEC hardware-root-endorsement).
+func TestBuildAttestationFormats(t *testing.T) {
+	reg, err := BuildAttestationFormats()
+	require.NoError(t, err)
+
+	assert.Equal(t, []format.Name{"android-key-attestation", "dice", "tpm", "xkms-launch-log"}, reg.Names())
+	assert.Equal(t, []string{"ak-root", "android-root", "ek-root"}, reg.RootPurposes())
+
+	launch := appraisal.LaunchLogEntry().Name
+	assert.True(t, reg.StartsAtBoot(launch), "the launch log starts at boot")
+	assert.True(t, reg.RecordsExceptions(launch), "the launch log records exceptions")
+
+	// Each build is its own registry: a format registered on one does not
+	// reach the next.
+	again, err := BuildAttestationFormats()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(format.Entry{
+		Name:         "test-tee",
+		Class:        "test",
+		RootPurposes: []string{"test-root"},
+		Claims:       appraisal.LaunchLogEntry().Claims,
+	}))
+	assert.NotContains(t, again.Names(), format.Name("test-tee"))
+}
