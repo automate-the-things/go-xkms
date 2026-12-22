@@ -332,19 +332,28 @@ func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest
 type vtpmEKSigner struct {
 	signer crypto.Signer
 	cert   *x509.Certificate
+
+	// own is true when the signer is this CA's own endorsement
+	// intermediate: the CA then signs under that identity and records the
+	// certificate's tenant itself.
+	own bool
 }
 
 // resolveSigner returns the configured endorsement intermediate, or this
 // CA's own when none is configured.
 func (v *VTPMEKIssuer) resolveSigner(ctx context.Context) (*vtpmEKSigner, error) {
 	if v.cfg.Signer != nil {
-		return &vtpmEKSigner{signer: v.cfg.Signer, cert: v.cfg.Certificate}, nil
+		own := false
+		if ownCert, err := v.ca.EndorsementIssuerCertificate(); err == nil && ownCert.Equal(v.cfg.Certificate) {
+			own = true
+		}
+		return &vtpmEKSigner{signer: v.cfg.Signer, cert: v.cfg.Certificate, own: own}, nil
 	}
 	signer, cert, _, err := v.ca.resolveEndorsementSigner(ctx)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: err}
 	}
-	return &vtpmEKSigner{signer: signer, cert: cert}, nil
+	return &vtpmEKSigner{signer: signer, cert: cert, own: true}, nil
 }
 
 // spec describes the vTPM EK certificate per TCG EK Credential Profile §3.2.
@@ -380,10 +389,14 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		return nil, err
 	}
 
-	request := &CertificateRequest{
-		TenantID:   req.TenantID,
-		Signer:     iss.signer,
-		IssuerCert: iss.cert,
+	// The CA's own endorsement intermediate is left implicit, so
+	// issueTCGCertificate signs under its identity and records the tenant;
+	// an external one is named on the request and its tenant recorded by
+	// sign.
+	request := &CertificateRequest{TenantID: req.TenantID}
+	if !iss.own {
+		request.Signer = iss.signer
+		request.IssuerCert = iss.cert
 	}
 	return &CertificateSpec{
 		Serial:             serial,
@@ -423,6 +436,13 @@ func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec, iss *vtp
 	}
 	if !evidence.HasVirtualTPMPolicy(cert) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
+	}
+	if !iss.own && spec.Request != nil {
+		// issueTCGCertificate records the tenant only for the CA's own
+		// signer; the tenant must be able to revoke this one too.
+		if err := v.ca.recordCertTenant(ctx, cert.SerialNumber, spec.Request.TenantID); err != nil {
+			return nil, err
+		}
 	}
 	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
