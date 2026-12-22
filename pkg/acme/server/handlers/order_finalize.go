@@ -766,7 +766,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var matches bool
 	var matchErr error
 	var svid *spiffe.ID
+	var publisherName string
 	switch {
+	case order.Profile == ca.ProfileNamePublisher:
+		name, problem := s.publisherFinalizeName(ctx, account.ID, order)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		publisherName = name
+		matches, matchErr = matchesIdentifier(csr, order)
 	case order.Profile == ca.ProfileNameX509SVID:
 		id, problem := svidFinalizeIdentity(account, order, csr)
 		if problem != nil {
@@ -1170,6 +1179,12 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			signOpts.Subject = &ca.Subject{}
 			signOpts.SANS = &ca.SubjectAlternativeNames{URIs: []string{svid.String()}}
 		}
+		// A publisher certificate names the order's one DNS name, as its
+		// common name and its one dNSName (matchesIdentifier held the CSR to
+		// that name); the publisher profile refuses any other name.
+		if publisherName != "" {
+			signOpts.Profile = ca.ProfileNamePublisher
+		}
 
 		// Execute pre-sign extension hooks and append returned extensions to signOpts.
 		if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
@@ -1243,7 +1258,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	if ekIssuerCert != nil {
 		verifyIssuer = ekIssuerCert
 	}
-	if err := s.verifyIssued(cert, verifyIssuer); err != nil {
+	verify := s.verifyIssued
+	if publisherName != "" {
+		verify = s.verifyIssuedPublisher
+	}
+	if err := verify(cert, verifyIssuer); err != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to verify certificate"))
 		return
 	}

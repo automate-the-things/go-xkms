@@ -14,7 +14,10 @@
 package handlers
 
 import (
+	"context"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -26,10 +29,8 @@ import (
 // name is issued only after a DNS-01 challenge for that name. The checks
 // below are that gate: a publisher order names exactly one DNS name, its
 // authorization offers only dns-01, and finalization refuses unless dns-01
-// is the challenge that validated it.
-
-// publisherOrderProfile is the newOrder profile of a publisher certificate.
-const publisherOrderProfile = "publisher"
+// is the challenge that validated it. The order names the profile
+// ca.ProfileNamePublisher, and the certificate is issued under that profile.
 
 var (
 	// ErrPublisherIdentifierRequired is returned when a publisher order does
@@ -117,6 +118,67 @@ func requirePublisherDNS01(name string, authorizations []*entities.ACMEAuthoriza
 		if !byDNS01 {
 			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": no dns-01 challenge is valid"}
 		}
+	}
+	return nil
+}
+
+// publisherOrderProblem maps a publisher order refusal to its ACME problem.
+func publisherOrderProblem(err error) *entities.Error {
+	switch {
+	case errors.Is(err, ErrPublisherIdentifierRequired), errors.Is(err, ErrPublisherIdentifierInvalid):
+		return common.MalformedError(err.Error(), nil)
+	case errors.Is(err, ErrPublisherWildcard):
+		return common.RejectedIdentifier(err.Error())
+	case errors.Is(err, ErrPublisherDNS01Unavailable):
+		return common.RejectedIdentifier(err.Error())
+	default:
+		return common.Unauthorized(err.Error())
+	}
+}
+
+// publisherFinalizeName re-reads a publisher order's name and refuses unless
+// every authorization of the order was validated by dns-01 for that name.
+func (s *RestService) publisherFinalizeName(ctx context.Context, accountID uint64, order *entities.ACMEOrder) (string, *entities.Error) {
+	name, err := publisherIdentifier(order.Identifiers)
+	if err != nil {
+		return "", publisherOrderProblem(err)
+	}
+	authzDAO, err := s.storageFactory.AuthorizationDAO(accountID)
+	if err != nil {
+		s.logger.Error("Failed to create authorization DAO", "error", err, "accountID", accountID)
+		return "", common.ServerInternal("Failed to create authorization DAO")
+	}
+	authzs, problem := s.orderAuthorizations(ctx, authzDAO, order)
+	if problem != nil {
+		return "", problem
+	}
+	if err := requirePublisherDNS01(name, authzs); err != nil {
+		return "", publisherOrderProblem(err)
+	}
+	return name, nil
+}
+
+// verifyIssuedPublisher checks that a publisher certificate chains to the
+// CA that signed it, as verifyIssued does, for the codeSigning usage it is
+// issued for: every certificate of the chain must permit codeSigning.
+func (s *RestService) verifyIssuedPublisher(cert, tenantIssuer *x509.Certificate) error {
+	opts := x509.VerifyOptions{KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}
+	if tenantIssuer != nil {
+		opts.Roots = x509.NewCertPool()
+		opts.Roots.AddCert(tenantIssuer)
+	} else {
+		roots, err := s.ca.TrustedRootCertPool(cert)
+		if err != nil {
+			return fmt.Errorf("publisher certificate %s: trusted roots: %w", cert.Subject.CommonName, err)
+		}
+		intermediates, err := s.ca.TrustedIntermediateCertPool(cert)
+		if err != nil {
+			return fmt.Errorf("publisher certificate %s: trusted intermediates: %w", cert.Subject.CommonName, err)
+		}
+		opts.Roots, opts.Intermediates = roots, intermediates
+	}
+	if _, err := cert.Verify(opts); err != nil {
+		return fmt.Errorf("publisher certificate %s: %w", cert.Subject.CommonName, err)
 	}
 	return nil
 }

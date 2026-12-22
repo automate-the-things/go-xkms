@@ -34,7 +34,8 @@ import (
 // (draft-aaron-acme-profiles). An order that names no profile is issued as
 // before.
 var orderProfiles = map[string]string{
-	ca.ProfileNameX509SVID: "X.509-SVID for a tenant service: one spiffe identifier, spiffe://<tenant>/svc/<name>, ordered by an account bound to that tenant",
+	ca.ProfileNamePublisher: "Publisher certificate: one DNS name proven by dns-01, codeSigning; it states only that its holder controlled the name",
+	ca.ProfileNameX509SVID:  "X.509-SVID for a tenant service: one spiffe identifier, spiffe://<tenant>/svc/<name>, ordered by an account bound to that tenant",
 }
 
 var (
