@@ -15,8 +15,10 @@ package xkms
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
@@ -92,7 +94,44 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 // Algorithms reports the cryptographic algorithms this build supports and
 // which backends provide each one. The inventory is derived from the
 // compiled-in backend registry, so it needs no service state and is safe to
-// serve before a caller has authenticated.
-func (s *XKMSService) Algorithms(_ context.Context) (*transport.AlgorithmsResponse, error) {
-	return DiscoverAlgorithms(), nil
+// serve before a caller has authenticated. Besides the key algorithms it
+// lists signatures, hashes, AEADs, key wraps and key-encapsulation suites
+// (crypto-agility contract §1). An authenticated caller also gets the set
+// its tenant may use (§4): the supported names filtered by the operator
+// policy and its tenant's; an anonymous caller gets none.
+//
+// Discovery never fails: when the caller's set cannot be computed (the
+// policy store cannot be read, or a stored policy leaves a use nothing
+// allowed) the caller gets the public answer without an allowed set, as an
+// anonymous caller does, and the cause is logged on the server, never
+// returned. The set is informative only: every use is still checked against
+// both policies when it happens (cryptoagility.Allowed), so the missing set
+// admits nothing.
+func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
+	resp := DiscoverAlgorithms()
+	if auth.GetIdentity(ctx) == nil {
+		return resp, nil
+	}
+	allowed, err := s.callerAllowedAlgorithms(ctx, resp)
+	if err != nil {
+		slog.Warn("algorithm discovery: the caller's allowed set could not be computed; serving the public answer",
+			slog.Any("error", err))
+		return resp, nil
+	}
+	resp.Allowed = allowed
+	return resp, nil
+}
+
+// callerAllowedAlgorithms is the set the caller's tenant may use: the
+// supported names of resp filtered by the operator policy and the tenant's.
+func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transport.AlgorithmsResponse) (*types.AllowedAlgorithms, error) {
+	tenant, err := policyTenant(ctx, "discover algorithms", "")
+	if err != nil {
+		return nil, err
+	}
+	operator, tenantPolicy, err := s.CryptoPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return allowedAlgorithms(resp, tenant, operator, tenantPolicy)
 }

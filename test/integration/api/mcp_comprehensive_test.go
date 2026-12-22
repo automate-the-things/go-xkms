@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +38,19 @@ type MCPOperation struct {
 	Setup      func(t *testing.T, client *MCPClient) map[string]interface{}
 	Cleanup    func(t *testing.T, client *MCPClient, setupData map[string]interface{})
 	SkipReason string // If non-empty, skip the test with this reason
+	// Refused marks an op KeystoreService has no RPC for: go-qrdb derives no tool for it, so the call must be refused.
+	Refused bool
+}
+
+// assertToolRefused fails t unless err is the server refusing a tool it does not serve.
+func assertToolRefused(t *testing.T, method string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: expected the server to refuse a tool with no KeystoreService RPC, got a result", method)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "not supported") && !strings.Contains(msg, "not found") {
+		t.Fatalf("%s: expected a not-supported refusal, got %v", method, err)
+	}
 }
 
 // TestMCPComprehensiveOperations tests ALL MCP operations using table-driven tests.
@@ -182,9 +196,14 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 				"backend": "software",
 			},
 			Validate: func(t *testing.T, result map[string]interface{}) {
-				keyID, ok := result["key_id"].(string)
-				if !ok || keyID == "" {
-					t.Error("Expected key_id in response")
+				// The derived GetKey tool answers KeystoreService's GetKeyResponse: the key's
+				// attributes under "key", its public key beside them.
+				key, _ := result["key"].(map[string]interface{})
+				if keyID, _ := key["key_id"].(string); keyID != testKeyID {
+					t.Errorf("Expected key.key_id %q in response, got %#v", testKeyID, result)
+				}
+				if pem, _ := result["public_key_pem"].(string); pem == "" {
+					t.Error("Expected public_key_pem in response")
 				}
 			},
 		},
@@ -333,36 +352,14 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 
 		// Asymmetric decryption (RSA)
 		{
-			Name:   "asymmetricDecrypt",
-			Method: "xkms.asymmetricDecrypt",
-			Setup: func(t *testing.T, client *MCPClient) map[string]interface{} {
-				// First encrypt some data
-				resp, err := client.Call("xkms.asymmetricEncrypt", map[string]interface{}{
-					"key_id":    testKeyID,
-					"backend":   "software",
-					"plaintext": base64.StdEncoding.EncodeToString([]byte("test for RSA decrypt")),
-					"hash":      "sha256",
-				})
-				if err != nil {
-					t.Logf("Setup asymmetric encrypt failed: %v", err)
-					return nil
-				}
-				result, _ := resp["result"].(map[string]interface{})
-				return result
-			},
+			// Dropped with no replacement in go-qrdb v0.59: KeystoreService has no RPC for it.
+			Name:    "asymmetricDecrypt",
+			Method:  "xkms.asymmetricDecrypt",
+			Refused: true,
 			Params: map[string]interface{}{
 				"key_id":  testKeyID,
 				"backend": "software",
 				"hash":    "sha256",
-				// ciphertext will be added from setup
-			},
-			Validate: func(t *testing.T, result map[string]interface{}) {
-				plaintext, ok := result["plaintext"].(string)
-				if !ok {
-					t.Log("Asymmetric decryption may have failed")
-					return
-				}
-				t.Logf("RSA decrypted data length: %d", len(plaintext))
 			},
 		},
 
@@ -532,7 +529,10 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 					return nil
 				}
 				result, _ := resp["result"].(map[string]interface{})
-				return result
+				return map[string]interface{}{
+					"wrapping_public_key": result["wrapping_public_key"],
+					"import_token":        result["import_token"],
+				}
 			},
 			Params: map[string]interface{}{
 				"key_material": base64.StdEncoding.EncodeToString(make([]byte, 32)),
@@ -587,18 +587,12 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 
 		// Subscribe to events
 		{
-			Name:   "subscribe",
-			Method: "xkms.subscribe",
+			// KeystoreService has no subscribe RPC, so no tool is derived for it.
+			Name:    "subscribe",
+			Method:  "xkms.subscribe",
+			Refused: true,
 			Params: map[string]interface{}{
 				"events": []string{"key.created", "key.deleted"},
-			},
-			Validate: func(t *testing.T, result map[string]interface{}) {
-				subscriptionID, ok := result["subscription_id"]
-				if !ok {
-					t.Log("subscribe may use different response format")
-					return
-				}
-				t.Logf("Subscription ID: %v", subscriptionID)
 			},
 		},
 
@@ -702,9 +696,6 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 			var setupData map[string]interface{}
 			if op.Setup != nil {
 				setupData = op.Setup(t, client)
-				if setupData == nil && op.Method != "xkms.decrypt" && op.Method != "xkms.asymmetricDecrypt" && op.Method != "xkms.wrapKey" {
-					// Setup failed but continue for non-dependent operations
-				}
 			}
 
 			// Merge setup data into params
@@ -719,6 +710,10 @@ func TestMCPComprehensiveOperations(t *testing.T) {
 
 			// Make the call
 			resp, err := client.Call(op.Method, params)
+			if op.Refused {
+				assertToolRefused(t, op.Method, err)
+				return
+			}
 			if err != nil {
 				// Some operations may fail gracefully
 				t.Logf("[%s] Call failed (may be expected): %v", op.Name, err)

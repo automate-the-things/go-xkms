@@ -78,6 +78,7 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{UseEvidenceBindingDigest, []Name{Name(types.HashSHA512)}},
 		{UseMeasurementLogDigest, []Name{Name(types.HashSHA384)}},
 		{UseImageLayerKeyWrap, []Name{Name(types.WrapAES256KWP)}},
+		{UseStateDataKey, []Name{Name(types.AEADAES256GCM)}},
 		{UseSignedDocument, []Name{Name(types.SigECDSAWithSHA384)}},
 		{UseUnitCertificateKey, []Name{Name(types.AlgorithmECDSA)}},
 		{UseUnitCertificateCurve, []Name{Name(types.CurveP256)}},
@@ -94,6 +95,34 @@ func TestUseDefaults_Contract(t *testing.T) {
 			if got[i] != tc.want[i] {
 				t.Errorf("%s: defaults %v, want %v", tc.use, got, tc.want)
 			}
+		}
+	}
+}
+
+// TestUses_TheContractsRows pins the uses to the rows of contract §3 that
+// name one, in the contract's order: a row of §3 dropped from the table, or
+// one the policy verbs cannot set on its own, fails here.
+func TestUses_TheContractsRows(t *testing.T) {
+	want := []Use{
+		"key-release-wrap",        // Key release wrap (attested-key-release)
+		"evidence-binding-digest", // Evidence binding digest
+		"measurement-log-digest",  // Measurement log digests
+		"image-layer-key-wrap",    // Image layer key wrap (image-key-wrap)
+		"state-data-key",          // OpenTofu state and plan data key (state-key-provider)
+		"signed-document",         // Signed documents
+		"unit-certificate-key",    // Unit and node certificates: key algorithm
+		"unit-certificate-curve",  // Unit and node certificates: curve
+		"service-account-token",   // Kubernetes service-account tokens
+		"stored-secret",           // Stored secrets and sealed blobs
+		"key-service-wrap",        // Wrapping between keys in the key service
+	}
+	got := Uses()
+	if len(got) != len(want) {
+		t.Fatalf("Uses() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Uses()[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
 }
