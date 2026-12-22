@@ -937,6 +937,12 @@ func (*noopClient) OIDCCredentialGet(context.Context, *transport.OIDCCredentialR
 func (*noopClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*noopClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*noopClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*noopClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }

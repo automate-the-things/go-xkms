@@ -127,6 +127,7 @@ const (
 	AppraisalCheckAndroidKey    = "android-key-attestation"
 	AppraisalCheckEKCertificate = "ek-certificate"
 	AppraisalCheckLaunchLog     = "launch-log"
+	AppraisalCheckIMALog        = "ima-log"
 )
 
 // AppraisalOutcome is one check's result.
@@ -274,6 +275,16 @@ type AppraiseQuoteRequest struct {
 	// but empty log is evidence too, so JSON keeps it: an absent log is
 	// null and an empty one is [], never both dropped.
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
+
+	// IMALog is the kernel's binary IMA measurement list
+	// (binary_runtime_measurements), templates ima-ng and ima-sig. When it
+	// is present the list is proven against quoted register 10 and its
+	// files compared with the signed reference values' file entries: the
+	// check ima-log and the os layer's claims. Optional. A present list is
+	// always parsed, an empty one included (it is malformed evidence), so
+	// JSON keeps the difference: an absent list is omitted and an empty one
+	// is "", never dropped.
+	IMALog []byte `json:"ima_log,omitzero"`
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -401,6 +412,16 @@ type AttestationResult struct {
 
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
+
+	// IMAMeasurements is the os layer's claim ima_measurements: what the
+	// appraisal of the request's IMA list found. Nil when the request
+	// carries no list.
+	IMAMeasurements *IMAMeasurements `json:"ima_measurements,omitempty"`
+
+	// IMAPolicyExceptions is the os layer's claim ima_policy_exceptions:
+	// the folders the signed reference values name in which files they do
+	// not list are allowed. Set only when a list was compared with them.
+	IMAPolicyExceptions []string `json:"ima_policy_exceptions,omitempty"`
 
 	// Results are the signed per-layer attestation results the Verifier
 	// issued for this appraisal (one compact JWS per layer), when the
@@ -970,6 +991,14 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	if len(indices) == 0 {
 		return nil, &ReferenceValuesRejectedError{Reason: "the CoRIM carries no PCR reference values"}
 	}
+	// The file and folder entries an IMA appraisal reads are judged here
+	// too: an unusable one never replaces a working record.
+	if _, err := manifest.Files(); err != nil {
+		return nil, &ReferenceValuesRejectedError{Reason: err.Error(), Cause: err}
+	}
+	if _, err := manifest.Folders(); err != nil {
+		return nil, &ReferenceValuesRejectedError{Reason: err.Error(), Cause: err}
+	}
 	pcrs := make([]uint32, 0, len(indices))
 	for idx := range indices {
 		pcrs = append(pcrs, idx)
@@ -988,12 +1017,21 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	}, nil
 }
 
-// carriesComponents reports whether the manifest holds any component
-// measurement (a reference value whose environment carries an index).
+// carriesComponents reports whether the manifest holds any stage table
+// entry: a reference value whose environment carries an index. An indexed
+// os environment whose measurements are all path keys is a file policy,
+// not a stage (#3376): the file checks judge it. A path key in any other
+// indexed entry is a stage entry, which the stage table refuses.
 func carriesComponents(manifest *refvalue.Manifest) bool {
 	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Index != nil {
-			return true
+		if rv.Environment.Index == nil {
+			continue
+		}
+		osLayer := rv.Environment.Layer != nil && *rv.Environment.Layer == refvalue.LayerOS
+		for _, meas := range rv.Measurements {
+			if !osLayer || meas.Key.Kind != refvalue.KeyKindPath {
+				return true
+			}
 		}
 	}
 	return false
@@ -1163,6 +1201,18 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// verdicts in the result.
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		// A supplied IMA list is still appraised, with no verified quote:
+		// the result tells a list that could not be anchored from no list.
+		// The named reference values are looked up as for any other quote
+		// failure, so the list's files are still compared with them and a
+		// mismatch is named (#3395).
+		if req.IMALog != nil {
+			baseline, _, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, nil, map[int][]byte{}, host, judgedRegisters{imaList: true}, nil, result)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
+		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
 	}
@@ -1188,17 +1238,29 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		}
 	}
 
-	eventLogCheck, replay := appraiseEventLog(req.EventLog, quote, proven, launchPCRs)
+	// The IMA list is replayed before the firmware event log and the
+	// baseline: register 10 is left out of the event log's replay and of the
+	// fixed comparison only when the list itself is judged. A present list
+	// is always parsed, an empty one included.
+	var ima *imaAppraisal
+	if req.IMALog != nil {
+		ima = replayIMA(req.IMALog, quote, proven)
+	}
+	judged := judgedRegisters{launch: launchPCRsFromReset(host), ima: ima != nil && ima.judged, imaList: ima != nil, imaAtReset: atResetValue(proven[evidence.IMAPCR])}
+	eventLogCheck, replay := appraiseEventLog(req.EventLog, quote, proven, judged.eventLogExcluded(launchPCRs), judged.ima, judged.imaUnjudged(launchPCRs))
 	if replay != nil && host != nil && host.launchLogSubmitted {
 		replay.hidden = undeclaredLaunchRegisters(proven, launchPCRs, a.launchRegisters)
 	}
 	result.Checks = append(result.Checks, eventLogCheck)
 
-	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), replay, result)
+	baseline, divergences, manifest, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, judged, replay, result)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, baseline)
+	if ima != nil {
+		result.Checks = append(result.Checks, ima.judge(manifest, result))
+	}
 
 	// The launch-log verdict is part of the result before it is recorded:
 	// a forged log must never leave a verified result behind it.
@@ -1273,6 +1335,57 @@ func finishVerdict(result *AttestationResult) {
 			result.Verified = false
 		}
 	}
+}
+
+// ErrIMALogIgnored reports a response that carries no ima-log check to a
+// request that carried an IMA measurement list: the server did not
+// appraise the list (a server that predates it ignores the member), so
+// its verdict says nothing about the os layer.
+var ErrIMALogIgnored = errors.New("appraisal: the response carries no ima-log check; the server did not appraise the IMA measurement list")
+
+// ErrIMALogVerdictContradicted reports a verified response whose ima-log
+// check did not pass: a verdict that affirms an os layer the server could not
+// judge, or judged forged, is never accepted (#3395).
+var ErrIMALogVerdictContradicted = errors.New("appraisal: the response is verified but its ima-log check did not pass")
+
+// CheckIMALogAcknowledged returns ErrIMALogIgnored when req carries an IMA
+// list and result is nil, has no ima-log check, or has any whose outcome is
+// skipped or unknown; it returns ErrIMALogVerdictContradicted when result is
+// verified and any of its ima-log checks is not a pass. A client calls it on every
+// response before it accepts a verdict: during a rolling upgrade an older
+// server returns a verified result that never read the list.
+func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResult) error {
+	if req == nil || req.IMALog == nil {
+		return nil
+	}
+	if result == nil {
+		return ErrIMALogIgnored
+	}
+	// Every ima-log check counts: a passing one never hides another of
+	// the same response that did not pass.
+	seen, contradicted := false, false
+	for _, check := range result.Checks {
+		if check.Name != AppraisalCheckIMALog {
+			continue
+		}
+		seen = true
+		switch check.Outcome {
+		case AppraisalPass:
+		case AppraisalForged, AppraisalAbsent:
+			contradicted = contradicted || result.Verified
+		default:
+			// Skipped or an outcome this client does not know: the
+			// server did not judge the list.
+			return ErrIMALogIgnored
+		}
+	}
+	switch {
+	case !seen:
+		return ErrIMALogIgnored
+	case contradicted:
+		return ErrIMALogVerdictContradicted
+	}
+	return nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
@@ -1585,10 +1698,15 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
-// PCRs: every quoted register except launchPCRs. When the replay reproduces
-// them it also returns the replay, against which a stage table's events are
-// compared; otherwise the replay is nil.
-func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32) (AppraisalCheck, *bootReplay) {
+// PCRs: every quoted register except launchPCRs. imaUnjudged is set when
+// register 10 is among launchPCRs only because the request carries an IMA
+// list that was not judged: an extension of register 10 the log records is
+// then an unverified history, and the check is not evaluated unless the
+// log's own replay of register 10 reproduces the quoted value (#3471).
+// When the replay reproduces the registers it judges it also returns the
+// replay, against which a stage table's events are compared; otherwise the
+// replay is nil.
+func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32, imaJudged, imaUnjudged bool) (AppraisalCheck, *bootReplay) {
 	if len(eventLog) == 0 {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no event log in evidence"}, nil
 	}
@@ -1599,14 +1717,55 @@ func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]b
 	if err != nil {
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: err.Error()}, nil
 	}
+	if imaJudged && extendsRegister(log, evidence.IMAPCR, quote.Bank) {
+		// A judged IMA list replays register 10 from its reset value to
+		// the quoted value: a firmware log that records an extension of
+		// the register states another history of it, and the two never
+		// both pass (#3395).
+		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: "the event log records an extension of register 10, whose quoted value the IMA measurement list replays from its reset value"}, nil
+	}
 	boot := bootPCRs(proven, launchPCRs)
+	gap := false
+	if value, quoted := proven[evidence.IMAPCR]; imaUnjudged && quoted && extendsRegister(log, evidence.IMAPCR, quote.Bank) {
+		// The firmware log records an extension of register 10 that no
+		// judged list replaces: only a replay that reaches the quoted
+		// value establishes that history; anything else is a gap the boot
+		// verdict carries. A register 10 the quote does not select is in
+		// no verdict, so its history leaves no gap either.
+		if evidence.VerifyEventLog(log, quote.Bank, map[int][]byte{evidence.IMAPCR: value}) == nil {
+			boot[evidence.IMAPCR] = value
+		} else {
+			gap = true
+		}
+	}
+	const gapReason = "not evaluated: the event log records an extension of register 10, and neither a judged IMA measurement list nor the log's own replay establishes the quoted value of it"
 	if len(boot) == 0 {
+		if gap {
+			return absentCheck(AppraisalCheckEventLog, gapReason), nil
+		}
 		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no quoted register is one the boot event log records"}, nil
 	}
 	if err := evidence.VerifyEventLog(log, quote.Bank, boot); err != nil {
 		return evidenceCheck(AppraisalCheckEventLog, err), nil
 	}
+	if gap {
+		return absentCheck(AppraisalCheckEventLog, gapReason), nil
+	}
 	return evidenceCheck(AppraisalCheckEventLog, nil), &bootReplay{log: log, bank: quote.Bank, registers: boot}
+}
+
+// extendsRegister reports whether log records an event that extends
+// register idx (any event but EV_NO_ACTION) in bank, the quoted bank: an
+// extension recorded only in another bank states nothing about the quoted
+// register, and a log without the bank is left to VerifyEventLog, which
+// reports it absent.
+func extendsRegister(log *evidence.EventLog, idx int, bank tpm2.TPMAlgID) bool {
+	for _, ev := range log.Events {
+		if _, inBank := ev.Digests[bank]; ev.PCR == idx && ev.Type != evidence.EventNoAction && inBank {
+			return true
+		}
+	}
+	return false
 }
 
 // bootPCRs is proven without the launch registers: the registers the boot
@@ -1626,40 +1785,45 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 }
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
-// re-verifying their signature against the current endorsements first.
-func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, replay *bootReplay, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+// re-verifying their signature against the current endorsements first. It
+// returns the verified reference values, nil when none verified, for the
+// checks that read their other entries. The registers judged names are
+// judged by a check of their own and left out of the fixed comparison.
+// replay is the boot event log's replay, against which a stage table's
+// events are compared.
+func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, judged judgedRegisters, replay *bootReplay, result *AttestationResult) (AppraisalCheck, []pcrDivergence, *refvalue.Manifest, error) {
 	if name == "" {
-		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
+		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil, nil
 	}
 	if err := ValidateName(name); err != nil {
-		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
+		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil, nil
 	}
 	record, err := a.store.GetReferenceValues(ctx, tenant, name)
 	if err != nil {
 		var missing *RecordNotFoundError
 		if errors.As(err, &missing) {
-			return absentCheck(AppraisalCheckBaseline, missing.Error()), nil, nil
+			return absentCheck(AppraisalCheckBaseline, missing.Error()), nil, nil, nil
 		}
-		return AppraisalCheck{}, nil, err
+		return AppraisalCheck{}, nil, nil, err
 	}
 	manifest, err := a.verifyReferenceValues(ctx, tenant, record.Repository, record.SignedCoRIM)
 	if err != nil {
 		var rejected *ReferenceValuesRejectedError
 		if errors.As(err, &rejected) {
-			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejectionReason(rejected)), nil, nil
+			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejectionReason(rejected)), nil, nil, nil
 		}
-		return AppraisalCheck{}, nil, err
+		return AppraisalCheck{}, nil, nil, err
 	}
 	result.ManifestID, result.Signer, result.BaselineSource = manifest.ID, manifest.Signer, BaselineSourceSigned
 	if quote == nil {
-		return absentCheck(AppraisalCheckBaseline, "not evaluated: the quote did not verify"), nil, nil
+		return absentCheck(AppraisalCheckBaseline, "not evaluated: the quote did not verify"), nil, manifest, nil
 	}
 	// The reference digests are compared with the quoted PCR values, so they
 	// are taken in the selected bank's algorithm. quote.Hash is the signing
 	// scheme's hash, which a TPM may pair with a bank of another size.
 	bankHash, err := tpm2.TPMIAlgHash(quote.Bank).Hash()
 	if err != nil {
-		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, nil
+		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, manifest, nil
 	}
 	// A stage table's components are compared with the events the replayed
 	// log holds at their positions, and the final values with the quote,
@@ -1675,7 +1839,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if stages {
 		components = judgeComponents(manifest, bankHash, replay)
 	}
-	final, divergences := compareFinalValues(manifest, bankHash, proven, host, exclude, stages)
+	final, divergences := compareFinalValues(manifest, bankHash, proven, host, judged, stages)
 	check := mergeBaseline(components, final)
 	if stages && check.Outcome == AppraisalPass {
 		result.FirmwareStages, result.BootStages = judgeStages(manifest, bankHash, replay)
@@ -1683,7 +1847,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 			check = absentCheck(AppraisalCheckBaseline, "the stage table does not affirm the boot: "+joinStages(unaffirmed))
 		}
 	}
-	return check, divergences, nil
+	return check, divergences, manifest, nil
 }
 
 // judgeComponents compares a stage table's components in bank with the
@@ -1790,7 +1954,7 @@ func mergeBaseline(components, final AppraisalCheck) AppraisalCheck {
 // whether the manifest is a stage table: only then does a register the quote
 // lacks wait for the registers it proves (see comparePCRs). A register-only
 // baseline is judged as it was before stage tables.
-func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, stages bool) (AppraisalCheck, []pcrDivergence) {
+func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, proven map[int][]byte, host *HostEvidence, judged judgedRegisters, stages bool) (AppraisalCheck, []pcrDivergence) {
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil
@@ -1805,7 +1969,7 @@ func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, prove
 	// under a stage table only after every register the quote does prove is
 	// compared, so a missing register never hides a proven mismatch.
 	var unquoted []int
-	for idx := range exclude {
+	for idx := range judged.launch {
 		if host == nil {
 			continue
 		}
@@ -1835,24 +1999,38 @@ func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, prove
 			}
 		}
 	}
-	if len(exclude) > 0 {
+	// A list that replays to the quote replaces register 10's signed value
+	// only when the same signed reference values carry an os file policy
+	// to judge it with: a PCR-only manifest keeps its signed register 10,
+	// whatever the list (an aggregate-only one included).
+	if judged.ima && !hasOSFilePolicy(manifest) {
+		judged.ima = false
+	}
+	if judged.any() {
 		boot := make(map[int][][]byte, len(reference))
 		for idx, value := range reference {
-			if !exclude[idx] {
+			if !judged.has(idx) {
 				boot[idx] = value
 			}
 		}
 		quoted := make(map[int][]byte, len(proven))
 		for idx, value := range proven {
-			if !exclude[idx] {
+			if !judged.has(idx) {
 				quoted[idx] = value
 			}
 		}
+		if len(boot) == 0 && len(quoted) == 0 && len(judged.launch) == 0 {
+			// Register 10 alone is compared with nothing here, so it
+			// never makes the baseline pass.
+			return absentCheck(AppraisalCheckBaseline, reasonNothingToCompare), nil
+		}
 		proven, reference = quoted, boot
 	}
+	// Launch registers alone were compared with the signed launch
+	// measurements above: with nothing else to compare the baseline passes.
 	check := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
 	var divergences []pcrDivergence
-	if len(exclude) == 0 || len(proven) > 0 || len(reference) > 0 {
+	if len(judged.launch) == 0 || len(proven) > 0 || len(reference) > 0 {
 		check, divergences = comparePCRs(proven, reference, stages)
 	}
 	if len(unquoted) > 0 && check.Outcome != AppraisalForged {
@@ -2172,6 +2350,84 @@ func comparePCRs(proven map[int][]byte, reference map[int][][]byte, provenFirst 
 			" does not equal the reference set "+evidence.FormatIndices(referenceIdx)), uncoveredPCRs(proven, reference)
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
+}
+
+// reasonNothingToCompare is the baseline's reason when the signed reference
+// values and the quote cover only register 10 and the IMA list judges it.
+const reasonNothingToCompare = "nothing to compare: the signed reference values and the quote cover only register 10, which the IMA list judges"
+
+// judgedRegisters names the registers a check of their own judges, so no
+// fixed value of them is compared with the signed reference values: the
+// launch registers the launch log replays from reset (launch), and register
+// 10 when the IMA list replayed to the verified quote's value of it (ima).
+// The register changes with every file the kernel reads, so no fixed value
+// of it exists.
+type judgedRegisters struct {
+	launch map[int]bool
+	ima    bool
+	// imaList is set when the request carries an IMA list, judged or
+	// not: register 10 then holds the kernel's runtime extensions, which
+	// the firmware event log never records, so the firmware log's replay
+	// leaves it out (eventLogExcluded). Whether its signed value is still
+	// compared in the baseline is ima's decision alone.
+	imaList bool
+	// imaAtReset is set when the quote carries register 10 at its reset
+	// value: no runtime extension reached it, so the firmware log's replay
+	// still judges it and a firmware log that records an extension there
+	// is a contradiction a list never hides (#3395).
+	imaAtReset bool
+}
+
+// atResetValue reports whether value is a register's reset value: present
+// and all zero.
+func atResetValue(value []byte) bool {
+	if len(value) == 0 {
+		return false
+	}
+	for _, b := range value {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// has reports whether register idx is judged by a check of its own.
+func (j judgedRegisters) has(idx int) bool {
+	return j.launch[idx] || (j.ima && idx == evidence.IMAPCR)
+}
+
+// any reports whether any register is.
+func (j judgedRegisters) any() bool {
+	return len(j.launch) > 0 || j.ima
+}
+
+// eventLogExcluded returns the registers the firmware event log does not
+// replay: the host's launch registers, and register 10 when the request
+// carries an IMA list and the quote does not show it at its reset value,
+// whether or not the list is judged (the firmware log
+// does not record the register's runtime extensions, so its replay of an
+// extended register 10 would differ from the quote even for a genuine
+// log). A register 10 the quote shows at its reset value is never left
+// out, a launch register included: nothing extended it, so a firmware log
+// that records an extension of it is a contradiction the replay finds.
+func (j judgedRegisters) eventLogExcluded(launchPCRs []uint32) []uint32 {
+	out := slices.Clone(launchPCRs)
+	if j.imaAtReset {
+		return slices.DeleteFunc(out, func(idx uint32) bool { return idx == evidence.IMAPCR })
+	}
+	if j.ima || j.imaList {
+		out = append(out, evidence.IMAPCR)
+	}
+	return out
+}
+
+// imaUnjudged reports whether the firmware log's replay leaves register 10
+// out only because the request carries an IMA list that was not judged:
+// the quote shows it extended, no launch log replays it, and no list
+// replay established its history.
+func (j judgedRegisters) imaUnjudged(launchPCRs []uint32) bool {
+	return j.imaList && !j.ima && !j.imaAtReset && !slices.Contains(launchPCRs, evidence.IMAPCR)
 }
 
 // pcrDivergence is one PCR whose proven value the reference values do not

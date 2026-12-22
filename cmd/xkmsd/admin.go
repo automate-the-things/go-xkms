@@ -169,6 +169,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	adminSvc.SetTenantService(srv.TenantService())
 	adminSvc.SetTenantDAO(acme.Tenants())
 	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
+	// Tenant CA keys are made in, and loaded from, the server's one tenant
+	// CA key service: the instance ACME and XKMSService sign with.
+	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
 
 	// The core /api/v1/tenants routes own the tenant lifecycle; the admin
 	// service keeps each tenant's CA record beside it (go-xkms#794).
@@ -180,6 +183,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		}
 	}
 	xkmsService.SetTenantRecords(adminSvc)
+	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
 
 	handlers := admin.NewHandlers(adminSvc, logger)
 	tenantHandlers := admin.NewTenantHandlers(adminSvc, logger)

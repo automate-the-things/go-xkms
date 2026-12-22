@@ -28,6 +28,8 @@ type ListBackendsResponse = pkgtransport.ListBackendsResponse
 // Algorithm discovery types.
 type AlgorithmInfo = pkgtransport.AlgorithmInfo
 type AlgorithmsResponse = pkgtransport.AlgorithmsResponse
+type AllowedAlgorithms = pkgtransport.AllowedAlgorithms
+type AllowedUse = pkgtransport.AllowedUse
 
 // Key management types.
 type GenerateKeyRequest = pkgtransport.GenerateKeyRequest
@@ -404,6 +406,12 @@ type OIDCAccessToken = pkgtransport.OIDCAccessToken
 type TrustRoot = pkgtransport.TrustRoot
 type TrustRootRequest = pkgtransport.TrustRootRequest
 type TrustRootListRequest = pkgtransport.TrustRootListRequest
+type CryptoPolicy = pkgtransport.CryptoPolicy
+type CryptoPolicyRequest = pkgtransport.CryptoPolicyRequest
+type CryptoPolicySetRequest = pkgtransport.CryptoPolicySetRequest
+type CryptoPolicyDocument = pkgtransport.CryptoPolicyDocument
+type CryptoPolicyUse = pkgtransport.CryptoPolicyUse
+type CryptoPolicyRetirement = pkgtransport.CryptoPolicyRetirement
 type TrustRootListResponse = pkgtransport.TrustRootListResponse
 type TrustRootImportRequest = pkgtransport.TrustRootImportRequest
 type TrustRootImportResponse = pkgtransport.TrustRootImportResponse
