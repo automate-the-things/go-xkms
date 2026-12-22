@@ -910,6 +910,11 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-sdk
+## test-release-sdk: Pack and compare the SDK using the pinned Node and npm
+test-release-sdk:
+	@bash scripts/release-sdk-pack_test.sh
+
 .PHONY: test-release-build
 ## test-release-build: Build and compare the native FIPS release binaries
 test-release-build:
