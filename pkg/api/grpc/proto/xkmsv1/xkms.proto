@@ -2439,6 +2439,10 @@ message SetKeySafetyRequest {
   uint64 max_bytes = 3;
   int32 warning_percent = 4;
   string backend = 5;
+  // rotate_at_percent is the usage percentage at which a key whose rotation
+  // policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+  // the critical level (95).
+  int32 rotate_at_percent = 6;
 }
 
 message SetKeySafetyResponse {
