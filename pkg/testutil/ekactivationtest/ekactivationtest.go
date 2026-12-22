@@ -90,7 +90,7 @@ func openSimulator(t testing.TB) tpm2.TrustedPlatformModule {
 		Backend:   factory.KeyBackend(),
 		CertStore: store.NewBlobCertStore(logger, factory.KeyBackend()),
 	})
-	if err != nil && !(errors.Is(err, tpm2.ErrNotInitialized) && tpm != nil) {
+	if err != nil && (!errors.Is(err, tpm2.ErrNotInitialized) || tpm == nil) {
 		_ = factory.Close()
 		t.Fatalf("ekactivationtest: open the simulator: %v", err)
 	}
