@@ -11,6 +11,8 @@
     {"name": "event_log", "type": "bytes", "layer": "boot", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
     {"name": "boot_state", "type": "string", "layer": "boot", "classes": ["measured", "verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "security_events", "type": "bytes", "layer": "firmware", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "ima_measurements", "type": "object", "layer": "os", "classes": ["measured", "declared"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "ima_policy_exceptions", "type": "string_list", "layer": "os", "classes": ["endorsed"], "default": "party", "floor": "party", "mandatory": false},
     {"name": "firmware_stages", "type": "stage_list", "layer": "firmware", "classes": ["measured", "endorsed"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "boot_stages", "type": "stage_list", "layer": "boot", "classes": ["measured", "endorsed"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "nonce", "type": "bytes", "layer": "node", "classes": ["verified"], "default": "customer", "floor": "member", "mandatory": true},

@@ -219,7 +219,8 @@ func TestService_DeletePolicyRefusedWhileAssigned(t *testing.T) {
 // of the policy's keys -- while a key's password branch, and every other
 // policy, keep working -- and that an update restores it.
 func TestService_RevokeAndRestore(t *testing.T) {
-	f := newSimFixture(t)
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
 	f.createPolicy("acme", "boot")
 	f.createPolicy("acme", "other")
 	noPassword := f.createKey("acme", "no-password", "boot", nil)
@@ -244,9 +245,16 @@ func TestService_RevokeAndRestore(t *testing.T) {
 	assert.True(t, v.Match)
 	assert.False(t, v.Approved)
 
-	_, err = f.svc.recapturePolicy(f.ctx, "acme", "boot")
+	// The restore is the production one: a signed CoRIM registering the
+	// booted image updates the revoked policy's branch, and the original key
+	// works again. Nothing captures live PCR values.
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	require.ErrorIs(t, err, ErrPCRConditionNeedsReference, "a PCR policy is never re-approved unsigned")
+	restored, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, bootedImage[:]))
 	require.NoError(t, err)
-	require.NoError(t, f.sign("acme", noPassword))
+	require.NotNil(t, restored.Branches[0].Reference, "the restore records the CoRIM it rests on")
+	require.NoError(t, f.sign("acme", noPassword), "the original key works again")
+	require.NoError(t, f.sign("acme", withoutPassword(withPassword)))
 	require.NoError(t, f.sign("acme", otherKey))
 }
 

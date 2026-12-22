@@ -2612,6 +2612,24 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	return provider, nil
 }
 
+// ProfileExtKeyUsage returns the extended key usages of the profile a
+// certificate issued under name gets, resolved as issuance resolves it
+// (resolveIssuanceProfile): the registered profile's, whatever name it is
+// registered under, and for the empty name the default TLS leaf's
+// (serverAuth and clientAuth). It implements provider.ProfileUsageCA, so
+// the key service classifies the profile issuance really uses, not the
+// name a request gives.
+func (ca *CA) ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error) {
+	profile, err := ca.resolveIssuanceProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil {
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, nil
+	}
+	return slices.Clone(profile.ExtKeyUsage()), nil
+}
+
 // isAKProfileName reports whether name is the tcg-ak or tcg-iak profile name,
 // whatever the case or surrounding space.
 func isAKProfileName(name string) bool {
@@ -3338,6 +3356,21 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 
 	if err := request.Validate(); err != nil {
 		return nil, err
+	}
+
+	// A request the resolved profile refuses, or a lifetime above its
+	// maximum, is refused here: CreateCSR below may generate and persist a
+	// key, and a key left behind by a refusal has no issued-key record to
+	// clean it up by.
+	if resolvedProfile != nil {
+		if validator, ok := resolvedProfile.(requestValidator); ok {
+			if err := validator.validateRequest(request); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := resolveLifetime(resolvedProfile, 0, request.Valid); err != nil {
+			return nil, err
+		}
 	}
 
 	// Hold the name and the key from the existence check until the issued

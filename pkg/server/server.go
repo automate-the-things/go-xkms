@@ -46,6 +46,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
@@ -333,6 +334,10 @@ type Server struct {
 	// tenantCAKeys is the tenant login CA key factory wired into the node
 	// (nil when it is not); the tenant service is wrapped to provision it.
 	tenantCAKeys *tenantCAKeyFactory
+	// caKeyService is the one tenant CA key service (TenantCAKeys), built
+	// once and shared by ACME, the tenant admin service and XKMSService.
+	caKeyService     *backendkms.Service
+	caKeyServiceOnce sync.Once
 
 	// nodeSealEnabled indicates the qrdb node's barrier is engaged:
 	// Datastore.Mode=="standalone" && Barrier.Enabled. When true, the node
@@ -1224,6 +1229,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		s.wirePeerEvidenceCollector(svc)
 		s.wireDEKStatus(svc)
+		svc.SetTenantCAKeys(s.TenantCAKeys())
 		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
@@ -2048,23 +2054,22 @@ func (s *Server) QRDBUserStore() *auth.QRDBUserStore {
 	if s.qrdbNode == nil {
 		return auth.NewQRDBUserStore(s.qrdbClient.Users())
 	}
-	return auth.NewQRDBServiceUserStore(nodeCertUsers{node: s.qrdbNode})
+	return auth.NewNodeServiceUserStore(nodeCertUsers(s.qrdbNode))
 }
 
-// nodeCertUsers resolves certificates through the embedded node's user
-// service, read at each lookup: the node publishes the service only once it
-// has completed boot, which a sealed node does after it is unsealed.
-type nodeCertUsers struct {
-	node *qrdbnode.Node
-}
-
-// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
-func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
-	users := n.node.UserService()
-	if users == nil {
-		return nil, ErrQRDBNodeNotServing
+// nodeCertUsers returns the embedded node's user service, read at each
+// lookup: the node publishes the service only once it has completed boot,
+// which a sealed node does after it is unsealed. A lookup before then fails
+// with ErrQRDBNodeNotServing. A module host passes the same function as
+// rest.HostConfig.CertUserService.
+func nodeCertUsers(node *qrdbnode.Node) func() auth.CertUserResolver {
+	return func() auth.CertUserResolver {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
-	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
 // ceremonyUsers returns the function giving the tenant-confined user
