@@ -87,7 +87,10 @@ type VTPMHostResultSource interface {
 // VTPMEKIssuerConfig configures a VTPMEKIssuer.
 type VTPMEKIssuerConfig struct {
 	// Signer and Certificate are the endorsement intermediate that signs
-	// vTPM EK certificates.
+	// vTPM EK certificates. Both nil means this CA's own endorsement
+	// intermediate. When set, both must be given and Certificate must carry
+	// the tcg-kp-EKCertificate extended key usage and certify Signer's key:
+	// an ordinary CA never signs an EK certificate.
 	Signer      crypto.Signer
 	Certificate *x509.Certificate
 
@@ -159,8 +162,20 @@ type VTPMEKIssuer struct {
 
 // NewVTPMEKIssuer returns an issuer of vTPM EK certificates over ca.
 func (ca *CA) NewVTPMEKIssuer(cfg VTPMEKIssuerConfig) (*VTPMEKIssuer, error) {
-	if cfg.Signer == nil || cfg.Certificate == nil || cfg.HostResults == nil {
-		return nil, ErrVTPMEKNotConfigured
+	if cfg.HostResults == nil {
+		return nil, &errs.Detail{Err: ErrVTPMEKNotConfigured, Detail: "no host result source"}
+	}
+	switch {
+	case cfg.Signer == nil && cfg.Certificate == nil:
+		if ca.config == nil || ca.config.EndorsementIdentity() == nil {
+			return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: ErrEndorsementIssuerNotConfigured}
+		}
+	case cfg.Signer == nil || cfg.Certificate == nil:
+		return nil, &errs.Detail{Err: ErrVTPMEKNotConfigured, Detail: "signer and certificate are given together"}
+	default:
+		if err := checkExternalEndorsementIssuer(cfg.Signer, cfg.Certificate); err != nil {
+			return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: err}
+		}
 	}
 	if cfg.MaxResultAge <= 0 {
 		cfg.MaxResultAge = DefaultVTPMHostResultMaxAge
@@ -300,15 +315,40 @@ func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hos
 
 // issue signs the vTPM EK certificate per TCG EK Credential Profile §3.2.
 func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*x509.Certificate, error) {
-	spec, err := v.spec(ctx, req, hostDigest, now)
+	iss, err := v.resolveSigner(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.sign(ctx, spec)
+	spec, err := v.spec(ctx, req, hostDigest, now, iss)
+	if err != nil {
+		return nil, err
+	}
+	return v.sign(ctx, spec, iss)
+}
+
+
+// vtpmEKSigner is the endorsement intermediate that signs one vTPM EK
+// certificate.
+type vtpmEKSigner struct {
+	signer crypto.Signer
+	cert   *x509.Certificate
+}
+
+// resolveSigner returns the configured endorsement intermediate, or this
+// CA's own when none is configured.
+func (v *VTPMEKIssuer) resolveSigner(ctx context.Context) (*vtpmEKSigner, error) {
+	if v.cfg.Signer != nil {
+		return &vtpmEKSigner{signer: v.cfg.Signer, cert: v.cfg.Certificate}, nil
+	}
+	signer, cert, _, err := v.ca.resolveEndorsementSigner(ctx)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: err}
+	}
+	return &vtpmEKSigner{signer: signer, cert: cert}, nil
 }
 
 // spec describes the vTPM EK certificate per TCG EK Credential Profile §3.2.
-func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*CertificateSpec, error) {
+func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time, iss *vtpmEKSigner) (*CertificateSpec, error) {
 	// §3.2 Key Usage: keyEncipherment for an RSA EK, keyAgreement for an
 	// ECC EK. Extended Key Usage: tcg-kp-EKCertificate alone.
 	keyUsage := x509.KeyUsageKeyEncipherment
@@ -342,8 +382,8 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 
 	request := &CertificateRequest{
 		TenantID:   req.TenantID,
-		Signer:     v.cfg.Signer,
-		IssuerCert: v.cfg.Certificate,
+		Signer:     iss.signer,
+		IssuerCert: iss.cert,
 	}
 	return &CertificateSpec{
 		Serial:             serial,
@@ -351,7 +391,7 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		NotBefore:          now.Add(-1 * time.Minute),
 		NotAfter:           tcgNotAfter,
 		PublicKey:          req.EKPublic,
-		SignatureAlgorithm: determineSignatureAlgorithm(v.cfg.Signer.Public()),
+		SignatureAlgorithm: determineSignatureAlgorithm(iss.signer.Public()),
 		Profile:            profile,
 		Request:            request,
 		ExtraExtensions:    []pkix.Extension{sda},
@@ -369,15 +409,15 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 // It refuses, before the signer is used, a template without the virtual TPM
 // policy, and checks the signed certificate for it again before storing or
 // returning it.
-func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec) (*x509.Certificate, error) {
-	template, err := (&Issuer{Signer: v.cfg.Signer, Certificate: v.cfg.Certificate}).Template(spec)
+func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec, iss *vtpmEKSigner) (*x509.Certificate, error) {
+	template, err := (&Issuer{Signer: iss.signer, Certificate: iss.cert}).Template(spec)
 	if err != nil {
 		return nil, err
 	}
 	if !slices.ContainsFunc(template.Policies, evidence.OIDVirtualTPMPolicy.Equal) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "template " + template.Subject.CommonName}
 	}
-	cert, err := v.ca.issueTCGCertificate(ctx, v.cfg.Signer, v.cfg.Certificate, spec)
+	cert, err := v.ca.issueTCGCertificate(ctx, iss.signer, iss.cert, spec)
 	if err != nil {
 		return nil, err
 	}

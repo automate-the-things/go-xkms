@@ -107,13 +107,18 @@ type vtpmFixture struct {
 
 func newVTPMFixture(t *testing.T, ek crypto.PublicKey) *vtpmFixture {
 	t.Helper()
+	ca, _, _ := newClusterTestCA(t, defaultEndorsementTestConfig())
 	f := &vtpmFixture{
-		ca:      createTestCAForTCG(t),
+		ca:      ca,
 		results: &fakeHostResults{results: map[[sha256.Size]byte]*results.Result{}},
 		now:     time.Now(),
 	}
-	f.interKey = generateTestECDSAKey(t)
-	f.interCert = createSelfSignedCACert(t, f.interKey)
+	// The issuer signs with the CA's own endorsement intermediate.
+	var err error
+	f.interKey, f.interCert, _, err = ca.resolveEndorsementSigner(context.Background())
+	if err != nil {
+		t.Fatalf("resolveEndorsementSigner: %v", err)
+	}
 
 	hostEK, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -139,8 +144,6 @@ func newVTPMFixture(t *testing.T, ek crypto.PublicKey) *vtpmFixture {
 	}
 
 	f.issuer, err = f.ca.NewVTPMEKIssuer(VTPMEKIssuerConfig{
-		Signer:       f.interKey,
-		Certificate:  f.interCert,
 		HostResults:  f.results,
 		MaxResultAge: time.Minute,
 		Now:          func() time.Time { return f.now },
@@ -218,8 +221,8 @@ func checkVTPMEKProfile(t *testing.T, f *vtpmFixture, cert *x509.Certificate, ek
 		t.Errorf("SerialNumber = %v, want positive and at most 20 octets", cert.SerialNumber)
 	}
 	// Signature algorithm and issuer: the endorsement intermediate's.
-	if cert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
-		t.Errorf("SignatureAlgorithm = %v, want ECDSAWithSHA256", cert.SignatureAlgorithm)
+	if want := determineSignatureAlgorithm(f.interKey.Public()); cert.SignatureAlgorithm != want {
+		t.Errorf("SignatureAlgorithm = %v, want %v", cert.SignatureAlgorithm, want)
 	}
 	if !bytes.Equal(cert.RawIssuer, f.interCert.RawSubject) {
 		t.Errorf("Issuer = %v, want %v", cert.Issuer, f.interCert.Subject)
@@ -340,10 +343,10 @@ func TestVTPMEKIssuer_EveryCertificateCarriesVirtualOID(t *testing.T) {
 func TestVTPMEKIssuer_RefusesTemplateWithoutVirtualOID(t *testing.T) {
 	f := newVTPMFixture(t, generateTestECDSAKey(t).Public())
 	signer := &countingSigner{Signer: f.interKey}
-	f.issuer.cfg.Signer = signer
+	iss := &vtpmEKSigner{signer: signer, cert: f.interCert}
 	ctx := context.Background()
 
-	spec, err := f.issuer.spec(ctx, f.req, f.hostDigest, f.now)
+	spec, err := f.issuer.spec(ctx, f.req, f.hostDigest, f.now, iss)
 	if err != nil {
 		t.Fatalf("spec: %v", err)
 	}
@@ -353,7 +356,7 @@ func TestVTPMEKIssuer_RefusesTemplateWithoutVirtualOID(t *testing.T) {
 	}
 	profile.policies = slices.DeleteFunc(profile.policies, evidence.OIDVirtualTPMPolicy.Equal)
 
-	cert, err := f.issuer.sign(ctx, spec)
+	cert, err := f.issuer.sign(ctx, spec, iss)
 	if !errors.Is(err, ErrVTPMEKVirtualPolicyMissing) {
 		t.Fatalf("sign error = %v, want ErrVTPMEKVirtualPolicyMissing", err)
 	}
@@ -690,17 +693,47 @@ func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
 }
 
 func TestNewVTPMEKIssuer_RefusesIncompleteConfig(t *testing.T) {
-	ca := createTestCAForTCG(t)
+	ca, _, _ := newClusterTestCA(t, defaultEndorsementTestConfig())
+	endorsementKey, endorsementCert, _, err := ca.resolveEndorsementSigner(context.Background())
+	if err != nil {
+		t.Fatalf("resolveEndorsementSigner: %v", err)
+	}
 	key := generateTestECDSAKey(t)
 	cert := createSelfSignedCACert(t, key)
 	src := &fakeHostResults{}
-	for _, cfg := range []VTPMEKIssuerConfig{
-		{Certificate: cert, HostResults: src},
-		{Signer: key, HostResults: src},
-		{Signer: key, Certificate: cert},
+	for _, tc := range []struct {
+		name  string
+		cfg   VTPMEKIssuerConfig
+		cause error
+	}{
+		{"certificate without signer", VTPMEKIssuerConfig{Certificate: endorsementCert, HostResults: src}, nil},
+		{"signer without certificate", VTPMEKIssuerConfig{Signer: endorsementKey, HostResults: src}, nil},
+		{"no host results", VTPMEKIssuerConfig{}, nil},
+		{"ordinary CA certificate", VTPMEKIssuerConfig{Signer: key, Certificate: cert, HostResults: src}, ErrEndorsementIssuerPurpose},
+		{"signer not the certificate's key", VTPMEKIssuerConfig{Signer: key, Certificate: endorsementCert, HostResults: src}, ErrEndorsementIssuerPurpose},
 	} {
-		if _, err := ca.NewVTPMEKIssuer(cfg); !errors.Is(err, ErrVTPMEKNotConfigured) {
-			t.Errorf("NewVTPMEKIssuer(%+v) = %v, want ErrVTPMEKNotConfigured", cfg, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ca.NewVTPMEKIssuer(tc.cfg)
+			if !errors.Is(err, ErrVTPMEKNotConfigured) {
+				t.Fatalf("NewVTPMEKIssuer = %v, want ErrVTPMEKNotConfigured", err)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("NewVTPMEKIssuer = %v, want cause %v", err, tc.cause)
+			}
+		})
+	}
+
+	// An explicit endorsement intermediate is accepted.
+	if _, err := ca.NewVTPMEKIssuer(VTPMEKIssuerConfig{Signer: endorsementKey, Certificate: endorsementCert, HostResults: src}); err != nil {
+		t.Errorf("NewVTPMEKIssuer with the endorsement intermediate = %v", err)
+	}
+
+	// A CA without an endorsement intermediate has nothing to sign with.
+	plain := createTestCAForTCG(t)
+	if plain.config != nil {
+		plain.config.Identity = nil
+	}
+	if _, err := plain.NewVTPMEKIssuer(VTPMEKIssuerConfig{HostResults: src}); !errors.Is(err, ErrVTPMEKNotConfigured) {
+		t.Errorf("NewVTPMEKIssuer without an endorsement intermediate = %v, want ErrVTPMEKNotConfigured", err)
 	}
 }
