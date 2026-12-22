@@ -108,7 +108,10 @@ func (p *publisherProfile) ValidateCSR(csr *x509.CertificateRequest) error {
 
 // ValidateTemplate implements TemplateValidator. It holds the issued
 // certificate to the request's rules, so a name the issuing caller adds is
-// refused too.
+// refused too. The encoder writes ExtraExtensions in place of the template's
+// own fields, so an extra subjectAltName, keyUsage, extendedKeyUsage or
+// basicConstraints extension (a pre-sign hook's, say) would replace what the
+// profile fixes: each is refused.
 func (p *publisherProfile) ValidateTemplate(template *x509.Certificate) error {
 	if err := checkCommonNameOnly(p.name, template.RawSubject, template.Subject, true); err != nil {
 		return err
@@ -116,6 +119,11 @@ func (p *publisherProfile) ValidateTemplate(template *x509.Certificate) error {
 	for _, ext := range template.ExtraExtensions {
 		if ext.Id.Equal(oidSubjectAltNameExt) {
 			return &errs.Detail{Err: ErrPublisherName, Detail: p.name + ": the certificate carries a subjectAltName extension"}
+		}
+		for _, owned := range profileOwnedExtensions {
+			if ext.Id.Equal(owned) {
+				return &errs.Detail{Err: ErrProfileExtensionOverride, Detail: p.name + ": extension " + ext.Id.String()}
+			}
 		}
 	}
 	return checkPublisherNames(p.name, template.Subject.CommonName, template.DNSNames,

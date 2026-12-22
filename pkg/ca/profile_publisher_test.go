@@ -157,6 +157,25 @@ func TestPublisher_Refusals(t *testing.T) {
 			want: ErrPublisherName,
 		},
 		{
+			name: "caller adds serverAuth beside codeSigning",
+			csr:  &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}},
+			opts: SignOptions{ExtraExtensions: []pkix.Extension{requestedExtension(t, oidExtKeyUsageExt,
+				[]asn1.ObjectIdentifier{oidKPCodeSigning, {1, 3, 6, 1, 5, 5, 7, 3, 1}})}},
+			want: ErrProfileExtensionOverride,
+		},
+		{
+			name: "caller overrides key usage",
+			csr:  &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}},
+			opts: SignOptions{ExtraExtensions: []pkix.Extension{requestedExtension(t, oidKeyUsageExt, digitalSignatureOnly)}},
+			want: ErrProfileExtensionOverride,
+		},
+		{
+			name: "caller overrides basic constraints",
+			csr:  &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}},
+			opts: SignOptions{ExtraExtensions: []pkix.Extension{requestedExtension(t, oidBasicConstraintsExt, struct{ IsCA bool }{true})}},
+			want: ErrProfileExtensionOverride,
+		},
+		{
 			name: "caller adds a URI",
 			csr:  &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}},
 			opts: SignOptions{SANS: &SubjectAlternativeNames{URIs: []string{"spiffe://t/x"}}},
