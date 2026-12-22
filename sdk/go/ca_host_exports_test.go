@@ -16,7 +16,8 @@ import (
 )
 
 func TestSDKCAHostTCGExports(t *testing.T) {
-	var config *trustedca.CAConfig = xkms.DefaultMultiIdentityCAConfig()
+	config := new(trustedca.CAConfig)
+	*config = *xkms.DefaultMultiIdentityCAConfig()
 	config.Identity[0].Subject.CommonName = "SDK Host CA"
 	config.Identity[0].Keys[0].KeyType = "CA"
 	config.TCGConfig = &trustedca.TCGConfig{
