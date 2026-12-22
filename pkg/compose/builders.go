@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
@@ -322,6 +323,10 @@ type CAParams struct {
 	// AuditLogger records CA lifecycle events. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
 
+	// TransparencyLog receives the CA's cert-issued and revoked entries.
+	// Optional: nil appends nothing.
+	TransparencyLog tlog.Appender
+
 	// AdoptCertStore runs against the CA's certificate store after the CA is
 	// constructed and before it loads, so a caller can stage certificates
 	// the load must find (xkmsd's cluster-ACME first-node material).
@@ -411,6 +416,7 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		BackendForStore:  p.BackendForStore,
 		AuditLogger:      p.AuditLogger,
 		IssuanceLog:      p.IssuanceLog,
+		TransparencyLog:  p.TransparencyLog,
 		UnloggedIssuance: p.UnloggedIssuance,
 	})
 	if err != nil {
