@@ -68,11 +68,22 @@ if [[ "$cgo" == 1 ]]; then
 fi
 
 mkdir -p "$output"
+build_as=()
+if [[ -n "${REPRO_BUILD_USER:-}" ]]; then
+    # The container installs dependencies as root, then performs the Go
+    # builds as a distinct user with a fresh home and module cache.
+    useradd --create-home "$REPRO_BUILD_USER"
+    chown "$REPRO_BUILD_USER" "$output"
+    builder_home="/home/$REPRO_BUILD_USER"
+    build_as=(runuser --preserve-environment -u "$REPRO_BUILD_USER" -- env
+        HOME="$builder_home" USER="$REPRO_BUILD_USER" LOGNAME="$REPRO_BUILD_USER"
+        GOPATH="$builder_home/go" GOCACHE="$builder_home/.cache/go-build")
+fi
 for binary in xkmsctl xkmsd; do
-    CGO_ENABLED="$cgo" go build -trimpath -buildvcs=false -ldflags="$ldflags" -tags="$tags" \
+    CGO_ENABLED="$cgo" "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$ldflags" -tags="$tags" \
         -o "$output/$binary" "./cmd/$binary"
 done
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$stamps" -tags=kubernetes \
+CGO_ENABLED=0 "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$stamps" -tags=kubernetes \
     -o "$output/xkms-kubernetes-kms" ./cmd/xkms-kubernetes-kms
 
 chmod 755 "$output/xkmsctl" "$output/xkmsd" "$output/xkms-kubernetes-kms"

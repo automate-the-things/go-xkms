@@ -1,0 +1,253 @@
+name: Reproducible release assets
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      test-clock:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  reproducible-build:
+    name: Release binaries (${{ matrix.leg }}, ${{ matrix.arch }}, ${{ matrix.variant }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+        arch: [amd64, arm64]
+        variant: [standard, fips]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Mask runner credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash .release-tools/scripts/ci-mask-lan.sh
+
+      - name: Build release binaries in an independent container
+        working-directory: source-${{ matrix.leg }}
+        env:
+          LEG: ${{ matrix.leg }}
+          ARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/.release-tools/scripts"
+          . "$tools/tool-pins.sh"
+          source_path="/repro-checkout-$LEG"
+          builder="xkms-repro-user-$LEG"
+          host="xkms-repro-host-$LEG"
+          if [[ "$LEG" == a ]]; then
+            zone=UTC
+            mask=022
+          else
+            zone=Pacific/Honolulu
+            mask=077
+          fi
+          handoff="$RUNNER_TEMP/repro-handoff"
+          mkdir -p "$handoff/assets"
+          printf '%s\n' "$source_path" "/home/$builder" "$builder" "$host" > "$handoff/builder.txt"
+
+          docker image inspect "$GO_IMAGE" >/dev/null 2>&1 || \
+            "$tools/retry.sh" --attempts 3 --backoff 15 -- docker pull "$GO_IMAGE"
+          CID=
+          cleanup() {
+            if [[ -n "$CID" ]]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
+            CID=
+          }
+          trap cleanup EXIT
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/repro-dist"
+            mkdir -p "$RUNNER_TEMP/repro-dist"
+            if CID=$(docker create -w "$source_path" --hostname "$host" \
+                 -e REPRO_BUILD_USER="$builder" -e TZ="$zone" -e REPRO_UMASK="$mask" \
+                 -e GOPRIVATE="${GOPRIVATE:-}" \
+                 -e GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}" \
+                 -e GIT_CONFIG_KEY_0="${GIT_CONFIG_KEY_0:-}" \
+                 -e GIT_CONFIG_VALUE_0="${GIT_CONFIG_VALUE_0:-}" \
+                 "$GO_IMAGE" bash -c 'umask "$REPRO_UMASK"; exec bash /release-build.sh "$@"' \
+                 -- "$ARCH" "$VARIANT" /repro-dist --install-deps) \
+               && docker cp . "$CID:$source_path" \
+               && docker cp "$tools/release-build.sh" "$CID:/release-build.sh" \
+               && docker start -a "$CID" \
+               && docker cp "$CID:/repro-dist/." "$RUNNER_TEMP/repro-dist/"; then
+              cleanup
+              break
+            else
+              rc=$?
+              cleanup
+              if [[ "$attempt" == 3 ]]; then exit "$rc"; fi
+              sleep "$((attempt * 15))"
+            fi
+          done
+
+          version=$(<VERSION)
+          suffix=
+          [[ "$VARIANT" != fips ]] || suffix=-fips
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+            name="$binary-$version-linux-$ARCH$suffix"
+            cp "$RUNNER_TEMP/repro-dist/$binary" "$handoff/assets/$name"
+            (cd "$handoff/assets"; sha256sum "$name" > "$name.sha256")
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-leg-${{ matrix.leg }}-${{ matrix.arch }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/repro-handoff
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
+  reproducible-sdk:
+    name: Release SDK (${{ matrix.leg }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Install pinned Node and npm
+        run: |
+          set -euo pipefail
+          . .release-tools/scripts/tool-pins.sh
+          if [[ "$(uname -m)" != x86_64 ]]; then
+            echo "::error::The SDK uses the linux-x64 Node pin"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          node_txz="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$node_txz" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}"
+          echo "${NODE_SHA256_LINUX_AMD64}  ${node_txz}" | sha256sum -c -
+          mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+          echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
+          PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
+          rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
+
+      - name: Build and pack SDK
+        working-directory: source-${{ matrix.leg }}/sdk/ts
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          version=$(<../../VERSION)
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm pkg set "version=$version"
+          npm run build
+          output="$RUNNER_TEMP/repro-handoff/assets"
+          mkdir -p "$output"
+          npm pack --pack-destination "$output"
+          cd "$output"
+          tgz="go-xkms-sdk-$version.tgz"
+          tar -tzf "$tgz" > "$RUNNER_TEMP/sdk-tarball.list"
+          grep -qx 'package/dist/index.js' "$RUNNER_TEMP/sdk-tarball.list"
+          packed=$(tar -xzOf "$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')
+          [[ "$packed" == "$version" ]]
+          sha256sum "$tgz" > "$tgz.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-leg-${{ matrix.leg }}-sdk
+          path: ${{ runner.temp }}/repro-handoff
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  reproducible-compare:
+    name: Compare complete release assets
+    needs: [reproducible-build, reproducible-sdk]
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repro-leg-*
+          path: ${{ runner.temp }}/repro-download
+
+      - name: Require byte-identical assets and checksums
+        run: |
+          set -euo pipefail
+          bash .release-tools/scripts/repro-compare_test.sh
+          bash .release-tools/scripts/repro-collect_test.sh
+          bash .release-tools/scripts/repro-collect.sh "$RUNNER_TEMP/repro-download" "$(<VERSION)" "$RUNNER_TEMP/repro-verified"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: inputs.test-clock
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Reject clock-stamped release binaries
+        if: inputs.test-clock
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash scripts/ci-mask-lan.sh
+          make test-release-build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-verified
+          path: ${{ runner.temp }}/repro-verified
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
