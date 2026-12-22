@@ -35,6 +35,7 @@ func TestTenantAwareAdminService_SetTenantDAO_StoresSettingsBesidePlainFactory(t
 	ctx := context.Background()
 	required := true
 	_, err = svc.CreateTenant(ctx, CreateTenantRequest{
+		AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:       "tenant-wired",
 		Name:     "Wired",
 		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &required},
