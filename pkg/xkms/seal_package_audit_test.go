@@ -196,7 +196,8 @@ func TestPackageSeal_ResolvesTheKeyInTheCallersTenant(t *testing.T) {
 	}
 
 	_, err := SealWithBackend(identityCtx("acme"), "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal", TenantID: "other"}})
-	assert.ErrorIs(t, err, ErrInvalidKeyAttributes, "attributes naming another tenant than the caller's are refused")
+	var binding *TenantBindingError
+	assert.ErrorAs(t, err, &binding, "attributes naming another tenant than the caller's are refused")
 }
 
 // TestPackageSeal_NeverProvisionsADefaultKey pins the package seal's input
@@ -222,11 +223,123 @@ func TestPackageSeal_NeverProvisionsADefaultKey(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyNotFound, "no default sealing key was created")
 	assert.Empty(t, keyUseEvents(rec, defaults.CN))
 
-	// An existing default sealing key is used, and audited, as before.
+	// An existing default sealing key is not chosen for a request that
+	// names none: the same request is refused whatever the keystore holds.
 	require.NoError(t, ensureSealingKey(ctx, b, defaults))
 	svc.SetKeyUseAuditLogger(rec)
-	sealed, err := SealWithBackend(ctx, "software", []byte("data"), nil)
+	for _, opts := range []*types.SealOptions{nil, {}, {KeyAttributes: &types.KeyAttributes{}}} {
+		_, err = SealWithBackend(ctx, "software", []byte("data"), opts)
+		require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	}
+	_, err = UnsealWithBackend(ctx, "software", &types.SealedData{Ciphertext: []byte("x")}, nil)
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	assert.Empty(t, keyUseEvents(rec, defaults.CN))
+}
+
+// TestPackageSeal_SystemIdentityIsBoundToItsOwnTenant pins that an
+// authenticated system-tenant caller is bound to its own tenant as
+// XKMSService.Seal binds it: attributes naming another tenant are refused,
+// and that tenant's key is neither used nor audited.
+func TestPackageSeal_SystemIdentityIsBoundToItsOwnTenant(t *testing.T) {
+	svc := admissionService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "acme", "acme-seal", "ecdsa", 0)
+	attrs := func() *types.KeyAttributes { return &types.KeyAttributes{CN: "acme-seal", TenantID: "acme"} }
+
+	_, err := SealWithBackend(systemCtx(), "software", []byte("data"), &types.SealOptions{KeyAttributes: attrs()})
+	var binding *TenantBindingError
+	require.ErrorAs(t, err, &binding, "a system identity cannot seal under another tenant's key")
+	_, err = UnsealWithBackend(systemCtx(), "software", &types.SealedData{Ciphertext: []byte("x")}, &types.UnsealOptions{KeyAttributes: attrs()})
+	require.ErrorAs(t, err, &binding, "a system identity cannot unseal with another tenant's key")
+	assert.Empty(t, keyUseEvents(rec, "acme-seal"), "the other tenant's key was never used")
+
+	// The tenant itself still seals with it.
+	_, err = SealWithBackend(identityCtx("acme"), "software", []byte("data"), &types.SealOptions{KeyAttributes: attrs()})
 	require.NoError(t, err)
-	require.NotNil(t, sealed)
-	assert.Len(t, keyUseEvents(rec, defaults.CN), 1)
+	assert.Len(t, keyUseEvents(rec, "acme-seal"), 1)
+}
+
+// TestPackageSeal_MatchesTheCallersPartition pins that the key a package
+// seal names is matched in the partition the caller names: a same-named key
+// in another partition is never selected.
+func TestPackageSeal_MatchesTheCallersPartition(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	genKey(t, svc, "", "partitioned-seal", "ecdsa", 0)
+	_, err := SealWithBackend(ctx, "software", []byte("data"), &types.SealOptions{
+		KeyAttributes: &types.KeyAttributes{CN: "partitioned-seal", Partition: types.Partition("absent")},
+	})
+	require.ErrorIs(t, err, ErrKeyNotFound, "a key in another partition is not the one named")
+	_, err = SealWithBackend(ctx, "software", []byte("data"), &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "partitioned-seal"}})
+	require.NoError(t, err)
+}
+
+// fakeTPM2Backend stands in for a TPM 2.0 backend: it records the key
+// attributes each seal and unseal reaches it with.
+type fakeTPM2Backend struct {
+	Backend
+	bound  bool
+	sealed []*types.KeyAttributes
+}
+
+type fakeTPM2Provider struct {
+	types.KeyProvider
+	bound bool
+}
+
+func (p fakeTPM2Provider) Type() types.BackendType  { return types.BackendTypeTPM2 }
+func (p fakeTPM2Provider) TenantBoundSealing() bool { return p.bound }
+
+func (b *fakeTPM2Backend) KeyProvider() types.KeyProvider { return fakeTPM2Provider{bound: b.bound} }
+func (b *fakeTPM2Backend) Type() types.StoreType          { return types.StoreTPM2 }
+func (b *fakeTPM2Backend) Seal(_ context.Context, _ []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	var attrs *types.KeyAttributes
+	if opts != nil {
+		attrs = opts.KeyAttributes
+	}
+	b.sealed = append(b.sealed, attrs)
+	return &types.SealedData{Ciphertext: []byte("sealed")}, nil
+}
+func (b *fakeTPM2Backend) Unseal(_ context.Context, _ *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	var attrs *types.KeyAttributes
+	if opts != nil {
+		attrs = opts.KeyAttributes
+	}
+	b.sealed = append(b.sealed, attrs)
+	return []byte("plain"), nil
+}
+
+// TestPackageSeal_TPM2IsBoundToTheCallersTenant pins that a package seal or
+// unseal on TPM2 resolves the caller's tenant first: a TPM that binds sealed
+// objects to a tenant receives the tenant's scoped attributes, one that
+// cannot is refused for a tenant caller, and another tenant is refused.
+func TestPackageSeal_TPM2IsBoundToTheCallersTenant(t *testing.T) {
+	svc := admissionService(t)
+	ctx := identityCtx("acme")
+	attrs := func() *types.KeyAttributes { return &types.KeyAttributes{CN: "tpm-object"} }
+
+	bound := &fakeTPM2Backend{bound: true}
+	_, err := svc.sealWith(ctx, bound, "tpm2", []byte("data"), &types.SealOptions{KeyAttributes: attrs()})
+	require.NoError(t, err)
+	_, err = svc.unsealWith(ctx, bound, "tpm2", &types.SealedData{}, &types.UnsealOptions{KeyAttributes: attrs()})
+	require.NoError(t, err)
+	require.Len(t, bound.sealed, 2)
+	for _, got := range bound.sealed {
+		require.NotNil(t, got)
+		assert.Equal(t, qrdbsdk.NormalizeTenantID("acme"), qrdbsdk.NormalizeTenantID(got.TenantID), "the tenant view scoped the object")
+	}
+
+	unbound := &fakeTPM2Backend{}
+	_, err = svc.sealWith(ctx, unbound, "tpm2", []byte("data"), &types.SealOptions{KeyAttributes: attrs()})
+	require.ErrorIs(t, err, ErrSealingNotSupported, "a TPM that cannot bind objects to a tenant refuses a tenant caller")
+	_, err = svc.unsealWith(ctx, unbound, "tpm2", &types.SealedData{}, &types.UnsealOptions{KeyAttributes: attrs()})
+	require.ErrorIs(t, err, ErrSealingNotSupported)
+	assert.Empty(t, unbound.sealed, "the unbound TPM was never called")
+
+	other := &types.KeyAttributes{CN: "tpm-object", TenantID: "globex"}
+	_, err = svc.sealWith(ctx, bound, "tpm2", []byte("data"), &types.SealOptions{KeyAttributes: other})
+	var binding *TenantBindingError
+	require.ErrorAs(t, err, &binding, "attributes naming another tenant are refused on TPM2 too")
+	assert.Len(t, bound.sealed, 2)
 }

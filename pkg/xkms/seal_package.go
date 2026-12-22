@@ -15,7 +15,6 @@ package xkms
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -24,18 +23,16 @@ import (
 )
 
 // packageSealingKey resolves the key a package-level seal or unseal on b
-// uses, the way XKMSService.Seal/Unseal resolve theirs, within the
-// caller's tenant: the key attrs names (its name, type and algorithm),
-// else the backend's existing default sealing key. A package seal never
-// provisions a default sealing key; with no key named and none present it
-// is refused before the backend is called. It returns the tenant view of b
-// the key was resolved in: the backend operation runs in that same view.
-// A TPM2 sealed object is not a managed key: it resolves to nil and the
-// call goes to the backend as given.
+// uses within the caller's tenant: the key attrs names (its name, partition,
+// type and algorithm). A package seal names its key explicitly, as the
+// backends' sealers require: it neither provisions nor falls back to a
+// default sealing key, and with no key named it is refused before the
+// backend is called. It returns the tenant view of b the key was resolved
+// in: the backend operation runs in that same view. A TPM2 sealed object is
+// not a managed key: it resolves to nil, and the call goes to the tenant
+// view, which refuses a tenant caller when the TPM cannot bind its objects
+// to a tenant.
 func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendName string, attrs *types.KeyAttributes) (Backend, *versionedKey, error) {
-	if isTPM2Backend(b) {
-		return b, nil, nil
-	}
 	tenant, err := packageSealTenant(ctx, attrs)
 	if err != nil {
 		return nil, nil, err
@@ -44,32 +41,36 @@ func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendN
 	if tenant != "" {
 		view = NewTenantScopedBackend(b, tenant)
 	}
-	if attrs != nil && attrs.CN != "" {
-		k, err := s.resolveKeySelected(ctx, view, backendName, attrs.CN, recordTenant(tenant), kidSelector(attrs))
-		return view, k, err
+	if isTPM2Backend(b) {
+		return view, nil, nil
 	}
-	k, _, err := s.sealingKey(ctx, view, backendName, tenant, "", "", false)
-	if errors.Is(err, ErrKeyNotFound) {
-		return nil, nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a package seal names its key in KeyAttributes or uses an existing default sealing key"}
+	if attrs == nil || attrs.CN == "" {
+		return nil, nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a package seal names its key in KeyAttributes"}
 	}
+	sel := kidSelector(attrs)
+	sel.Partition = attrs.Partition
+	k, err := s.resolveKeySelected(ctx, view, backendName, attrs.CN, recordTenant(tenant), sel)
 	return view, k, err
 }
 
 // packageSealTenant is the tenant a package-level seal's key is resolved
-// in: the caller identity's tenant, or the tenant the key attributes name.
-// Attributes naming a tenant other than the caller's are refused.
+// in. A caller with an identity -- the system tenant's included -- is bound
+// to its own tenant exactly as XKMSService.Seal binds it (ownTenant):
+// attributes naming any other tenant are refused. An in-process caller with
+// no identity uses the tenant the attributes name.
 func packageSealTenant(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
-	caller := scopedTenantIDFromContext(ctx)
-	if attrs == nil || attrs.TenantID == "" || scope.IsSystem(attrs.TenantID) {
-		return caller, nil
+	requested := ""
+	if attrs != nil && attrs.TenantID != "" && !scope.IsSystem(attrs.TenantID) {
+		if err := validateTenantAccess(attrs); err != nil {
+			return "", err
+		}
+		requested = attrs.TenantID
 	}
-	if err := validateTenantAccess(attrs); err != nil {
-		return "", err
+	if auth.GetIdentity(ctx) == nil {
+		// An in-process caller without an identity names the tenant itself.
+		return requested, nil
 	}
-	if caller != "" && caller != attrs.TenantID {
-		return "", &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "the key attributes name a tenant other than the caller's"}
-	}
-	return attrs.TenantID, nil
+	return ownTenant(ctx, "Seal", requested)
 }
 
 // withCallerPassword returns a copy of a resolved version's attributes that

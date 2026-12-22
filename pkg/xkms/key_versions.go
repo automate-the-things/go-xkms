@@ -217,6 +217,9 @@ func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *ty
 // backend's listing does not report: it cannot tell keys apart, and two
 // keys it leaves alike are refused as ambiguous (see versionsSelected).
 func selects(sel, attrs *types.KeyAttributes) bool {
+	if sel.Partition != "" && attrs.Partition != sel.Partition {
+		return false
+	}
 	if sel.KeyType != 0 && attrs.KeyType != 0 && attrs.KeyType != sel.KeyType {
 		return false
 	}
