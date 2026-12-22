@@ -9,7 +9,7 @@ require (
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
-	github.com/jeremyhahn/go-xkms v0.69.0-alpha
+	github.com/jeremyhahn/go-xkms v0.70.0-alpha
 	github.com/mark3labs/mcp-go v1.9.0
 	github.com/quic-go/quic-go v0.66.0
 	github.com/stretchr/testify v1.12.1

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0-alpha] - 2026-12-22
+
+### Added
+
+- **A host that composes the module can give PIV login the node's own user service.** `apimodule.WithCertUserService` (re-exported by the SDK as `WithServiceModuleCertUserService`) sets `rest.HostConfig.CertUserService` on the REST host the module builds for itself, so the certificate user of `POST /api/v1/auth/login/piv` is resolved on the node's User service and not on the host client with no caller, which a node with authorization required refuses. Before this the option existed only on the standalone daemon's host configuration. The option is fixed at composition; a request cannot select the service. (#3591)
+
 ## [0.69.0-alpha] - 2026-12-21
 
 ### Fixed
