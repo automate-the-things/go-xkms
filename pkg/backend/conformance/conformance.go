@@ -36,6 +36,8 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -119,6 +121,8 @@ func Run(t *testing.T, target Target) {
 	t.Run("KeyRotation", s.keyRotation)
 	t.Run("SymmetricEncryption", s.symmetricEncryption)
 	t.Run("Sealing", s.sealing)
+	t.Run("QuantumSigning", s.quantumSigning)
+	t.Run("KeyEncapsulation", s.keyEncapsulation)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.
@@ -645,4 +649,203 @@ func (s *suite) sealing(t *testing.T) {
 	if _, err := sealer.Unseal(s.ctx(t), &tampered, &types.UnsealOptions{KeyAttributes: attrs}); err == nil {
 		t.Fatal("conformance: Unseal accepted a tampered payload")
 	}
+}
+
+
+// DefaultMLDSA and DefaultMLKEM are the parameter sets the suite drives
+// when a backend claims QuantumSigning or KeyEncapsulation but declares no
+// set in Capabilities().KeyAlgorithms. Row pq-capability-matrix makes the
+// declaration itself a requirement.
+const (
+	DefaultMLDSA = types.QuantumAlgorithmMLDSA65
+	DefaultMLKEM = types.QuantumAlgorithmMLKEM768
+)
+
+// Decapsulator is the private half of an ML-KEM key a backend returns from
+// GenerateKey or GetKey: it recovers the shared secret of a ciphertext made
+// under the key's public half.
+type Decapsulator interface {
+	Decapsulate(ciphertext []byte) (sharedSecret []byte, err error)
+}
+
+// quantumAttrs names a fresh post-quantum key of algorithm alg.
+func (s *suite) quantumAttrs(t *testing.T, section string, keyType types.KeyType, alg types.QuantumAlgorithm) *types.KeyAttributes {
+	t.Helper()
+	return &types.KeyAttributes{
+		CN:                uniqueCN(t, section),
+		KeyType:           keyType,
+		StoreType:         s.storeType,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
+	}
+}
+
+// generateQuantum creates a post-quantum key and deletes it when t ends.
+func (s *suite) generateQuantum(t *testing.T, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	t.Helper()
+	key, err := s.kp.GenerateKey(s.ctx(t), attrs)
+	if err == nil {
+		t.Cleanup(func() { s.cleanupKey(t, attrs) })
+	}
+	return key, err
+}
+
+// quantumSigning proves the QuantumSigning capability: a claimed backend
+// generates an ML-DSA key of each declared set (DefaultMLDSA when none is
+// declared), and its Signer's signature verifies under FIPS 204 and fails
+// for another message; a denying backend declares no ML-DSA set and refuses
+// to generate an ML-DSA key with the typed unsupported error.
+func (s *suite) quantumSigning(t *testing.T) {
+	algs := s.caps.KeyAlgorithms.MLDSA
+	if !s.caps.QuantumSigning {
+		if len(algs) > 0 {
+			t.Fatalf("conformance: QuantumSigning is denied but KeyAlgorithms declares ML-DSA %v", algs)
+		}
+		_, err := s.generateQuantum(t, s.quantumAttrs(t, "nomldsa", backend.KEY_TYPE_TLS, DefaultMLDSA))
+		if !IsUnsupported(err) {
+			t.Fatalf("conformance: QuantumSigning is denied but GenerateKey %s returned %v, want the typed unsupported error", DefaultMLDSA, err)
+		}
+		return
+	}
+	if len(algs) == 0 {
+		algs = []types.QuantumAlgorithm{DefaultMLDSA}
+	}
+	for _, alg := range algs {
+		alg := alg
+		t.Run(string(alg), func(t *testing.T) {
+			attrs := s.quantumAttrs(t, "mldsa", backend.KEY_TYPE_TLS, alg)
+			if _, err := s.generateQuantum(t, attrs); err != nil {
+				t.Fatalf("conformance: GenerateKey %s: %v", alg, err)
+			}
+			signer, err := s.kp.Signer(s.ctx(t), attrs)
+			if err != nil {
+				t.Fatalf("conformance: Signer %s: %v", alg, err)
+			}
+			pub, err := mldsaPublicKey(alg, signer.Public())
+			if err != nil {
+				t.Fatalf("conformance: %s public key: %v", alg, err)
+			}
+			msg := []byte("go-xkms backend conformance")
+			sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+			if err != nil {
+				t.Fatalf("conformance: Sign %s: %v", alg, err)
+			}
+			if err := mldsa.Verify(pub, msg, sig, nil); err != nil {
+				t.Fatalf("conformance: the %s signature does not verify: %v", alg, err)
+			}
+			if err := mldsa.Verify(pub, []byte("another message"), sig, nil); err == nil {
+				t.Fatalf("conformance: the %s signature verifies for another message", alg)
+			}
+		})
+	}
+}
+
+// mldsaParameters maps a declared ML-DSA set to its FIPS 204 parameters.
+func mldsaParameters(alg types.QuantumAlgorithm) (mldsa.Parameters, error) {
+	switch alg {
+	case types.QuantumAlgorithmMLDSA44:
+		return mldsa.MLDSA44(), nil
+	case types.QuantumAlgorithmMLDSA65:
+		return mldsa.MLDSA65(), nil
+	case types.QuantumAlgorithmMLDSA87:
+		return mldsa.MLDSA87(), nil
+	}
+	return mldsa.Parameters{}, fmt.Errorf("conformance: %q is not an ML-DSA parameter set", alg)
+}
+
+// mldsaPublicKey returns the FIPS 204 public key of pub: a *mldsa.PublicKey,
+// a key that converts to one (MLDSA()), or one that encodes itself (Bytes()).
+func mldsaPublicKey(alg types.QuantumAlgorithm, pub crypto.PublicKey) (*mldsa.PublicKey, error) {
+	switch k := pub.(type) {
+	case *mldsa.PublicKey:
+		return k, nil
+	case interface{ MLDSA() (*mldsa.PublicKey, error) }:
+		return k.MLDSA()
+	case interface{ Bytes() []byte }:
+		params, err := mldsaParameters(alg)
+		if err != nil {
+			return nil, err
+		}
+		return mldsa.NewPublicKey(params, k.Bytes())
+	}
+	return nil, fmt.Errorf("a %T public key is not an ML-DSA key", pub)
+}
+
+// keyEncapsulation proves the KeyEncapsulation capability: a claimed
+// backend generates an ML-KEM key of each declared set (DefaultMLKEM when
+// none is declared) whose private half decapsulates, to the same shared
+// secret, a ciphertext made under its public half with FIPS 203, and to a
+// different one for a tampered ciphertext; a denying backend declares no
+// ML-KEM set and refuses to generate an ML-KEM key with the typed
+// unsupported error.
+func (s *suite) keyEncapsulation(t *testing.T) {
+	algs := s.caps.KeyAlgorithms.MLKEM
+	if !s.caps.KeyEncapsulation {
+		if len(algs) > 0 {
+			t.Fatalf("conformance: KeyEncapsulation is denied but KeyAlgorithms declares ML-KEM %v", algs)
+		}
+		_, err := s.generateQuantum(t, s.quantumAttrs(t, "nomlkem", backend.KEY_TYPE_ENCRYPTION, DefaultMLKEM))
+		if !IsUnsupported(err) {
+			t.Fatalf("conformance: KeyEncapsulation is denied but GenerateKey %s returned %v, want the typed unsupported error", DefaultMLKEM, err)
+		}
+		return
+	}
+	if len(algs) == 0 {
+		algs = []types.QuantumAlgorithm{DefaultMLKEM}
+	}
+	for _, alg := range algs {
+		alg := alg
+		t.Run(string(alg), func(t *testing.T) {
+			attrs := s.quantumAttrs(t, "mlkem", backend.KEY_TYPE_ENCRYPTION, alg)
+			key, err := s.generateQuantum(t, attrs)
+			if err != nil {
+				t.Fatalf("conformance: GenerateKey %s: %v", alg, err)
+			}
+			dec, ok := key.(Decapsulator)
+			if !ok {
+				t.Fatalf("conformance: the %s key of type %T cannot decapsulate", alg, key)
+			}
+			ct, want, err := mlkemEncapsulate(alg, publicKey(t, key))
+			if err != nil {
+				t.Fatalf("conformance: encapsulate under the %s public key: %v", alg, err)
+			}
+			got, err := dec.Decapsulate(ct)
+			if err != nil {
+				t.Fatalf("conformance: Decapsulate %s: %v", alg, err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("conformance: Decapsulate %s recovered a different shared secret", alg)
+			}
+			tampered := append([]byte(nil), ct...)
+			tampered[0] ^= 0x01
+			if other, err := dec.Decapsulate(tampered); err == nil && string(other) == string(want) {
+				t.Fatalf("conformance: Decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
+			}
+		})
+	}
+}
+
+// mlkemEncapsulate encapsulates a fresh shared secret under pub with the
+// FIPS 203 parameter set alg names.
+func mlkemEncapsulate(alg types.QuantumAlgorithm, pub crypto.PublicKey) (ciphertext, sharedSecret []byte, err error) {
+	enc, ok := pub.(interface{ Bytes() []byte })
+	if !ok {
+		return nil, nil, fmt.Errorf("a %T public key does not encode itself", pub)
+	}
+	switch alg {
+	case types.QuantumAlgorithmMLKEM768:
+		ek, err := mlkem.NewEncapsulationKey768(enc.Bytes())
+		if err != nil {
+			return nil, nil, err
+		}
+		sharedSecret, ciphertext = ek.Encapsulate()
+		return ciphertext, sharedSecret, nil
+	case types.QuantumAlgorithmMLKEM1024:
+		ek, err := mlkem.NewEncapsulationKey1024(enc.Bytes())
+		if err != nil {
+			return nil, nil, err
+		}
+		sharedSecret, ciphertext = ek.Encapsulate()
+		return ciphertext, sharedSecret, nil
+	}
+	return nil, nil, fmt.Errorf("%q is not an ML-KEM parameter set the suite drives", alg)
 }

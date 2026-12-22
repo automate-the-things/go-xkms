@@ -65,6 +65,13 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.Symmetric = nil
 	case "keys-false":
 		caps.Keys = false
+	case "quantum-signing-denied-but-works":
+		caps.QuantumSigning = false
+	case "kem-denied-but-declared":
+		caps.KeyEncapsulation = false
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
+	case "kem-claimed-undrivable":
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA65}
 	}
 	return caps
 }
@@ -143,6 +150,9 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"rotation-claimed-fails", "RotateKey ECDSA-P-256: rotation broke"},
 		{"symmetric-claimed-undeclared", "SymmetricEncryption is claimed but KeyAlgorithms declares no symmetric algorithm"},
 		{"keys-false", "Capabilities().Keys is false"},
+		{"quantum-signing-denied-but-works", "QuantumSigning is denied but GenerateKey ML-DSA-65 returned <nil>"},
+		{"kem-denied-but-declared", "KeyEncapsulation is denied but KeyAlgorithms declares ML-KEM [ML-KEM-768]"},
+		{"kem-claimed-undrivable", "cannot decapsulate"},
 		{"missing-key-wrong-error", "GetKey of a key never created: got unreachable, want backend.ErrKeyNotFound"},
 	}
 	for _, tc := range cases {
