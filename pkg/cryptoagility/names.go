@@ -26,6 +26,7 @@ package cryptoagility
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -75,16 +76,35 @@ const (
 	KindKeyWrap
 	// KindSuite: key-encapsulation suites "<KEM>/<KDF>/<AEAD>".
 	KindSuite
+	// KindLUKS2Cipher: the cryptsetup cipher specs of a LUKS2 data
+	// segment that go-luks2 formats ("aes-xts-plain64").
+	KindLUKS2Cipher
+	// KindLUKS2KeySize: the volume key sizes of a LUKS2 data segment in
+	// bits, written in decimal ("512").
+	KindLUKS2KeySize
+	// KindLUKS2KDF: the key-derivation functions of a LUKS2 keyslot
+	// (go-luks2 KDFType).
+	KindLUKS2KDF
+	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment.
+	KindLUKS2Integrity
+	// KindOCICryptCipher: the layer ciphers of the ocicrypt image format
+	// ("AES_256_CTR_HMAC_SHA256", its default).
+	KindOCICryptCipher
 )
 
 var kindNames = map[Kind]string{
-	KindKeyAlgorithm: "key-algorithm",
-	KindCurve:        "curve",
-	KindHash:         "hash",
-	KindSignature:    "signature",
-	KindAEAD:         "aead",
-	KindKeyWrap:      "key-wrap",
-	KindSuite:        "suite",
+	KindKeyAlgorithm:   "key-algorithm",
+	KindCurve:          "curve",
+	KindHash:           "hash",
+	KindSignature:      "signature",
+	KindAEAD:           "aead",
+	KindKeyWrap:        "key-wrap",
+	KindSuite:          "suite",
+	KindLUKS2Cipher:    "luks2-cipher",
+	KindLUKS2KeySize:   "luks2-key-size",
+	KindLUKS2KDF:       "luks2-kdf",
+	KindLUKS2Integrity: "luks2-integrity",
+	KindOCICryptCipher: "ocicrypt-cipher",
 }
 
 // String returns the kind's name.
@@ -199,9 +219,37 @@ var identifierTable = func() []Identifier {
 	return t
 }()
 
+// luks2Identifiers are the LUKS2 header values pkg/luks accepts, as
+// go-luks2 formats them: its cipher table (aes-xts-plain64 with a 256- or
+// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key), its keyslot KDFs
+// and integrity "none". They are names of their LUKS2 kinds for a policy,
+// not entries of contract §1, so Identifiers does not list them. go-luks2
+// refuses Argon2 in FIPS 140-3 mode.
+var luks2Identifiers = func() []Identifier {
+	var t []Identifier
+	t = append(t, entries(KindLUKS2Cipher, ClassNone, "aes-xts-plain64", "aes-cbc-essiv:sha256")...)
+	t = append(t, entries(KindLUKS2KeySize, ClassNone, "256", "512")...)
+	t = append(t, Identifier{Kind: KindLUKS2KDF, Name: "argon2id", OutsideFIPSModule: true},
+		Identifier{Kind: KindLUKS2KDF, Name: "argon2i", OutsideFIPSModule: true},
+		Identifier{Kind: KindLUKS2KDF, Name: "pbkdf2"})
+	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none")...)
+	return t
+}()
+
+// ocicryptDefaultCipher is the ocicrypt default layer cipher.
+const ocicryptDefaultCipher = "AES_256_CTR_HMAC_SHA256"
+
+// ocicryptIdentifiers are the ocicrypt layer ciphers, as names of
+// KindOCICryptCipher, so a policy can allow, retire and rate the format's
+// default by name. Like the LUKS2 values they are not entries of contract
+// §1, so Identifiers does not list them.
+var ocicryptIdentifiers = []Identifier{
+	{Kind: KindOCICryptCipher, Name: ocicryptDefaultCipher, Class: ClassClassical},
+}
+
 var identifierIndex = func() map[Kind]map[Name]Identifier {
 	idx := make(map[Kind]map[Name]Identifier)
-	for _, id := range identifierTable {
+	for _, id := range slices.Concat(identifierTable, luks2Identifiers, ocicryptIdentifiers) {
 		if idx[id.Kind] == nil {
 			idx[id.Kind] = make(map[Name]Identifier)
 		}
@@ -214,6 +262,24 @@ var identifierIndex = func() map[Kind]map[Name]Identifier {
 // pairs are composed names and are not listed.
 func Identifiers() []Identifier {
 	return append([]Identifier(nil), identifierTable...)
+}
+
+// LUKS2Identifiers returns the LUKS2 header values pkg/luks implements,
+// as names of their LUKS2 kinds (cipher, key size, KDF, integrity), so
+// discovery can list them as supported (contract §4). An entry with
+// OutsideFIPSModule set is refused in FIPS 140-3 mode.
+func LUKS2Identifiers() []Identifier {
+	return append([]Identifier(nil), luks2Identifiers...)
+}
+
+// FormatIdentifiers returns the format values go-xkms implements as names
+// of their format kinds: the LUKS2 header values (LUKS2Identifiers) and
+// the ocicrypt layer ciphers. Discovery lists them as supported (contract
+// §4), so a format's default is judged against the supported and allowed
+// sets as any name is. An entry with OutsideFIPSModule set is refused in
+// FIPS 140-3 mode.
+func FormatIdentifiers() []Identifier {
+	return slices.Concat(luks2Identifiers, ocicryptIdentifiers)
 }
 
 // Lookup returns the identifier table entry for a single name of a kind,

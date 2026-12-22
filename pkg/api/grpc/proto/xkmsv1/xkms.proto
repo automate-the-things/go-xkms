@@ -4050,6 +4050,14 @@ message AlgorithmsResponse {
   // allowed is the caller's tenant's allowed set; unset for an anonymous
   // caller.
   AllowedAlgorithms allowed = 8;
+  // luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+  // LUKS2 volume header values the build formats.
+  repeated string luks2_ciphers = 9;
+  repeated string luks2_key_sizes = 10;
+  repeated string luks2_kdfs = 11;
+  repeated string luks2_integrity = 12;
+  // ocicrypt_ciphers are the ocicrypt image layer ciphers.
+  repeated string ocicrypt_ciphers = 13;
 }
 
 // AllowedAlgorithms is the allowed set of the caller's tenant (§4).
