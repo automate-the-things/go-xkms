@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -117,4 +118,35 @@ func TestRequirePublisherDNS01_Refusals(t *testing.T) {
 			assert.ErrorIs(t, requirePublisherDNS01(name, authorizations), errPublisherNotDNS01Validated)
 		})
 	}
+}
+
+// A tenant with separate general and code-signing intermediates issues a
+// publisher order under the code-signing one, and other orders under the
+// general one.
+func TestSigningPurpose_PublisherUsesCodeSigningIntermediate(t *testing.T) {
+	tenantDAO := &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{
+		"tenant-1": {
+			ID:     "tenant-1",
+			Status: entities.TenantStatusActive,
+			IntermediateCAs: []*entities.TenantIntermediateCA{
+				{ID: "general", Purpose: entities.CAPurposeGeneral, Status: entities.CAStatusActive},
+				{ID: "code-signing", Purpose: entities.CAPurposeCodeSigning, Status: entities.CAStatusActive},
+			},
+		},
+	}}
+	service, _, cleanup := setupTenantCAService(t, tenantDAO)
+	defer cleanup()
+	account := &entities.ACMEAccount{ID: 1, TenantID: "tenant-1"}
+
+	publisher, err := service.resolveTenantSigningCA(context.Background(), account, signingPurpose(false, true))
+	require.NoError(t, err)
+	require.NotNil(t, publisher.IntermediateCA)
+	assert.Equal(t, "code-signing", publisher.IntermediateCA.ID)
+
+	general, err := service.resolveTenantSigningCA(context.Background(), account, signingPurpose(false, false))
+	require.NoError(t, err)
+	require.NotNil(t, general.IntermediateCA)
+	assert.Equal(t, "general", general.IntermediateCA.ID)
+
+	assert.Equal(t, entities.CAPurposeTPMEndorsement, signingPurpose(true, false))
 }

@@ -978,11 +978,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// The purpose follows the challenge that validated the order, never the
 	// identifier type: device-attest-01 also validates a permanent
 	// identifier, and its device identity is not an EK certificate.
-	purpose := entities.CAPurposeGeneral
-	if isEndorse01 {
-		purpose = entities.CAPurposeTPMEndorsement
-	}
-	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
+	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, signingPurpose(isEndorse01, publisherName != ""))
 	if err != nil {
 		s.logger.Error("Failed to resolve tenant signing CA",
 			"error", err, "account_id", account.ID, "tenant_id", account.TenantID)

@@ -139,6 +139,22 @@ func publisherOrderProblem(err error) *entities.Error {
 
 // publisherCSRProblem checks csr against the publisher profile's request
 // rules and returns a badCSR problem when it fails them, or nil.
+// signingPurpose is the tenant CA purpose an order is issued under: an EK
+// certificate under the tpm-endorsement intermediate, a publisher
+// certificate under the code-signing one, anything else under the general
+// one. Tenant.GetSigningCA falls back to the tenant's default intermediate
+// when it has none for the purpose.
+func signingPurpose(isEndorse01, isPublisher bool) string {
+	switch {
+	case isEndorse01:
+		return entities.CAPurposeTPMEndorsement
+	case isPublisher:
+		return entities.CAPurposeCodeSigning
+	default:
+		return entities.CAPurposeGeneral
+	}
+}
+
 func publisherCSRProblem(csr *x509.CertificateRequest) *entities.Error {
 	validator, ok := ca.NewPublisherProfile().(ca.CSRValidator)
 	if !ok {
