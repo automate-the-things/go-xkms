@@ -37,17 +37,18 @@ func TestPersonalNames_TenantKeyRevealsNoNamesOrFolders(t *testing.T) {
 	mgr, stores := vaultFixture(t)
 	alice := personalSession(t, mgr, "alice")
 
-	require.NoError(t, alice.Add(&StaticPassword{Name: "bank", FolderPath: "Finance/Taxes", Password: "pw"}))
-	require.NoError(t, alice.Add(&StaticPassword{Name: "router", Password: "pw"}))
-	require.NoError(t, alice.CreateFolder("Secret Projects"))
-	require.NoError(t, alice.SetAlias("login", "Finance"))
+	require.NoError(t, alice.Add(&StaticPassword{Name: "brokerage", FolderPath: "Retirement/Dividends", Password: "pw"}))
+	require.NoError(t, alice.Add(&StaticPassword{Name: "routerconsole", Password: "pw"}))
+	require.NoError(t, alice.CreateFolder("Confidential Initiatives"))
+	require.NoError(t, alice.SetAlias("homebanking", "Retirement"))
 
 	revealing := []string{
-		"bank", "router", "finance", "taxes", "secret", "projects", "login",
-		GenerateID("bank", "Finance/Taxes"), GenerateID("router", ""),
+		"brokerage", "routerconsole", "retirement", "dividends", "confidential", "initiatives", "homebanking",
+		GenerateID("brokerage", "Retirement/Dividends"), GenerateID("routerconsole", ""),
 	}
 	for _, text := range storedTexts(t, stores, "tenant-a") {
 		for _, s := range revealing {
+			requireUnguessableProbe(t, s)
 			assert.NotContains(t, text, s, "a stored key or value reveals %q", s)
 		}
 	}
