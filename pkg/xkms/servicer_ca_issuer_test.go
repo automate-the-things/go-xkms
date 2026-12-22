@@ -21,6 +21,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -335,4 +336,73 @@ func TestCAIssuance_MalformedStoredPolicyRefuses(t *testing.T) {
 		require.ErrorIs(t, issue(ctx), ErrInvalidCryptoPolicy, name)
 		assert.NoError(t, issue(tenantCtx("tenant-b")), name+": another tenant")
 	}
+}
+
+
+// profileResolvingCA is a mock CA that resolves profile names as the
+// concrete CA's registry does (provider.ProfileUsageCA).
+type profileResolvingCA struct {
+	*mockCA
+	usages map[string][]x509.ExtKeyUsage
+}
+
+func (c profileResolvingCA) ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error) {
+	usages, ok := c.usages[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return nil, fmt.Errorf("profile %q: %w", name, ErrCertNotFound)
+	}
+	return usages, nil
+}
+
+// TestCAIssuance_IssuerPolicyClassifiesTheResolvedProfile: a tenant that
+// retires its issuer's signature gets no workload certificate, under the
+// built-in x509-svid profile or a TLS profile registered under another
+// name, while a code-signing certificate under the same CA is still
+// issued (finding 4 of #3319 round 16).
+func TestCAIssuance_IssuerPolicyClassifiesTheResolvedProfile(t *testing.T) {
+	signCSR := func(svc *XKMSService, ctx context.Context, profile string) error {
+		_, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
+			CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
+			Profile:      profile,
+			ValidityDays: 1,
+		})
+		return err
+	}
+	ctx := tenantCtx("tenant-a")
+
+	// A CA known only by its built-in profile names.
+	svc, _ := newIssuanceService(t)
+	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+	require.ErrorIs(t, signCSR(svc, ctx, "X509-SVID"), ErrNotConfigured, "built-in workload profile")
+
+	// A CA that resolves its profiles: the alias is classified by what it issues.
+	caCert := createSelfSignedCert(t)
+	resolving := profileResolvingCA{
+		mockCA: &mockCA{
+			signCSRCert:  createSelfSignedCert(t),
+			cert:         caCert,
+			bundlePEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}),
+			issueCertPEM: []byte("cert"),
+			issueSerial:  "01",
+			initialized:  true,
+		},
+		usages: map[string][]x509.ExtKeyUsage{
+			"workload":     {x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+			"code-signing": {x509.ExtKeyUsageCodeSigning},
+		},
+	}
+	svc = setupServiceWithCA(t, resolving)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+	require.ErrorIs(t, signCSR(svc, ctx, "workload"), ErrNotConfigured, "a TLS profile registered under another name")
+	_, err = svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
+		CommonName: "unit.example", Profile: "workload", ValidityDays: 1,
+	})
+	require.ErrorIs(t, err, ErrNotConfigured, "IssueCertificate under the alias")
+	require.ErrorIs(t, signCSR(svc, ctx, "unresolvable"), ErrNotConfigured, "a profile the CA cannot resolve is rated")
+	assert.NoError(t, signCSR(svc, ctx, "code-signing"), "code signing is not the certificate-issuer use's")
 }

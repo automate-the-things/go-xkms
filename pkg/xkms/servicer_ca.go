@@ -252,7 +252,7 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op, profile string) error {
 	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
 	var operator, tenantPolicy *cryptoagility.Policy
-	if issuerPolicyProfile(profile) {
+	if issuerPolicyProfile(ca, profile) {
 		var err error
 		operator, tenantPolicy, err = s.CryptoPolicies(ctx)
 		switch {
@@ -309,19 +309,40 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 	return nil
 }
 
-// unitCertificateProfiles are the CA profiles of unit and node
+// unitCertificateProfiles are the built-in CA profiles of unit and node
 // certificates, the TLS certificates a unit or node presents in a
 // handshake, whose issuer signature the certificate-issuer use governs
 // (docs/crypto-agility/engineering.md §3): the server, client and
-// tls-peer leaves and the ACME leaf. The empty profile selects the CA's
-// default TLS leaf.
-var unitCertificateProfiles = []string{"", "server", "client", "tls-peer", "acme-leaf"}
+// tls-peer leaves, the ACME leaf and the x509-svid workload leaf
+// (docs/SPEC.md: a unit identity). The empty profile selects the CA's
+// default TLS leaf. A CA that resolves profiles (provider.ProfileUsageCA)
+// is classified by the profile it resolves instead.
+var unitCertificateProfiles = []string{"", "server", "client", "tls-peer", "acme-leaf", "x509-svid"}
 
-// issuerPolicyProfile reports whether a certificate under profile is a
-// unit or node certificate, the only one the certificate-issuer policy
-// applies to. Profile names match case-insensitively, as the CA's profile
-// registry matches them.
-func issuerPolicyProfile(profile string) bool {
+// issuerPolicyProfile reports whether a certificate ca issues under profile
+// is a unit or node certificate, the only one the certificate-issuer
+// policy applies to. A CA that resolves its profiles
+// (provider.ProfileUsageCA) is asked for the profile issuance really uses,
+// so a TLS profile registered under another name is classified by what it
+// issues: a certificate for TLS authentication (serverAuth, clientAuth or
+// any usage) is a unit certificate, and a name the CA cannot resolve is
+// treated as one, so the policy still applies. Any other CA is classified
+// by the built-in names (unitCertificateProfiles), matched
+// case-insensitively, as the CA's profile registry matches them.
+func issuerPolicyProfile(ca provider.CA, profile string) bool {
+	if resolver, ok := ca.(provider.ProfileUsageCA); ok {
+		usages, err := resolver.ProfileExtKeyUsage(profile)
+		if err != nil {
+			return true
+		}
+		for _, usage := range usages {
+			switch usage {
+			case x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageAny:
+				return true
+			}
+		}
+		return false
+	}
 	profile = strings.TrimSpace(profile)
 	for _, unit := range unitCertificateProfiles {
 		if strings.EqualFold(profile, unit) {
