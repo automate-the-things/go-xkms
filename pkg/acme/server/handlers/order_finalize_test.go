@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -2396,7 +2397,9 @@ func newEndorse01FixtureValidatedBy(t *testing.T, challengeType string) *endorse
 func (f *endorse01Fixture) bindEAB(t *testing.T, manufacturer string) {
 	t.Helper()
 	ctx := context.Background()
-	binding := createTestEABBinding("endorse-kid-"+manufacturer, f.account.ID, entities.EABStatusUsed)
+	// A shared key ID has no tenant prefix, so the manufacturer's "id:" is
+	// left out of it (a colon names a tenant store, go-xkms#3070).
+	binding := createTestEABBinding("endorse-kid-"+strings.TrimPrefix(manufacturer, "id:"), f.account.ID, entities.EABStatusUsed)
 	binding.DeviceInfo = &entities.EABDeviceInfo{TPMManufacturer: manufacturer}
 	eabDAO, err := f.service.storageFactory.ExternalAccountBindingDAO()
 	require.NoError(t, err)

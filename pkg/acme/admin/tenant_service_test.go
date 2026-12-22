@@ -2543,7 +2543,7 @@ func TestTenantAwareAdminService_GetTenantEABDAO_WithTenantAwareFactory(t *testi
 	require.NotNil(t, dao)
 }
 
-func TestTenantAwareAdminService_GetTenantEABDAO_FallbackToGlobal(t *testing.T) {
+func TestTenantAwareAdminService_GetTenantEABDAO_RefusesNonTenantAwareFactory(t *testing.T) {
 	// Use a non-tenant-aware factory (NewFactoryFromKVStore returns storage.Factory, not TenantAwareFactory)
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
@@ -2556,10 +2556,12 @@ func TestTenantAwareAdminService_GetTenantEABDAO_FallbackToGlobal(t *testing.T) 
 
 	service := mustTenantAwareAdminService(t, nil, factory, qrdbSvc, logger, "1.0.0")
 
-	// This should hit the fallback path (non-tenant-aware factory)
+	// A non-tenant-aware factory has no per-tenant store: the shared store
+	// is refused, never used in its place.
 	dao, err := service.getTenantEABDAO("any-tenant")
-	require.NoError(t, err)
-	require.NotNil(t, dao)
+	require.Error(t, err)
+	require.Nil(t, dao)
+	require.Contains(t, err.Error(), "not tenant-aware")
 }
 
 func TestTenantAwareAdminService_DeleteTenant_WithRBACAndKVCleanup(t *testing.T) {

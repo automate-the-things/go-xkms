@@ -148,6 +148,7 @@ func setupTestContext(tb testing.TB) *TestContext {
 	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test")
 	require.NoError(tb, err)
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
 	// As cmd/xkmsd wires it: go-qrdb v0.59 creates a tenant only together
 	// with its first admin, whom the xkms service binds.
 	require.NotNil(tb, srv.XKMSService(), "the server must publish its xkms service")
