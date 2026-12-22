@@ -1,0 +1,134 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package tpm2
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/go-tpm/tpm2"
+
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// TestObjectCustody: only a TPM-generated object fixed to its TPM is sealed,
+// and a simulated TPM holds even that in software.
+func TestObjectCustody(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		attrs     tpm2.TPMAObject
+		simulated bool
+		want      types.KeyCustody
+	}{
+		{"generated and fixed", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}, false, types.KeyCustodyNonExportable},
+		{"generated and fixed on a simulator", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}, true, types.KeyCustodySoftwareNonExportable},
+		{"imported", tpm2.TPMAObject{FixedTPM: true}, false, types.KeyCustodyExportable},
+		{"duplicable", tpm2.TPMAObject{SensitiveDataOrigin: true}, false, types.KeyCustodyExportable},
+		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, true, types.KeyCustodyExportable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := objectCustody(tc.attrs, tc.simulated); got != tc.want {
+				t.Fatalf("objectCustody = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKeyCustodyRefusesWithoutAKey(t *testing.T) {
+	b := &Backend{}
+	if _, err := b.KeyCustody(context.Background(), nil); !errors.Is(err, ErrInvalidKeyAttributes) {
+		t.Fatalf("nil attrs: err = %v, want ErrInvalidKeyAttributes", err)
+	}
+	b.closed = true
+	if _, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"}); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("closed backend: err = %v, want ErrNotInitialized", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.KeyCustody(ctx, &types.KeyAttributes{CN: "k"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: err = %v, want context.Canceled", err)
+	}
+}
+
+// TestKeyCustodyRefusesPersistentHandle: custody and ECDH load a key from
+// its blobs, but DeleteKey evicts a persistent handle the attributes name,
+// which may be another object, so a key with both is refused (#3131).
+func TestKeyCustodyRefusesPersistentHandle(t *testing.T) {
+	b := &Backend{}
+	attrs := &types.KeyAttributes{
+		CN: "k",
+		TPMAttributes: &types.TPMAttributes{
+			Handle:     tpm2.TPMHandle(0x81000010),
+			HandleType: tpm2.TPMHTPersistent,
+		},
+	}
+	got, err := b.KeyCustody(context.Background(), attrs)
+	if !errors.Is(err, ErrCustodyPersistentHandle) {
+		t.Fatalf("KeyCustody err = %v, want ErrCustodyPersistentHandle", err)
+	}
+	if got != types.KeyCustodyUnknown {
+		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodyUnknown)
+	}
+}
+
+// configTPM is a TPM that states only its Config.
+type configTPM struct {
+	pkgtpm2.TrustedPlatformModule
+	config *pkgtpm2.Config
+}
+
+func (c configTPM) Config() *pkgtpm2.Config { return c.config }
+
+// transportTPM is a TPM that also states its transport, as *pkgtpm2.TPM2
+// does.
+type transportTPM struct {
+	configTPM
+	onDevice, simulated bool
+}
+
+func (t transportTPM) OnDevice() bool  { return t.onDevice }
+func (t transportTPM) Simulated() bool { return t.simulated }
+
+// TestLoadedInSoftware: custody follows the TPM that loaded the key, never
+// the outer backend's config; only a TPM opened on a device is hardware,
+// and a TPM of unknown provenance is refused (#3131).
+func TestLoadedInSoftware(t *testing.T) {
+	device := &pkgtpm2.Config{Device: "/dev/tpmrm0"}
+	for _, tc := range []struct {
+		name     string
+		tpm      pkgtpm2.TrustedPlatformModule
+		software bool
+		err      error
+	}{
+		{"opened on a device", transportTPM{configTPM: configTPM{config: device}, onDevice: true}, false, nil},
+		{"on the simulator", transportTPM{configTPM: configTPM{config: device}, simulated: true}, true, nil},
+		{"simulator reused without a backend config", transportTPM{configTPM: configTPM{config: &pkgtpm2.Config{UseSimulator: true}}}, true, nil},
+		{"TCP simulator", configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}, true, nil},
+		{"vTPM transport with a copied device config", transportTPM{configTPM: configTPM{config: device}}, false, ErrCustodyProvenance},
+		{"device config without transport evidence", configTPM{config: device}, false, ErrCustodyProvenance},
+		{"no config", configTPM{}, false, ErrCustodyProvenance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			software, err := loadedInSoftware(tc.tpm)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("loadedInSoftware err = %v, want %v", err, tc.err)
+			}
+			if tc.err == nil && software != tc.software {
+				t.Fatalf("loadedInSoftware = %v, want %v", software, tc.software)
+			}
+		})
+	}
+}

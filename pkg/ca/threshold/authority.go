@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -35,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-frost/pkg/frost/ciphersuite/ristretto255_sha512"
 	"github.com/jeremyhahn/go-frost/pkg/frost/ciphersuite/secp256k1_sha256"
 	"github.com/jeremyhahn/go-frost/pkg/frost/group"
+	"github.com/jeremyhahn/go-frost/pkg/frost/helpers"
 	"github.com/jeremyhahn/go-frost/pkg/frost/keygen"
 	"github.com/jeremyhahn/go-frost/pkg/frost/keygen/dkg"
 	"github.com/jeremyhahn/go-frost/pkg/frost/keygen/refresh"
@@ -108,6 +110,9 @@ type Authority struct {
 	verifying map[gofrost.Identifier]group.Element
 	groupKey  group.Element
 	epoch     uint64
+	// lastID is the highest identifier dealt; a holder a reshare adds gets
+	// the next one, so no identifier is ever reused.
+	lastID gofrost.Identifier
 }
 
 // NewAuthority runs the key generation ceremony: it deals one share of a
@@ -138,6 +143,7 @@ func NewAuthority(ctx context.Context, alg types.FrostAlgorithm, rule CustodyRul
 		ids:       make(map[string]gofrost.Identifier, len(rule.Holders)),
 		verifying: make(map[gofrost.Identifier]group.Element, len(rule.Holders)),
 		epoch:     1,
+		lastID:    gofrost.Identifier(uint32(len(rule.Holders))),
 	}
 	ids := make([]gofrost.Identifier, len(rule.Holders))
 	names := make(map[gofrost.Identifier]string, len(rule.Holders))
@@ -293,26 +299,154 @@ func (a *Authority) Refresh(ctx context.Context, shares []*Share) (map[string]*S
 	return a.rotateLocked(ctx, CeremonyRefresh, a.rule, shares)
 }
 
-// Reshare runs a resharing ceremony for a membership change to rule: every
-// holder rule keeps presents a share and gets a new share of the same key
-// in a new epoch; the shares of holders rule drops sign nothing afterwards.
-// rule may remove holders and keep or raise the threshold; adding a holder
-// or lowering the threshold is refused with ErrReshareUnsupported.
+// Reshare runs a resharing ceremony for a membership change to rule: a
+// quorum of current holders presents shares, and every holder rule names,
+// kept or added, gets a share of the same group key in a new epoch. rule
+// may remove and add holders and raise or lower the threshold. Each
+// presented share s_i is weighted by its Lagrange coefficient at zero and
+// dealt again on a fresh random polynomial of degree rule.Threshold-1; the
+// new shares are the sums, so they lie on a new polynomial whose constant
+// term is the old secret. Shares of the old polynomial, a removed holder's
+// included, sign nothing with the new ones. The presented shares are wiped.
+//
+// The group key does not change, so shares of the old polynomial that are
+// not retired still sign under it among themselves. Reshare therefore
+// retires (verifies, then wipes) every presented share and refuses, with
+// ErrOldQuorumRetained, a ceremony that leaves threshold or more old shares
+// unpresented: a removed holder and enough absent holders would keep a
+// full previous-epoch quorum for the CA key. When those shares cannot be
+// retired, rotate the CA key with a new Authority instead.
 func (a *Authority) Reshare(ctx context.Context, rule CustodyRule, shares []*Share) (map[string]*Share, error) {
 	if err := rule.Validate(); err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	kps, parts, err := a.checkSharesLocked(shares)
+	if err != nil {
+		return nil, err
+	}
+	if kept := len(a.rule.Holders) - len(parts); kept >= int(a.rule.Threshold) {
+		return nil, fmt.Errorf("%w: reshare of key %s retires %d of %d shares, so %d unretired shares still meet the epoch %d threshold of %d; present at least %d shares or rotate the CA key",
+			ErrOldQuorumRetained, a.keyID, len(parts), len(a.rule.Holders), kept, a.epoch, a.rule.Threshold, len(a.rule.Holders)-int(a.rule.Threshold)+1)
+	}
+	grp := a.suite.Group()
+	poly := helpers.NewPolynomialHelper(grp)
+
+	lastID := a.lastID
+	ids := make(map[string]gofrost.Identifier, len(rule.Holders))
+	names := make(map[gofrost.Identifier]string, len(rule.Holders))
+	xs := make(map[gofrost.Identifier]group.Scalar, len(rule.Holders))
 	for _, h := range rule.Holders {
-		if _, ok := a.ids[h]; !ok {
-			return nil, fmt.Errorf("%w: holder %q is not a current holder of key %s", ErrReshareUnsupported, h, a.keyID)
+		id, ok := a.ids[h]
+		if !ok {
+			lastID++
+			id = lastID
+		}
+		x, err := helpers.IdentifierToScalar(grp, id)
+		if err != nil {
+			return nil, fmt.Errorf("threshold: reshare of key %s: identifier of holder %q: %w", a.keyID, h, err)
+		}
+		ids[h], names[id], xs[id] = id, h, x
+	}
+	var removed []string
+	for _, h := range a.rule.Holders {
+		if _, kept := ids[h]; !kept {
+			removed = append(removed, h)
 		}
 	}
-	if rule.Threshold < a.rule.Threshold {
-		return nil, fmt.Errorf("%w: threshold %d below current %d", ErrReshareUnsupported, rule.Threshold, a.rule.Threshold)
+
+	oldXs := make([]group.Scalar, len(kps))
+	for i, kp := range kps {
+		if oldXs[i], err = helpers.IdentifierToScalar(grp, kp.Identifier); err != nil {
+			return nil, fmt.Errorf("threshold: reshare of key %s: identifier of holder %q: %w", a.keyID, parts[i], err)
+		}
 	}
-	return a.rotateLocked(ctx, CeremonyReshare, rule, shares)
+	secrets := make(map[gofrost.Identifier]group.Scalar, len(xs))
+	for id := range xs {
+		secrets[id] = grp.NewScalar()
+	}
+	wipeSecrets := func() {
+		for _, sk := range secrets {
+			sk.Zeroize()
+		}
+	}
+	for i, kp := range kps {
+		lambda, err := poly.DeriveInterpolatingValue(oldXs, oldXs[i])
+		if err != nil {
+			wipeSecrets()
+			return nil, fmt.Errorf("threshold: reshare of key %s: coefficient of holder %q: %w", a.keyID, parts[i], err)
+		}
+		c := lambda.Mul(kp.SecretShare)
+		g, err := poly.Generate(c, rule.Threshold-1)
+		c.Zeroize()
+		if err != nil {
+			wipeSecrets()
+			return nil, fmt.Errorf("threshold: reshare of key %s: polynomial of holder %q: %w", a.keyID, parts[i], err)
+		}
+		for id, x := range xs {
+			secrets[id] = secrets[id].Add(poly.Evaluate(g, x))
+		}
+		g.Zeroize()
+	}
+
+	verifying := make(map[gofrost.Identifier]group.Element, len(secrets))
+	for id, sk := range secrets {
+		verifying[id] = grp.ScalarBaseMult(sk)
+	}
+	if err := checkGroupKey(grp, poly, xs, verifying, rule.Threshold, a.groupKey); err != nil {
+		wipeSecrets()
+		return nil, fmt.Errorf("%w: reshare of key %s: %w", ErrShareRefused, a.keyID, err)
+	}
+
+	prevRule, prevVerifying, prevIDs, prevEpoch, prevLast := a.rule, a.verifying, a.ids, a.epoch, a.lastID
+	a.rule = CustodyRule{Threshold: rule.Threshold, Holders: append([]string(nil), rule.Holders...)}
+	a.verifying = verifying
+	a.ids = ids
+	a.epoch++
+	a.lastID = lastID
+	if err := a.appendLocked(ctx, Record{Kind: CeremonyReshare, Participants: parts, Removed: removed}); err != nil {
+		a.rule, a.verifying, a.ids, a.epoch, a.lastID = prevRule, prevVerifying, prevIDs, prevEpoch, prevLast
+		wipeSecrets()
+		return nil, err
+	}
+	out := make(map[string]*Share, len(secrets))
+	for id, sk := range secrets {
+		kp := &gofrost.KeyPackage{Identifier: id, SecretShare: sk}
+		a.normalizeLocked(kp)
+		out[names[id]] = &Share{holder: names[id], keyID: a.keyID, epoch: a.epoch, kp: kp}
+	}
+	for _, s := range shares {
+		s.Wipe()
+	}
+	return out, nil
+}
+
+// checkGroupKey interpolates the group key from the verifying shares of the
+// threshold lowest identifiers and refuses a dealing it does not match.
+func checkGroupKey(grp group.Group, poly helpers.PolynomialHelper, xs map[gofrost.Identifier]group.Scalar, verifying map[gofrost.Identifier]group.Element, threshold uint32, groupKey group.Element) error {
+	ids := make([]gofrost.Identifier, 0, len(xs))
+	for id := range xs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	ids = ids[:threshold]
+	sub := make([]group.Scalar, len(ids))
+	for i, id := range ids {
+		sub[i] = xs[id]
+	}
+	sum := grp.Identity()
+	for i, id := range ids {
+		lambda, err := poly.DeriveInterpolatingValue(sub, sub[i])
+		if err != nil {
+			return fmt.Errorf("coefficient of identifier %d: %w", id, err)
+		}
+		sum = sum.Add(grp.ScalarMult(verifying[id], lambda))
+	}
+	if !sum.Equal(groupKey) {
+		return errors.New("new shares do not interpolate the group key")
+	}
+	return nil
 }
 
 // rotateLocked deals refresh shares to the holders of rule, all of whom

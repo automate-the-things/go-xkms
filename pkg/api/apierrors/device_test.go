@@ -28,8 +28,9 @@ import (
 
 // TestDeviceClassOf classifies the device verbs' errors, bare and wrapped:
 // the service's Authorizer refusal is permission denied (never internal),
-// a duplicate pair already exists, an unknown device is not found, and a
-// registry that is not wired is unavailable.
+// a duplicate pair already exists, an unknown device is not found, a share
+// of a revoked device fails its precondition, an invalid share subject is an
+// invalid argument, and a registry that is not wired is unavailable.
 func TestDeviceClassOf(t *testing.T) {
 	tests := []struct {
 		name string
@@ -46,6 +47,9 @@ func TestDeviceClassOf(t *testing.T) {
 		{"exists", fmt.Errorf("pair: %w", devicereg.ErrDeviceExists), ClassAlreadyExists},
 		{"not found", fmt.Errorf("revoke: %w", devicereg.ErrDeviceNotFound), ClassNotFound},
 		{"revoke conflict", devicereg.ErrRevokeConflict, ClassUnavailable},
+		{"invalid share", fmt.Errorf("share: %w", devicereg.ErrInvalidShare), ClassInvalidArgument},
+		{"share of a revoked device", fmt.Errorf("share: %w", devicereg.ErrDeviceRevoked), ClassFailedPrecondition},
+		{"share conflict", devicereg.ErrShareConflict, ClassUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
