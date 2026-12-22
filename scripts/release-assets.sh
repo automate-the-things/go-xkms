@@ -102,11 +102,11 @@ release_id() {
 
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
-# `include:` list of build-binaries in .github/workflows/release.yml.
+# release matrix in .github/workflows/reproducible.yml.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"

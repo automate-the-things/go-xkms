@@ -351,246 +351,17 @@ jobs:
           prerelease: ${{ contains(steps.get_version.outputs.version, 'alpha') || contains(steps.get_version.outputs.version, 'beta') || contains(steps.get_version.outputs.version, 'rc') }}
           generate_release_notes: false
 
-  build-binaries:
-    name: Build Binaries (${{ matrix.platform }}, ${{ matrix.variant }})
+  reproducible:
+    name: Rebuild and compare release assets
     needs: create-release
-    runs-on: ubuntu-latest
-    # A leg that hangs must fail loudly, not hold the run open. Without a
-    # limit a leg runs into the runner's default of three hours: v0.9.5-alpha's
-    # two arm64 legs sat from 13:23 to 16:23 after the docker socket stopped
-    # answering, the run showed in_progress for hours, and the release shipped
-    # amd64 only with no master checksums. None of the four legs below touch
-    # QEMU any longer (go-xkms#1032, see the matrix below), so 75 minutes is
-    # generous headroom rather than a measured need -- kept rather than
-    # tightened because a native cross-compile leg failing to build in over an
-    # hour is itself worth surfacing as a hang, not just a slow run.
-    timeout-minutes: 75
-    strategy:
-      # Every leg uploads its own assets and the checksums job verifies the
-      # complete set, so one leg's failure must not cancel the others: the
-      # more legs that finish, the smaller the recovery run.
-      fail-fast: false
-      matrix:
-        include:
-          # Standard builds. CGO_ENABLED=1 (tpm2, pkcs11, frost), statically
-          # linked. Neither arch leg below touches QEMU (go-xkms#1032): both
-          # cross-compile natively inside the SAME amd64 golang:bookworm
-          # container, the arm64 leg via CC=aarch64-linux-gnu-gcc -- see
-          # build.sh below.
-          - platform: linux/amd64
-            arch: amd64
-            variant: standard
-            fips: false
-          - platform: linux/arm64
-            arch: arm64
-            variant: standard
-            fips: false
-          # FIPS 140-3 compliant builds (Linux only, Go's built-in
-          # GOFIPS140 mode). CGO_ENABLED=0 unconditionally (pure Go crypto,
-          # gms_pure_go instead of the cgo ICU regex engine, tpm2/pkcs11
-          # excluded) -- there is nothing here for a C toolchain to link,
-          # on EITHER architecture, so neither FIPS leg ever needed QEMU
-          # (go-xkms#1026).
-          - platform: linux/amd64
-            arch: amd64
-            variant: fips
-            fips: true
-          - platform: linux/arm64
-            arch: arm64
-            variant: fips
-            fips: true
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-
-      # The release tooling (scripts/retry.sh, scripts/release-assets.sh)
-      # comes from the commit this workflow runs from, not from the tag being
-      # released. A workflow_dispatch repair of an older tag runs this
-      # workflow from main against a checkout that predates the tooling it
-      # calls (go-xkms#1026 follow-up: v0.30.0-alpha's repair failed with
-      # "scripts/retry.sh: No such file or directory").
-      - name: Checkout release tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: scripts
-
-      # No "Set up QEMU" / "Set up Docker Buildx" steps here (go-xkms#1032):
-      # the last leg that needed platform emulation, standard/arm64, now
-      # cross-compiles natively (see build.sh below) the same way the
-      # FIPS/arm64 leg already did (go-xkms#1026). With all four legs native,
-      # a QEMU setup step here would never run -- dead weight and, worse, a
-      # trap for the next person who flips a leg back to needing it without
-      # restoring the step it silently depended on. If a future leg genuinely
-      # needs QEMU, add `docker/setup-qemu-action` and `--platform` back for
-      # that leg alone, and restore a per-leg switch to gate it.
-      - name: Build binaries in native container
-        run: |
-          # Run build in a native container for the target architecture.
-          #
-          # NOT `docker run -v $(pwd):/workspace`: $(pwd) here is a path
-          # INSIDE THIS JOB CONTAINER (e.g. /workspace/jeremyhahn/go-xkms),
-          # but act_runner talks to the HOST's docker daemon over the
-          # socket -- the daemon tries to bind-mount that path from ITS OWN
-          # filesystem, where it doesn't exist in that shape. Runner-log-
-          # proven (task 2893 and every other Build Binaries run):
-          #   docker: Error response from daemon: error while creating mount
-          #   source path '/workspace/jeremyhahn/go-xkms': mkdir /workspace:
-          #   file exists
-          # `docker cp` sidesteps this entirely: the CLI (running in this job
-          # container, which does have the files) streams them to the daemon
-          # over the API rather than asking the daemon to resolve a bind-mount
-          # path itself, so it works regardless of where the two filesystems
-          # actually live relative to each other.
-          #
-          # `docker create` (unlike `docker run`) does not reliably forward
-          # bare `-e NAME` host-value passthrough, so each credential var is
-          # explicitly expanded here (empty string when unset, e.g. on
-          # GitHub Actions -- same no-op behavior as before).
-          # No `--platform` is ever passed (go-xkms#1032): every leg now
-          # builds inside the container's OWN (amd64) architecture and
-          # cross-compiles via GOARCH -- the arm64/standard leg via
-          # CC=aarch64-linux-gnu-gcc (see build.sh above), the same way the
-          # FIPS/arm64 leg already did with no C toolchain at all
-          # (go-xkms#1026). Passing `--platform=linux/amd64` explicitly
-          # would be a no-op on an amd64 runner, so it is omitted rather
-          # than asking the daemon to resolve a platform match it already
-          # has.
-
-          # Bounded retry around the whole create/copy/run/copy sequence
-          # (go-xkms#1026): the failures on record here are runner
-          # infrastructure, not this script -- `docker: Error response from
-          # daemon: error while creating mount` and the docker socket
-          # answering `context deadline exceeded` mid-build (v0.24.0-alpha,
-          # v0.27.0-alpha, v0.30.0-alpha; see the issue). A plain shell loop,
-          # not a marketplace retry action: 3 attempts, linear backoff, and a
-          # failed attempt's container is torn down before the next one
-          # starts so a retry never inherits a half-built /src/dist.
-          # Pull the build image by digest (go-xkms#1332): `docker create`
-          # never pulls, it takes whatever the shared daemon caches, so the
-          # digest is fetched here and the container is created from it.
-          BUILD_IMAGE="golang:${GO_VERSION}-bookworm@${GO_IMAGE_DIGEST}"
-          docker image inspect "$BUILD_IMAGE" >/dev/null 2>&1 || \
-            .release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
-            docker pull "$BUILD_IMAGE"
-
-          attempt=0
-          max_attempts=3
-          while :; do
-            attempt=$((attempt + 1))
-            echo "::group::Build attempt ${attempt}/${max_attempts} (platform=${{ matrix.platform }})"
-            rm -rf dist
-            CID=""
-            if CID=$(docker create \
-                 -w /src \
-                 -e GOPRIVATE="${GOPRIVATE:-}" \
-                 -e GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}" \
-                 -e GIT_CONFIG_KEY_0="${GIT_CONFIG_KEY_0:-}" \
-                 -e GIT_CONFIG_VALUE_0="${GIT_CONFIG_VALUE_0:-}" \
-                 "$BUILD_IMAGE" \
-                 bash /src/.release-tools/scripts/release-build.sh ${{ matrix.arch }} ${{ matrix.variant }} /src/dist --install-deps) \
-               && docker cp . "$CID":/src \
-               && docker start -a "$CID" \
-               && mkdir -p dist \
-               && docker cp "$CID":/src/dist/. ./dist/; then
-              docker rm "$CID" >/dev/null 2>&1 || true
-              echo "::endgroup::"
-              break
-            else
-              # rc MUST be captured HERE, inside the else branch: an `if`
-              # whose condition is false and which takes no `then` action
-              # exits 0 by POSIX definition, so `rc=$?` placed after a bare
-              # `if/fi` silently reads 0 on every failure (the same defect
-              # retry.sh's own test suite caught -- see its comment).
-              rc=$?
-            fi
-            # `|| true`: this step runs under the default `bash -eo
-            # pipefail`, so a FAILING cleanup here (e.g. the daemon that just
-            # timed out on `create`/`start` also refuses `rm`) would trip
-            # errexit and abort the whole retry loop right here -- before the
-            # attempt-budget check below ever runs, turning "retry a flaky
-            # infra failure" into "die on the first one instead". Best-effort
-            # cleanup must never itself end the loop.
-            { [ -n "$CID" ] && docker rm -f "$CID" >/dev/null 2>&1; } || true
-            echo "::endgroup::"
-            if [ "$attempt" -ge "$max_attempts" ]; then
-              echo "::error::Build Binaries (${{ matrix.platform }}, ${{ matrix.variant }}) failed after ${max_attempts} attempts (exit ${rc})"
-              exit "$rc"
-            fi
-            sleep_for=$((attempt * 15))
-            echo "Attempt ${attempt} failed (exit ${rc}); retrying in ${sleep_for}s"
-            sleep "$sleep_for"
-          done
-
-          # Verify binaries were created
-          echo "Build artifacts:"
-          ls -lh dist/
-
-      - name: Prepare release assets
-        run: |
-          # Set variant suffix based on build type
-          if [ "${{ matrix.variant }}" = "fips" ]; then
-            VARIANT_SUFFIX="-fips"
-          else
-            VARIANT_SUFFIX=""
-          fi
-
-          VERSION="${{ needs.create-release.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-
-          # Create renamed binaries with platform/variant info
-          cd dist
-
-          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
-            if [ -f "$binary" ]; then
-              # Create binary with full name including platform/arch/variant
-              NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
-              cp "$binary" "../${NEW_NAME}"
-
-              # Generate SHA256 for individual binary
-              cd ..
-              sha256sum "${NEW_NAME}" > "${NEW_NAME}.sha256"
-              cd dist
-            fi
-          done
-
-          cd ..
-
-          echo "Created release assets:"
-          ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
-
-      # Idempotent on purpose (#447). The generic release action deleted an
-      # existing asset and re-uploaded it, which Gitea answers with 404, so a
-      # re-run of this workflow failed on every leg that had already
-      # succeeded. scripts/release-assets.sh leaves an asset that is already
-      # present with the same SHA-256 alone, replaces one whose digest
-      # differs, and adds one that is absent, so a re-run after one flaked
-      # leg completes the release instead of breaking the rest of it.
-      - name: Upload release assets
-        env:
-          RELEASE_API: ${{ github.api_url }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          A="${{ matrix.arch }}"
-          SUFFIX="${{ matrix.variant == 'fips' && '-fips' || '' }}"
-          files=(
-            "xkmsctl-${V}-linux-${A}${SUFFIX}" "xkmsctl-${V}-linux-${A}${SUFFIX}.sha256"
-            "xkmsd-${V}-linux-${A}${SUFFIX}"   "xkmsd-${V}-linux-${A}${SUFFIX}.sha256"
-            "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}.sha256"
-          )
-          .release-tools/scripts/release-assets.sh upload "${files[@]}"
+    uses: ./.github/workflows/reproducible.yml
+    with:
+      ref: ${{ needs.create-release.outputs.commit }}
+      runner: ubuntu-latest
 
   build-docker:
     name: Build Docker Server Image
-    needs: create-release
+    needs: [create-release, reproducible]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -886,7 +657,7 @@ jobs:
 
   build-docker-cli:
     name: Build Docker CLI Image
-    needs: create-release
+    needs: [create-release, reproducible]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1034,130 +805,9 @@ jobs:
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
           cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
-  # Runs whenever the release exists, not only when every matrix leg went
-  # green in THIS run (#447): it checks the release for the complete asset
-  # set the matrix produces and fails on what is genuinely missing, so a
-  # re-run that fills in the one leg that flaked gets its master checksums
-  # even though the other legs were uploaded by the previous attempt. The
-  # `gh` CLI it used before does not speak to Gitea, so the download was
-  # silently empty on every release cut here.
-  # The TypeScript SDK (sdk/ts, @go-xkms/sdk) as a release asset (go-xkms#2993;
-  # handbook gui-projects.md §3/§4). The console project's package.json pins
-  # the SDK by this release URL and its lockfile by the tarball's integrity,
-  # so every tag, alpha included, must carry it. The package `version` is set
-  # to the release version in the job's checkout only -- nothing is committed
-  # back -- and the package is built (dist/ is in its `files`) and packed.
-  # Nothing here publishes to an npm registry: the tarball goes to the
-  # release, through the same idempotent uploader as the binaries.
-  pack-sdk:
-    name: Pack TypeScript SDK
-    needs: create-release
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      RELEASE_API: ${{ github.api_url }}
-      RELEASE_REPO: ${{ github.repository }}
-      RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      VERSION: ${{ needs.create-release.outputs.version }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-
-      # See build-docker: the tooling comes from the workflow's own commit.
-      - name: Checkout release tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: scripts
-
-      # The repo's one Node pin: scripts/tool-pins.sh, the same NODE_VERSION,
-      # npm and SHA-256 values the devcontainer's node stage installs, each
-      # archive checked against its pin before it is unpacked. No setup
-      # action and no runner-provided Node, so the SDK is packed by the Node
-      # the SDK is developed and tested with.
-      - name: Install the pinned Node and npm
-        run: |
-          set -euo pipefail
-          . .release-tools/scripts/tool-pins.sh
-          if [ "$(uname -m)" != x86_64 ]; then
-            echo "::error::pack-sdk installs the linux-x64 Node pin; this runner is $(uname -m)"
-            exit 1
-          fi
-          cd "$RUNNER_TEMP"
-          node_txz="node-${NODE_VERSION}-linux-x64.tar.xz"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$node_txz" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}"
-          echo "${NODE_SHA256_LINUX_AMD64}  ${node_txz}" | sha256sum -c -
-          mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
-          echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
-          PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
-          rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
-          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
-
-      # npm ci installs exactly the committed lockfile; --ignore-scripts keeps
-      # dependency install scripts out of a release job. `npm pkg set` edits
-      # only this checkout's package.json. The tarball must carry dist/, and
-      # its name must be the one release-assets.sh `sdk` states.
-      - name: Build and pack the SDK at the release version
-        working-directory: sdk/ts
-        run: |
-          set -euo pipefail
-          node --version
-          npm --version
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm pkg set "version=${VERSION}"
-          npm run build
-          # Read every name, then take the first: a `| head -n 1` closes the
-          # pipe while the script still writes, and pipefail fails the step.
-          mapfile -t sdk < <("$GITHUB_WORKSPACE/.release-tools/scripts/release-assets.sh" sdk "$VERSION")
-          tgz="${sdk[0]}"
-          npm pack --pack-destination "$GITHUB_WORKSPACE"
-          cd "$GITHUB_WORKSPACE"
-          if [ ! -f "$tgz" ]; then
-            echo "::error::npm pack did not produce ${tgz}"
-            exit 1
-          fi
-          # List to a file, then search it: `tar | grep -q` closes the pipe at
-          # the first match and pipefail fails the step on tar's write error.
-          tar -tzf "$tgz" > "$RUNNER_TEMP/sdk-tarball.list"
-          if ! grep -qx 'package/dist/index.js' "$RUNNER_TEMP/sdk-tarball.list"; then
-            echo "::error::${tgz} carries no dist/index.js"
-            exit 1
-          fi
-          packed="$(tar -xzOf "$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
-          if [ "$packed" != "$VERSION" ]; then
-            echo "::error::${tgz} has version ${packed}, want ${VERSION}"
-            exit 1
-          fi
-          sha256sum "$tgz" > "${tgz}.sha256"
-          cat "${tgz}.sha256"
-
-      # Idempotent on purpose (#447), as build-binaries' upload.
-      - name: Upload the SDK tarball
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(.release-tools/scripts/release-assets.sh sdk "$VERSION")
-          .release-tools/scripts/release-assets.sh upload "${files[@]}"
-
   create-checksums:
-    name: Create Master Checksums
-    needs: [create-release, build-binaries, pack-sdk]
-    # This is the run's terminal state: it runs whatever happened to the
-    # build matrix and FAILS naming every expected asset the release lacks,
-    # so a release with a missing leg is a red run, never a green-looking
-    # page with binaries silently absent. The gate is a bare always(): the
-    # one shape this Gitea has been observed to honour after a failed
-    # dependency (ci.yml's CI Gate runs after failed jobs on every red PR).
-    # The compound `always() && needs.x.result == 'success'` form has never
-    # been exercised by a failing release run here -- both failing runs
-    # predate it and had no gate at all, so the job was skipped -- and a
-    # terminal state must not rest on an untested expression. The
-    # create-release check moves into the first step for that reason.
+    name: Publish compared release assets
+    needs: [create-release, reproducible]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1166,56 +816,37 @@ jobs:
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Require the release object
+      - name: Require a complete successful comparison
         run: |
-          if [ "${{ needs.create-release.result }}" != "success" ]; then
-            echo "::error::create-release did not succeed (${{ needs.create-release.result }}); there is no release to verify or to publish checksums to."
+          if [[ "${{ needs.create-release.result }}" != success || "${{ needs.reproducible.result }}" != success ]]; then
+            echo "::error::Release creation or reproducibility comparison failed"
             exit 1
           fi
 
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-
-      # The release tooling (scripts/retry.sh, scripts/release-assets.sh)
-      # comes from the commit this workflow runs from, not from the tag being
-      # released. A workflow_dispatch repair of an older tag runs this
-      # workflow from main against a checkout that predates the tooling it
-      # calls (go-xkms#1026 follow-up: v0.30.0-alpha's repair failed with
-      # "scripts/retry.sh: No such file or directory").
-      - name: Checkout release tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           path: .release-tools
           sparse-checkout: scripts
 
-      # verify exits 1 naming each absent asset, and only when every asset
-      # is present are the master checksums built, so a partial release
-      # never publishes a checksums.txt that vouches for less than the set.
-      # The SDK tarball pair (pack-sdk) is expected on top of the matrix.
-      - name: Verify the release carries every matrix and SDK asset
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: repro-verified
+          path: verified-release
+
+      - name: Upload exactly the compared assets
+        working-directory: verified-release
         run: |
           set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
-          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}"
-
-      - name: Download the per-asset checksums
-        run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
-
-      - name: Create master checksums file
-        run: |
-          set -euo pipefail
-          cat checksums/*.sha256 | sort -k2 > checksums.txt
-          echo "Master checksums file created:"
-          cat checksums.txt
-
-      - name: Upload master checksums to release
-        run: .release-tools/scripts/release-assets.sh upload checksums.txt
+          sha256sum -c checksums.txt
+          tool=../.release-tools/scripts/release-assets.sh
+          version="${{ needs.create-release.outputs.version }}"
+          mapfile -t binaries < <("$tool" expected "$version")
+          mapfile -t sdk < <("$tool" sdk "$version")
+          "$tool" upload "${binaries[@]}" "${sdk[@]}"
+          "$tool" verify "$version" "${sdk[@]}"
+          "$tool" upload checksums.txt
 
   announce-release:
     name: Announce Release
@@ -1315,10 +946,9 @@ jobs:
     needs:
       [
         create-release,
-        build-binaries,
+        reproducible,
         build-docker,
         build-docker-cli,
-        pack-sdk,
         create-checksums,
         announce-release,
       ]
