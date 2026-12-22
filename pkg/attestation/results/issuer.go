@@ -218,6 +218,14 @@ func (i *Issuer) Results(tenant string, ar *appraisal.AttestationResult) ([]Resu
 	for n := range out {
 		i.stamp(&out[n], tenant, appraisalID, now)
 		out[n].AppraisedAt = ar.AppraisedAt
+		if ar.IMAMeasurements != nil {
+			// Only an appraisal that issues an os result shares its ID
+			// across its results, to tie that result to the quote and
+			// boot results; the payload of any other appraisal's results
+			// is unchanged, and no identifier links its separately
+			// disclosed layer tokens (#3471).
+			out[n].Appraisal = ar.ID
+		}
 	}
 	return out, nil
 }

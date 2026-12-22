@@ -14,6 +14,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // fakeTenantService is a qrdb tenant service that keeps tenants in a map and
@@ -335,7 +337,7 @@ func TestServer_TenantCAKeys_NativeOnboardingGetsKey(t *testing.T) {
 	require.NoError(t, s.provisionTenantCAKeys(ctx))
 
 	// The onboarding path: the unwrapped service creates the tenant.
-	_, err := native.CreateTenant(ctx, "tenant-b", "B", qrdbsdk.TenantIsolationType(""))
+	_, err := native.CreateTenant(ctx, "tenant-b", "B", qrdbsdk.TenantIsolationType(""), testutil.NoFirstAdmin())
 	require.NoError(t, err)
 
 	p, err := f.ProviderForTenant("tenant-b")

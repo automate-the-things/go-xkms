@@ -519,6 +519,9 @@ type EndorsementApprovals interface {
 
 // RestService implements the ACME REST service handlers.
 type RestService struct {
+	// bindingClaimMu serializes the claim of a single-use external
+	// account binding, so one binding admits one account.
+	bindingClaimMu          sync.Mutex
 	allowLoopbackIdentifier bool
 	auditLog                audit.AuditLogger
 	baseRESTURI             string
@@ -539,8 +542,17 @@ type RestService struct {
 	failedValidationLimiter *server.TenantRateLimiter
 	globalComplianceConfig  *GlobalComplianceConfig
 	kmsService              kms.KMSService
-	logger                  *slog.Logger
-	nonceGenerator          NonceGeneratorFunc
+	// tenantCAKeys finds a tenant CA key and certificate by CA identifier,
+	// so a tenant may hold several intermediates; nil when KMSService does
+	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
+	tenantCAKeys kms.TenantCAKeys
+	tenantStatus tenantStatusFunc
+	kmsBreaker   *circuitbreaker.CircuitBreaker
+	// kmsTimeout bounds each tenant CA key call kmsBreaker guards: the
+	// breaker's configured operation timeout.
+	kmsTimeout     time.Duration
+	logger         *slog.Logger
+	nonceGenerator NonceGeneratorFunc
 
 	// nonceService routes a nonce's redemption to the epoch registered under
 	// its prefix (see nonceEpoch and nonceRotateMu). It always holds exactly
@@ -879,13 +891,22 @@ func NewRestService(params *Params) (RestServicer, error) {
 	// signing operation this service performs (getTenantCASigner,
 	// tenantIssuerCertificate in order_finalize.go). Left unwrapped when
 	// either Breakers or KMSService is nil.
+	//
+	// The tenant CA key service, which finds a key by tenant and CA
+	// identifier, is taken from KMSService before the wrap hides it; its
+	// calls run through the same breaker.
 	kmsService := params.KMSService
+	tenantCAKeys, _ := params.KMSService.(kms.TenantCAKeys)
+	var kmsBreaker *circuitbreaker.CircuitBreaker
+	var kmsTimeout time.Duration
 	if params.Breakers != nil && kmsService != nil {
 		kmsBreakerCfg := params.KMSBreaker
 		if kmsBreakerCfg == nil {
 			kmsBreakerCfg = circuitbreaker.DefaultConfig("kms")
 		}
-		kmsService = circuitbreaker.WrapKMSService(params.Breakers.GetOrCreate(kmsBreakerCfg), kmsService)
+		kmsBreaker = params.Breakers.GetOrCreate(kmsBreakerCfg)
+		kmsTimeout = kmsBreakerCfg.Timeout
+		kmsService = circuitbreaker.WrapKMSService(kmsBreaker, kmsService)
 	}
 
 	degradationDefaults := degradation.DefaultConfig()
@@ -924,6 +945,9 @@ func NewRestService(params *Params) (RestServicer, error) {
 		failedValidationLimiter: params.FailedValidationRateLimiter,
 		globalComplianceConfig:  params.GlobalComplianceConfig,
 		kmsService:              kmsService,
+		tenantCAKeys:            tenantCAKeys,
+		kmsBreaker:              kmsBreaker,
+		kmsTimeout:              kmsTimeout,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
 		nonceService:            acmenonce.NewMultiService(epoch),

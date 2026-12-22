@@ -1,1 +1,0 @@
-- **Login tenant in the client SDKs (#2319, ruling 1234)** — the TypeScript `WebAuthnBeginLoginRequest` carries a typed `tenant_id`, so a tenant's account can log in through the SDK. Empty means the server's system tenant.

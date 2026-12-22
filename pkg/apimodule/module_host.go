@@ -119,6 +119,8 @@ func (m *Module) restServer() (*rest.Server, error) {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
 	hc.CeremonyUserService = m.ceremonyUserService
+	// PIV login's certificate user lookup only (go-xkms#3591).
+	hc.CertUserService = m.certUserService
 	// Tenant passkeys live in the tenant's own store behind its barrier,
 	// resolved through the host's tenant store resolver (WithTenantStores).
 	if m.resolveTenantStores != nil {
