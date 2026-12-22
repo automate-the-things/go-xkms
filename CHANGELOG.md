@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **vTPM EK certificates from the endorsement intermediate (#2889).** `CA.NewVTPMEKIssuer` takes the endorsement intermediate and a source of host attestation results. `Begin` issues a residency challenge (TPM2_MakeCredential to the vTPM EK) only when the requesting host, named by the SHA-256 of its EK's SubjectPublicKeyInfo, holds a fresh, affirming boot-layer result of the tenant; `Complete` issues the certificate only for the secret TPM2_ActivateCredential recovers, after judging the host's result again. The certificate carries the EK Credential Profile §3.2 fields (keyEncipherment or keyAgreement, tcg-kp-EKCertificate alone, cA false, the TPM manufacturer, model and version in the subjectAltName directoryName, tcg-at-tpmSpecification in subjectDirectoryAttributes), the subject `vm:<id>@host:<host EK digest>` and the virtual TPM policy OID 1.3.6.1.4.1.29377.101.30 (`OIDVTPMEKPolicy`). A missing, stale, non-affirming or other tenant's host result, and a failed activation, are refused with typed errors.
+
 ## [0.67.0-alpha] - 2026-12-12
 
 ### Security
