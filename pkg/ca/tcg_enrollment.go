@@ -237,6 +237,11 @@ type pendingEnrollment struct {
 	// (BeginAKActivation) certifies once the secret matches. Unset for a
 	// device enrollment.
 	akPublicKey crypto.PublicKey
+
+	// hostSecretDigest is the digest of the secret a pending vTPM EK
+	// issuance (VTPMEKIssuer.Begin) sent to the host TPM's EK. Unset for
+	// every other enrollment.
+	hostSecretDigest [sha256.Size]byte
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
@@ -279,7 +284,6 @@ func (s *pendingEnrollmentStore) take(id string) *pendingEnrollment {
 	delete(s.pending, id)
 	return p
 }
-
 
 // takeForTenant removes and returns the pending enrollment id only when it
 // belongs to tenantID. Another tenant's attempt gets nil and leaves the
