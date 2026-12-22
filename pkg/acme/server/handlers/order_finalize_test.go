@@ -2015,6 +2015,8 @@ type MockStorageFactory struct {
 	failCertDAOSave       bool
 	failOrderDAOSave      bool
 	orderDAOSaveCallCount int
+	certDAOCreateCalls    int
+	certSaveCalls         int
 }
 
 func (m *MockStorageFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
@@ -2034,6 +2036,7 @@ func (m *MockStorageFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*ent
 }
 
 func (m *MockStorageFactory) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
+	m.certDAOCreateCalls++
 	if m.failCertDAOCreate {
 		return nil, caerrors.StorageFailureError("mock certificate DAO creation failure")
 	}
@@ -2044,6 +2047,7 @@ func (m *MockStorageFactory) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACME
 	return &MockCertificateDAO{
 		GenericDAO: dao,
 		failSave:   m.failCertDAOSave,
+		saveCalls:  &m.certSaveCalls,
 	}, nil
 }
 
@@ -2088,10 +2092,12 @@ func (m *MockOrderDAO) Save(ctx context.Context, order *entities.ACMEOrder) erro
 // It embeds the real DAO to delegate all methods and overrides Save.
 type MockCertificateDAO struct {
 	qrdbsdk.GenericDAO[*entities.ACMECertificate]
-	failSave bool
+	failSave  bool
+	saveCalls *int
 }
 
 func (m *MockCertificateDAO) Save(ctx context.Context, cert *entities.ACMECertificate) error {
+	*m.saveCalls++
 	if m.failSave {
 		return caerrors.StorageFailureError("mock certificate save failure")
 	}
@@ -2115,6 +2121,7 @@ func (m *MockCertificateDAO) DeleteIfMatch(_ context.Context, _ *entities.ACMECe
 }
 
 func (m *MockCertificateDAO) SaveIfAbsent(ctx context.Context, cert *entities.ACMECertificate) (bool, error) {
+	*m.saveCalls++
 	if m.failSave {
 		return false, caerrors.StorageFailureError("mock certificate save failure")
 	}
@@ -2149,6 +2156,7 @@ func TestSendFinalizeResponse_CertDAOCreationFailure(t *testing.T) {
 	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Equal(t, 1, mockFactory.certDAOCreateCalls, "the certificate DAO creation failure must be reached")
 }
 
 func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
@@ -2179,6 +2187,7 @@ func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
 	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Positive(t, mockFactory.certSaveCalls, "the certificate save failure must be reached")
 }
 
 func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
@@ -2229,6 +2238,8 @@ func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
 	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Equal(t, 1, mockFactory.certSaveCalls, "the certificate must be saved before the order save")
+	assert.Equal(t, 1, mockFactory.orderDAOSaveCallCount, "the order save failure must be reached")
 }
 
 func TestOrderFinalizeHandler_OrderDAOCreationFailure(t *testing.T) {
