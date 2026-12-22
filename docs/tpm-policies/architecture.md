@@ -416,11 +416,124 @@ inside its own container.
     running until the replacement's command socket actually accepts
     connections -- the same readiness wait the first `Start` performs --
     so a client never dials a socket swtpm has not created yet.
+  - **Named instances** run beside the tenant vTPMs (`StartInstance`,
+    `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
+    ID `instance:<name>` (no tenant can take it, since a tenant ID with `:`
+    is refused), its own state
+    directory and state key, and its own user (`InstanceSpec.RunAs`): not
+    root, not the manager's own user or group (`ErrRunAsShared`), and not a
+    user another instance is bound to. The generation record binds the name
+    to its user, so a later start as a different user is refused before
+    anything is created, and a start of a running instance as another user
+    is refused with `ErrRunAsConflict`. The user owns a private 0700 socket
+    directory, and its 0700 state directory only while its process runs:
+    from each exit until the next start has checked the state, the manager
+    owns it (it is parked), and every regular state file in it is the
+    manager's, 0600; a hard-linked state file is refused. Named instances
+    live under manager-owned `:instances` parents in the state and run
+    directories (0711, search access only); the state and run directories
+    themselves are never opened up. The user a name was started as stays
+    bound to it for as long as its state exists. A second manager on the
+    same state directory is refused (`ErrManagerLocked`). A tenant scope
+    named `instance:<name>` is refused by the policy service
+    (`ErrReservedScope`), so a tenant never shares an instance's state key.
+    A state or run directory or ID containing a comma is
+    refused, since it would split swtpm's options. Named instances are not
+    supported on Windows (`ErrRunAsUnsupported`). It runs in one of
+    two modes: `server` (a command socket; swtpm initializes the TPM) or
+    `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
+    chardev connects to; QEMU initializes the TPM). Starting a running
+    instance in the other mode is refused with `ErrModeConflict`. QEMU runs
+    as the instance's user, so a `qemu` start is refused with
+    `ErrSocketUnreachable` unless that user can search every directory from
+    `/` down to `<RunDir>/:instances`; a RunDir the manager creates is
+    0711.
+  - State files and sockets are created 0600.
+  - **Generations (named instances):** every exit of a named instance's
+    process, a stop or a crash, parks the state directory and records the
+    next generation, the instance's user and the SHA-256 digest of the state
+    it left (a manager-only 0700 store,
+    `<data>/vtpm/:generations/<id>.json`, written durably: a temporary
+    file, synced, renamed, then the directory synced), authenticated by an HMAC-SHA256
+    under a key derived from the instance's state key, which is sealed under
+    `vtpm-state`. The instance ID stays held until that record is written,
+    and a start after a failed restart reports the failure. Every start
+    durably writes an `<id>.unrecorded` marker before the state is handed
+    to swtpm, and refuses to start if it cannot. The marker is removed only
+    once the exit is recorded, so an exit whose record could not be written,
+    or a manager that died while the instance ran, leaves it (kept in memory
+    as well if it cannot be written again). Every later start is then
+    refused with `*StateMismatchError` (`Unrecorded`) until an operator
+    resolves it. `Close` waits for every stop in flight to release its
+    instance and reports that stop's failure. The
+    digest
+    refuses a link or other non-regular entry in the state directory and a
+    state file over 16 MiB. Tenant vTPMs keep no record, so state written
+    before records existed still starts. A start unseals the key first, then
+    checks the record and the parked state, and hands the directory to the
+    instance's user just before swtpm starts. A start over state whose digest
+    differs from the record (an older state file swapped in while the
+    instance was stopped), over state with no record, or with a record
+    whose state is gone is refused with `*StateMismatchError`; a record that
+    cannot be read, does not carry its MAC (`ErrRecordNotAuthentic`) or
+    names another user refuses the start with `*GenerationError`.
+    **What the record does not stop:** it is not a monotonic counter.
+    Restoring the state directory and its record together from an older
+    copy (a disk or backup restore) is not detected, since both were
+    written by the manager. While the process runs, its own user, and in
+    `qemu` mode the QEMU client of the control socket (which can also set
+    swtpm's state blobs), can replace the state, and the next exit records
+    whatever the process left: the instance's user and its QEMU client are
+    trusted with that instance's state. The record detects changes made
+    outside a running instance by anyone without the sealed key.
 - **State key:** a random 32 bytes created when the tenant's scope is created,
   and sealed under `vtpm-state`, a named policy in the system scope. It is
   stored in the system scope's storage and unsealed by the node at start. A
   vTPM's state cannot be read on a different platform, and a firmware change is
-  handled by updating `vtpm-state` rather than by losing the vTPMs.
+  handled by updating `vtpm-state` rather than by losing the vTPMs. A named
+  instance's key is sealed the same way by
+  `Service.EnsureInstanceStateKey(name)`, under the ID `instance:<name>`
+  and the object name `vtpm-instance-state-<name>`. It never overwrites a
+  key: a key with only some of its sealed blobs is refused
+  (`ErrStateKeyIncomplete`) and one whose blobs survive but whose policy
+  binding is gone is refused (`ErrStateKeyUnbound`), since state may be
+  encrypted under it. The manager clears its copy of a key once swtpm has
+  it.
+  On a host boot outside the policy the key does not unseal, and the start
+  fails with a typed error (`*SecretsError`, or `*vtpm.StateKeyError` from
+  the Manager).
+- **Changes for existing tenants:** when upgrading from a release before
+  named instances moved to `instance:`:
+  - `validateTenant` refuses a tenant ID that is empty, `.` or `..`, or
+    contains `/`, `\`, `,` or `:`. `:` is new; `_instance-<name>` and
+    `_generations` are ordinary tenant IDs again. At start the manager logs
+    an error (`vTPM state directory collides`) naming every entry of the
+    state directory whose ID is now refused; move or remove those by hand,
+    since the manager cannot tell whose state they hold. An entry the old
+    layout used (`_generations`, `_instance-*`) is not named: it is read as
+    that tenant's state, so move any the old release left before a tenant
+    takes the ID.
+  - A named instance's swtpm runs with an environment of `PATH` and `TZ`
+    only; a tenant vTPM runs as the manager and inherits its environment,
+    as before.
+  - `Start` on a supervised tenant whose restart failed returns that
+    failure instead of reporting success.
+  - Policy: a scope named `instance:<name>` is refused with
+    `ErrReservedScope`; `EnsureInstanceStateKey` seals under
+    `vtpm-instance-state-<name>` and never replaces a key
+    (`ErrStateKeyIncomplete`, `ErrStateKeyUnbound`); an instance ID's key
+    is unsealed on each start.
+  - Layout and modes: tenant state stays `<StateDir>/<id>`. Named
+    instances use `<StateDir>/:instances/<name>` (parent 0711, state
+    directory 0700, files 0600) and `<RunDir>/:instances/<name>` (0700,
+    sockets 0600); records and markers live in the 0700
+    `<StateDir>/:generations` (`<id>.json`, `<id>.uid`,
+    `<id>.unrecorded`); the manager locks are
+    `<StateDir>/:instances/:manager.lock` and
+    `<RunDir>/:instances/:manager.lock` (0600). A second manager on either
+    directory is refused with `ErrManagerLocked`. Every named instance's
+    swtpm inherits both locks, so they stay held while it runs, also after
+    the manager that started it has exited.
 - **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
   SRK, the tenant's authority and the counter.
 - **Tests:**
@@ -533,8 +646,8 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
   (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
-- **Branch.** A branch is updated by name (`Policy.branch`,
-  `pkg/tpm2/policy/types.go:254`). Every branch has one: a create names it in
+- **Branch.** A branch is updated by name (`Policy.branchIndex`,
+  `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
@@ -558,7 +671,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:199`): the CoRIM's id, profile, signer
+  `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented and every policy
   re-signed at the new epoch, as for a re-capture (`reference.go:71-75`).
   A live re-capture (`UpdatePolicy`, `service.go:431`) drops every reference

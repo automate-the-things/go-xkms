@@ -61,6 +61,25 @@ type (
 	// SignerOpts extends crypto.SignerOpts with additional options for
 	// flexible signing operations including blob-based signing and RSA-PSS.
 	SignerOpts = signing.SignerOpts
+
+	// KeyVersionLister is the ListKeyVersions verb a key set reads through;
+	// every transport client serves it.
+	KeyVersionLister = signing.KeyVersionLister
+
+	// PublicKeySet is the public-key set of a named key: every enabled
+	// version, oldest first.
+	PublicKeySet = signing.PublicKeySet
+
+	// PublishedKey is one enabled version of a key: its "<key>/<version>"
+	// identifier, public key and JOSE algorithm.
+	PublishedKey = signing.PublishedKey
+
+	// JWKS is a JSON Web Key Set (RFC 7517 Section 5).
+	JWKS = signing.JWKS
+
+	// KeyVersionError names the key version whose public key could not be
+	// published.
+	KeyVersionError = signing.KeyVersionError
 )
 
 // Signing constructor functions.
@@ -72,6 +91,41 @@ var (
 	// SHA-384 or SHA-512 digest. Any other key type or hash is refused with
 	// a typed error. The check runs through types.SimpleVerifier.
 	VerifySignature = signing.Verify
+
+	// KeySet returns the public-key set of a named key in a named backend:
+	// every enabled version with its identifier ("<key>/<version>"), public
+	// key and JOSE algorithm. A disabled version leaves the set, and a key
+	// that is not enabled (revoked, for one) publishes none; an enabled
+	// version without a readable public key is an error.
+	KeySet = signing.KeySet
+)
+
+// Key set errors re-exported from pkg/signing.
+var (
+	// ErrKeySetListerRequired is returned when KeySet is given no lister.
+	ErrKeySetListerRequired = signing.ErrKeyVersionListerRequired
+
+	// ErrKeySetKeyIDRequired is returned when KeySet is given no key name.
+	ErrKeySetKeyIDRequired = signing.ErrKeyIDRequired
+
+	// ErrKeySetBackendRequired is returned when KeySet is given no backend.
+	ErrKeySetBackendRequired = signing.ErrBackendRequired
+
+	// ErrKeySetKeyStatusMissing is returned for a version listing that does
+	// not report the key's own status.
+	ErrKeySetKeyStatusMissing = signing.ErrKeyStatusMissing
+
+	// ErrKeySetPublicKeyMissing is returned for an enabled version that has
+	// no public key.
+	ErrKeySetPublicKeyMissing = signing.ErrPublicKeyMissing
+
+	// ErrKeySetPublicKeyUnreadable is returned for an enabled version whose
+	// public key does not parse.
+	ErrKeySetPublicKeyUnreadable = signing.ErrPublicKeyUnreadable
+
+	// ErrKeySetAlgorithmUnsupported is returned for a key whose public key
+	// maps to no JOSE signature algorithm.
+	ErrKeySetAlgorithmUnsupported = signing.ErrKeyAlgorithmUnsupported
 )
 
 // Signature verification errors re-exported from pkg/signing.

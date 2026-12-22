@@ -32,6 +32,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -342,6 +343,14 @@ func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hos
 	if r.Layer != results.LayerBoot || r.Status != results.TierAffirming || r.TrustVector.Status() != results.TierAffirming {
 		return now, &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s layer %q status %q", host, r.Layer, r.Status)}
 	}
+	// The boot result's own verdict leaves out stages of the firmware
+	// layer, whose result can fail beside it; every check of the boot
+	// evidence the whole appraisal rests on must pass.
+	for _, c := range r.Basis.Checks {
+		if c.Outcome != appraisal.AppraisalPass {
+			return now, &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s check %s is %s", host, c.Name, c.Outcome)}
+		}
+	}
 	return now, nil
 }
 
@@ -409,6 +418,10 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		return nil, err
 	}
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := v.ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := v.ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
@@ -475,7 +488,7 @@ func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec, iss *vtp
 			return nil, err
 		}
 	}
-	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
+	if err := v.ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
 	return cert, nil

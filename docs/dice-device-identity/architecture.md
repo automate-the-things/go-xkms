@@ -105,8 +105,10 @@ when the device was provisioned, outside any field host. ACME
 the enrolling platform injects, and accepts the alias only along the path the
 record selects:
 
-- **raw key** — the record holds the DeviceID public key; the alias carries
-  exactly that key and its signature verifies under it.
+- **raw key** — the record holds the DeviceID public key; the alias's
+  signature verifies under it, and the alias carries that key or the alias
+  key it certified (the two-tier chain; the attested key is then the alias
+  key).
 - **endorsement** — the record holds a DeviceID certificate; it names the same
   UEID, and `[alias, DeviceID certificate]` anchors in `dice_roots`.
 

@@ -38,6 +38,7 @@ import (
 
 	gotpm "github.com/google/go-tpm/tpm2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -606,6 +607,17 @@ func TestVTPMEK_RefusesWithoutFreshAffirmingHostResult(t *testing.T) {
 		{"hardware layer only", func(f *vtpmFixture) {
 			r := affirmingHostResult(vtpmTestTenant, f.now)
 			r.Layer = results.LayerHardware
+			f.results.set(f.hostDigest, r)
+		}, ErrVTPMHostResultNotAffirming},
+		// A boot result affirms for its own stages while the firmware
+		// stages leave the shared baseline absent: the host appraisal is
+		// not verified, so its boot result authorizes nothing.
+		{"boot stages affirm but the appraisal is unverified", func(f *vtpmFixture) {
+			r := affirmingHostResult(vtpmTestTenant, f.now)
+			r.Basis.Checks = []appraisal.AppraisalCheck{
+				{Name: appraisal.AppraisalCheckQuote, Outcome: appraisal.AppraisalPass},
+				{Name: appraisal.AppraisalCheckBaseline, Outcome: appraisal.AppraisalAbsent, Reason: "the firmware stages do not affirm"},
+			}
 			f.results.set(f.hostDigest, r)
 		}, ErrVTPMHostResultNotAffirming},
 	} {
