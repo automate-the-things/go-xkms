@@ -565,6 +565,11 @@ type Server struct {
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
 
+	// nodeOptionsObserver, when set, receives the go-qrdb server and node
+	// options the bring-up passes to the node constructor. Only tests set
+	// it (host_node_test.go: the options xkmsd passes may not shrink).
+	nodeOptionsObserver func([]qrdbserver.ServerOption, []qrdbnode.NodeOption)
+
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
 	// gate is built from it; its Mode is overridden by that key.
