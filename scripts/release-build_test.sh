@@ -32,3 +32,24 @@ server_version=$("$tmp/a/xkmsd" --version)
 [[ "$server_version" == *"Version:    $version"* ]]
 [[ "$server_version" == *"Git Commit: $commit"* ]]
 [[ "$server_version" == *"Built:      $build_date"* ]]
+
+# Reintroduce wall-clock stamping in a real CLI build and make sure the
+# comparison rejects it, even though both builds use the same commit.
+mkdir "$tmp/clock-a" "$tmp/clock-b"
+name="xkmsctl-$version-linux-amd64"
+build_clock_cli() {
+    local output=$1 now
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFIPS140=v1.0.0 go build \
+        -trimpath -buildvcs=false -tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go \
+        -ldflags="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$now -s -w" \
+        -o "$output/$name" ./cmd/xkmsctl
+}
+build_clock_cli "$tmp/clock-a"
+sleep 1
+build_clock_cli "$tmp/clock-b"
+if result=$(bash scripts/repro-compare.sh "$tmp/clock-a" "$tmp/clock-b" 2>&1); then
+    echo "Comparison accepted wall-clock stamps" >&2
+    exit 1
+fi
+[[ "$result" == *"differing asset: $name"* ]]
