@@ -928,6 +928,7 @@ test-scripts:
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-assets.test.sh
 	@bash scripts/repro-compare_test.sh
+	@bash scripts/repro-collect_test.sh
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
