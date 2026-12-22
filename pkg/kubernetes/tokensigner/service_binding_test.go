@@ -530,6 +530,49 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 	}
 }
 
+
+// A rotated RSA version listed as PS256 is withheld when its recorded
+// scheme fails a minimum (a 384-bit hash output) and only RS256 has a
+// verification grace period: RS256's grace says nothing of PS256, which
+// is rated under the policy's minimums on its own, while the RS256
+// version stays published in RS256's grace (finding 6 of #3319 round 16).
+func TestFetchKeys_RS256GraceDoesNotPublishRecordedPSSBelowMinimum(t *testing.T) {
+	rs256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "RS256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
+		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseServiceAccountToken, MinHashOutput: 384,
+			Retired: []cryptoagility.Retirement{{Name: rs256, VerifyUntil: deadline}},
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	now := deadline.Add(-time.Minute)
+	tokensigner.SetNow(svc, func() time.Time { return now })
+	got := fetchedKeyIDs(t, svc)
+	if slices.Contains(got, "rsa/1") {
+		t.Fatalf("in the RS256 grace period FetchKeys %v, want the PS256 version rsa/1 withheld below the 384-bit hash minimum", got)
+	}
+	if !slices.Contains(got, "rsa/2") {
+		t.Fatalf("in the RS256 grace period FetchKeys %v, want the RS256 version rsa/2 published", got)
+	}
+}
+
 // A tenant allow-list of RS256 and the PS256 a rotated RSA version
 // records, which a tenant must hold to keep that version published, is
 // one PutTenant stores (policystore.Within under an operator policy that

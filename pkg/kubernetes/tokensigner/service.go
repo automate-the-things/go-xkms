@@ -406,9 +406,14 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 		if err != nil {
 			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
 		}
+		pub, err := policyKey(key)
+		if err != nil {
+			return false, err
+		}
 		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
-			if !recordedVerifiable(p, recorded, now) {
-				return false, nil
+			ok, err := recordedVerifiable(p, recorded, pub, now)
+			if err != nil || !ok {
+				return false, err
 			}
 		}
 		alg = "RS256"
@@ -435,29 +440,51 @@ func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, err
 // recordedVerifiable reports whether p leaves the scheme an RSA version
 // records, name, verifiable at now beside RS256: a retirement of name for
 // service-account tokens sets it (verifiable until its VerifyUntil, as
-// verifiableUnder reads one), and otherwise name must be on p's
-// allow-list, when p has one. The minimums and the class rate the
-// recorded scheme as RS256 under the same key (same digest, same
-// modulus, both classical), which verifiableUnder checks. A nil policy
+// verifiableUnder reads one); otherwise name must be on p's allow-list,
+// when p has one, and must meet p's minimums and class under the
+// version's key, pub. Those rate the recorded scheme as RS256 under the
+// same key (same digest, same modulus, both classical), but under p's
+// limits alone: a grace period, retirement or allow-list p gives RS256
+// itself says nothing of the recorded scheme, so an RS256 grace never
+// publishes a recorded scheme that fails p's minimums. A nil policy
 // limits nothing.
-func recordedVerifiable(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) bool {
+func recordedVerifiable(p *cryptoagility.Policy, name cryptoagility.Name, pub *cryptoagility.Key, now time.Time) (bool, error) {
 	if p == nil {
-		return true
+		return true, nil
 	}
+	var limits []cryptoagility.UsePolicy
 	for _, up := range p.Uses {
 		if up.Use != cryptoagility.UseServiceAccountToken {
 			continue
 		}
 		for _, r := range up.Retired {
 			if r.Name == name {
-				return now.Before(r.VerifyUntil)
+				return now.Before(r.VerifyUntil), nil
 			}
 		}
 		if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
-			return false
+			return false, nil
 		}
+		limits = append(limits, cryptoagility.UsePolicy{
+			Use:           up.Use,
+			MinStrength:   up.MinStrength,
+			MinRSAModulus: up.MinRSAModulus,
+			MinHashOutput: up.MinHashOutput,
+			RequiredClass: up.RequiredClass,
+		})
 	}
-	return true
+	if len(limits) == 0 {
+		return true, nil
+	}
+	rs256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "RS256")
+	if err != nil {
+		return false, withCode(codes.Internal, err)
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(rs256), &cryptoagility.Policy{Uses: limits}, nil, pub)
+	if err != nil {
+		return false, withCode(codes.Internal, err)
+	}
+	return set.Contains(rs256), nil
 }
 
 // verifiableUnder reports whether p leaves tokens signed with name
