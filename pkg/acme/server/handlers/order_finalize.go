@@ -383,11 +383,55 @@ func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo
 		return nil, ErrTenantIssuerCertUnavailable
 	}
 
+	// The KMS service keeps one tenant-intermediate slot, which need not
+	// hold the intermediate the tenant resolved for this purpose (a
+	// code-signing order may find the general intermediate there): the
+	// certificate must be the selected one, or issuance is refused.
+	if err := legacySlotHoldsSelectedCA(signingCAInfo, cert); err != nil {
+		s.logger.Error("Tenant CA certificate from KMS is not the selected intermediate, refusing tenant-bound issuance",
+			"error", err,
+			"tenant_id", signingCAInfo.TenantID)
+		return nil, ErrTenantSignerIssuerMismatch
+	}
+
 	s.logger.Info("Using tenant CA certificate from KMS",
 		"tenant_id", signingCAInfo.TenantID,
 		"signing_ca_type", signingCAInfo.Type)
 
 	return cert, nil
+}
+
+
+// legacySlotHoldsSelectedCA reports whether cert, read from the KMS
+// service's single tenant-intermediate slot, is the intermediate
+// signingCAInfo selected. The selection is identified by its certificate,
+// else its serial number; a selection with neither is accepted only for
+// the general purpose, the one the slot was provisioned for.
+func legacySlotHoldsSelectedCA(signingCAInfo *entities.SigningCAInfo, cert *x509.Certificate) error {
+	if signingCAInfo.Type != entities.SigningCATypeIntermediate || signingCAInfo.IntermediateCA == nil {
+		return nil
+	}
+	selected := signingCAInfo.IntermediateCA
+	if selected.CertificatePEM != "" {
+		block, _ := pem.Decode([]byte(selected.CertificatePEM))
+		if block == nil {
+			return fmt.Errorf("intermediate %q: certificate PEM does not decode", selected.ID)
+		}
+		if !bytes.Equal(block.Bytes, cert.Raw) {
+			return fmt.Errorf("intermediate %q: the KMS slot holds another certificate", selected.ID)
+		}
+		return nil
+	}
+	if selected.SerialNumber != "" {
+		if cert.SerialNumber == nil || cert.SerialNumber.String() != selected.SerialNumber {
+			return fmt.Errorf("intermediate %q: the KMS slot holds another serial", selected.ID)
+		}
+		return nil
+	}
+	if selected.Purpose != "" && selected.Purpose != entities.CAPurposeGeneral {
+		return fmt.Errorf("intermediate %q (%s): the KMS slot cannot be shown to hold it", selected.ID, selected.Purpose)
+	}
+	return nil
 }
 
 // signerMatchesIssuer reports whether signer's public key matches the
