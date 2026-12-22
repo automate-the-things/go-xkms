@@ -46,6 +46,11 @@ var (
 	// name is not in canonical form: lower case, no trailing dot.
 	errPublisherIdentifierInvalid = errors.New("handlers: the publisher dns name is not canonical")
 
+	// errPublisherResidencyUnproved is returned at finalization of a
+	// publisher order: the request carries no evidence that the CSR key is
+	// resident in the KMS or a hardware token, which the profile requires.
+	errPublisherResidencyUnproved = errors.New("handlers: publisher issuance requires evidence that the key is KMS- or hardware-resident, which ACME finalize does not carry yet")
+
 	// errPublisherDNS01Unavailable is returned when no dns-01 challenge can
 	// be offered for a publisher order's name.
 	errPublisherDNS01Unavailable = errors.New("handlers: no dns-01 challenge can be offered for the publisher name")

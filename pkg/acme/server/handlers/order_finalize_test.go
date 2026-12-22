@@ -1483,7 +1483,7 @@ func TestSendFinalizeResponse_Success(t *testing.T) {
 	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -1520,7 +1520,7 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -2142,10 +2142,11 @@ func TestSendFinalizeResponse_CertDAOCreationFailure(t *testing.T) {
 	service.storageFactory = mockFactory
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
@@ -2171,10 +2172,11 @@ func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
 	service.storageFactory = mockFactory
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
@@ -2220,10 +2222,11 @@ func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
 	}
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }

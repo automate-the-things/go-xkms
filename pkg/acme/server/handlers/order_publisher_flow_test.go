@@ -155,7 +155,12 @@ func TestPublisherOrder_NewOrderRefusals(t *testing.T) {
 	}
 }
 
-func TestPublisherOrder_IssuesAfterDNS01(t *testing.T) {
+// TestPublisherOrder_FinalizeRefusesUnprovedResidency: a dns-01-validated
+// publisher order with a conforming CSR is still refused, before the order
+// moves, because finalize carries no evidence that the CSR key is KMS- or
+// hardware-resident (docs/SPEC.md publisher-identity). The order stays
+// ready and no certificate exists.
+func TestPublisherOrder_FinalizeRefusesUnprovedResidency(t *testing.T) {
 	service := setupPublisherService(t)
 	key, account := svidAccount(t, service, "")
 
@@ -168,22 +173,12 @@ func TestPublisherOrder_IssuesAfterDNS01(t *testing.T) {
 		Subject:  pkix.Name{CommonName: publisherTestName},
 		DNSNames: []string{publisherTestName},
 	})
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "KMS- or hardware-resident")
 
 	order, _ := orderAuthzs(t, service, account.ID, orderID)
-	require.Equal(t, common.StatusValid, order.Status)
-	leaf := issuedLeaf(t, service, order)
-	assert.Equal(t, publisherTestName, leaf.Subject.CommonName)
-	assert.Equal(t, []string{publisherTestName}, leaf.DNSNames)
-	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, leaf.ExtKeyUsage)
-	assert.Equal(t, x509.KeyUsageDigitalSignature, leaf.KeyUsage)
-
-	// The stored record expires with the 365-day leaf, not after 90 days.
-	certDAO, err := service.storageFactory.CertificateDAO()
-	require.NoError(t, err)
-	stored, err := certDAO.Get(context.Background(), (&entities.ACMECertificate{Serial: leaf.SerialNumber.Text(16)}).EntityID())
-	require.NoError(t, err)
-	assert.True(t, stored.ExpiresAt.Equal(leaf.NotAfter), "stored expiry %s, leaf NotAfter %s", stored.ExpiresAt, leaf.NotAfter)
+	assert.Equal(t, common.StatusReady, order.Status, "the refusal comes before the order moves")
+	assert.Empty(t, order.Certificate, "no publisher certificate is issued for an unproved key")
 }
 
 func TestPublisherOrder_FinalizeRefusesWithoutDNS01(t *testing.T) {
