@@ -254,6 +254,32 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 	check("matching issuer")
 }
 
+
+// TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy: ACME
+// finalization, which resolves its own signer, rates the CA it is about
+// to sign with under the order tenant's and the operator's policies, as
+// SignCSR and IssueCertificate do; a tenant retirement refuses that tenant
+// only (finding 2 of #3319
+// round 16).
+func TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	ctx := context.Background()
+	require.NoError(t, svc.PermitIssuerSignature(ctx, "tenant-a", caCert), "no policy retires the issuer")
+
+	_, err := setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+	err = svc.PermitIssuerSignature(ctx, "tenant-a", caCert)
+	require.ErrorIs(t, err, ErrNotConfigured)
+	assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature))
+	assert.NoError(t, svc.PermitIssuerSignature(ctx, "tenant-b", caCert), "another tenant")
+	assert.NoError(t, svc.PermitIssuerSignature(ctx, "", caCert), "the system tenant")
+
+	assert.ErrorIs(t, svc.PermitIssuerSignature(ctx, "tenant-a", nil), ErrCertNotFound, "no issuer to rate")
+
+	assert.NoError(t, setupServiceWithCA(t, &mockCA{cert: caCert, initialized: true}).PermitIssuerSignature(ctx, "tenant-a", caCert),
+		"no policy store: nothing is retired")
+}
+
 // TestCAIssuance_FailedPolicyStoreRefusesBothVerbs: a policy store that
 // could not be opened (SetCryptoPolicyStoreFailed) is no empty policy:
 // both verbs refuse with the store's fault, while a deployment with no

@@ -181,6 +181,12 @@ func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cry
 	if err != nil {
 		return nil, nil, err
 	}
+	return cryptoPoliciesOf(ctx, store, name)
+}
+
+// cryptoPoliciesOf returns the operator policy and the policy of the named
+// tenant from store, each validated as CryptoPolicies validates them.
+func cryptoPoliciesOf(ctx context.Context, store *policystore.Store, name string) (operator, tenant *cryptoagility.Policy, err error) {
 	op, err := store.Operator(ctx)
 	if err != nil {
 		return nil, nil, err

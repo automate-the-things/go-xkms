@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // CA attestation errors.
@@ -259,15 +260,8 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 	var operator, tenantPolicy *cryptoagility.Policy
 	if issuerPolicyProfile(ca, profile) {
 		var err error
-		operator, tenantPolicy, err = s.CryptoPolicies(ctx)
-		switch {
-		case err == nil:
-		case s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil && errors.Is(err, ErrNotConfigured):
-			// No policy store is wired: no policy retires anything.
-			operator, tenantPolicy = nil, nil
-		default:
-			// A recorded store fault, or a failed read, is no empty policy.
-			return &ErrCAOperation{Operation: "read the crypto policies", Err: err}
+		if operator, tenantPolicy, err = s.issuerPolicies(s.CryptoPolicies(ctx)); err != nil {
+			return err
 		}
 	}
 	restricted := restrictsIssuerSignature(operator) || restrictsIssuerSignature(tenantPolicy)
@@ -299,6 +293,28 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 	if !restricted {
 		return nil
 	}
+	return issuerSignatureAllowed(op, tenant, issuer, operator, tenantPolicy)
+}
+
+// issuerPolicies passes on the crypto policies a read returned, except
+// that a service with no policy store wired, and no recorded store fault,
+// has no policy that retires anything; any other failure is no empty
+// policy and refuses.
+func (s *XKMSService) issuerPolicies(operator, tenant *cryptoagility.Policy, err error) (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+	switch {
+	case err == nil:
+		return operator, tenant, nil
+	case s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil && errors.Is(err, ErrNotConfigured):
+		return nil, nil, nil
+	default:
+		return nil, nil, &ErrCAOperation{Operation: "read the crypto policies", Err: err}
+	}
+}
+
+// issuerSignatureAllowed refuses issuer, the CA that signs tenant's
+// certificate, when the operator and tenant policies allow no signature
+// of UseCertificateIssuerSignature under its key.
+func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operator, tenantPolicy *cryptoagility.Policy) error {
 	key, err := cryptoagility.KeyFromPublic(issuer.PublicKey)
 	if err != nil {
 		return fmt.Errorf("%w: %s: the key of issuer %q cannot be rated: %w", ErrNotConfigured, op, issuer.Subject.CommonName, err)
@@ -312,6 +328,33 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
 	}
 	return nil
+}
+
+// PermitIssuerSignature applies to issuer, the CA about to sign a
+// certificate of the named tenant outside the XKMS issuance verbs (ACME
+// finalization, which resolves its own signer), the check SignCSR and
+// IssueCertificate apply (refuseOtherIssuer): the operator policy and the
+// tenant's policy must allow a UseCertificateIssuerSignature signature
+// under the issuer's key. A store fault or failed read refuses; a service
+// with no policy store wired retires nothing.
+func (s *XKMSService) PermitIssuerSignature(ctx context.Context, tenant string, issuer *x509.Certificate) error {
+	const op = "sign an ACME certificate"
+	name := scope.TenantName(tenant)
+	var operator, tenantPolicy *cryptoagility.Policy
+	store, err := s.cryptoPolicyStore()
+	if err == nil {
+		operator, tenantPolicy, err = cryptoPoliciesOf(ctx, store, name)
+	}
+	if operator, tenantPolicy, err = s.issuerPolicies(operator, tenantPolicy, err); err != nil {
+		return err
+	}
+	if !restrictsIssuerSignature(operator) && !restrictsIssuerSignature(tenantPolicy) {
+		return nil
+	}
+	if issuer == nil {
+		return &ErrCAOperation{Operation: "rate the issuer signature", Err: ErrCertNotFound}
+	}
+	return issuerSignatureAllowed(op, name, issuer, operator, tenantPolicy)
 }
 
 // unitCertificateProfiles are the built-in CA profiles of unit and node
