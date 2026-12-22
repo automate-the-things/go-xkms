@@ -303,10 +303,6 @@ func (m *MockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevoke
 
 // TCG CA operations
 
-func (m *MockXKMSService) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return nil, &mockUnsupportedError{capability: "TCG CA"}
-}
-
 func (m *MockXKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }

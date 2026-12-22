@@ -55,8 +55,6 @@ var knownServerGaps = map[string]string{
 	"xkms.listUsers": "go-xkms#758 (user.* family, not yet merged)",
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	"xkms.ca.tcg.issue-ak": "go-xkms#3013 (server method disabled by owner ruling 2026)",
-	// Removed by owner ruling 1965: the server no longer issues an EK on certs:issue; the client call goes in the row's next slice.
-	"xkms.ca.tcg.issue-ek": "go-xkms#2876 (server tool removed by owner ruling 1965)",
 }
 
 // literalMethodNames parses filename (a source file in this package) and

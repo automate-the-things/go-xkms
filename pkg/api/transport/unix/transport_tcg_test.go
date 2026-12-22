@@ -32,22 +32,6 @@ import (
 func TestTCGCA_CallsItsRPC(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("IssueEKCertificate", func(t *testing.T) {
-		rec := &rpcRecorder{reply: &pb.IssueEKCertificateResponse{CertificateDer: []byte{1}, SerialNumber: "0a"}}
-		resp, err := rec.connect(t).IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-			CommonName: "tpm-1", Organization: "acme", EKPublicKey: []byte{2},
-		})
-		require.NoError(t, err)
-
-		var sent pb.IssueEKCertificateRequest
-		assert.Equal(t, "IssueEKCertificate", rec.request(t, &sent))
-		assert.Equal(t, "tpm-1", sent.GetCommonName())
-		assert.Equal(t, "acme", sent.GetOrganization())
-		assert.Equal(t, []byte{2}, sent.GetEkPublicKey())
-		assert.Equal(t, []byte{1}, resp.CertificateDER)
-		assert.Equal(t, "0a", resp.SerialNumber)
-	})
-
 	t.Run("IssueAKCertificate", func(t *testing.T) {
 		rec := &rpcRecorder{reply: &pb.IssueAKCertificateResponse{CertificatePem: []byte("PEM"), SerialNumber: "0b"}}
 		resp, err := rec.connect(t).IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
@@ -135,10 +119,6 @@ func TestTCGCA_CallsItsRPC(t *testing.T) {
 // tcgCalls invokes every TCG CA operation with an empty request.
 func tcgCalls(ctx context.Context, tr *Transport) map[string]func() error {
 	return map[string]func() error{
-		"IssueEKCertificate": func() error {
-			_, err := tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})
-			return err
-		},
 		"IssueAKCertificate": func() error {
 			_, err := tr.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{})
 			return err
