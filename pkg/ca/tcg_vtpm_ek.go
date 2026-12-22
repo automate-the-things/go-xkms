@@ -233,8 +233,10 @@ func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activat
 	if challengeID == "" || len(activatedSecret) == 0 {
 		return nil, ErrTCGActivationSecretRequired
 	}
-	p := v.pending.take(challengeID)
-	if p == nil || p.vtpmEK == nil || p.tenantID != tenantID {
+	// Only the owning tenant spends the challenge: another tenant's
+	// attempt must not consume it.
+	p := v.pending.takeForTenant(challengeID, tenantID)
+	if p == nil || p.vtpmEK == nil {
 		return nil, ErrTCGEnrollmentNotFound
 	}
 	now := v.cfg.Now()
