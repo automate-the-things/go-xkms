@@ -7227,7 +7227,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks, reproducible, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
