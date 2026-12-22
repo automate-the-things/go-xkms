@@ -123,6 +123,12 @@ type Environment struct {
 	InstanceType string
 	// InstanceBytes is the instance identifier's raw bytes.
 	InstanceBytes []byte
+	// Group is the group identifier in its string form, GroupType names
+	// its type ("uuid", "bytes"), and GroupBytes are its raw bytes: empty
+	// when the environment names no group.
+	Group      string
+	GroupType  string
+	GroupBytes []byte
 }
 
 // Measurement is one expected measurement.
@@ -136,6 +142,11 @@ type Measurement struct {
 	MinSVN *uint64
 	// RawValue is the expected raw value, nil when absent.
 	RawValue []byte
+	// otherValues is set when the measurement states a value the fields
+	// above do not carry (a version, flags, a raw-value mask, an address,
+	// a serial number, a UEID, a UUID, integrity registers or an
+	// authorizing key): a folder never carries one (Folders).
+	otherValues bool
 }
 
 // Measurement key kinds, as Veraison names them.
@@ -914,6 +925,11 @@ func convertEnvironment(env comid.Environment) Environment {
 		out.InstanceType = inst.Type()
 		out.InstanceBytes = bytes.Clone(inst.Bytes())
 	}
+	if g := env.Group; g != nil && g.Value != nil {
+		out.Group = g.String()
+		out.GroupType = g.Type()
+		out.GroupBytes = bytes.Clone(g.Bytes())
+	}
 	return out
 }
 
@@ -952,6 +968,10 @@ func convertMeasurement(meas comid.Measurement) Measurement {
 			out.RawValue = bytes.Clone(b)
 		}
 	}
+	v := meas.Val
+	out.otherValues = v.Ver != nil || v.Flags != nil || v.RawValueMask != nil || v.MACAddr != nil ||
+		v.IPAddr != nil || v.SerialNumber != nil || v.UEID != nil || v.UUID != nil ||
+		v.IntegrityRegisters != nil || meas.AuthorizedBy != nil
 	return out
 }
 
