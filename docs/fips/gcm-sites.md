@@ -30,8 +30,12 @@ nonce or the tag length: `apierrors.AEADSentinelClasses`
 unapproved tag size, as `ClassInvalidArgument`, so gRPC returns
 `InvalidArgument`, REST `400` and MCP Invalid params, never `Internal`.
 
-Every JWE `A*GCM` content encryption goes through go-jose and is refused under
-FIPS. `pkg/encoding/jwe` callers that need FIPS use `A256CBC-HS512`.
+JWE `A*GCM` content encryption with ECDH-ES key management (`ECDH-ES`,
+`ECDH-ES+A128KW`, `ECDH-ES+A192KW`, `ECDH-ES+A256KW`) is sealed in
+`pkg/encoding/jwe` with `cipher.NewGCMWithRandomNonce` and works under FIPS
+(#2939). Every other JWE `A*GCM` content encryption goes through go-jose and is
+refused under FIPS; `pkg/encoding/jwe` callers on those algorithms that need
+FIPS use `A256CBC-HS512`.
 
 ## Related refusals
 

@@ -23,6 +23,7 @@
 # - FIDO2: libfido2 from its release tarball
 # - gRPC: protoc, grpcurl
 # - The gate tools: golangci-lint, actionlint, shellcheck, gosec, govulncheck, trivy
+# - devcontainer: the docker CLI, static release DOCKER_CLI_VERSION (API negotiated)
 ARG GO_IMAGE
 # The GOPROXY of the tools and modules stages' fetches is the Makefile's
 # GO_BUILD_PROXY (CI sets Athens first, ci-template v1.29.5), read from the
@@ -141,6 +142,23 @@ RUN . /tmp/tool-pins.sh && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
     rm -f "${shellcheck_txz}"
+# The devcontainer's docker CLI (client only, no daemon): the static release
+# of DOCKER_CLI_VERSION, which negotiates the API version with the daemon it
+# reaches (Docker 25 to 29). bookworm's apt docker.io is 20.10, pinned to API
+# 1.41, which a Docker 29 daemon refuses (minimum 1.44).
+RUN . /tmp/tool-pins.sh && \
+    case "${TARGETARCH}" in \
+        amd64) docker_arch=x86_64; docker_sum=${DOCKER_CLI_SHA256_LINUX_AMD64} ;; \
+        arm64) docker_arch=aarch64; docker_sum=${DOCKER_CLI_SHA256_LINUX_ARM64} ;; \
+        *) echo "no docker CLI pin for architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    cd /tmp && \
+    docker_tgz="docker-${DOCKER_CLI_VERSION}.tgz" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${docker_tgz}" "https://download.docker.com/linux/static/stable/${docker_arch}/${docker_tgz}" && \
+    echo "${docker_sum}  ${docker_tgz}" | sha256sum -c - && \
+    mkdir -p /devout && tar -xzf "${docker_tgz}" -C /devout --strip-components=1 docker/docker && \
+    rm -f "${docker_tgz}" && \
+    /devout/docker --version
 
 # ---------------------------------------------------------------------------
 # node: Node.js and npm under /opt/node, for the devcontainer and the
@@ -655,8 +673,8 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     # Chromium, and with it the browser runtime libraries Playwright needs,
     # for the WebAuthn RP ceremony suite (test/integration/webauthn-browser)
     chromium \
-    # Docker client for docker-in-docker
-    docker.io \
+    # docker-compose; the docker CLI is the pinned static client from the
+    # tools stage (/usr/local/bin/docker), not apt's docker.io (20.10, API 1.41)
     docker-compose \
     # Editor and shell utilities
     vim \
@@ -682,6 +700,7 @@ ARG USERNAME=vscode
 ARG USER_UID=1000
 ARG USER_GID=$USER_UID
 RUN groupadd --gid $USER_GID $USERNAME && \
+    { getent group docker >/dev/null || groupadd --system docker; } && \
     useradd --uid $USER_UID --gid $USER_GID -m $USERNAME && \
     echo $USERNAME ALL=\(root\) NOPASSWD:ALL > /etc/sudoers.d/$USERNAME && \
     chmod 0440 /etc/sudoers.d/$USERNAME && \
