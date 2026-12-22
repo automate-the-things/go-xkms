@@ -1,0 +1,122 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package handlers
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+)
+
+// SPEC row publisher-identity (#3556): a publisher certificate for a DNS
+// name is issued only after a DNS-01 challenge for that name. The checks
+// below are that gate: a publisher order names exactly one DNS name, its
+// authorization offers only dns-01, and finalization refuses unless dns-01
+// is the challenge that validated it.
+
+// publisherOrderProfile is the newOrder profile of a publisher certificate.
+const publisherOrderProfile = "publisher"
+
+var (
+	// ErrPublisherIdentifierRequired is returned when a publisher order does
+	// not name exactly one DNS identifier.
+	ErrPublisherIdentifierRequired = errors.New("handlers: a publisher order names exactly one dns identifier")
+
+	// ErrPublisherWildcard is returned when a publisher order names a
+	// wildcard: a publisher is one name, the name its DNS-01 proves.
+	ErrPublisherWildcard = errors.New("handlers: a publisher order names no wildcard")
+
+	// ErrPublisherIdentifierInvalid is returned when a publisher order's DNS
+	// name is not in canonical form: lower case, no trailing dot.
+	ErrPublisherIdentifierInvalid = errors.New("handlers: the publisher dns name is not canonical")
+
+	// ErrPublisherDNS01Unavailable is returned when no dns-01 challenge can
+	// be offered for a publisher order's name.
+	ErrPublisherDNS01Unavailable = errors.New("handlers: no dns-01 challenge can be offered for the publisher name")
+
+	// ErrPublisherNotDNS01Validated is returned at finalization when a
+	// publisher order's name was not validated by a dns-01 challenge.
+	ErrPublisherNotDNS01Validated = errors.New("handlers: the publisher name was not validated by dns-01")
+)
+
+// publisherIdentifier reads the one DNS name a publisher order names and
+// checks that it is a single, canonical, non-wildcard name.
+func publisherIdentifier(identifiers []entities.ACMEIdentifier) (string, error) {
+	if len(identifiers) != 1 || identifiers[0].Type != common.AuthzTypeDNS {
+		return "", ErrPublisherIdentifierRequired
+	}
+	name := identifiers[0].Value
+	if strings.HasPrefix(name, "*.") {
+		return "", &errs.Detail{Err: ErrPublisherWildcard, Detail: name}
+	}
+	if name == "" || name != strings.ToLower(name) || strings.HasSuffix(name, ".") {
+		return "", &errs.Detail{Err: ErrPublisherIdentifierInvalid, Detail: name}
+	}
+	return name, nil
+}
+
+// publisherChallenges keeps only the dns-01 challenges of the challenges
+// an authorization would offer, and refuses when none is left: a publisher
+// name is proven by DNS-01 or not at all.
+func publisherChallenges(offered []entities.ACMEChallenge) ([]entities.ACMEChallenge, error) {
+	kept := make([]entities.ACMEChallenge, 0, 1)
+	for _, challenge := range offered {
+		if challenge.Type == common.ChallengeTypeDNS01 {
+			kept = append(kept, challenge)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, ErrPublisherDNS01Unavailable
+	}
+	return kept, nil
+}
+
+// requirePublisherDNS01 checks, at finalization, the authorizations of a
+// publisher order for name: there is at least one, each is valid for
+// exactly that name and not a wildcard, a dns-01 challenge validated it,
+// and no challenge of any other type did. Anything else, an empty set
+// included, is refused.
+func requirePublisherDNS01(name string, authorizations []*entities.ACMEAuthorization) error {
+	if len(authorizations) == 0 {
+		return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": the order has no authorization"}
+	}
+	for _, authz := range authorizations {
+		if authz == nil {
+			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is missing"}
+		}
+		if authz.Status != common.StatusValid {
+			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is " + authz.Status}
+		}
+		if authz.Identifier.Type != common.AuthzTypeDNS || authz.Identifier.Value != name || authz.Wildcard {
+			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is for another name"}
+		}
+		byDNS01 := false
+		for _, challenge := range authz.Challenges {
+			if challenge.Status != common.StatusValid {
+				continue
+			}
+			if challenge.Type != common.ChallengeTypeDNS01 {
+				return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": validated by " + challenge.Type}
+			}
+			byDNS01 = true
+		}
+		if !byDNS01 {
+			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": no dns-01 challenge is valid"}
+		}
+	}
+	return nil
+}
