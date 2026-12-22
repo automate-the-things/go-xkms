@@ -2557,7 +2557,63 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // #3013). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
 // lookup could answer differently once the alias is re-registered.
+//
+// The publisher profile is refused here too (ErrPublisherProfileRefused):
+// generic issuance holds no proof that the requester controls the DNS name
+// a publisher certificate names. Only a CSR signing whose SignOptions carry
+// the dns-01-proved name reaches it, through resolveSigningProfile.
 func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
+	if isPublisherProfileName(name) {
+		return nil, ErrPublisherProfileRefused
+	}
+	provider, err := ca.lookupIssuanceProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	if provider != nil && isPublisherProfileName(provider.Name()) {
+		return nil, ErrPublisherProfileRefused
+	}
+	return provider, nil
+}
+
+// resolveSigningProfile resolves opts.Profile for signVerifiedCSR. Without
+// a PublisherDNSName it is resolveIssuanceProfile. With one, the profile
+// must resolve to the publisher profile, the CSR must name that name (the
+// profile then refuses any other), and BoundKey must name the keystore key the CSR certifies
+// (signVerifiedCSR checks the binding): a publisher key is held in the KMS
+// or a hardware token, never handed over as a bare public key.
+func (ca *CA) resolveSigningProfile(csr *x509.CertificateRequest, opts *SignOptions) (ProfileProvider, error) {
+	if opts.PublisherDNSName == "" {
+		return ca.resolveIssuanceProfile(opts.Profile)
+	}
+	provider, err := ca.lookupIssuanceProfile(opts.Profile)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil || !isPublisherProfileName(provider.Name()) {
+		return nil, &errs.Detail{Err: ErrPublisherProfileRefused, Detail: "a dns-01-proved name is accepted only for the publisher profile"}
+	}
+	// The profile holds the CSR to one common name and one dNSName equal
+	// to it and nothing else, so a common name equal to the proved name
+	// leaves the certificate naming only that name.
+	if csr.Subject.CommonName != opts.PublisherDNSName {
+		return nil, &errs.Detail{Err: ErrPublisherProfileRefused, Detail: fmt.Sprintf("the CSR must name only the dns-01-proved name %q", opts.PublisherDNSName)}
+	}
+	if opts.BoundKey == nil {
+		return nil, ErrPublisherResidencyRequired
+	}
+	return provider, nil
+}
+
+// isPublisherProfileName reports whether name is the publisher profile name,
+// whatever the case or surrounding space.
+func isPublisherProfileName(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == ProfileNamePublisher
+}
+
+// lookupIssuanceProfile is resolveIssuanceProfile without the publisher
+// refusal: it refuses the attestation key profiles and resolves name once.
+func (ca *CA) lookupIssuanceProfile(name string) (ProfileProvider, error) {
 	if isAKProfileName(name) {
 		return nil, ErrAKProfileRefused
 	}
@@ -2621,7 +2677,7 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	if opts != nil {
 		profile = opts.resolvedProfile
 		if profile == nil {
-			resolved, err := ca.resolveIssuanceProfile(opts.Profile)
+			resolved, err := ca.resolveSigningProfile(csr, opts)
 			if err != nil {
 				return nil, err
 			}

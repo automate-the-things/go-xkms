@@ -577,6 +577,16 @@ var (
 	// only through device enrollment, which proves the key is TPM-resident
 	// (owner ruling 2026, #3013).
 	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	// ErrPublisherProfileRefused is returned when issuance names the
+	// publisher profile without the DNS name an ACME dns-01 validation
+	// proved (SignOptions.PublisherDNSName), or with a CSR naming any other
+	// name: a publisher certificate is issued only after dns-01 (docs/SPEC.md
+	// publisher-identity).
+	ErrPublisherProfileRefused = errors.New("ca: the publisher profile is issued only after an ACME dns-01 validation of its name")
+	// ErrPublisherResidencyRequired is returned when publisher issuance
+	// carries no SignOptions.BoundKey: a publisher key must be resident in
+	// the KMS or a hardware token, which only a bound keystore key shows.
+	ErrPublisherResidencyRequired = errors.New("ca: the publisher profile requires a KMS- or hardware-resident key")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof

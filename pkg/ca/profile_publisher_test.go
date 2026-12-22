@@ -26,6 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const publisherName = "pkg.example.com"
@@ -35,7 +37,8 @@ var publisherSubject = pkix.Name{CommonName: publisherName}
 
 func TestPublisher_SignsConformingCSR(t *testing.T) {
 	c := setupTestCA(t)
-	csr := codeSigningCSR(t, newECKey(t, elliptic.P256()), &x509.CertificateRequest{
+	attrs, signer := boundSoftwareKey(t, c, "publisher-conforming")
+	csr := codeSigningCSR(t, signer, &x509.CertificateRequest{
 		Subject:  publisherSubject,
 		DNSNames: []string{publisherName},
 		ExtraExtensions: []pkix.Extension{
@@ -44,7 +47,9 @@ func TestPublisher_SignsConformingCSR(t *testing.T) {
 		},
 	})
 
-	cert, err := c.SignCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher})
+	cert, err := c.SignCSR(context.Background(), csr, &SignOptions{
+		TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs,
+	})
 	require.NoError(t, err)
 
 	assert.Equal(t, publisherName, cert.Subject.CommonName)
@@ -67,7 +72,7 @@ func TestPublisher_IsBuiltIn(t *testing.T) {
 
 func TestPublisher_Refusals(t *testing.T) {
 	c := setupTestCA(t)
-	key := newECKey(t, elliptic.P256())
+	attrs, key := boundSoftwareKey(t, c, "publisher-refusals")
 	tests := []struct {
 		name string
 		csr  *x509.CertificateRequest
@@ -187,6 +192,10 @@ func TestPublisher_Refusals(t *testing.T) {
 			opts := tt.opts
 			opts.Profile = ProfileNamePublisher
 			opts.TenantID = testTenant
+			// Each request names the name it proved: what refuses it is the
+			// profile's rule, not a mismatch with the proof.
+			opts.PublisherDNSName = tt.csr.Subject.CommonName
+			opts.BoundKey = attrs
 			_, err := c.SignCSR(context.Background(), codeSigningCSR(t, key, tt.csr), &opts)
 			require.ErrorIs(t, err, tt.want)
 		})
@@ -219,15 +228,77 @@ func TestPublisher_BoundKey(t *testing.T) {
 	template := &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}}
 
 	cert, err := c.SignCSR(context.Background(), codeSigningCSR(t, signer, template),
-		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, BoundKey: attrs})
+		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs})
 	require.NoError(t, err)
 	want, err := x509.MarshalPKIXPublicKey(signer.Public())
 	require.NoError(t, err)
 	assert.Equal(t, want, cert.RawSubjectPublicKeyInfo)
 
 	_, err = c.SignCSR(context.Background(), codeSigningCSR(t, newECKey(t, elliptic.P256()), template),
-		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, BoundKey: attrs})
+		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs})
 	require.ErrorIs(t, err, ErrBoundKeyMismatch)
+}
+
+// TestPublisher_ReservedForDNS01Proof: generic issuance never reaches the
+// publisher profile. Without the dns-01-proved name every issuance path
+// refuses it, by its name, whatever the case, and by an alias resolving to
+// it; with one, the CSR must name that name, the profile must be publisher
+// and a bound keystore key must certify the CSR.
+func TestPublisher_ReservedForDNS01Proof(t *testing.T) {
+	c := setupTestCA(t)
+	require.NoError(t, c.Profiles().Register("pub-alias", NewPublisherProfile()))
+	attrs, signer := boundSoftwareKey(t, c, "publisher-reserved")
+	template := &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}}
+	csr := codeSigningCSR(t, signer, template)
+	ctx := context.Background()
+
+	for _, name := range []string{ProfileNamePublisher, " Publisher ", "pub-alias"} {
+		t.Run("generic "+name, func(t *testing.T) {
+			cert, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: name, BoundKey: attrs})
+			require.ErrorIs(t, err, ErrPublisherProfileRefused)
+			assert.Nil(t, cert)
+
+			cert, err = c.SignCSRRaw(ctx, csr, name, 0, testTenant)
+			require.ErrorIs(t, err, ErrPublisherProfileRefused)
+			assert.Nil(t, cert)
+
+			issued, err := c.IssueCertificateWithProfile(ctx, &CertificateRequest{
+				TenantID: testTenant,
+				Subject:  Subject{CommonName: publisherName},
+				Valid:    365,
+				KeyAttributes: &types.KeyAttributes{
+					CN: "publisher-generated", StoreType: types.StoreSoftware, KeyType: types.KeyTypeTLS,
+					KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+				},
+			}, name)
+			require.ErrorIs(t, err, ErrPublisherProfileRefused)
+			assert.Nil(t, issued)
+
+			_, err = c.ProfileExtKeyUsage(name)
+			require.ErrorIs(t, err, ErrPublisherProfileRefused)
+		})
+	}
+
+	t.Run("proved name differs from the CSR", func(t *testing.T) {
+		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher,
+			PublisherDNSName: "other.example.com", BoundKey: attrs})
+		require.ErrorIs(t, err, ErrPublisherProfileRefused)
+	})
+	t.Run("proved name under another profile", func(t *testing.T) {
+		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, PublisherDNSName: publisherName, BoundKey: attrs})
+		require.ErrorIs(t, err, ErrPublisherProfileRefused)
+	})
+	t.Run("no bound key", func(t *testing.T) {
+		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher,
+			PublisherDNSName: publisherName})
+		require.ErrorIs(t, err, ErrPublisherResidencyRequired)
+	})
+	t.Run("control: proved name, bound key", func(t *testing.T) {
+		cert, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: "pub-alias",
+			PublisherDNSName: publisherName, BoundKey: attrs})
+		require.NoError(t, err)
+		assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, cert.ExtKeyUsage)
+	})
 }
 
 // publisherDER DER-encodes value.
