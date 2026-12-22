@@ -25,6 +25,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	_ "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1" // registers xkms.v1.KeystoreService
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -37,10 +43,17 @@ type MCPClient struct {
 }
 
 // NewMCPClient opens an MCP session on the streamable HTTP endpoint at addr over TLS with the suite's client certificate.
+//
+// go-qrdb authorizes each derived tool by its RPC's permission, so the session must be an authenticated caller: a
+// client without the KEYSTORE_TLS_CERT/KEY credential is refused here rather than by every tool call after it.
 func NewMCPClient(addr string) (*MCPClient, error) {
+	tlsConfig := clientTLSConfig()
+	if len(tlsConfig.Certificates) == 0 {
+		return nil, &errs.Message{Msg: "MCP client needs an authenticated caller: KEYSTORE_TLS_CERT and KEYSTORE_TLS_KEY must name a loadable client certificate"}
+	}
 	c := &MCPClient{
 		url:  "https://" + addr + "/mcp",
-		http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: clientTLSConfig()}},
+		http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig}},
 	}
 	resp, err := c.post(map[string]interface{}{
 		"jsonrpc": "2.0",
@@ -132,7 +145,46 @@ func (c *MCPClient) post(request map[string]interface{}) (map[string]interface{}
 	return response, nil
 }
 
-// Call invokes the xkms tool named by method ("health" or "xkms.<op>") and returns {"result": <tool result>}.
+// keystoreService is the gRPC service go-qrdb derives the protected xkms MCP tools from.
+const keystoreService protoreflect.FullName = "xkms.v1.KeystoreService"
+
+// renamedRPCs maps the xkms.<op> names whose RPC is not the op with its first letter upper-cased.
+var renamedRPCs = map[string]string{
+	"asymmetricEncrypt": "EncryptAsym",
+	"getBackend":        "GetBackendInfo",
+}
+
+// publicTools are the xkms tools still hand-registered as public, taking {"params_json": "<json>"}.
+var publicTools = map[string]bool{"health": true, "algorithms": true}
+
+// keystoreMethod resolves the KeystoreService RPC behind an xkms.<op> name, or nil when the service has none.
+func keystoreMethod(op string) protoreflect.MethodDescriptor {
+	rpc, ok := renamedRPCs[op]
+	if !ok && op != "" {
+		rpc = strings.ToUpper(op[:1]) + op[1:]
+	}
+	desc, err := protoregistry.GlobalFiles.FindDescriptorByName(keystoreService)
+	if err != nil {
+		return nil
+	}
+	svc, ok := desc.(protoreflect.ServiceDescriptor)
+	if !ok {
+		return nil
+	}
+	return svc.Methods().ByName(protoreflect.Name(rpc))
+}
+
+// derivedToolName is the MCP tool go-qrdb derives from method: its full name with "." and "/" replaced by "_".
+func derivedToolName(method protoreflect.MethodDescriptor) string {
+	return strings.NewReplacer(".", "_", "/", "_").Replace(string(method.Parent().FullName()) + "/" + string(method.Name()))
+}
+
+// Call invokes the xkms tool named by method ("health", "algorithms" or "xkms.<op>") and returns {"result": <tool result>}.
+//
+// "health" and "algorithms" are the public hand-registered tools and take params_json. Every other op calls the
+// tool go-qrdb derives from its KeystoreService RPC, as the SDK MCP transport does: params become the RPC's request
+// message in protojson and the result is its response message, rendered with the proto field names. An op with no
+// RPC is sent under its old xkms_<op> name, so the server's refusal is what the caller sees.
 func (c *MCPClient) Call(method string, params interface{}) (map[string]interface{}, error) {
 	if params == nil {
 		params = map[string]interface{}{}
@@ -146,13 +198,29 @@ func (c *MCPClient) Call(method string, params interface{}) (map[string]interfac
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to marshal params", Err: err}
 	}
+	op := strings.TrimPrefix(method, "xkms.")
+	tool, arguments := "xkms_"+op, interface{}(map[string]interface{}{"params_json": string(paramsJSON)})
+	var rpc protoreflect.MethodDescriptor
+	if !publicTools[op] {
+		if rpc = keystoreMethod(op); rpc != nil {
+			request := dynamicpb.NewMessage(rpc.Input())
+			if err := protojson.Unmarshal(paramsJSON, request); err != nil {
+				return nil, &errs.Wrapped{Msg: fmt.Sprintf("params are not a %s", rpc.Input().FullName()), Err: err}
+			}
+			encoded, err := protojson.Marshal(request)
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to encode request", Err: err}
+			}
+			tool, arguments = derivedToolName(rpc), json.RawMessage(encoded)
+		}
+	}
 	response, err := c.post(map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      c.id(),
 		"method":  "tools/call",
 		"params": map[string]interface{}{
-			"name":      "xkms_" + strings.TrimPrefix(method, "xkms."),
-			"arguments": map[string]interface{}{"params_json": string(paramsJSON)},
+			"name":      tool,
+			"arguments": arguments,
 		},
 	})
 	if err != nil {
@@ -170,6 +238,17 @@ func (c *MCPClient) Call(method string, params interface{}) (map[string]interfac
 	}
 	if isErr, _ := result["isError"].(bool); isErr {
 		return nil, &errs.Message{Msg: fmt.Sprintf("JSON-RPC error: %s", text)}
+	}
+	if rpc != nil {
+		reply := dynamicpb.NewMessage(rpc.Output())
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(text), reply); err != nil {
+			return nil, &errs.Wrapped{Msg: fmt.Sprintf("result is not a %s: %s", rpc.Output().FullName(), text), Err: err}
+		}
+		rendered, err := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(reply)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "failed to render result", Err: err}
+		}
+		text = string(rendered)
 	}
 	var decoded interface{}
 	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
@@ -450,7 +529,7 @@ func TestMCPBatchRequests(t *testing.T) {
 
 	batchRequest := []map[string]interface{}{
 		{"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": map[string]interface{}{"name": "xkms_health", "arguments": map[string]interface{}{"params_json": "{}"}}},
-		{"jsonrpc": "2.0", "method": "tools/call", "id": 2, "params": map[string]interface{}{"name": "xkms_listBackends", "arguments": map[string]interface{}{"params_json": "{}"}}},
+		{"jsonrpc": "2.0", "method": "tools/call", "id": 2, "params": map[string]interface{}{"name": "xkms_v1_KeystoreService_ListBackends", "arguments": map[string]interface{}{}}},
 	}
 
 	requestBytes, err := json.Marshal(batchRequest)

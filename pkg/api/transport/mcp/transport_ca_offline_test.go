@@ -13,14 +13,17 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// newOfflineRootMCPServer answers the offline root methods the way the
-// xkmsd MCP server does: the list with one waiting child, the import with
+// newOfflineRootMCPServer answers the offline root RPCs the way xkmsd's
+// derived KeystoreService tools do (xkms_v1_KeystoreService_<Rpc>, the
+// messages in protojson): the list with one waiting child, the import with
 // the CA it completed, recording the certificate into imported; a
-// certificate "refused" is invalid params, as the server maps
+// certificate "refused" is invalid argument, as the server maps
 // ca.ErrIssuedCARefused.
 func newOfflineRootMCPServer(t *testing.T, imported *[]byte) *Transport {
 	t.Helper()
@@ -29,19 +32,19 @@ func newOfflineRootMCPServer(t *testing.T, imported *[]byte) *Transport {
 		switch req.Method {
 		case "health":
 			result = map[string]string{"status": "ok"}
-		case "xkms.ca.offline-requests":
-			result = transport.OfflineSigningRequestsResponse{
-				Requests: []transport.OfflineSigningRequest{{CommonName: "Issuing CA", CSRPEM: []byte("csr")}},
+		case "OfflineSigningRequests":
+			return protoResult(&pb.OfflineSigningRequestsResponse{
+				Requests: []*pb.OfflineSigningRequest{{CommonName: "Issuing CA", CsrPem: []byte("csr")}},
 				Awaiting: []string{"Issuing CA"},
-			}
-		case "xkms.ca.offline-import":
-			var params transport.ImportIssuedCARequest
-			require.NoError(t, json.Unmarshal(req.Params, &params))
-			if string(params.CertificatePEM) == "refused" {
+			})
+		case "ImportIssuedCA":
+			var params pb.ImportIssuedCARequest
+			require.NoError(t, protojson.Unmarshal(req.Params, &params))
+			if string(params.GetCertificatePem()) == "refused" {
 				return jsonrpcResponse{ErrorText: "issued CA certificate refused: wrong issuer", Envelope: qrdbsdk.MCPCodeInvalidArgument}
 			}
-			*imported = params.CertificatePEM
-			result = transport.ImportIssuedCAResponse{CommonName: "Issuing CA", Awaiting: []string{}}
+			*imported = params.GetCertificatePem()
+			return protoResult(&pb.ImportIssuedCAResponse{CommonName: "Issuing CA"})
 		default:
 			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
 		}

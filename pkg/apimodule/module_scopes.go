@@ -78,6 +78,29 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// than keys:delete and keys:import, both ScopeSelf in qrdb.
 		xkms.PermissionKeysUpdate,
 
+		// The interceptor-only KeystoreService RPCs each hold their own
+		// keys:* permission (pkg/xkms permissions_keys.go), which qrdb does
+		// not declare. Each acts within the identity's own tenant -- the
+		// health report and the algorithm list name no tenant data, the
+		// secure-ECDH and resident-key RPCs act on the caller's own session,
+		// the WebAuthn ceremonies and invitation redemption on the caller's
+		// own tenant -- lifted across all tenants for a system-tenant
+		// identity, which is ScopeSelf like the keys:* verbs qrdb declares.
+		xkms.PermissionKeysHealth,
+		xkms.PermissionKeysAlgorithms,
+		xkms.PermissionKeysDeriveECDHSecure,
+		xkms.PermissionKeysUseResident,
+		xkms.PermissionKeysDestroyResident,
+		xkms.PermissionKeysGenerateEphemeralECDH,
+		xkms.PermissionKeysWebAuthnBeginRegistration,
+		xkms.PermissionKeysWebAuthnFinishRegistration,
+		xkms.PermissionKeysWebAuthnBeginAuthentication,
+		xkms.PermissionKeysWebAuthnFinishAuthentication,
+		xkms.PermissionKeysInviteGet,
+		xkms.PermissionKeysInviteBeginRegistration,
+		xkms.PermissionKeysInviteFinishRegistration,
+		xkms.PermissionKeysInviteActivatePIV,
+
 		// bootstrap:read reports the trust-bootstrap listener's own public
 		// keys (go-xkms#632). The listener is process-wide, not per-tenant,
 		// so it holds the same reach as seal:status: a tenant-local Admin

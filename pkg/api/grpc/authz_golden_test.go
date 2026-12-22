@@ -328,6 +328,31 @@ var disabledRPCs = map[string]struct{}{
 	"IssueAKCertificate": {},
 }
 
+// interceptorOnlyRPCs are the KeystoreService RPCs whose permission is
+// enforced only by the unified server's reflection interceptor from their
+// (qrdb.v1.permission) option: the handler holds no authorize call (health
+// and discovery, the secure-ECDH session RPCs, the WebAuthn ceremony and
+// invitation redemption). go-qrdb refuses to start a module that leaves an
+// RPC unannotated, so each one names its own xkms-owned permission in the
+// keys family (pkg/xkms permissions_keys.go): none shares a permission with
+// another RPC or with a go-qrdb keys:* verb.
+var interceptorOnlyRPCs = map[string]string{
+	"Health":                   "keys:health",
+	"DeriveKeyECDHSecure":      "keys:derive_ecdh_secure",
+	"UseResidentKey":           "keys:use_resident",
+	"DestroyResidentKey":       "keys:destroy_resident",
+	"GenerateEphemeralECDH":    "keys:generate_ephemeral_ecdh",
+	"Algorithms":               "keys:algorithms",
+	"BeginRegistration":        "keys:webauthn_begin_registration",
+	"FinishRegistration":       "keys:webauthn_finish_registration",
+	"BeginAuthentication":      "keys:webauthn_begin_authentication",
+	"FinishAuthentication":     "keys:webauthn_finish_authentication",
+	"GetInvite":                "keys:invite_get",
+	"BeginInviteRegistration":  "keys:invite_begin_registration",
+	"FinishInviteRegistration": "keys:invite_finish_registration",
+	"ActivateInvitePIV":        "keys:invite_activate_piv",
+}
+
 // TestRPCPermissions_MatchWireContract pins the resource:action pair of EVERY
 // authorized RPC against the literal wire contract. The scan reads this
 // package's own source, so a gate that is added, removed, or repointed fails

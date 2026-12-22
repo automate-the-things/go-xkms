@@ -433,6 +433,18 @@ func TestRevokeCertificate(t *testing.T) {
 		assert.Equal(t, codes.InvalidArgument, st.Code())
 	})
 
+	t.Run("refuses an unassigned reason as the caller's error", func(t *testing.T) {
+		svc.SetCA(&mockCARevoke{err: errors.New("must not reach the CA")})
+
+		for _, reason := range []int32{7, 11, -1} {
+			_, err := svc.RevokeCertificate(context.Background(), &pb.RevokeCertificateRequest{SerialNumber: "abc", Reason: reason})
+			require.Error(t, err)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, st.Code(), "reason %d", reason)
+		}
+	})
+
 	t.Run("returns error when revocation fails", func(t *testing.T) {
 		svc.SetCA(&mockCARevoke{err: errors.New("revoke failed")})
 
