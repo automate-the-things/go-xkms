@@ -215,7 +215,7 @@ listener (`pkg/api/grpc/server.go:166`) and on the Unix socket
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
 | CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked` |
-| TCG CA | `IssueEKCertificate`, `IssueAKCertificate`, `SignTCGCSR`, `EnrollDevice`, `IssueLAKCertificate` |
+| TCG CA | `IssueAKCertificate`, `SignTCGCSR`, `EnrollDevice`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |
 | PIV | `ListPIVSlots`, `GetPIVCertificate`, `StorePIVCertificate`, `DeletePIVCertificate`, `GeneratePIVKey`, `ImportPIVCertificate`, `ExportPIVCertificate`, `GeneratePIVCSR` |

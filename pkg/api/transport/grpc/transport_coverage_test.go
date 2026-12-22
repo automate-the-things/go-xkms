@@ -152,11 +152,6 @@ func TestIsRevoked_NotConnected(t *testing.T) {
 
 // --- TCG CA ---
 
-func TestIssueEKCertificate_NotConnected(t *testing.T) {
-	_, err := newDisconnected(t).IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
-	assert.ErrorIs(t, err, ErrNotConnected)
-}
-
 func TestIssueAKCertificate_NotConnected(t *testing.T) {
 	_, err := newDisconnected(t).IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{})
 	assert.ErrorIs(t, err, ErrNotConnected)

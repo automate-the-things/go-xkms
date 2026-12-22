@@ -418,7 +418,7 @@ func TestAuthorizeMethod_UnknownMethod_StillMethodNotFound(t *testing.T) {
 }
 
 // TestIssueEKTool_Removed proves a caller holding certs:issue cannot obtain
-// an EK certificate over MCP (go-xkms#2876, owner ruling 1965): the
+// an EK certificate over MCP (go-xkms#2876): the
 // xkms.ca.tcg.issue-ek tool is unknown and answers -32601, while its sibling
 // xkms.ca.tcg.sign-csr on the same grant still reaches its handler.
 //

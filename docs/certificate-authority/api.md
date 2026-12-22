@@ -91,22 +91,21 @@ a tenant with `ca.ErrTenantRequired`. See
 
 ### TCG enrollment (`TCGCAService`)
 
-The REST route `POST /api/v1/ca/tcg/ek` and the MCP tool
-`xkms.ca.tcg.issue-ek` are removed with no backward compatibility
-(go-xkms#2876, owner ruling 1965): the route answers 404 and the tool
-`-32601` (method not found), whatever the caller's permissions. They issued
-an EK certificate for a bare public key to any `certs:issue` caller, which
-cannot meet the TCG EK Credential Profile v2.6 §2.2 rule that the issuer
-satisfy itself the EK is resident in a genuine TPM. The gRPC method
-`KeystoreService/IssueEKCertificate`, the `xkmsctl ca tcg issue-ek` command
-and the SDK's `IssueEKCertificate` go in the row's next slice. EK
-certificates are then issued only through ACME `endorse-01` (see
-[`acme-issuance`](../acme-issuance/engineering.md)) and the platform's own
-in-process `CA.IssueEKCertificate` path for its local TPM and vTPM.
+No API surface issues an EK certificate (go-xkms#2876).
+The REST route `POST /api/v1/ca/tcg/ek`, the gRPC method
+`KeystoreService/IssueEKCertificate`, the MCP tool `xkms.ca.tcg.issue-ek`,
+the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
+were removed with no backward compatibility: the route answers 404, the RPC
+`Unimplemented` and the tool `-32601` (method not found). They issued an EK
+certificate for a bare public key to any `certs:issue` caller, which cannot
+meet the TCG EK Credential Profile v2.6 §2.2 rule that the issuer satisfy
+itself the EK is resident in a genuine TPM. EK certificates come only from
+ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md))
+and the platform's own in-process `CA.IssueEKCertificate` path for its local
+TPM and vTPM.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
-| Issue EK certificate | removed: 404 (go-xkms#2876) | `IssueEKCertificate` (removed in the row's next slice) | same as REST | removed: `-32601` (go-xkms#2876) | `IssueEKCertificate` | `certs:generate` |
 | Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (owner ruling 2026, go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
 | Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | `BeginAKActivation`, then `CompleteAKActivation` | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | **MISSING — docs/13** | `SignTCGCSR` | `certs:generate` |

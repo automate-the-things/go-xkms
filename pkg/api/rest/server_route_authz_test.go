@@ -323,7 +323,7 @@ func TestGatedRoutes_RequirePermission(t *testing.T) {
 }
 
 // TestCATCGIssueEK_RouteRemoved proves a caller holding certs:issue cannot
-// obtain an EK certificate over REST (go-xkms#2876, owner ruling 1965): POST
+// obtain an EK certificate over REST (go-xkms#2876): POST
 // /api/v1/ca/tcg/ek is not mounted and answers 404, while its sibling TCG CSR
 // route on the same grant still passes the gate.
 //

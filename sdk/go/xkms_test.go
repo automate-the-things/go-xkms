@@ -1031,10 +1031,6 @@ func (m *mockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevoke
 	return nil, nil
 }
 
-func (m *mockXKMSService) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return nil, nil
-}
-
 func (m *mockXKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

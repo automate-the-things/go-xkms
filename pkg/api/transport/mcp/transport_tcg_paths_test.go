@@ -24,7 +24,6 @@ import (
 // their tools, and no longer knows the stale /api/v1/tcg-ca/* spelling.
 func TestResolveMethod_TCGCanonicalPaths(t *testing.T) {
 	for path, want := range map[string]string{
-		"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
 		"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
 		"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 		"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
@@ -37,4 +36,8 @@ func TestResolveMethod_TCGCanonicalPaths(t *testing.T) {
 	}
 	_, ok := resolveMethod("/api/v1/tcg-ca/issue-ek-cert")
 	assert.False(t, ok, "the stale TCG CA path is gone")
+	// go-xkms#2876 removed EK issuance on certs:issue: the transport no
+	// longer maps the old EK route onto a tool.
+	_, ok = resolveMethod("/api/v1/ca/tcg/ek")
+	assert.False(t, ok, "the removed EK route maps to no tool")
 }

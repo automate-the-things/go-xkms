@@ -405,9 +405,6 @@ type CAService interface {
 // TCGCAService handles TCG-specific Certificate Authority operations
 // for TPM device enrollment and identity certificates.
 type TCGCAService interface {
-	// IssueEKCertificate issues an Endorsement Key certificate.
-	IssueEKCertificate(ctx context.Context, req *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
-
 	// IssueAKCertificate issues an Attestation Key certificate.
 	IssueAKCertificate(ctx context.Context, req *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 
