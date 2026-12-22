@@ -87,6 +87,40 @@ func (m *mockResolver) LookupTXT(ctx context.Context, name string) ([]string, er
 	return []string{}, nil
 }
 
+
+// TestVerifyRecord_ReadsOnly: the server's dns-01 check needs no DNS
+// service and writes no zone, so a publisher whose record is served by
+// any DNS provider is verified (review finding 2 of go-xkms#3629).
+func TestVerifyRecord_ReadsOnly(t *testing.T) {
+	keyAuth := "token.thumbprint"
+	sha := sha256.Sum256([]byte(keyAuth))
+	expected := base64.RawURLEncoding.EncodeToString(sha[:])
+	resolver := &mockResolver{records: map[string][]string{
+		"_acme-challenge.publisher.example.com": {"unrelated", expected},
+	}}
+
+	t.Cleanup(func() { SetDNSService(nil) })
+
+	SetDNSService(nil)
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", keyAuth); err != nil {
+		t.Fatalf("VerifyRecord() without a DNS service = %v, want nil", err)
+	}
+
+	// A DNS service that holds no zone for the name is never consulted.
+	SetDNSService(&mockDNSService{zones: map[string]*mockZone{}, zoneError: errors.New("no such zone")})
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", keyAuth); err != nil {
+		t.Fatalf("VerifyRecord() with an unrelated DNS service = %v, want nil", err)
+	}
+
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", "other.thumbprint"); !errors.Is(err, ErrChallengeFailed) {
+		t.Fatalf("VerifyRecord() with no matching record = %v, want ErrChallengeFailed", err)
+	}
+	failing := &mockResolver{lookupErr: errors.New("servfail")}
+	if err := VerifyRecord(failing, "publisher.example.com", "", "token", keyAuth); err == nil {
+		t.Fatal("VerifyRecord() with a failing lookup = nil, want an error")
+	}
+}
+
 // mockProvider implements providers.Provider for testing
 type mockProvider struct {
 	presentErr error

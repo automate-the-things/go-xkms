@@ -134,6 +134,35 @@ func Verify(
 		return ErrDNSServiceNotInitialized
 	}
 
+	if err := VerifyRecord(resolver, domain, port, challengeToken, expectedKeyAuth); err != nil {
+		return err
+	}
+
+	// Retrieve the zone from the DNS service
+	zone, err := DNSService.Zone(domain)
+	if err != nil {
+		return err
+	}
+
+	// Remove the ACME TXT record from the zone
+	zone.RemoveTXTRecord(fmt.Sprintf("_acme-challenge.%s", domain))
+
+	// Save the zone to the datastore
+	return DNSService.Save(zone)
+}
+
+// VerifyRecord is the ACME server's dns-01 check (RFC 8555 Section 8.4):
+// it looks up the TXT records at _acme-challenge.<domain> and succeeds when
+// one carries the base64url SHA-256 of expectedKeyAuth. It only reads DNS:
+// the record belongs to the client, which may publish it through any DNS
+// provider, so it needs no DNSService and writes no zone. Verify is the
+// self-hosted variant that also removes the record from the local zone.
+//
+// port and challengeToken are unused, kept for the verifier signature.
+func VerifyRecord(
+	resolver Resolver,
+	domain, _, _, expectedKeyAuth string) error {
+
 	// Compute SHA-256 hash of key authorization per RFC 8555 Section 8.4
 	sha := sha256.Sum256([]byte(expectedKeyAuth))
 	expected := base64.RawURLEncoding.EncodeToString(sha[:])
@@ -147,28 +176,8 @@ func Verify(
 		return caerrors.DNSError("dns-01: failed to query DNS TXT records: %v", err)
 	}
 
-	// Check if any TXT record matches the expected value
 	for _, txt := range txtRecords {
-
 		if txt == expected {
-
-			// Retrieve the zone from the DNS service
-			zone, err := DNSService.Zone(domain)
-			if err != nil {
-				return err
-			}
-
-			// Define the ACME TXT record for removal
-			name := fmt.Sprintf("_acme-challenge.%s", domain)
-
-			// Remove the record from the zone
-			zone.RemoveTXTRecord(name)
-
-			// Save the zone to the datastore
-			if err := DNSService.Save(zone); err != nil {
-				return err
-			}
-
 			return nil
 		}
 	}
