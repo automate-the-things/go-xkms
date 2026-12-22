@@ -827,6 +827,11 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	if err := validateConfiguredBackendNames(config); err != nil {
 		return nil, err
 	}
+	for name, b := range config.Backends {
+		if b == nil {
+			return nil, &ErrBackendLookup{Sentinel: ErrNilBackend, Name: "backend " + validation.SanitizeForLog(name)}
+		}
+	}
 
 	// Resolve the default backend deterministically. A name the caller
 	// configured is authoritative and must be present — substituting some
@@ -1045,6 +1050,9 @@ func RegisterServiceBackend(name string, backend Backend) error {
 	}
 	if err := validation.ValidateBackendName(name); err != nil {
 		return &ErrBackendNameValidation{Err: err}
+	}
+	if backend == nil {
+		return &ErrBackendLookup{Sentinel: ErrNilBackend, Name: validation.SanitizeForLog(name)}
 	}
 
 	service.mu.Lock()

@@ -37,6 +37,10 @@ func (s *XKMSService) ListBackends(ctx context.Context, opts ...transport.ListOp
 
 	backends := make([]transport.BackendInfo, 0, len(s.backends))
 	for id, b := range s.backends {
+		if b == nil || b.KeyProvider() == nil {
+			// A backend without a key provider declares nothing.
+			continue
+		}
 		kp := b.KeyProvider()
 		caps := kp.Capabilities()
 
@@ -62,7 +66,7 @@ func (s *XKMSService) GetBackend(ctx context.Context, backendID string) (*transp
 	defer s.mu.RUnlock()
 
 	b, ok := s.backends[backendID]
-	if !ok {
+	if !ok || b == nil || b.KeyProvider() == nil {
 		return nil, &ErrBackendLookup{Sentinel: ErrBackendNotFound, Name: validation.SanitizeForLog(backendID)}
 	}
 
@@ -133,14 +137,7 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 // s rather than on the process-wide service: an instance built with
 // NewService advertises what its own backends declare.
 func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
-	s.mu.RLock()
-	names := make([]BackendType, 0, len(s.backends))
-	caps := make(map[string]types.Capabilities, len(s.backends))
-	for name, b := range s.backends {
-		names = append(names, BackendType(name))
-		caps[name] = b.KeyProvider().Capabilities()
-	}
-	s.mu.RUnlock()
+	names, caps := s.backendCapabilities()
 	sortBackends(names)
 	return BuildAlgorithmsResponse(names, func(name string) (types.Capabilities, error) {
 		c, ok := caps[name]
@@ -149,6 +146,31 @@ func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
 		}
 		return c, nil
 	})
+}
+
+
+// backendCapabilities returns the names and capabilities of the backends
+// configured on s, read under the service's read lock, which is released
+// on every exit. A nil backend, or one whose key provider is nil,
+// declares nothing and is left out, so an anonymous discovery request
+// never dereferences it.
+func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	names := make([]BackendType, 0, len(s.backends))
+	caps := make(map[string]types.Capabilities, len(s.backends))
+	for name, b := range s.backends {
+		if b == nil {
+			continue
+		}
+		kp := b.KeyProvider()
+		if kp == nil {
+			continue
+		}
+		names = append(names, BackendType(name))
+		caps[name] = kp.Capabilities()
+	}
+	return names, caps
 }
 
 // callerAllowedAlgorithms is the set the caller's tenant may use: the

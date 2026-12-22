@@ -54,6 +54,11 @@ var (
 	// ServiceInitialize — was not.
 	ErrInvalidBackendName = errors.New("keystore: invalid backend name in configuration")
 
+	// ErrNilBackend is returned when a backend is registered as nil: it
+	// has no key provider, and every scan of the registry (discovery,
+	// ListBackends) would dereference it.
+	ErrNilBackend = errors.New("keystore: backend cannot be nil")
+
 	// ErrNoDefaultBackend is returned when no default backend is set.
 	ErrNoDefaultBackend = errors.New("keystore: no default backend configured")
 
