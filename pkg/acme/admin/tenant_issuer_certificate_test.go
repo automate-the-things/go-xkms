@@ -157,18 +157,19 @@ func TestTenantIssuerCertificate_ResolvedAsFinalization(t *testing.T) {
 type plainACMEFactory struct{ storage.Factory }
 
 // TestTenantIssuerCertificate_ACMEStorageWithoutTenantRecords: ACME
-// enabled over a storage factory that keeps no tenant records refuses a
-// named tenant's orders at finalization, so the tenant has no issuer (a
-// positively absent one) rather than the service-wide CA; the system
-// tenant keeps the service-wide CA, and only a deployment with no ACME
-// storage at all selects none (finding 3 of #3319 round 15).
+// enabled over a storage factory that keeps no tenant records (xkmsd's
+// objstore) selects no tenant issuer, so core issuance (SignCSR,
+// IssueCertificate) keeps the service-wide CA for a named tenant, as for
+// the system tenant and a deployment with no ACME storage; ACME
+// finalization refuses such a tenant's orders on its own (finding 1 of
+// #3319 round 16, which replaces finding 3 of round 15).
 func TestTenantIssuerCertificate_ACMEStorageWithoutTenantRecords(t *testing.T) {
 	ctx := context.Background()
 	svc := &TenantAwareAdminService{AdminService: &AdminService{storageFactory: plainACMEFactory{}}}
 	_, err := svc.TenantIssuerCertificate(ctx, "tenant-a")
 	require.ErrorIs(t, err, ErrNoSigningCAAvailable)
-	assert.ErrorIs(t, err, xkms.ErrCertNotFound)
-	assert.NotErrorIs(t, err, xkms.ErrNotConfigured, "ACME is enabled: the service CA must not stand in")
+	assert.ErrorIs(t, err, xkms.ErrNotConfigured, "no tenant records: the service CA signs core issuance")
+	assert.NotErrorIs(t, err, xkms.ErrCertNotFound, "a named tenant is not refused core issuance")
 
 	_, err = svc.TenantIssuerCertificate(ctx, qrdbsdk.SystemTenantID)
 	assert.ErrorIs(t, err, xkms.ErrNotConfigured, "the system tenant: the service-wide CA signs")
