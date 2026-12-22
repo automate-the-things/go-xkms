@@ -73,10 +73,10 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 		// version it selects, as one naming an unusable version is.
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
 	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive), errors.Is(err, backend.ErrKeyNotExportable),
-		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed):
-		// A sensitive or non-exportable key's export, and a plaintext
-		// export of an asymmetric key's private material, are refused by
-		// the key's own policy.
+		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed), errors.As(err, new(*rsaKeySizeRefusal)):
+		// A sensitive or non-exportable key's export, a plaintext export
+		// of an asymmetric key's private material, and a copy of an RSA
+		// key below the size floor, are refused by policy.
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true

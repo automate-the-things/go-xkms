@@ -13,19 +13,22 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/x509"
 	"errors"
 	"io"
+	"reflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// ErrKeyHandleKeyChanged is returned by a Signer or Decrypter handle whose
+// errKeyHandleKeyChanged is returned by a Signer or Decrypter handle whose
 // key's current version is no longer the key the handle's Public reported:
 // the handle never signs or decrypts under a key its caller never saw.
-var ErrKeyHandleKeyChanged = errors.New("xkms: the key behind this handle has changed since it was obtained")
+var errKeyHandleKeyChanged = errors.New("xkms: the key behind this handle has changed since it was obtained")
 
 // gatedKeyHandle is the key a Signer or Decrypter handle names: every
 // cryptographic operation through the handle is one use of that key,
@@ -40,7 +43,7 @@ type gatedKeyHandle struct {
 }
 
 func newGatedKeyHandle(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey) (gatedKeyHandle, error) {
-	pinned, err := copyPublicKey(pub)
+	pinned, err := copyHandlePublicKey(pub)
 	if err != nil {
 		return gatedKeyHandle{}, &ErrCryptoOperation{Operation: "pin key handle public key", Err: err}
 	}
@@ -48,9 +51,27 @@ func newGatedKeyHandle(ctx context.Context, b Backend, attrs *types.KeyAttribute
 	return gatedKeyHandle{ctx: context.WithoutCancel(ctx), b: b, attrs: &a, pub: pinned}, nil
 }
 
+// copyHandlePublicKey returns a copy of pub that shares no memory with it.
+// A key x509 can encode is copied through its PKIX form; raw key bytes (a
+// FROST group key) are copied as bytes; any other representation a
+// provider returns (an ML-DSA key) is kept as the provider's value, which
+// its provider does not change.
+func copyHandlePublicKey(pub crypto.PublicKey) (crypto.PublicKey, error) {
+	switch p := pub.(type) {
+	case nil:
+		return nil, errors.New("the key has no public half")
+	case []byte:
+		return bytes.Clone(p), nil
+	}
+	if der, err := x509.MarshalPKIXPublicKey(pub); err == nil {
+		return x509.ParsePKIXPublicKey(der)
+	}
+	return pub, nil
+}
+
 // Public returns a copy of the key's public half.
 func (h gatedKeyHandle) Public() crypto.PublicKey {
-	pub, err := copyPublicKey(h.pub)
+	pub, err := copyHandlePublicKey(h.pub)
 	if err != nil {
 		return nil
 	}
@@ -60,25 +81,52 @@ func (h gatedKeyHandle) Public() crypto.PublicKey {
 // samePublic reports whether the backend key in use is the one the handle
 // pinned.
 func (h gatedKeyHandle) samePublic(pub crypto.PublicKey) bool {
-	eq, ok := pub.(interface{ Equal(crypto.PublicKey) bool })
-	return ok && eq.Equal(h.pub)
+	if eq, ok := pub.(interface{ Equal(crypto.PublicKey) bool }); ok {
+		return eq.Equal(h.pub)
+	}
+	if raw, ok := pub.([]byte); ok {
+		pinned, ok := h.pub.([]byte)
+		return ok && bytes.Equal(raw, pinned)
+	}
+	return reflect.DeepEqual(pub, h.pub)
+}
+
+// versionAttrs is the attributes the version the gate selected is opened
+// with: its stored record never holds the key password, so the caller's
+// password, given when the handle was obtained, is carried onto it.
+func (h gatedKeyHandle) versionAttrs(attrs *types.KeyAttributes) *types.KeyAttributes {
+	return withCallerPassword(attrs, h.attrs)
 }
 
 // gatedSigner is the crypto.Signer the package Signer helpers return.
 type gatedSigner struct{ gatedKeyHandle }
 
-// Sign signs digest as one gated use of the handle's key.
+// Sign signs digest as one gated use of the handle's key. The backend
+// signer is opened and checked against the pinned public key inside the
+// decision, before the use is charged: a handle whose key changed spends
+// none of the replacement key's allowance.
 func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	var sig []byte
-	err := gateHelperAttrsUse(s.ctx, s.b, s.attrs, keypolicy.OpSign, helperCurrent, nil, func(b Backend, attrs *types.KeyAttributes) error {
-		signer, err := b.Signer(s.ctx, attrs)
+	var (
+		checked crypto.Signer
+		sig     []byte
+	)
+	check := func(b Backend, attrs *types.KeyAttributes) error {
+		signer, err := b.Signer(s.ctx, s.versionAttrs(attrs))
 		if err != nil {
 			return &ErrCryptoOperation{Operation: "signer", Err: err}
 		}
 		if !s.samePublic(signer.Public()) {
-			return ErrKeyHandleKeyChanged
+			return errKeyHandleKeyChanged
 		}
-		sig, err = signer.Sign(rand, digest, opts)
+		checked = signer
+		return nil
+	}
+	err := gateHelperAttrsUseChecked(s.ctx, s.b, s.attrs, keypolicy.OpSign, helperCurrent, nil, check, func(b Backend, attrs *types.KeyAttributes) error {
+		if checked == nil {
+			return errKeyHandleKeyChanged
+		}
+		var err error
+		sig, err = checked.Sign(rand, digest, opts)
 		return err
 	}, uint64(len(digest)))
 	if err != nil {
@@ -91,18 +139,31 @@ func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 // return.
 type gatedDecrypter struct{ gatedKeyHandle }
 
-// Decrypt decrypts msg as one gated use of the handle's key.
+// Decrypt decrypts msg as one gated use of the handle's key, its backend
+// decrypter checked against the pinned public key before the use is
+// charged, as Sign's signer is.
 func (d gatedDecrypter) Decrypt(rand io.Reader, msg []byte, opts crypto.DecrypterOpts) ([]byte, error) {
-	var plaintext []byte
-	err := gateHelperAttrsUse(d.ctx, d.b, d.attrs, keypolicy.OpDecrypt, helperCurrent, nil, func(b Backend, attrs *types.KeyAttributes) error {
-		decrypter, err := b.Decrypter(d.ctx, attrs)
+	var (
+		checked   crypto.Decrypter
+		plaintext []byte
+	)
+	check := func(b Backend, attrs *types.KeyAttributes) error {
+		decrypter, err := b.Decrypter(d.ctx, d.versionAttrs(attrs))
 		if err != nil {
 			return &ErrCryptoOperation{Operation: "decrypter", Err: err}
 		}
 		if !d.samePublic(decrypter.Public()) {
-			return ErrKeyHandleKeyChanged
+			return errKeyHandleKeyChanged
 		}
-		plaintext, err = decrypter.Decrypt(rand, msg, opts)
+		checked = decrypter
+		return nil
+	}
+	err := gateHelperAttrsUseChecked(d.ctx, d.b, d.attrs, keypolicy.OpDecrypt, helperCurrent, nil, check, func(b Backend, attrs *types.KeyAttributes) error {
+		if checked == nil {
+			return errKeyHandleKeyChanged
+		}
+		var err error
+		plaintext, err = checked.Decrypt(rand, msg, opts)
 		return err
 	}, uint64(len(msg)))
 	if err != nil {

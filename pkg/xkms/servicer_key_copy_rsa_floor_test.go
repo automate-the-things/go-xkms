@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -279,6 +280,32 @@ func TestCopyKeyByKIDRefusesSubFloorRSASource(t *testing.T) {
 	err := CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil)
 	requireRSASizeRefusal(t, err, 1024)
 	assert.Empty(t, dstKP.importedKeys)
+}
+
+// TestCopyKeyRSASizeRefusalIsOneDenial pins that a copy refused by the RSA
+// size floor is recorded as exactly one key-use denial, on both the
+// service's and the package's entry points, and never as an allow.
+func TestCopyKeyRSASizeRefusalIsOneDenial(t *testing.T) {
+	for name, call := range map[string]func(svc *XKMSService) error{
+		"service": func(svc *XKMSService) error {
+			_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+			return err
+		},
+		"package": func(*XKMSService) error {
+			return CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
+			rec := &audittest.Recorder{}
+			svc.SetKeyUseAuditLogger(rec)
+			requireRSASizeRefusal(t, call(svc), 1024)
+			assert.Empty(t, dstKP.importedKeys)
+			events := keyUseEvents(rec, "rsa-key")
+			require.Len(t, events, 1, "one event for the refused copy")
+			assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+		})
+	}
 }
 
 // TestCopyKeyByKIDCarriesMeasuredSize proves the package-level key-ID CopyKey

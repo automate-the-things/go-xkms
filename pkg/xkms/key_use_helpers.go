@@ -89,6 +89,13 @@ func gateHelperKeyUseMetered(ctx context.Context, kid string, op keypolicy.Opera
 // gateHelperAttrsUse is gateHelperKeyUseMetered for a key already named by
 // its backend and attributes (a handle obtained from Signer or Decrypter).
 func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttributes, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
+	return gateHelperAttrsUseChecked(ctx, b, attrs, op, pick, meter, nil, run, sizes...)
+}
+
+// gateHelperAttrsUseChecked is gateHelperAttrsUse with check, when set,
+// run inside the decision on the version the use selected, before the use
+// is charged or its event written: an error it returns refuses the use.
+func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyAttributes, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, check func(b Backend, attrs *types.KeyAttributes) error, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	// The key is resolved within the caller's tenant only: a call with no
 	// tenant reaches untenanted keys, never a tenant-owned key of the same
 	// name.
@@ -143,6 +150,17 @@ func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttribut
 				return &KeyVersionNotCurrentError{KeyID: k.keyID, Version: v.number, Current: k.record.Current}
 			}
 			return nil
+		}
+	}
+	if check != nil {
+		prior := use.check
+		use.check = func(v keyVersion) error {
+			if prior != nil {
+				if err := prior(v); err != nil {
+					return err
+				}
+			}
+			return check(b, v.attrs)
 		}
 	}
 	runUse := func() (string, error) {
