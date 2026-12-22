@@ -395,8 +395,14 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 	if err := ValidateTCGTPMManufacturer(req.TPMManufacturer); err != nil {
 		return zero, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "TPM manufacturer", Cause: err}
 	}
-	if req.TPMModel == "" || req.TPMVersion == "" || req.TPMSpecRevision <= 0 || req.TPMSpecLevel < 0 {
-		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM model, version and specification"}
+	if strings.TrimSpace(req.TPMModel) == "" {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM model"}
+	}
+	if !isTCGIDCode(req.TPMVersion) {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: fmt.Sprintf("TPM version %q", req.TPMVersion)}
+	}
+	if req.TPMSpecRevision <= 0 || req.TPMSpecLevel < 0 {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM specification"}
 	}
 	switch req.HostEKPublic.(type) {
 	case *rsa.PublicKey, *ecdsa.PublicKey:
@@ -412,6 +418,21 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 
 // vtpmSubjectDirectoryAttributes encodes the subjectDirectoryAttributes
 // extension of EK Credential Profile §3.2 carrying tcg-at-tpmSpecification.
+// isTCGIDCode reports whether s is "id:" and eight upper-case hex digits,
+// the form the TCG attributes tpmManufacturer and tpmVersion take.
+func isTCGIDCode(s string) bool {
+	digits, ok := strings.CutPrefix(s, tcgManufacturerCodePrefix)
+	if !ok || len(digits) != tcgManufacturerCodeDigits {
+		return false
+	}
+	for _, d := range digits {
+		if (d < '0' || d > '9') && (d < 'A' || d > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func vtpmSubjectDirectoryAttributes(level, revision int) (pkix.Extension, error) {
 	spec, err := asn1.Marshal(TCGTPMSpecification{Family: "2.0", Level: level, Revision: revision})
 	if err != nil {

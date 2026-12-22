@@ -598,6 +598,11 @@ func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
 		{"bad manufacturer", func(r *VTPMEKRequest) { r.TPMManufacturer = "IBM" }},
 		{"no model", func(r *VTPMEKRequest) { r.TPMModel = "" }},
 		{"no version", func(r *VTPMEKRequest) { r.TPMVersion = "" }},
+		{"blank model", func(r *VTPMEKRequest) { r.TPMModel = " \t" }},
+		{"version not id:", func(r *VTPMEKRequest) { r.TPMVersion = "unknown" }},
+		{"version too short", func(r *VTPMEKRequest) { r.TPMVersion = "id:2019102" }},
+		{"version not hex", func(r *VTPMEKRequest) { r.TPMVersion = "id:2019102G" }},
+		{"version lower-case hex", func(r *VTPMEKRequest) { r.TPMVersion = "id:0000abcd" }},
 		{"no revision", func(r *VTPMEKRequest) { r.TPMSpecRevision = 0 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
