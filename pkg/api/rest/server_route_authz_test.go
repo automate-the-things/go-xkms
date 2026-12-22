@@ -82,6 +82,8 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodPost, "/api/v1/ca/issue", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/revoke", "certs", "revoke"},
 	{http.MethodPost, "/api/v1/ca/crl", "certs", "read"},
+	{http.MethodGet, "/api/v1/ca/offline/requests", "certs", "read"},
+	{http.MethodPost, "/api/v1/ca/offline/import", "certs", "issue"},
 	{http.MethodGet, "/api/v1/ca/revoked/01", "certs", "read"},
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// {http.MethodPost, "/api/v1/ca/tcg/ak", "certs", "issue"},

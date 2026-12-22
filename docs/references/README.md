@@ -1,21 +1,110 @@
 # Reference specifications
 
-> **Status: REFERENCE** · Last verified: 2026-10-16
+> **Status: REFERENCE** · Last verified: 2026-12-21
 > Index of the public specifications kept in `docs/references/` and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
 implementation work does not depend on the publisher's site staying up.
 
-- `TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf` — TCG
-  "TPM 2.0 Keys for Device Identity and Attestation", v1.00 r12. IAK/IDevID
-  key templates, the TCG-CSR-IDEVID enrollment structure, and the identity
-  provisioning strategies `pkg/tpm2` implements (`ParseIdentityProvisioningStrategy`).
-- `TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.10r9_pub.pdf` — the
-  same TCG specification, revision v1.10 r9 (public review draft). Kept
-  alongside v1.00 r12 rather than replacing it: this project's IAK/IDevID
-  code was implemented and is tested against r12, and the two revisions are
-  compared here before any migration, not silently swapped.
+- TCG documents. Every TCG PDF below is the publisher's file, added
+  unmodified with its "Disclaimers, Notices, and License Terms" page in
+  place. Each one's licence page (page ii, or page 1 of the v1.10 and later
+  layout) carries this sentence, which is what allows the copy here (the
+  2017 Provisioning Guidance words it "TCG documents"; its entry quotes it):
+
+  > You may not copy or reproduce the document or distribute it to others
+  > without written permission from TCG, except that you may freely do so for
+  > the purposes of (a) examining or implementing TCG specifications or (b)
+  > developing, testing, or promoting information technology standards and
+  > best practices, so long as you distribute the document with these
+  > disclaimers, notices, and license terms.
+
+  - `TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf` —
+    TCG "TPM 2.0 Keys for Device Identity and Attestation", Version 1.00
+    Revision 12, 8 October 2021, PUBLISHED. PDF added under the licence
+    above. IAK/IDevID key templates, the TCG-CSR-IDEVID enrollment
+    structure, and the identity provisioning strategies `pkg/tpm2`
+    implements (`ParseIdentityProvisioningStrategy`).
+  - `TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.10r9_pub.pdf` —
+    the same TCG specification, Version 1.1 (file revision v1.10 r9),
+    23 April 2025, PUBLISHED (its footer reads "Version 1.1 | 23/04/2025 |
+    PUBLISHED"). PDF added under the licence above. Kept alongside v1.00
+    r12 rather than replacing it: this project's IAK/IDevID code was
+    implemented and is tested against r12, and the two revisions are
+    compared here before any migration, not silently swapped.
+  - `TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.6.pdf` — TCG
+    "EK Credential Profile For TPM Family 2.0; Level 0", Version 2.6,
+    4 December 2024, PUBLISHED. PDF added under the licence above. It
+    governs:
+    - `pkg/ca/profiles.go` EK profile (`NewTCGEndorsementKeyProfile`,
+      `tcgEndorsementKeyUsage`, `tcgEKCertificateExtKeyUsage`) and the EK
+      issuance of `pkg/ca/tcg.go` (`IssueEKCertificate`): §3.2.9 Subject
+      Alternative Name (the TPM manufacturer, model and version
+      directoryName), §3.2.15 Key Usage (keyEncipherment for an RSA EK,
+      keyAgreement for an ECC EK), §3.2.16 Extended Key Usage
+      (tcg-kp-EKCertificate), §3.2.11 Subject Directory Attributes
+      (tcg-at-tpmSpecification), and §2.2 for the endorsement intermediate
+      that signs EK certificates;
+    - `pkg/ca/tcg_vtpm_ek.go` vTPM EK certificate (`VTPMEKIssuer`): §3.2;
+    - the device-attest-01 TPM checks of `pkg/acme/challenges/device-attest-01`,
+      `pkg/acme/client/tpm.go` and `pkg/acme/server/handlers/order_finalize.go`:
+      §3.2.9;
+    - the EK certificate NV indices and default EK templates of
+      `pkg/tpm2` (`provision.go`, `activation_key.go`, `config.go`):
+      §2.2.2 NV Index Handles (Low Range §2.2.2.4: 0x01c00002 RSA 2048,
+      0x01c0000a ECC NIST P256; High Range §2.2.2.5.1: 0x01c00016 ECC NIST
+      P384) and Annex B (Template L-1, B.3.3). That code cites these as
+      "v2.1 §2.2.1.4"; v2.1 is not kept here, and v2.6 §2.2.2 carries the
+      same handle values.
+  - `TCG-Virtualized-Trusted-Platform-Architecture-v1.0-r0.26.pdf` — TCG
+    "Virtualized Trusted Platform Architecture Specification", Specification
+    Version 1.0 Revision 0.26, 27 September 2011, TCG PUBLISHED. PDF added
+    under the licence above. Informative for `pkg/ca/tcg_vtpm_ek.go`
+    (`VTPMEKIssuer`): the vTPM's EK certificate is issued only after the
+    host platform's attestation result affirms (`checkHostResult`), the
+    layered attestation of §4.2.3 Attestation and §4.4 Attestation
+    Components (§4.4.4 Deep Attestation Layer Bindings).
+  - `TCG-Platform-Attribute-Credential-Profile-v1.0-r16.pdf` and
+    `TCG-Platform-Attribute-Credential-Profile-v1.0-r16-Errata-v1.0.pdf` —
+    TCG "Platform Attribute Credential Profile", Specification Version 1.0
+    Revision 16, 16 January 2018, Published, and its Errata Version 1.0,
+    5 February 2018, Published (the current published version and errata
+    on the TCG site). Both PDFs added under the licence above. Its §4
+    ASN.1 module defines tcg-kp-PlatformCertificate (2.23.133.8.2), which
+    `pkg/ca/tcg_oids.go` and `pkg/certstore/types.go`
+    (`OIDTCGKpPlatformCertificate`) name; §3.1.4 Name Attributes gives the
+    platform attributes. The profile defines those platform attributes
+    under tcg-common (2.23.133.5.1.x: tcg-at-platformModel is
+    2.23.133.5.1.4), not the tcg-attribute arc (2.23.133.2.4 to
+    2.23.133.2.6) that `pkg/certstore/types.go` and `pkg/ca/tcg.go` use for
+    tcg-at-platformManufacturer, tcg-at-platformModel and
+    tcg-at-platformVersion.
+  - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
+    Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
+    Published: the TCG guidance on the TPM provisioning roles and the
+    credentials each one issues. PDF added under its own licence page, which
+    reads "You may not copy or reproduce the document or distribute it to
+    others without written permission from TCG, except that you may freely
+    do so for the purposes of (a) examining or implementing TCG documents or
+    (b) developing, testing, or promoting information technology standards
+    and best practices, so long as you distribute the document with these
+    disclaimers, notices, and license terms." It governs:
+    - who creates the EK and its EK certificate: §7.4.1 Endorsement Primary
+      Keys names the EK Creator (the TPM Manufacturer, the Platform
+      Manufacturer or the Platform Owner) and defers the EK template to the
+      EK Credential Profile above; `pkg/ca/tcg.go` (`IssueEKCertificate`)
+      issues as an EK Creator would;
+    - the reserved persistent handles of `pkg/tpm2/types.go` (`ekIndex`
+      0x81010001, `srkIndexRSA2048` 0x81000001, `idevIDKey` 0x81020000) and
+      `pkg/tpm2/config.go` defaults: §7.8 NV Memory, Table 2 (EK 0x81010001,
+      EK Certificate 0x01C00002, SRK 0x81000001, IDevID Key 0x81020000,
+      IDevID Certificate 0x01C90000). `pkg/tpm2/provision.go` also cites
+      Table 2 for 0x81010002 as the ECC EK; Table 2 lists only 0x81010001;
+    - `pkg/tpm2/provision.go` (`Provision`): §11.1 Provisioning the TPM, and
+      §7.6 Golden Measurements;
+    - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
+      (SRK) Templates; IDevID keys: §7.4.2.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
   Bus Device Class: Smart Card CCID", revision 1.10. USB CCID framing used by
   PIV/smart-card integration.

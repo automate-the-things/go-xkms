@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -35,8 +36,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -714,7 +717,9 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 
 	resp, err := t.client.WrapKeyByID(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A wrapping key refused for its size keeps its type, so the
+		// PKCS#11 module reports CKR_WRAPPING_KEY_SIZE_RANGE.
+		return nil, pbconv.RSAKeySizeFromStatus(err)
 	}
 
 	return &transport.WrapKeyByIDResponse{
@@ -1648,6 +1653,11 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 	if t.client == nil {
 		return nil, ErrNotConnected
 	}
+	// The wire carries the reason as int32: a reason it cannot hold is
+	// refused here, never narrowed into another, possibly assigned, reason.
+	if req.Reason < math.MinInt32 || req.Reason > math.MaxInt32 {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.Reason)
+	}
 
 	resp, err := t.client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
 		SerialNumber: req.SerialNumber,
@@ -1677,6 +1687,49 @@ func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLReq
 	return &transport.GenerateCRLResponse{
 		CRLPEM: resp.GetCrlPem(),
 	}, nil
+}
+
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	out := &transport.OfflineSigningRequestsResponse{
+		Requests: make([]transport.OfflineSigningRequest, 0, len(resp.GetRequests())),
+		Awaiting: resp.GetAwaiting(),
+	}
+	if out.Awaiting == nil {
+		out.Awaiting = []string{}
+	}
+	for _, r := range resp.GetRequests() {
+		out.Requests = append(out.Requests, transport.OfflineSigningRequest{CommonName: r.GetCommonName(), CSRPEM: r.GetCsrPem()})
+	}
+	return out, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed, gated
+// on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	resp, err := t.client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
+	if err != nil {
+		return nil, err
+	}
+	awaiting := resp.GetAwaiting()
+	if awaiting == nil {
+		awaiting = []string{}
+	}
+	return &transport.ImportIssuedCAResponse{CommonName: resp.GetCommonName(), Awaiting: awaiting}, nil
 }
 
 // IsRevoked checks if a certificate is revoked by serial number.
@@ -2599,9 +2652,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)
@@ -3019,10 +3075,12 @@ func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsRespon
 		return nil, err
 	}
 
-	return &transport.AlgorithmsResponse{
+	out := &transport.AlgorithmsResponse{
 		Signing:          pbAlgorithmInfosToTransport(resp.GetSigning()),
 		KeyEncapsulation: pbAlgorithmInfosToTransport(resp.GetKeyEncapsulation()),
-	}, nil
+	}
+	pbconv.AlgorithmListsFromProto(resp, out)
+	return out, nil
 }
 
 // pbAlgorithmInfosToTransport converts proto algorithm entries to their

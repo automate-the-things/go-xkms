@@ -119,6 +119,20 @@ type Identity struct {
 	// issuer of every platform EK certificate and is never the selected
 	// issuing CA.
 	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
+
+	// CertificateFile makes the root an offline root (go-xkms#3061): the
+	// path of the root's PEM certificate, whose key never reaches this node.
+	// Only the root identity may set it, and then with no keys. Init stores
+	// the certificate, makes a signing request for each child of the root
+	// and waits until ImportIssuedCA brings the certificates the offline
+	// root signed.
+	CertificateFile string `yaml:"certificate-file,omitempty" json:"certificate_file,omitempty" mapstructure:"certificate-file"`
+}
+
+// IsOfflineRoot reports whether this identity is a root held as a
+// certificate only (CertificateFile set), with its key off this node.
+func (id *Identity) IsOfflineRoot() bool {
+	return id != nil && id.IsRoot && id.CertificateFile != ""
 }
 
 // IdentityPurposeTPMEndorsement is the Identity.Purpose of the TPM
@@ -199,6 +213,15 @@ func (id *Identity) Validate() error {
 	}
 	if id.Valid <= 0 {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "validity period must be positive"}
+	}
+	if id.CertificateFile != "" {
+		if !id.IsRoot {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "only the root identity may set certificate-file"}
+		}
+		if len(id.Keys) != 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root (certificate-file) has no keys on this node"}
+		}
+		return nil
 	}
 	if len(id.Keys) == 0 {
 		return &errs.Joined{Lead: ErrInvalidConfig, Cause: ErrNoKeysConfigured}
@@ -358,6 +381,12 @@ func (c *MultiIdentityCAConfig) Validate() error {
 
 	if err := ValidateExpectedRootSPKI(c.ExpectedRootSPKI); err != nil {
 		return err
+	}
+
+	// An offline root never signs on this node, so it needs an intermediate
+	// to issue and cannot be the selected issuing CA.
+	if c.Identity[0].IsOfflineRoot() && (len(c.Identity) < 2 || c.SelectedCA == 0) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root needs an intermediate and cannot be the selected issuing CA"}
 	}
 
 	// SelectedCA must be valid

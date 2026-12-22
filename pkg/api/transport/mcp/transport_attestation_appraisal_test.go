@@ -29,36 +29,36 @@ import (
 )
 
 // appraisalCalls returns one call per attestation appraisal method, keyed by
-// the MCP tool it must reach.
+// the KeystoreService RPC whose derived MCP tool it must reach.
 func appraisalCalls(ctx context.Context, svc transport.AttestationAppraisalService) map[string]func() error {
 	return map[string]func() error{
-		"attestation.endorsement.put": func() error {
+		"PutAttestationEndorsement": func() error {
 			_, err := svc.PutAttestationEndorsement(ctx, &transport.PutAttestationEndorsementRequest{Name: "root"})
 			return err
 		},
-		"attestation.endorsement.list": func() error {
+		"ListAttestationEndorsements": func() error {
 			_, err := svc.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
 			return err
 		},
-		"attestation.endorsement.delete": func() error {
+		"DeleteAttestationEndorsement": func() error {
 			return svc.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{Name: "root"})
 		},
-		"attestation.reference_values.put": func() error {
+		"PutAttestationReferenceValues": func() error {
 			_, err := svc.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{Name: "golden"})
 			return err
 		},
-		"attestation.reference_values.get": func() error {
+		"GetAttestationReferenceValues": func() error {
 			_, err := svc.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{Name: "golden"})
 			return err
 		},
-		"attestation.reference_values.list": func() error {
+		"ListAttestationReferenceValues": func() error {
 			_, err := svc.ListAttestationReferenceValues(ctx)
 			return err
 		},
-		"attestation.reference_values.delete": func() error {
+		"DeleteAttestationReferenceValues": func() error {
 			return svc.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{Name: "golden"})
 		},
-		"attestation.appraise": func() error {
+		"AppraiseAttestationQuote": func() error {
 			_, err := svc.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
 			return err
 		},
@@ -66,7 +66,7 @@ func appraisalCalls(ctx context.Context, svc transport.AttestationAppraisalServi
 }
 
 // TestAttestationAppraisal_CallsTheTool proves every appraisal method reaches
-// its attestation.* tool.
+// the tool go-qrdb derives from its RPC.
 func TestAttestationAppraisal_CallsTheTool(t *testing.T) {
 	var mu sync.Mutex
 	var last string

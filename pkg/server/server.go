@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
@@ -135,10 +136,20 @@ func noiseStopDrained(stopErr error) bool {
 
 // Server represents the unified xkms server that runs all protocols
 type Server struct {
-	config       *config.Config
-	mu           sync.RWMutex
-	backends     map[string]xkms.Backend
-	keyProviders map[string]types.KeyProvider
+	config *config.Config
+	mu     sync.RWMutex
+	// startOnce runs Start's setup once and startErr holds its result: a
+	// repeated or concurrent Start waits for that setup and returns the same
+	// result, without initialising metrics or starting goroutines again.
+	// Running them twice replaced the metrics resource collector and put a
+	// second metrics server on the listener that Shutdown never stopped.
+	startOnce sync.Once
+	startErr  error
+	// shutdownCalled is set when Shutdown begins, so a later Start reports
+	// ErrServerShutdown instead of the first Start's result.
+	shutdownCalled atomic.Bool
+	backends       map[string]xkms.Backend
+	keyProviders   map[string]types.KeyProvider
 
 	// backendPIN holds the PKCS#11 backend PIN under the resolved
 	// backend_pin strategy (#2262); nil when no PKCS#11 backend is enabled.
@@ -184,7 +195,7 @@ type Server struct {
 	// Protocol servers
 	restServer           *rest.Server
 	moduleREST           *rest.Server
-	moduleRESTOnce       sync.Once
+	moduleRESTMu         sync.Mutex
 	moduleMCP            *mcp.Server
 	moduleMCPOnce        sync.Once
 	unifiedTLS           *unifiedTLSProvider
@@ -438,6 +449,10 @@ type Server struct {
 	// initializeKeyPolicyStore.
 	keyPolicies *keypolicy.Store
 
+	// cryptoPolicies is the crypto-agility policy store. See
+	// initializeCryptoPolicyStore.
+	cryptoPolicies *policystore.Store
+
 	// Health checker
 	healthChecker *qrdbsdk.HealthChecker
 
@@ -580,6 +595,23 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// caAwaitRetryInterval is how often a CA waiting for its offline-signed
+	// certificates retries the TLS server certificate (#3405); zero is
+	// defaultCAAwaitRetryInterval.
+	caAwaitRetryInterval time.Duration
+	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
+	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
+	// (awaitIssuedTLSServerCert).
+	ensureTLSCertFn  func(tlsBootstrapCA, types.StoreType) error
+	upgradeTLSCertFn func(caBundleSource) error
+	// caReadyMu orders Start's CA-bundle publication against the post-import
+	// worker's: caBundlePending is set by Start when the CA was still waiting
+	// for its offline import, and noiseDeferred when the Noise bootstrap
+	// listener was held back for lack of a bundle (#3426).
+	caReadyMu       sync.Mutex
+	caBundlePending bool
+	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
 	shutdownCh       chan struct{}
@@ -1055,6 +1087,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
 	}
 
+	// Initialize the crypto-agility policy store
+	if err := s.initializeCryptoPolicyStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "crypto policy store", Err: err}
+	}
+
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
 	appraiserService, _ := xkms.Get()
@@ -1167,6 +1206,9 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
 			svc.SetCeremonyUsers(s.ceremonyUsers())
+			if node := s.qrdbNode; node != nil {
+				svc.SetFirstAdminUsers(nodeFirstAdminUsers(node))
+			}
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -1291,6 +1333,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
 	if invite, err := compose.BuildInviteStore(s.createStorage); err != nil {
@@ -1999,23 +2042,22 @@ func (s *Server) QRDBUserStore() *auth.QRDBUserStore {
 	if s.qrdbNode == nil {
 		return auth.NewQRDBUserStore(s.qrdbClient.Users())
 	}
-	return auth.NewQRDBServiceUserStore(nodeCertUsers{node: s.qrdbNode})
+	return auth.NewNodeServiceUserStore(nodeCertUsers(s.qrdbNode))
 }
 
-// nodeCertUsers resolves certificates through the embedded node's user
-// service, read at each lookup: the node publishes the service only once it
-// has completed boot, which a sealed node does after it is unsealed.
-type nodeCertUsers struct {
-	node *qrdbnode.Node
-}
-
-// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
-func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
-	users := n.node.UserService()
-	if users == nil {
-		return nil, ErrQRDBNodeNotServing
+// nodeCertUsers returns the embedded node's user service, read at each
+// lookup: the node publishes the service only once it has completed boot,
+// which a sealed node does after it is unsealed. A lookup before then fails
+// with ErrQRDBNodeNotServing. A module host passes the same function as
+// rest.HostConfig.CertUserService.
+func nodeCertUsers(node *qrdbnode.Node) func() auth.CertUserResolver {
+	return func() auth.CertUserResolver {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
-	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
 // ceremonyUsers returns the function giving the tenant-confined user
@@ -2044,6 +2086,20 @@ func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) fun
 			}
 			return users
 		}, fallback)
+	}
+}
+
+// nodeFirstAdminUsers returns the embedded node's user service, read at each
+// tenant create, as the one a new tenant's first admin is created through;
+// it gives nil while the node has not published the service. The node is
+// captured at wiring, as ceremonyUsers captures it.
+func nodeFirstAdminUsers(node *qrdbnode.Node) func() xkms.FirstAdminUserService {
+	return func() xkms.FirstAdminUserService {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
 }
 
@@ -2119,6 +2175,24 @@ func (s *Server) initializeKeyPolicyStore() error {
 	}
 	s.keyPolicies = store
 	s.logger.Info("xkms feature on", "feature", compose.FeatureKeyPolicies)
+	return nil
+}
+
+// initializeCryptoPolicyStore builds the crypto-agility policy store over
+// the embedded node's service principal. Every key verb checks its policies
+// (SPEC crypto-agility), so it is always built: a daemon that cannot open
+// it does not start, rather than serve every key unrestricted.
+func (s *Server) initializeCryptoPolicyStore() error {
+	daos, err := s.daoFactory(policystore.DatabaseName)
+	if err != nil {
+		return err
+	}
+	store, err := compose.BuildCryptoPolicyStore(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "crypto policy storage", Err: err}
+	}
+	s.cryptoPolicies = store
+	s.logger.Info("xkms feature on", "feature", compose.FeatureCryptoPolicies)
 	return nil
 }
 
@@ -2572,7 +2646,16 @@ func (s *Server) initializeCA() error {
 	if len(s.config.CA.Identity) == 0 {
 		return ErrCANoIdentities
 	}
+	// The TLS server certificate lives in the issuing identity's backend
+	// under an offline root, which has no key here (#3403, #3405):
+	// buildTLSConfig reads it from the selected issuing identity, so the
+	// bootstrap writes it there too.
 	keystoreType := s.config.CA.Identity[0].GetStoreType()
+	if s.config.CA.Identity[0].IsOfflineRoot() {
+		if issuing := s.config.CA.IssuingIdentity(); issuing != nil {
+			keystoreType = issuing.GetStoreType()
+		}
+	}
 	var clusterBackend xkms.Backend
 	if s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: the cluster CA key custody strategy resolves this
@@ -2632,6 +2715,12 @@ func (s *Server) initializeCA() error {
 		AuditLogger:     s.auditLogger,
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and BuildCA warns so on s.logger (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}
@@ -2656,20 +2745,142 @@ func (s *Server) initializeCA() error {
 		// Boot-time issuance writes the key + certificate into the
 		// replicated store; on a cluster this races the initial leader
 		// election, so not-leader failures are retried (leader_retry.go).
-		if err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
+		err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
 			return s.ensureTLSServerCert(trustedCA, keystoreType)
-		}); err != nil {
+		})
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			// An offline root's hierarchy waits for its signed certificates
+			// (#3405): the daemon keeps running on the unified listener's
+			// bootstrap certificate so the operator can reach `ca requests`
+			// and `ca import`, and the CA-issued server certificate is
+			// issued and swapped in once the import completes.
+			s.logger.Warn("CA awaits its offline-signed certificates; serving the bootstrap TLS certificate until they are imported",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
+			return nil
+		}
+		if err != nil {
 			return &ErrTLSCertOp{Operation: "ensure TLS server certificate", Err: err}
 		}
 		// Swap the CA-issued certificate into the unified API server's
 		// rotating provider; until now it served the bootstrap material.
 		if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
-			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+			// A transient failure must not leave the bootstrap certificate
+			// serving until restart (#3426): the worker retries.
+			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
 				slog.Any("error", err))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
 		}
 	}
 
 	return nil
+}
+
+// defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
+const defaultCAAwaitRetryInterval = 5 * time.Second
+
+// awaitIssuedTLSServerCert issues the CA-backed TLS server certificate once an
+// offline root's hierarchy is imported (#3405), then swaps it into the unified
+// listener, which serves its bootstrap certificate until then. It retries on
+// an interval until the provider has accepted the CA-issued certificate or the
+// server shuts down: a failed issuance and a failed installation are both
+// retried (#3426). The import itself, on this node or another, is what makes
+// the issuance succeed. Once installed, the CA bundle is published to its
+// consumers (GET /v1/ca/bootstrap, the Noise bootstrap listener).
+func (s *Server) awaitIssuedTLSServerCert(trustedCA ca.TrustedCA, keystoreType types.StoreType) {
+	interval := s.caAwaitRetryInterval
+	if interval <= 0 {
+		interval = defaultCAAwaitRetryInterval
+	}
+	ensure := s.ensureTLSCertFn
+	if ensure == nil {
+		ensure = s.ensureTLSServerCert
+	}
+	upgrade := s.upgradeTLSCertFn
+	if upgrade == nil {
+		upgrade = s.upgradeUnifiedTLSCert
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		issued := false
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if !issued {
+				err := ensure(trustedCA, keystoreType)
+				if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+					continue
+				}
+				if err != nil {
+					s.logger.Warn("TLS server certificate not issued after the CA import; retrying",
+						slog.Any("error", err))
+					continue
+				}
+				issued = true
+			}
+			var bundle caBundleSource
+			if trustedCA != nil {
+				bundle = trustedCA
+			}
+			if err := upgrade(bundle); err != nil {
+				s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
+					slog.Any("error", err))
+				continue
+			}
+			if !s.publishPendingCABundle() {
+				s.logger.Warn("CA bundle not yet published after the CA import; retrying")
+				continue
+			}
+			s.logger.Info("CA import complete: TLS server certificate issued",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			return
+		}
+	}()
+}
+
+// publishCAInstanceBundler publishes the CA's bundle to the REST bootstrap
+// route, the gRPC/Noise bundler and GET /v1/ca/bootstrap. It reports whether
+// a bundler was published.
+func (s *Server) publishCAInstanceBundler() bool {
+	bundler, err := newCAInstanceBundler(s.ca)
+	if err != nil {
+		s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+		return false
+	}
+	rest.SetCABundler(bundler)
+	s.grpcCABundler = bundler
+	s.bootstrapBundler.Store(bundler)
+	s.logger.Info("CA bundler initialized from CA instance")
+	return true
+}
+
+// publishPendingCABundle completes what Start deferred while the CA waited
+// for its offline import (#3426): it publishes the CA bundle and starts the
+// Noise bootstrap listener Start held back. Nothing is pending when Start
+// found the CA ready, or has not run yet (Start then publishes itself). It
+// reports false while the publication is still pending.
+func (s *Server) publishPendingCABundle() bool {
+	s.caReadyMu.Lock()
+	defer s.caReadyMu.Unlock()
+	if !s.caBundlePending {
+		return true
+	}
+	if s.ca == nil || !s.ca.IsInitialized() || !s.publishCAInstanceBundler() {
+		return false
+	}
+	s.caBundlePending = false
+	if s.noiseDeferred && s.ctx.Err() == nil {
+		s.noiseDeferred = false
+		s.wg.Add(1)
+		go s.startNoiseBootstrap()
+	}
+	return true
 }
 
 // caStorage opens the CA's named store (serials, revocations) for
@@ -2927,8 +3138,33 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
-// Start starts all enabled protocol servers
+// ErrServerShutdown is returned by Start once Shutdown has been called: a
+// server is not restarted after Shutdown.
+var ErrServerShutdown = errors.New("server: start after shutdown")
+
+// Start starts all enabled protocol servers. The setup runs once: a repeated
+// or concurrent call waits until the first call's setup has finished and
+// returns that call's result. A failed first Start is final: later calls
+// return the same error and never retry the setup; build a new Server to try
+// again. A panic during the setup is recovered and returned as the error.
+// Start after Shutdown returns ErrServerShutdown.
 func (s *Server) Start() error {
+	if s.shutdownCalled.Load() {
+		return ErrServerShutdown
+	}
+	s.startOnce.Do(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.startErr = fmt.Errorf("server: start panicked: %v", r)
+			}
+		}()
+		s.startErr = s.start()
+	})
+	return s.startErr
+}
+
+// start is Start's setup, run once per server by Start.
+func (s *Server) start() error {
 	s.logger.Info("Starting xkms server...")
 
 	// Initialize CA bundler from TLS configuration so REST, gRPC, and Noise
@@ -2943,17 +3179,18 @@ func (s *Server) Start() error {
 			s.bootstrapBundler.Store(bundler)
 			s.logger.Info("CA bundler initialized from TLS CA file", "ca_file", s.config.TLS.CAFile)
 		}
-	} else if s.config.TLS.Enabled && s.ca != nil && s.ca.IsInitialized() {
-		// When using CA-backed TLS (no CAFile), create bundler from the CA instance
-		bundler, err := newCAInstanceBundler(s.ca)
-		if err != nil {
-			s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+	} else if s.config.TLS.Enabled && s.ca != nil {
+		// When using CA-backed TLS (no CAFile), create bundler from the CA
+		// instance. A CA still waiting for its offline import publishes its
+		// bundle, and starts a held-back Noise listener, once the import
+		// completes (publishPendingCABundle, #3426).
+		s.caReadyMu.Lock()
+		if s.ca.IsInitialized() {
+			s.publishCAInstanceBundler()
 		} else {
-			rest.SetCABundler(bundler)
-			s.grpcCABundler = bundler
-			s.bootstrapBundler.Store(bundler)
-			s.logger.Info("CA bundler initialized from CA instance")
+			s.caBundlePending = true
 		}
+		s.caReadyMu.Unlock()
 	}
 
 	// Initialize metrics if enabled
@@ -3004,8 +3241,18 @@ func (s *Server) Start() error {
 
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
-		s.wg.Add(1)
-		go s.startNoiseBootstrap()
+		// A CA still waiting for its offline import has no bundle to serve
+		// yet: the listener starts once publishPendingCABundle publishes it
+		// (#3426), instead of exiting now for lack of a bundler.
+		s.caReadyMu.Lock()
+		if s.caBundlePending {
+			s.noiseDeferred = true
+			s.caReadyMu.Unlock()
+		} else {
+			s.caReadyMu.Unlock()
+			s.wg.Add(1)
+			go s.startNoiseBootstrap()
+		}
 	}
 
 	// Start metrics server if enabled
@@ -3124,21 +3371,29 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 		return nil
 	}
 
-	s.moduleRESTOnce.Do(func() {
-		cfg, err := s.buildRESTConfig()
+	// A failed build is retried on the next request rather than spent once:
+	// a transient failure must not leave the module surface answering 503
+	// for the life of the daemon (#3426).
+	s.moduleRESTMu.Lock()
+	defer s.moduleRESTMu.Unlock()
+	s.mu.Lock()
+	built := s.moduleREST != nil
+	s.mu.Unlock()
+	if !built {
+		cfg, err := s.buildRESTConfigTLS(false)
 		if err != nil {
-			s.logger.Error("module REST binding: config build failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: config build failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		srv, err := rest.NewServer(cfg)
 		if err != nil {
-			s.logger.Error("module REST binding: server construction failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		s.mu.Lock()
 		s.moduleREST = srv
 		s.mu.Unlock()
-	})
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3153,6 +3408,15 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 // (startREST) and the unified-API-server ServiceModule's lazy REST binding
 // (pkg/apimodule), so both surfaces are built from identical wiring.
 func (s *Server) buildRESTConfig() (*rest.Config, error) {
+	return s.buildRESTConfigTLS(true)
+}
+
+// buildRESTConfigTLS is buildRESTConfig with the listener TLS configuration
+// optional. The unified-API-server module binding (ModuleRESTServer) never
+// listens: the unified listener terminates TLS, so its handlers bind without
+// a server certificate, which an offline-root CA has not issued until its
+// import completes (#3426).
+func (s *Server) buildRESTConfigTLS(withTLS bool) (*rest.Config, error) {
 	restConfig := &rest.Config{
 		Host:            s.config.Server.Host,
 		Port:            s.config.Server.RESTPort,
@@ -3278,7 +3542,7 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	}
 
 	// Add TLS config if enabled
-	if s.config.TLS.Enabled {
+	if withTLS && s.config.TLS.Enabled {
 		tlsConfig, err := s.buildTLSConfig()
 		if err != nil {
 			return nil, err
@@ -4009,6 +4273,7 @@ func (s *Server) Shutdown() error {
 	// bootstrap server and could destroy the same protected key twice. Now
 	// the first caller performs the shutdown and everyone receives its
 	// result.
+	s.shutdownCalled.Store(true)
 	s.shutdownOnce.Do(func() { s.shutdownErr = s.shutdown() })
 	return s.shutdownErr
 }
