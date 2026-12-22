@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Build the three published binaries from the checked-out release commit.
+# Run in the digest-pinned Go container with --install-deps for standard legs.
+set -euo pipefail
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    echo "Usage: $0 {amd64|arm64} {standard|fips} output-dir [--install-deps]" >&2
+    exit 2
+fi
+arch=$1
+variant=$2
+output=$3
+case "$arch" in
+    amd64|arm64) ;;
+    *) echo "Unsupported release architecture: $arch" >&2; exit 2 ;;
+esac
+case "$variant" in
+    standard|fips) ;;
+    *) echo "Unsupported release variant: $variant" >&2; exit 2 ;;
+esac
+if [[ $# == 4 && $4 != --install-deps ]]; then
+    echo "Unknown option: $4" >&2
+    exit 2
+fi
+
+export GOOS=linux GOARCH="$arch" TZ=UTC LC_ALL=C
+export SOURCE_DATE_EPOCH
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+commit=$(git rev-parse HEAD)
+version=$(<VERSION)
+[[ -n "$version" ]]
+build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+
+if [[ "$variant" == fips ]]; then
+    export GOFIPS140=v1.0.0
+    cgo=0
+    tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go
+else
+    export GOFIPS140=off
+    cgo=1
+    tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
+    if [[ ${4:-} == --install-deps ]]; then
+        apt-get update
+        apt-get install -y --no-install-recommends ca-certificates file git build-essential pkg-config
+        if [[ "$arch" == arm64 ]]; then
+            dpkg --add-architecture arm64
+            apt-get update
+            apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu \
+                libtss2-dev:arm64 libicu-dev:arm64 libusb-1.0-0-dev:arm64 libssl-dev:arm64
+        else
+            apt-get install -y --no-install-recommends \
+                libtss2-dev libicu-dev libusb-1.0-0-dev libssl-dev
+        fi
+    fi
+    if [[ "$arch" == arm64 ]]; then
+        export CC=aarch64-linux-gnu-gcc
+    fi
+fi
+
+# Keep the legacy lowercase stamps for workflow_dispatch repair of older tags.
+# The linker ignores variables absent from the selected main package.
+stamps="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$build_date"
+stamps+=" -X main.version=$version -X main.commit=$commit -X main.date=$build_date"
+stamps+=" -s -w"
+ldflags=$stamps
+if [[ "$cgo" == 1 ]]; then
+    ldflags+=" -linkmode external -extldflags '-static'"
+fi
+
+mkdir -p "$output"
+for binary in xkmsctl xkmsd; do
+    CGO_ENABLED="$cgo" go build -trimpath -buildvcs=false -ldflags="$ldflags" -tags="$tags" \
+        -o "$output/$binary" "./cmd/$binary"
+done
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$stamps" -tags=kubernetes \
+    -o "$output/xkms-kubernetes-kms" ./cmd/xkms-kubernetes-kms
+
+chmod 755 "$output/xkmsctl" "$output/xkmsd" "$output/xkms-kubernetes-kms"
