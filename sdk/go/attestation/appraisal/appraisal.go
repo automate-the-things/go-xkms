@@ -101,6 +101,7 @@ type (
 	HostAppraisal        = xkmsappraisal.HostAppraisal
 	ContainerEvidence    = xkmsappraisal.ContainerEvidence
 	PCRDivergence        = xkmsappraisal.PCRDivergence
+	IMAMeasurements      = xkmsappraisal.IMAMeasurements
 	StageClaim           = xkmsappraisal.StageClaim
 	StageList            = xkmsappraisal.StageList
 )
@@ -118,6 +119,7 @@ const (
 	AppraisalCheckAndroidKey    = xkmsappraisal.AppraisalCheckAndroidKey
 	AppraisalCheckEKCertificate = xkmsappraisal.AppraisalCheckEKCertificate
 	AppraisalCheckLaunchLog     = xkmsappraisal.AppraisalCheckLaunchLog
+	AppraisalCheckIMALog        = xkmsappraisal.AppraisalCheckIMALog
 
 	// The classes of a boot-stage claim.
 	StageMeasured = xkmsappraisal.StageMeasured
@@ -161,6 +163,7 @@ var (
 	ReplayMeasurementLog    = xkmsappraisal.ReplayMeasurementLog
 	VerifyMeasurementLog    = xkmsappraisal.VerifyMeasurementLog
 	LaunchMeasurementRecord = xkmsappraisal.LaunchMeasurementRecord
+	CheckIMALogAcknowledged = xkmsappraisal.CheckIMALogAcknowledged
 )
 
 // Attestation results recording.
@@ -237,6 +240,8 @@ var (
 	ErrResultsConfig               = xkmsappraisal.ErrResultsConfig
 	ErrResultContended             = xkmsappraisal.ErrResultContended
 	ErrMeasurementRegisterNotReset = xkmsappraisal.ErrMeasurementRegisterNotReset
+	ErrIMALogIgnored               = xkmsappraisal.ErrIMALogIgnored
+	ErrIMALogVerdictContradicted   = xkmsappraisal.ErrIMALogVerdictContradicted
 	ErrResultExists                = xkmsappraisal.ErrResultExists
 	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
 )

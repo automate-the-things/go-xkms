@@ -118,6 +118,8 @@ func (m *Module) restServer() (*rest.Server, error) {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
 	hc.CeremonyUserService = m.ceremonyUserService
+	// PIV login's certificate user lookup only (go-xkms#3591).
+	hc.CertUserService = m.certUserService
 	// Tenant passkeys live in the tenant's own store behind its barrier,
 	// resolved through the host's tenant store resolver (WithTenantStores).
 	if m.resolveTenantStores != nil {
@@ -182,11 +184,18 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	}
 
 	deps := compose.Deps{
-		Service:             x,
-		PIN:                 m.pinBackend,
-		PlatformSealer:      m.platformSealer,
-		CredentialStrategy:  m.credentialStrategy,
-		CA:                  m.caConfig,
+		Service:            x,
+		PIN:                m.pinBackend,
+		PlatformSealer:     m.platformSealer,
+		CredentialStrategy: m.credentialStrategy,
+		CA:                 m.caConfig,
+		// A host that gave WithCAIssuanceLog gets logged issuance. Any
+		// other takes the internal opt-out, never set from configuration,
+		// and issues without a transparency log entry (#2661) until the
+		// slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes it.
+		CAIssuanceLog:       m.caIssuanceLog,
+		CAUnloggedIssuance:  m.caIssuanceLog == nil,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),

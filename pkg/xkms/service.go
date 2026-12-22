@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -38,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -117,6 +119,10 @@ type XKMSService struct {
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
 	users qrdbtransport.UserClient
+	// firstAdminUsers returns the embedded node's user service a new
+	// tenant's first admin is created through (SetFirstAdminUsers); nil when
+	// none is wired, and then the admin goes through users.
+	firstAdminUsers func() FirstAdminUserService
 	// ceremonyUsers returns the tenant-confined user client of invitation
 	// redemption; nil uses users.
 	ceremonyUsers func(tenantID string) qrdbtransport.UserClient
@@ -131,10 +137,14 @@ type XKMSService struct {
 	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
-	devices         subsystem[*devicereg.Registry]
-	peerEvidence    subsystem[*peergate.Collector]
-	appraiser       subsystem[*appraisal.Appraiser]
-	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	cryptoPolicies  subsystem[*policystore.Store]
+	// cryptoPolicyFault is why the crypto policy store could not be built;
+	// nil while it was, or was never asked for.
+	cryptoPolicyFault atomic.Pointer[error]
+	devices           subsystem[*devicereg.Registry]
+	peerEvidence      subsystem[*peergate.Collector]
+	appraiser         subsystem[*appraisal.Appraiser]
+	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
 	webauthnService atomic.Pointer[webauthn.Service]
@@ -262,7 +272,16 @@ type XKMSService struct {
 	// yields a link with no origin, and empty TTL bounds fall back to
 	// qrdbsdk.DefaultInviteTTL and a 7-day cap (see effectiveInviteTTL).
 	inviteConfig InviteConfig
+
+	// tenantCAKeys holds tenant CA keys and certificates in a backend,
+	// addressed by tenant and CA identifier. pkg/server builds one instance
+	// and hands the same one to ACME, the tenant admin service and this
+	// service (SetTenantCAKeys). Nil until set.
+	tenantCAKeys atomic.Pointer[tenantCAKeysHolder]
 }
+
+// tenantCAKeysHolder boxes the kms.TenantCAKeys interface for atomic.Pointer.
+type tenantCAKeysHolder struct{ keys kms.TenantCAKeys }
 
 // ServiceConfig configures the xkms service
 type ServiceConfig struct {
@@ -364,6 +383,26 @@ func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.loa
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
+
+// SetTenantCAKeys hands the service the server's tenant CA key service, the
+// one that holds every tenant CA key in a backend. A nil keys clears it.
+func (s *XKMSService) SetTenantCAKeys(keys kms.TenantCAKeys) {
+	if keys == nil {
+		s.tenantCAKeys.Store(nil)
+		return
+	}
+	s.tenantCAKeys.Store(&tenantCAKeysHolder{keys: keys})
+}
+
+// TenantCAKeys returns the tenant CA key service set by SetTenantCAKeys, or
+// nil when none is set.
+func (s *XKMSService) TenantCAKeys() kms.TenantCAKeys {
+	h := s.tenantCAKeys.Load()
+	if h == nil {
+		return nil
+	}
+	return h.keys
+}
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
 func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }

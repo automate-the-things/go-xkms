@@ -321,6 +321,10 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		return nil, err
 	}
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := v.ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := v.ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
@@ -374,7 +378,7 @@ func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec) (*x509.C
 	if !evidence.HasVirtualTPMPolicy(cert) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
-	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
+	if err := v.ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
 	return cert, nil
