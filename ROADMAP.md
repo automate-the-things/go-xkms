@@ -208,9 +208,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
 - **pq-cloud-hsm** — the post-quantum keys of cloud key services and PKCS#11 v3.2 tokens — [#3515](../../issues/3515) — open
-- **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets — [#3496](../../issues/3496) — open
-- **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594) — open
-- **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, for the domain proof, DNS-01, CAA, DANE and plugin egress — [#3595](../../issues/3595) — open
+- **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets, listing included — [#3496](../../issues/3496) — open
+- **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594), [docs/plans/3594.md](docs/plans/3594.md) — open
+- **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — open
 - **pin-management** — one PIN generator beside the password generator, exported in `sdk/go`, for go-xkey's setup wizard — [#3597](../../issues/3597) — open
 - **key-custody-claims** — where each key is stored, by proof — [#3498](../../issues/3498) — open
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
