@@ -225,3 +225,25 @@ func TestPublisherOrder_FinalizeRefusesOtherNames(t *testing.T) {
 		})
 	}
 }
+
+// A CSR the publisher profile refuses, here the authorized common name with
+// no subjectAltName, is a badCSR before the order moves: the order stays
+// ready, so the client retries with a corrected CSR and no new DNS-01.
+func TestPublisherOrder_FinalizeRefusesCorrectableCSRAndStaysReady(t *testing.T) {
+	service := setupPublisherService(t)
+	key, account := svidAccount(t, service, "")
+	resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
+	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+	orderID := orderIDFromLocation(t, resp)
+	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
+
+	resp = postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: publisherTestName},
+	})
+	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "badCSR")
+
+	order, _ := orderAuthzs(t, service, account.ID, orderID)
+	assert.Equal(t, common.StatusReady, order.Status, "a correctable CSR must not invalidate the order")
+	assert.Empty(t, order.Certificate)
+}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -134,6 +135,19 @@ func publisherOrderProblem(err error) *entities.Error {
 	default:
 		return common.Unauthorized(err.Error())
 	}
+}
+
+// publisherCSRProblem checks csr against the publisher profile's request
+// rules and returns a badCSR problem when it fails them, or nil.
+func publisherCSRProblem(csr *x509.CertificateRequest) *entities.Error {
+	validator, ok := ca.NewPublisherProfile().(ca.CSRValidator)
+	if !ok {
+		return common.ServerInternal("the publisher profile does not validate requests")
+	}
+	if err := validator.ValidateCSR(csr); err != nil {
+		return common.BadCSR("publisher certificate request: " + err.Error())
+	}
+	return nil
 }
 
 // publisherFinalizeName re-reads a publisher order's name and refuses unless

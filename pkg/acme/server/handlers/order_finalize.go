@@ -797,6 +797,15 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, common.MalformedError("CSR does not match order identifiers", nil))
 		return
 	}
+	// The publisher profile's CSR rules are checked here, before the order
+	// moves, so a correctable request is a badCSR the client may retry
+	// rather than an order failed after its DNS-01 validation.
+	if publisherName != "" {
+		if problem := publisherCSRProblem(csr); problem != nil {
+			writeError(w, problem)
+			return
+		}
+	}
 
 	// An endorse-01 CSR must also assert the TPM's manufacturer code for the
 	// EK certificate to record. Checked here, before the order moves, so a
