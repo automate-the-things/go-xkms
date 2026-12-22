@@ -227,6 +227,39 @@ func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
 	assert.Equal(t, string(types.SigECDSAWithSHA256), byUse[string(cryptoagility.UseTransparencyLogSignature)])
 }
 
+
+// TestAlgorithms_IssuerSignatureOfAKMSIssuerOutsideTheBackends: a tenant
+// issuer held in a KMS outside the backends (an Ed25519 CA beside an
+// ECDSA-only inventory) still lists, and defaults to, the signature its
+// own key makes, under both policies (finding 7 of #3319 round 16).
+func TestAlgorithms_IssuerSignatureOfAKMSIssuerOutsideTheBackends(t *testing.T) {
+	issuer := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmEd25519)}
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}},
+	}, Signatures: []string{string(types.SigECDSAWithSHA256)}}
+	issuerUse := func(tenantPolicy *cryptoagility.Policy) types.AllowedUse {
+		t.Helper()
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, tenantPolicy, issuer, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
+				return u
+			}
+		}
+		t.Fatal("no issuer use")
+		return types.AllowedUse{}
+	}
+	u := issuerUse(nil)
+	assert.Contains(t, u.Allowed, string(types.SigEd25519), "the issuer's own signature")
+	assert.Contains(t, u.Allowed, string(types.SigECDSAWithSHA256), "the declared keys' signatures stay")
+	assert.Equal(t, string(types.SigEd25519), u.Default)
+
+	u = issuerUse(&cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseCertificateIssuerSignature,
+		Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(types.SigEd25519)}}}}})
+	assert.NotContains(t, u.Allowed, string(types.SigEd25519), "the tenant policy applies to the issuer's signature")
+	assert.Empty(t, u.Default)
+}
+
 // TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey: on an ECDSA-only
 // deployment no key-service wrap is offered, though a keyless rating
 // would admit RSA-OAEP under a hypothetical RSA-4096 key; a backend's
@@ -555,9 +588,15 @@ func TestAlgorithms_KeyDerivedDefaultIsInTheAllowedList(t *testing.T) {
 	got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, p256CA, p256CA)
 	require.NoError(t, err)
 	for _, u := range got.Uses {
-		if u.Use == string(cryptoagility.UseCertificateIssuerSignature) {
-			assert.Empty(t, u.Default, "an undeclared P-256 CA key: no default")
-			assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, u.Allowed)
+		switch u.Use {
+		case string(cryptoagility.UseCertificateIssuerSignature):
+			// The CA signs with its own key wherever it is held (a tenant
+			// KMS outside the backends): its signature is listed and is
+			// the default (finding 7 of #3319 round 16).
+			assert.Equal(t, string(types.SigECDSAWithSHA256), u.Default, "the P-256 CA key's own signature")
+			assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384)}, u.Allowed)
+		case string(cryptoagility.UseTransparencyLogSignature):
+			assert.Empty(t, u.Default, "an undeclared P-256 log key: no default")
 		}
 	}
 }

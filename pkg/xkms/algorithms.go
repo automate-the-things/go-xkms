@@ -236,6 +236,12 @@ func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagilit
 		default:
 			allowed, err = declaredSignerSignatures(use, allowed, operator, tenantPolicy, keys)
 		}
+		if err == nil && use == cryptoagility.UseCertificateIssuerSignature && issuer != nil {
+			// The issuer may be a tenant CA in a KMS outside the
+			// backends of resp: the signatures its own key makes, as
+			// both policies allow them, are this use's too.
+			allowed, err = withIssuerSignatures(allowed, operator, tenantPolicy, issuer)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -382,6 +388,27 @@ func declaredSignerSignatures(use cryptoagility.Use, allowed cryptoagility.Set, 
 		for n := range ok {
 			out[n] = struct{}{}
 		}
+	}
+	return out, nil
+}
+
+
+// withIssuerSignatures adds to allowed the issuer signatures
+// (issuerSignatures) that issuer, the key of the CA that signs the
+// tenant's certificates, makes and the operator and tenant policies allow
+// under it: the CA signs with its own key, wherever that key is held, so
+// a backend inventory without its key shape removes none of them.
+func withIssuerSignatures(allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, issuer *cryptoagility.Key) (cryptoagility.Set, error) {
+	own, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenantPolicy, issuer)
+	if err != nil {
+		return nil, err
+	}
+	out := make(cryptoagility.Set, len(allowed)+len(own))
+	for n := range allowed {
+		out[n] = struct{}{}
+	}
+	for n := range own {
+		out[n] = struct{}{}
 	}
 	return out, nil
 }
