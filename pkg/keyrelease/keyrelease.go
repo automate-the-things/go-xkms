@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -237,7 +238,7 @@ const releaseLockStripes = 64
 // of one tenant's key are taken one at a time, so a key's usage limit is
 // checked and its use counted as one step.
 type Releaser struct {
-	registry *Registry
+	registry *format.Registry
 	nonces   Nonces
 	records  Records
 	audit    AuditSink
@@ -304,7 +305,7 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 // every decision to audit. The allowed
 // sets default to the contract's defaults for the key release wrap and the
 // evidence binding digest.
-func NewReleaser(registry *Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
+func NewReleaser(registry *format.Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
 		return nil, ErrNilRegistry
@@ -662,12 +663,15 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	// 9. The log holds no policy exception since boot; no field of the
 	// condition turns this off. An empty list is proof only from a log that
 	// replays, starts at boot and is in a format registered as one that
-	// records policy exceptions; any other log is refused.
+	// starts at boot and records policy exceptions; any other log is
+	// refused.
 	switch {
 	case !a.LogReplayed():
 		return decision{}, refuse(ErrPolicyExceptionPresent, "log does not replay")
 	case !a.LogFromBoot():
 		return decision{}, refuse(ErrPolicyExceptionPresent, "log does not start at boot")
+	case !r.registry.StartsAtBoot(a.LogFormat()):
+		return decision{}, refuse(ErrPolicyExceptionPresent, "log format does not start at boot")
 	case !r.registry.RecordsExceptions(a.LogFormat()):
 		return decision{}, refuse(ErrPolicyExceptionPresent, "log format does not record exceptions")
 	case len(a.PolicyExceptions()) > 0:
