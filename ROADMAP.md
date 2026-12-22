@@ -117,6 +117,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Next
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
 - **unified-login** — one go-qrdb login ceremony for every sign-in method, one session issuer per node, one credential assurance policy — [#3463](../../issues/3463) — open
 - **vtpm-instances** — The vTPM Manager runs named instances beside tenant vTPMs, in server or QEMU control mode. — [#2888](../../issues/2888) — open (owner ruling 1968)
 - **vtpm-ek-issuance** — The endorsement intermediate issues a vTPM EK certificate only with a fresh, affirming result for the requesting host and a passed residency challenge. — [#2889](../../issues/2889) — open (owner ruling 1968)
