@@ -33,39 +33,39 @@ import (
 // ca.ProfileNamePublisher, and the certificate is issued under that profile.
 
 var (
-	// ErrPublisherIdentifierRequired is returned when a publisher order does
+	// errPublisherIdentifierRequired is returned when a publisher order does
 	// not name exactly one DNS identifier.
-	ErrPublisherIdentifierRequired = errors.New("handlers: a publisher order names exactly one dns identifier")
+	errPublisherIdentifierRequired = errors.New("handlers: a publisher order names exactly one dns identifier")
 
-	// ErrPublisherWildcard is returned when a publisher order names a
+	// errPublisherWildcard is returned when a publisher order names a
 	// wildcard: a publisher is one name, the name its DNS-01 proves.
-	ErrPublisherWildcard = errors.New("handlers: a publisher order names no wildcard")
+	errPublisherWildcard = errors.New("handlers: a publisher order names no wildcard")
 
-	// ErrPublisherIdentifierInvalid is returned when a publisher order's DNS
+	// errPublisherIdentifierInvalid is returned when a publisher order's DNS
 	// name is not in canonical form: lower case, no trailing dot.
-	ErrPublisherIdentifierInvalid = errors.New("handlers: the publisher dns name is not canonical")
+	errPublisherIdentifierInvalid = errors.New("handlers: the publisher dns name is not canonical")
 
-	// ErrPublisherDNS01Unavailable is returned when no dns-01 challenge can
+	// errPublisherDNS01Unavailable is returned when no dns-01 challenge can
 	// be offered for a publisher order's name.
-	ErrPublisherDNS01Unavailable = errors.New("handlers: no dns-01 challenge can be offered for the publisher name")
+	errPublisherDNS01Unavailable = errors.New("handlers: no dns-01 challenge can be offered for the publisher name")
 
-	// ErrPublisherNotDNS01Validated is returned at finalization when a
+	// errPublisherNotDNS01Validated is returned at finalization when a
 	// publisher order's name was not validated by a dns-01 challenge.
-	ErrPublisherNotDNS01Validated = errors.New("handlers: the publisher name was not validated by dns-01")
+	errPublisherNotDNS01Validated = errors.New("handlers: the publisher name was not validated by dns-01")
 )
 
 // publisherIdentifier reads the one DNS name a publisher order names and
 // checks that it is a single, canonical, non-wildcard name.
 func publisherIdentifier(identifiers []entities.ACMEIdentifier) (string, error) {
 	if len(identifiers) != 1 || identifiers[0].Type != common.AuthzTypeDNS {
-		return "", ErrPublisherIdentifierRequired
+		return "", errPublisherIdentifierRequired
 	}
 	name := identifiers[0].Value
 	if strings.HasPrefix(name, "*.") {
-		return "", &errs.Detail{Err: ErrPublisherWildcard, Detail: name}
+		return "", &errs.Detail{Err: errPublisherWildcard, Detail: name}
 	}
 	if name == "" || name != strings.ToLower(name) || strings.HasSuffix(name, ".") {
-		return "", &errs.Detail{Err: ErrPublisherIdentifierInvalid, Detail: name}
+		return "", &errs.Detail{Err: errPublisherIdentifierInvalid, Detail: name}
 	}
 	return name, nil
 }
@@ -81,7 +81,7 @@ func publisherChallenges(offered []entities.ACMEChallenge) ([]entities.ACMEChall
 		}
 	}
 	if len(kept) == 0 {
-		return nil, ErrPublisherDNS01Unavailable
+		return nil, errPublisherDNS01Unavailable
 	}
 	return kept, nil
 }
@@ -93,17 +93,17 @@ func publisherChallenges(offered []entities.ACMEChallenge) ([]entities.ACMEChall
 // included, is refused.
 func requirePublisherDNS01(name string, authorizations []*entities.ACMEAuthorization) error {
 	if len(authorizations) == 0 {
-		return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": the order has no authorization"}
+		return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": the order has no authorization"}
 	}
 	for _, authz := range authorizations {
 		if authz == nil {
-			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is missing"}
+			return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": an authorization is missing"}
 		}
 		if authz.Status != common.StatusValid {
-			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is " + authz.Status}
+			return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": an authorization is " + authz.Status}
 		}
 		if authz.Identifier.Type != common.AuthzTypeDNS || authz.Identifier.Value != name || authz.Wildcard {
-			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": an authorization is for another name"}
+			return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": an authorization is for another name"}
 		}
 		byDNS01 := false
 		for _, challenge := range authz.Challenges {
@@ -111,12 +111,12 @@ func requirePublisherDNS01(name string, authorizations []*entities.ACMEAuthoriza
 				continue
 			}
 			if challenge.Type != common.ChallengeTypeDNS01 {
-				return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": validated by " + challenge.Type}
+				return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": validated by " + challenge.Type}
 			}
 			byDNS01 = true
 		}
 		if !byDNS01 {
-			return &errs.Detail{Err: ErrPublisherNotDNS01Validated, Detail: name + ": no dns-01 challenge is valid"}
+			return &errs.Detail{Err: errPublisherNotDNS01Validated, Detail: name + ": no dns-01 challenge is valid"}
 		}
 	}
 	return nil
@@ -125,11 +125,11 @@ func requirePublisherDNS01(name string, authorizations []*entities.ACMEAuthoriza
 // publisherOrderProblem maps a publisher order refusal to its ACME problem.
 func publisherOrderProblem(err error) *entities.Error {
 	switch {
-	case errors.Is(err, ErrPublisherIdentifierRequired), errors.Is(err, ErrPublisherIdentifierInvalid):
+	case errors.Is(err, errPublisherIdentifierRequired), errors.Is(err, errPublisherIdentifierInvalid):
 		return common.MalformedError(err.Error(), nil)
-	case errors.Is(err, ErrPublisherWildcard):
+	case errors.Is(err, errPublisherWildcard):
 		return common.RejectedIdentifier(err.Error())
-	case errors.Is(err, ErrPublisherDNS01Unavailable):
+	case errors.Is(err, errPublisherDNS01Unavailable):
 		return common.RejectedIdentifier(err.Error())
 	default:
 		return common.Unauthorized(err.Error())

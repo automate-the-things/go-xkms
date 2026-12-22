@@ -38,13 +38,13 @@ func TestPublisherIdentifier_Refusals(t *testing.T) {
 		identifiers []entities.ACMEIdentifier
 		want        error
 	}{
-		"no identifier":  {nil, ErrPublisherIdentifierRequired},
-		"two names":      {[]entities.ACMEIdentifier{dnsIdentifier("a.example.com"), dnsIdentifier("b.example.com")}, ErrPublisherIdentifierRequired},
-		"an ip":          {[]entities.ACMEIdentifier{{Type: common.AuthzTypeIP, Value: "192.0.2.1"}}, ErrPublisherIdentifierRequired},
-		"a wildcard":     {[]entities.ACMEIdentifier{dnsIdentifier("*.example.com")}, ErrPublisherWildcard},
-		"upper case":     {[]entities.ACMEIdentifier{dnsIdentifier("Plugins.example.com")}, ErrPublisherIdentifierInvalid},
-		"a trailing dot": {[]entities.ACMEIdentifier{dnsIdentifier("plugins.example.com.")}, ErrPublisherIdentifierInvalid},
-		"an empty name":  {[]entities.ACMEIdentifier{dnsIdentifier("")}, ErrPublisherIdentifierInvalid},
+		"no identifier":  {nil, errPublisherIdentifierRequired},
+		"two names":      {[]entities.ACMEIdentifier{dnsIdentifier("a.example.com"), dnsIdentifier("b.example.com")}, errPublisherIdentifierRequired},
+		"an ip":          {[]entities.ACMEIdentifier{{Type: common.AuthzTypeIP, Value: "192.0.2.1"}}, errPublisherIdentifierRequired},
+		"a wildcard":     {[]entities.ACMEIdentifier{dnsIdentifier("*.example.com")}, errPublisherWildcard},
+		"upper case":     {[]entities.ACMEIdentifier{dnsIdentifier("Plugins.example.com")}, errPublisherIdentifierInvalid},
+		"a trailing dot": {[]entities.ACMEIdentifier{dnsIdentifier("plugins.example.com.")}, errPublisherIdentifierInvalid},
+		"an empty name":  {[]entities.ACMEIdentifier{dnsIdentifier("")}, errPublisherIdentifierInvalid},
 	} {
 		t.Run(label, func(t *testing.T) {
 			_, err := publisherIdentifier(tc.identifiers)
@@ -68,10 +68,10 @@ func TestPublisherChallenges_OffersOnlyDNS01(t *testing.T) {
 
 func TestPublisherChallenges_RefusesWithoutDNS01(t *testing.T) {
 	_, err := publisherChallenges([]entities.ACMEChallenge{{Type: common.ChallengeTypeHTTP01}})
-	assert.ErrorIs(t, err, ErrPublisherDNS01Unavailable)
+	assert.ErrorIs(t, err, errPublisherDNS01Unavailable)
 
 	_, err = publisherChallenges(nil)
-	assert.ErrorIs(t, err, ErrPublisherDNS01Unavailable)
+	assert.ErrorIs(t, err, errPublisherDNS01Unavailable)
 }
 
 // publisherAuthz is a valid authorization of name that the given
@@ -114,7 +114,7 @@ func TestRequirePublisherDNS01_Refusals(t *testing.T) {
 		"one of two not dns-01":         {publisherAuthz(name, common.ChallengeTypeDNS01), publisherAuthz(name, common.ChallengeTypeHTTP01)},
 	} {
 		t.Run(label, func(t *testing.T) {
-			assert.ErrorIs(t, requirePublisherDNS01(name, authorizations), ErrPublisherNotDNS01Validated)
+			assert.ErrorIs(t, requirePublisherDNS01(name, authorizations), errPublisherNotDNS01Validated)
 		})
 	}
 }
