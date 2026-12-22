@@ -61,4 +61,3 @@ if result=$(bash scripts/repro-compare-images.sh "$tmp/amd64-only.tar" "$tmp/amd
     exit 1
 fi
 [[ "$result" == *"expected linux/amd64 and linux/arm64"* ]]
-
