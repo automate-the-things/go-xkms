@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -297,4 +298,41 @@ func TestCAIssuance_IssuerPolicyAppliesOnlyToUnitCertificates(t *testing.T) {
 		CommonName: "signer.example", Profile: "code-signing", ValidityDays: 30,
 	})
 	assert.NoError(t, err, "IssueCertificate code-signing")
+}
+
+
+// TestCAIssuance_MalformedStoredPolicyRefuses: a stored tenant policy
+// listing the certificate-issuer use twice, an empty rule first and a
+// retirement of the issuer's signature second, written past the store's
+// validation, neither hides the retirement nor reads as an empty policy:
+// CryptoPolicies refuses it, and both verbs refuse to issue (finding 5 of
+// #3319 round 16).
+func TestCAIssuance_MalformedStoredPolicyRefuses(t *testing.T) {
+	svc, _ := newIssuanceService(t)
+	daos := testutil.NewMemoryDAOFactory()
+	store, err := policystore.New(daos)
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	records, err := dao.New(daos, policystore.DatabaseName, "crypto_policies",
+		func() *policystore.Entity { return &policystore.Entity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	ctx := tenantCtx("tenant-a")
+	saved, err := records.SaveIfAbsent(ctx, &policystore.Entity{Name: "tenant/tenant-a", Record: policystore.Record{
+		Revision: 1,
+		Policy: cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+			{Use: cryptoagility.UseCertificateIssuerSignature},
+			{Use: cryptoagility.UseCertificateIssuerSignature,
+				Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(types.SigECDSAWithSHA256)}}},
+		}},
+	}})
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	_, _, err = svc.CryptoPolicies(ctx)
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	for name, issue := range issuanceVerbs(svc) {
+		require.ErrorIs(t, issue(ctx), ErrInvalidCryptoPolicy, name)
+		assert.NoError(t, issue(tenantCtx("tenant-b")), name+": another tenant")
+	}
 }

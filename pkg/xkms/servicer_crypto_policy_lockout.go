@@ -224,6 +224,8 @@ func issuerPermitted(cert *x509.Certificate, what string, policy *cryptoagility.
 // restrictsIssuerSignature reports whether policy limits the
 // certificate-issuer use at all: an allow-list, a minimum, a class or a
 // retirement. A policy that does not can exclude no issuer signature.
+// Every entry for the use is read, not only the first: a policy that lists
+// the use twice (which Validate refuses) restricts it when any entry does.
 func restrictsIssuerSignature(policy *cryptoagility.Policy) bool {
 	if policy == nil {
 		return false
@@ -232,8 +234,10 @@ func restrictsIssuerSignature(policy *cryptoagility.Policy) bool {
 		if up.Use != cryptoagility.UseCertificateIssuerSignature {
 			continue
 		}
-		return len(up.Allowed) > 0 || up.MinStrength > 0 || up.MinRSAModulus > 0 ||
-			up.MinHashOutput > 0 || up.RequiredClass != cryptoagility.ClassNone || len(up.Retired) > 0
+		if len(up.Allowed) > 0 || up.MinStrength > 0 || up.MinRSAModulus > 0 ||
+			up.MinHashOutput > 0 || up.RequiredClass != cryptoagility.ClassNone || len(up.Retired) > 0 {
+			return true
+		}
 	}
 	return false
 }
