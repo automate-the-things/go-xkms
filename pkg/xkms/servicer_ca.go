@@ -250,6 +250,11 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 // no policy. Without tenant records, and with no policy restricting that
 // use, there is nothing to check: tenantIssuer is ca.
 func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op, profile string) error {
+	if err := s.tenantRecordsAwaited(); err != nil {
+		// The tenant issuers are not known yet: no certificate is signed
+		// by a CA the records may refuse for the tenant.
+		return fmt.Errorf("%w: %s: %w", ErrNotConfigured, op, err)
+	}
 	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
 	var operator, tenantPolicy *cryptoagility.Policy
 	if issuerPolicyProfile(ca, profile) {

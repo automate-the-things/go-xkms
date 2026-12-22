@@ -343,6 +343,9 @@ func (s *XKMSService) tenantIssuerKey(ctx context.Context, tenant string) *crypt
 // with no record), every certificate is signed by the service-wide CA. A
 // positively absent issuer is an error wrapping ErrCertNotFound.
 func (s *XKMSService) tenantIssuer(ctx context.Context, tenant string) (*x509.Certificate, error) {
+	if err := s.tenantRecordsAwaited(); err != nil {
+		return nil, err
+	}
 	if records, ok := s.tenantRecords.load().(tenantIssuerCertificates); ok {
 		cert, err := records.TenantIssuerCertificate(ctx, tenant)
 		if !errors.Is(err, ErrNotConfigured) {

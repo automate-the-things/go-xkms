@@ -168,6 +168,35 @@ func TestCAIssuance_RecordsThatSelectNoIssuerLeaveTheServiceCA(t *testing.T) {
 	assert.NoError(t, err, "a tenant whose records select no issuer is the service CA's, checked as the CA key")
 }
 
+
+// TestCAIssuance_AwaitedTenantRecordsHoldIssuance: while the daemon has
+// declared tenant records it has not wired yet (xkmsd serves before
+// finalizeAdminModule installs them), neither verb signs with the service
+// CA, discovery offers no issuer, and no policy is checked against the
+// unknown tenant issuers; wiring the records, or none, ends the wait
+// (finding 3 of #3319 round 16).
+func TestCAIssuance_AwaitedTenantRecordsHoldIssuance(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-a"}}})
+	svc.AwaitTenantRecords()
+	for name, issue := range issuanceVerbs(svc) {
+		err := issue(tenantCtx("tenant-a"))
+		require.ErrorIs(t, err, ErrTenantRecordsPending, name)
+		assert.ErrorIs(t, err, ErrNotConfigured, name)
+	}
+	assert.Nil(t, svc.tenantIssuerKey(context.Background(), "tenant-a"), "no issuer is known yet")
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retireIssuerSignature(types.SigEd25519))
+	assert.ErrorIs(t, err, ErrTenantRecordsPending, "the tenant issuers cannot be checked yet")
+
+	svc.SetTenantRecords(nil)
+	want, err := cryptoagility.KeyFromPublic(caCert.PublicKey)
+	require.NoError(t, err)
+	assert.Equal(t, want, svc.tenantIssuerKey(context.Background(), "tenant-a"))
+	for name, issue := range issuanceVerbs(svc) {
+		assert.NoError(t, issue(tenantCtx("tenant-a")), name)
+	}
+}
+
 // TestCAIssuance_BothVerbsIssueOnlyUnderTheTenantsIssuer: IssueCertificate
 // applies the issuer check SignCSR does (refuseOtherIssuer): with a P-256
 // service-wide CA and an Ed25519 tenant CA neither verb issues for the

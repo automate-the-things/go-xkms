@@ -256,6 +256,10 @@ func restrictsIssuerSignature(policy *cryptoagility.Policy) bool {
 // tenants, the tenants' issuers cannot be checked and the policy is
 // refused.
 func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *cryptoagility.Policy) error {
+	if err := s.tenantRecordsAwaited(); err != nil {
+		// The tenant issuers are not known yet: none can be checked.
+		return fmt.Errorf("check the tenant issuers against the crypto policy: %w", err)
+	}
 	records, ok := s.tenantRecords.load().(tenantIssuerCertificates)
 	if !ok {
 		return nil
