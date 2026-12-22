@@ -184,8 +184,8 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	if err != nil {
 		return nil, err
 	}
-	now := v.cfg.Now()
-	if err := v.checkHostResult(ctx, req.TenantID, hostDigest, now); err != nil {
+	now, err := v.checkHostResult(ctx, req.TenantID, hostDigest)
+	if err != nil {
 		return nil, err
 	}
 
@@ -254,33 +254,42 @@ func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activat
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
 	}
-	if err := v.checkHostResult(ctx, tenantID, hostDigest, now); err != nil {
+	// The lookup may be slow: the challenge expiry and the result's
+	// freshness are judged on the clock read after it returns.
+	now, err = v.checkHostResult(ctx, tenantID, hostDigest)
+	if err != nil {
 		return nil, err
+	}
+	if !now.Before(p.expiresAt) {
+		return nil, ErrTCGEnrollmentExpired
 	}
 	return v.issue(ctx, p.vtpmEK, hostDigest, now)
 }
 
 // checkHostResult refuses unless the host holds an affirming boot-layer
-// result of tenantID that is valid at now and was appraised within the
-// issuer's maximum age.
-func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hostDigest [sha256.Size]byte, now time.Time) error {
+// result of tenantID that is valid now and was appraised within the
+// issuer's maximum age. "Now" is read after the lookup returns, so a slow
+// lookup cannot stretch the result's freshness; it is returned for the
+// caller's own checks.
+func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hostDigest [sha256.Size]byte) (time.Time, error) {
 	host := hex.EncodeToString(hostDigest[:])
 	r, err := v.cfg.HostResults.HostResult(ctx, tenantID, hostDigest)
+	now := v.cfg.Now()
 	if err != nil {
-		return &errs.Joined{Lead: ErrVTPMHostResultUnavailable, Detail: "host " + host, Cause: err}
+		return now, &errs.Joined{Lead: ErrVTPMHostResultUnavailable, Detail: "host " + host, Cause: err}
 	}
 	if r == nil || r.Tenant != tenantID {
-		return &errs.Detail{Err: ErrVTPMHostResultMissing, Detail: "host " + host}
+		return now, &errs.Detail{Err: ErrVTPMHostResultMissing, Detail: "host " + host}
 	}
 	t := now.Unix()
 	if r.AppraisedAt.IsZero() || t >= r.ExpiresAt || t < r.IssuedAt ||
 		now.Before(r.AppraisedAt) || now.Sub(r.AppraisedAt) > v.cfg.MaxResultAge {
-		return &errs.Detail{Err: ErrVTPMHostResultStale, Detail: fmt.Sprintf("host %s appraised at %s", host, r.AppraisedAt.UTC().Format(time.RFC3339))}
+		return now, &errs.Detail{Err: ErrVTPMHostResultStale, Detail: fmt.Sprintf("host %s appraised at %s", host, r.AppraisedAt.UTC().Format(time.RFC3339))}
 	}
 	if r.Layer != results.LayerBoot || r.Status != results.TierAffirming || r.TrustVector.Status() != results.TierAffirming {
-		return &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s layer %q status %q", host, r.Layer, r.Status)}
+		return now, &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s layer %q status %q", host, r.Layer, r.Status)}
 	}
-	return nil
+	return now, nil
 }
 
 // issue signs the vTPM EK certificate per TCG EK Credential Profile §3.2.
