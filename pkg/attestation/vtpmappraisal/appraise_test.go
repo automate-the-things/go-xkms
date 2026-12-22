@@ -770,6 +770,14 @@ func TestAppraise_BindingQuoteOlderThanResultRefused(t *testing.T) {
 	w.refused(ErrBindingQuoteStale)
 }
 
+// VM evidence without the host's binding quote is refused at step 4 with
+// its own error, before anything is read from the absent quote.
+func TestAppraise_NoBindingQuoteRefused(t *testing.T) {
+	w := newWorld(t)
+	w.ev.Binding = nil
+	w.refused(ErrBindingQuoteMissing)
+}
+
 func TestAppraise_HostIsItselfVirtualRefused(t *testing.T) {
 	w := newWorld(t)
 	w.ev.HostEKCertificate = ekCert(t, w.manufacturer, &w.hostEKKey.PublicKey, "host endorsement key", true)

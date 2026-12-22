@@ -32,9 +32,12 @@ NOT exposed as MCP tools (`pkg/api/transport/mcp/transport.go` returns
 ruling already applied to `BeginRegistration`/`FinishRegistration`: MCP
 holds no state to correlate a Begin call with its matching Finish call, and
 an agent-facing tool surface must not mint sessions or enroll credentials.
-`GetInvite` and `ActivateInvitePIV` have no such problem — neither is a
-Begin/Finish pair — so both are ordinary MCP methods, `invite.get` and
-`invite.pivActivate` (`pkg/api/mcp/handlers_invite.go`).
+`GetInvite` and `ActivateInvitePIV` are single calls, but xkmsd does not
+serve them as MCP tools either: anonymous on go-qrdb's MCP host they would
+run without the auth rate limiter the REST routes sit behind, so the MCP
+transport returns `ErrInviteRedemptionExcluded` for both and
+`pkg/apimodule/module_mcp.go` (`mcpUnservedPublicMethods`) keeps them off the
+public tool set.
 
 Server-side, gRPC and Unix share one implementation
 (`pkg/api/grpc/service_invite.go`, registered on `KeystoreService`, which
@@ -144,8 +147,10 @@ listener, so it gets these RPCs and this error mapping for free.
 
 ## MCP
 
-`invite.get` and `invite.pivActivate` are ordinary public JSON-RPC methods
-(registered with `handlePublic` in `pkg/api/mcp/server.go:407-408`), taking and returning the same
+xkmsd's unified MCP server does not serve `invite.get` or
+`invite.pivActivate` as tools (see the MCP exclusion above); redeem over REST
+or gRPC. The JSON-RPC method surface in `pkg/api/mcp` still registers both
+with `handlePublic` (`pkg/api/mcp/server.go`), taking and returning the same
 `transport.GetInviteRequest`/`Response` and
 `transport.ActivateInvitePIVRequest`/`Response` shapes as every other
 transport. Errors map to JSON-RPC codes the same way: `ErrInviteUnusable` →

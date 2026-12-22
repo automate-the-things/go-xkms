@@ -2272,7 +2272,11 @@ type TPMPolicy struct {
 	// Approved reports whether every branch holds an approval; it is false
 	// after a revoke until the next update. Epoch is the revocation-counter
 	// value the approvals were signed at, and AuthorityGeneration the policy
-	// authority that signed them.
+	// authority that signed them. A policy approved in part, after an
+	// update restored one branch of a revoked policy, reports Approved false
+	// with the Epoch and AuthorityGeneration of its approved branches: it
+	// is revoked only when Epoch is 0 too. Each branch's own Approved says
+	// which branches work.
 	Approved            bool   `json:"approved"`
 	Epoch               uint64 `json:"epoch,omitempty"`
 	AuthorityGeneration uint64 `json:"authority_generation,omitempty"`
