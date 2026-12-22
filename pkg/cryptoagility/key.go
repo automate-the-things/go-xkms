@@ -211,12 +211,40 @@ const chachaKeyBits = 256
 // carry out the name, whether or not the call names a key, so a keyless
 // Allowed (the SDK, a tenant policy's check) and a keyed one (discovery)
 // agree. A key-service wrap is one WrapKeyByID performs between two of
-// its keys (keyServiceWraps); no other use is limited here.
+// its keys (keyServiceWraps). A unit certificate's subject key is one the
+// certificate profile certifies and that signs the CSR requesting it
+// (certificateSubjectKeys), on a curve the profile accepts
+// (certificateSubjectCurves): an ML-KEM key, or an X25519 curve, is never
+// a unit certificate key. No other use is limited here.
 func performs(use Use, kind Kind, name Name) bool {
-	if use == UseKeyServiceWrap && kind == KindKeyWrap {
+	switch {
+	case use == UseKeyServiceWrap && kind == KindKeyWrap:
 		return keyServiceWraps[name]
+	case use == UseUnitCertificateKey && kind == KindKeyAlgorithm:
+		return certificateSubjectKeys[name]
+	case use == UseUnitCertificateCurve && kind == KindCurve:
+		return certificateSubjectCurves[name]
 	}
 	return true
+}
+
+// certificateSubjectKeys are the subject key algorithms the unit
+// certificate profile certifies (pkg/ca NewX509SVIDProfile: ECDSA, RSA and
+// Ed25519); every one of them signs the CSR that requests it.
+var certificateSubjectKeys = map[Name]bool{
+	Name(types.AlgorithmECDSA):   true,
+	Name(types.AlgorithmRSA):     true,
+	Name(types.AlgorithmEd25519): true,
+}
+
+// certificateSubjectCurves are the subject key curves the unit
+// certificate profile certifies (pkg/ca NewX509SVIDProfile: ECDSA on
+// P-256, P-384 or P-521, and Ed25519).
+var certificateSubjectCurves = map[Name]bool{
+	Name(types.CurveP256):    true,
+	Name(types.CurveP384):    true,
+	Name(types.CurveP521):    true,
+	Name(types.CurveEd25519): true,
 }
 
 func usesRSA(kind Kind, name Name) bool {
