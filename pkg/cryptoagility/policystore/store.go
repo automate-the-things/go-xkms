@@ -24,14 +24,18 @@ package policystore
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
@@ -283,22 +287,129 @@ func (s *Store) stage(ctx context.Context, name string, revision uint64, p *cryp
 // nothing, and a minimum strength or a required class only narrows, so
 // neither can widen. A nil policy limits nothing: a nil tenant policy is
 // within any operator policy, and any tenant policy is within a nil one.
+//
+// A name the use's own signer never produces for new use (Allowed drops
+// it with no policy at all: RSA-PSS for a service-account token) can sit
+// on a tenant allow-list only to keep tokens or documents signed with it
+// verifiable, as the token signer's FetchKeys requires for a historical
+// version recorded as PS256. It widens nothing for new use, so the
+// signer's filter does not judge it; it is within the operator policy
+// unless that policy keeps it from verification: an operator allow-list
+// of the use that leaves it out, or a retirement of it with no grace
+// period (verifiableWithin).
 func Within(tenant, operator *cryptoagility.Policy) error {
 	if tenant == nil {
 		return nil
 	}
 	for _, up := range tenant.Uses {
 		for _, name := range up.Allowed {
-			allowed, err := cryptoagility.Allowed(up.Use, cryptoagility.NewSet(name), operator, nil, nil)
+			one := cryptoagility.NewSet(name)
+			allowed, err := cryptoagility.Allowed(up.Use, one, operator, nil, nil)
 			if err != nil {
 				return err
 			}
-			if !allowed.Contains(name) {
+			if allowed.Contains(name) {
+				continue
+			}
+			producible, err := cryptoagility.Allowed(up.Use, one, nil, nil, nil)
+			if err != nil {
+				return err
+			}
+			if producible.Contains(name) || !verifiableWithin(operator, up.Use, name) {
 				return fmt.Errorf("%w: use %s: %s", ErrWiderThanOperator, up.Use, name)
 			}
 		}
 	}
 	return nil
+}
+
+// verifiableWithin reports whether the operator policy leaves name, which
+// the use's signer never produces, verifiable for the use now, by the
+// rules the token signer's FetchKeys applies to a published version: a
+// retirement of name keeps it so only while its grace period
+// (Retirement.VerifyUntil) is still ahead, and otherwise an allow-list of
+// the use must name it. Either way the use's required class and minimum
+// strength and hash output must admit it, as they admit the RS256 the API
+// server verifies the version as (same digest and modulus, both
+// classical). A nil policy, or one that does not list the use, limits
+// nothing.
+func verifiableWithin(operator *cryptoagility.Policy, use cryptoagility.Use, name cryptoagility.Name) bool {
+	if operator == nil {
+		return true
+	}
+	now := time.Now()
+	for _, up := range operator.Uses {
+		if up.Use != use {
+			continue
+		}
+		if i := slices.IndexFunc(up.Retired, func(r cryptoagility.Retirement) bool { return r.Name == name }); i >= 0 {
+			if !now.Before(up.Retired[i].VerifyUntil) {
+				return false
+			}
+		} else if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+			return false
+		}
+		if !meetsMinimums(up, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// meetsMinimums reports whether the use policy's required class, minimum
+// strength and minimum hash output admit name, the strength rated
+// as every check that names no key rates it (keylessStrength). A name the use's kinds do not rate meets none of them.
+func meetsMinimums(up cryptoagility.UsePolicy, name cryptoagility.Name) bool {
+	kind, err := up.Use.KindOf(name)
+	if err != nil {
+		return false
+	}
+	if up.RequiredClass != cryptoagility.ClassNone {
+		class, err := cryptoagility.ClassOf(kind, name)
+		if err != nil || class != up.RequiredClass {
+			return false
+		}
+	}
+	if up.MinStrength > 0 {
+		bits, err := keylessStrength(kind, name)
+		if err != nil || bits < up.MinStrength {
+			return false
+		}
+	}
+	if up.MinHashOutput > 0 {
+		if bits, ok := cryptoagility.HashOutput(kind, name); ok && bits < up.MinHashOutput {
+			return false
+		}
+	}
+	return true
+}
+
+// keylessStrength rates name for a check that names no key, as
+// cryptoagility.Allowed rates it with no key: an RSA signature name at
+// the strength the largest supported modulus (types.RSAKeySize4096)
+// reaches under its digest, not at the smallest modulus Strength assumes;
+// any other name at its Strength. The modulus of the key a name is later
+// published under is held to the policy then.
+func keylessStrength(kind cryptoagility.Kind, name cryptoagility.Name) (int, error) {
+	bits, err := cryptoagility.Strength(kind, name)
+	if err != nil || kind != cryptoagility.KindSignature || !rsaSignatures[types.SignatureAlgorithmName(name).ToX509()] {
+		return bits, err
+	}
+	largest, err := (&cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: types.RSAKeySize4096}).Strength()
+	if err != nil {
+		return 0, err
+	}
+	if out, ok := cryptoagility.HashOutput(kind, name); ok {
+		return min(largest, out/2), nil
+	}
+	return largest, nil
+}
+
+// rsaSignatures are the X.509 signature algorithms over an RSA key.
+var rsaSignatures = map[x509.SignatureAlgorithm]bool{
+	x509.MD2WithRSA: true, x509.MD5WithRSA: true, x509.SHA1WithRSA: true,
+	x509.SHA256WithRSA: true, x509.SHA384WithRSA: true, x509.SHA512WithRSA: true,
+	x509.SHA256WithRSAPSS: true, x509.SHA384WithRSAPSS: true, x509.SHA512WithRSAPSS: true,
 }
 
 // validate checks a policy for a write.

@@ -145,7 +145,7 @@ func setupTestContext(tb testing.TB) *TestContext {
 	storageFactory, err := objstore.NewTenantAwareFactory(srv.Datastore().DAOFactory())
 	require.NoError(tb, err)
 
-	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test")
+	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test", nil)
 	require.NoError(tb, err)
 	adminSvc.SetTenantService(srv.TenantService())
 	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
