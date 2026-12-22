@@ -530,7 +530,6 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 	}
 }
 
-
 // A rotated RSA version listed as PS256 is withheld when its recorded
 // scheme fails a minimum (a 384-bit hash output) and only RS256 has a
 // verification grace period: RS256's grace says nothing of PS256, which
