@@ -7,8 +7,8 @@
 
 # Version management
 VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
+BUILD_DATE := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")
 LDFLAGS := -X main.Version=$(VERSION) \
            -X main.GitCommit=$(GIT_COMMIT) \
            -X main.BuildDate=$(BUILD_DATE)
@@ -168,7 +168,7 @@ CLI_TAGS := $(filter-out pkcs11,$(BUILD_TAGS)) gms_pure_go
 GO_MOD_VERSION := $(shell awk '/^go [0-9]/{print $$2; exit}' go.mod)
 export GOTOOLCHAIN ?= go$(GO_MOD_VERSION)
 GO := go
-GOBUILD := $(GO) build -buildvcs=false $(TAG_FLAGS) -ldflags "$(LDFLAGS)"
+GOBUILD := $(GO) build -trimpath -buildvcs=false $(TAG_FLAGS) -ldflags "$(LDFLAGS)"
 GOCLEAN := $(GO) clean
 GOTEST := $(GO) test $(TAG_FLAGS)
 GOGET := $(GO) get
@@ -910,6 +910,11 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-build
+## test-release-build: Build and compare the native FIPS release binaries
+test-release-build:
+	@bash scripts/release-build_test.sh
+
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
 # These need no Docker daemon: they drive the scripts against a fake `docker`
@@ -922,6 +927,7 @@ test-scripts:
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-assets.test.sh
+	@bash scripts/repro-compare_test.sh
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
