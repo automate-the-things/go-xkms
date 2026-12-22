@@ -1262,6 +1262,7 @@ field xkms.v1.SetKeySafetyRequest 2 max_operations json=maxOperations singular u
 field xkms.v1.SetKeySafetyRequest 3 max_bytes json=maxBytes singular uint64
 field xkms.v1.SetKeySafetyRequest 4 warning_percent json=warningPercent singular int32
 field xkms.v1.SetKeySafetyRequest 5 backend json=backend singular string
+field xkms.v1.SetKeySafetyRequest 6 rotate_at_percent json=rotateAtPercent singular int32
 field xkms.v1.SetKeySafetyResponse 1 key_id json=keyId singular string
 field xkms.v1.SetKeySafetyResponse 2 timestamp json=timestamp singular int64
 field xkms.v1.SetSOPINRequest 1 current_so_pin json=currentSoPin singular string
