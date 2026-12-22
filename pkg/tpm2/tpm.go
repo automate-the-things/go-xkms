@@ -596,7 +596,8 @@ func (tpm *TPM2) Open() error {
 	if err != nil {
 		return err
 	}
-	return tpm.installTransport(t, sim, conn, device)
+	// serialise keeps the new transport's commands from overlapping.
+	return tpm.installTransport(serialise(t), sim, conn, device)
 }
 
 // installTransport makes t, held by sim, conn or device, this TPM's
@@ -628,8 +629,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 		t = live.inner
 	}
 	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
-	// serialise keeps the inner transport's commands from overlapping.
-	live.inner = serialise(t)
+	live.inner = t
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	// The generation moves with the transport, under the same lock: an
 	// operation that pinned a transport reads the generation of that one.
