@@ -49,9 +49,9 @@ func (a *XKMSTPMAdapter) AnswerEKActivation(begin func(activationKeyPublic []byt
 	}
 	challenge, err := begin(key.PublicBytes())
 	if err != nil {
-		// AnswerCredentialChallenge flushes the key whatever the challenge;
-		// an empty one fails activation and only releases the handle.
-		_, _ = a.tpm.AnswerCredentialChallenge(key, &tpm2.CredentialChallenge{})
+		// The challenge never arrived: release the activation key's
+		// handle and run no other TPM command.
+		a.tpm.Flush(key.Handle)
 		return nil, err
 	}
 	return a.tpm.AnswerCredentialChallenge(key, challenge)
