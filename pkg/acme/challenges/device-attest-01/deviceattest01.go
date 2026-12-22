@@ -234,11 +234,15 @@ type AttestationVerifier interface {
 //   - ErrKeyBindingRequired for a format whose binding needs the CSR
 //   - error if verification fails
 func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, expectedKeyAuth string) error {
-	verified, err := VerifyAttestation(ctx, verifier, payload, expectedKeyAuth)
+	formats, err := defaultFormats()
 	if err != nil {
 		return err
 	}
-	if verified.bindsThroughTheCSR() {
+	verified, err := VerifyAttestationIn(ctx, formats, verifier, payload, expectedKeyAuth)
+	if err != nil {
+		return err
+	}
+	if verified.bindsThroughTheCSRIn(formats) {
 		return &errs.Detail{Err: ErrKeyBindingRequired, Detail: string(verified.Format)}
 	}
 	return nil
