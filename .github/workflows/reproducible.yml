@@ -94,6 +94,7 @@ jobs:
                  -- "$ARCH" "$VARIANT" /repro-dist --install-deps) \
                && docker cp . "$CID:$source_path" \
                && docker cp "$tools/release-build.sh" "$CID:/release-build.sh" \
+               && docker cp "$tools/release-apt-sources.sh" "$CID:/release-apt-sources.sh" \
                && docker start -a "$CID" \
                && docker cp "$CID:/repro-dist/." "$RUNNER_TEMP/repro-dist/"; then
               cleanup

@@ -40,15 +40,19 @@ else
     cgo=1
     tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
     if [[ ${4:-} == --install-deps ]]; then
-        apt-get update
-        apt-get install -y --no-install-recommends ca-certificates file git build-essential pkg-config
+        script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+        snapshot=/etc/apt/sources.list.d/release-snapshot.sources
+        sh "$script_dir/release-apt-sources.sh" "$SOURCE_DATE_EPOCH" > "$snapshot"
+        apt=(apt-get -o "Dir::Etc::sourcelist=$snapshot" -o Dir::Etc::sourceparts=-)
+        "${apt[@]}" update
+        "${apt[@]}" install -y --no-install-recommends ca-certificates file git build-essential pkg-config
         if [[ "$arch" == arm64 ]]; then
             dpkg --add-architecture arm64
-            apt-get update
-            apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu \
+            "${apt[@]}" update
+            "${apt[@]}" install -y --no-install-recommends gcc-aarch64-linux-gnu \
                 libtss2-dev:arm64 libicu-dev:arm64 libusb-1.0-0-dev:arm64 libssl-dev:arm64
         else
-            apt-get install -y --no-install-recommends \
+            "${apt[@]}" install -y --no-install-recommends \
                 libtss2-dev libicu-dev libusb-1.0-0-dev libssl-dev
         fi
     fi
