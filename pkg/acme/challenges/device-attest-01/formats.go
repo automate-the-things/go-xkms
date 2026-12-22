@@ -15,9 +15,11 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -30,6 +32,36 @@ type Evidence struct {
 	Object           *AttestationObject
 	Verifier         AttestationVerifier
 	KeyAuthorization string
+}
+
+// CSRBinder is implemented by the format.Verifier of a format whose key
+// binding completes against the certificate request, at finalization.
+// BindCSRKeyIn binds a format by its registry entry's verifier, so a
+// registered format brings its own binding rule; a verifier that does not
+// implement it has no binding this carrier can express.
+type CSRBinder interface {
+	// CSREvidence returns the evidence pkg/attestation's binding gate judges
+	// for the verified attestation and the certificate request whose key must
+	// be the attested key.
+	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error)
+}
+
+// bindingVerifier is a format.Verifier that is also a CSRBinder.
+type bindingVerifier struct {
+	format.Verifier
+	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
+}
+
+// CSREvidence implements CSRBinder.
+func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return b.bind(v, csr)
+}
+
+// CSRBindingFormatVerifier is FormatVerifier for a format whose key binding
+// completes against the certificate request: the verifier it returns is also
+// a CSRBinder, whose evidence bind builds.
+func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)) format.Verifier {
+	return bindingVerifier{Verifier: FormatVerifier(verify), bind: bind}
 }
 
 // FormatVerifier adapts a device-attest-01 evidence check to a
@@ -52,6 +84,75 @@ func FormatVerifier(verify evidenceVerifier) format.Verifier {
 	})
 }
 
+// csrBinderIn returns the CSRBinder of name's entry in formats. A format the
+// registry does not hold, or holds without a verifier, is refused with
+// ErrKeyBindingUnavailable and a *format.Error naming it: a record verified
+// under a format the server no longer verifies is not bound. A verifier that
+// is no CSRBinder has no binding this carrier can express, and is refused
+// rather than passed.
+func csrBinderIn(formats *format.Registry, name AttestationFormat) (CSRBinder, error) {
+	entry, err := formats.Lookup(format.Name(name))
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrKeyBindingUnavailable, Detail: "the format is not one this server verifies", Cause: err}
+	}
+	if entry.Verifier == nil {
+		return nil, &errs.Joined{
+			Lead:   ErrKeyBindingUnavailable,
+			Detail: "the format is not one this server verifies",
+			Cause:  &format.Error{Format: entry.Name, Err: format.ErrNoVerifier},
+		}
+	}
+	binder, ok := entry.Verifier.(CSRBinder)
+	if !ok {
+		return nil, &errs.Detail{
+			Err:    ErrKeyBindingUnavailable,
+			Detail: string(name) + " does not bind the attested key through the CSR",
+		}
+	}
+	return binder, nil
+}
+
+// bindsThroughTheCSRIn reports whether this format's key binding can only be
+// completed against the CSR, which is to say later than the challenge: its
+// entry in formats has a CSRBinder.
+func (v *VerifiedAttestation) bindsThroughTheCSRIn(formats *format.Registry) bool {
+	if v == nil {
+		return false
+	}
+	_, err := csrBinderIn(formats, v.Format)
+	return err == nil
+}
+
+// BindCSRKeyIn is BindCSRKey by the formats registered in formats: the
+// format's own entry decides how its key binds (CSRBinder), and a format the
+// registry no longer verifies is refused with ErrKeyBindingUnavailable and a
+// *format.Error naming it, never bound by a rule the server dropped.
+func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.CertificateRequest) error {
+	if v == nil {
+		return ErrNoVerifiedAttestation
+	}
+	if csr == nil {
+		return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "no certificate request to bind to"}
+	}
+	binder, err := csrBinderIn(formats, v.Format)
+	if err != nil {
+		return err
+	}
+	evidence, err := binder.CSREvidence(v, csr)
+	if err != nil {
+		return err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return &errs.Joined{
+			Lead:   attestation.ErrKeyNotBound,
+			Detail: "the certificate request signature does not verify",
+			Cause:  err,
+		}
+	}
+
+	return attestation.VerifyInvariants(evidence)
+}
+
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
 // authorization) and "dice" (a provisioning record and a DICE nonce).
@@ -65,7 +166,7 @@ func FormatEntries() []format.Entry {
 				"ak_certificate_pem": claims.ClassEndorsed,
 				"key_origin":         claims.ClassVerified,
 			},
-			Verifier: FormatVerifier(verifyTPMAttestation),
+			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
 		},
 		{
 			Name:  format.Name(FormatDICE),
@@ -75,7 +176,7 @@ func FormatEntries() []format.Entry {
 				"root_class":      claims.ClassVerified,
 				"firmware_stages": claims.ClassMeasured,
 			},
-			Verifier: FormatVerifier(verifyDICEAttestation),
+			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
 		},
 	}
 }

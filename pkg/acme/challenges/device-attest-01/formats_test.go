@@ -15,12 +15,17 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
@@ -133,5 +138,77 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 		obj.Format = testFormat.String()
 		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
 		require.ErrorIs(t, err, ErrInvalidAttestationObject)
+	})
+}
+
+// TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a
+// record by its format's registry entry (CSRBinder), not by a fixed table,
+// and refuses by name a format the registry no longer verifies (#3425).
+func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	dice, err := VerifyAttestation(context.Background(), provisionedFor(t, aliasKey), attestationPayload(t, diceLeafObject(leafDER)), diceKeyAuth)
+	require.NoError(t, err)
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	// The same verified evidence, recorded under a format registered at run
+	// time whose binding rule is the dice one.
+	registered := *dice
+	registered.Format = testFormat
+	bound := 0
+	entry := testEntry(verifyDICEAttestation)
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+		bound++
+		return diceCSREvidence(v, csr)
+	})
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(entry))
+
+	t.Run("the format's own rule binds", func(t *testing.T) {
+		require.NoError(t, registered.BindCSRKeyIn(reg, csrFor(t, aliasKey)))
+		assert.Equal(t, 1, bound, "the registered format's binder ran")
+		assert.ErrorIs(t, registered.BindCSRKeyIn(reg, csrFor(t, software)), attestation.ErrKeyNotBound)
+		assert.True(t, registered.bindsThroughTheCSRIn(reg))
+	})
+
+	t.Run("a format the registry does not hold is refused by name", func(t *testing.T) {
+		err := registered.BindCSRKey(csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.ErrorIs(t, err, format.ErrUnknownFormat)
+		var fe *format.Error
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(testFormat), fe.Format)
+
+		// A dice record, after dice left the registry.
+		tpmOnly := format.NewRegistry()
+		require.NoError(t, tpmOnly.Register(FormatEntries()[0]))
+		err = dice.BindCSRKeyIn(tpmOnly, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(FormatDICE), fe.Format)
+		require.NoError(t, dice.BindCSRKeyIn(reg, csrFor(t, aliasKey)), "the shipped dice rule is unchanged")
+	})
+
+	t.Run("a format held without a verifier is refused by name", func(t *testing.T) {
+		e := testEntry(nil)
+		e.Verifier = nil
+		noVerifier := format.NewRegistry()
+		require.NoError(t, noVerifier.Register(e))
+		err := registered.BindCSRKeyIn(noVerifier, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.ErrorIs(t, err, format.ErrNoVerifier)
+		var fe *format.Error
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(testFormat), fe.Format)
+	})
+
+	t.Run("a verifier with no binding rule is refused", func(t *testing.T) {
+		plain := format.NewRegistry()
+		require.NoError(t, plain.Register(testEntry(verifyDICEAttestation)))
+		err := registered.BindCSRKeyIn(plain, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		assert.Contains(t, err.Error(), string(testFormat))
+		assert.False(t, registered.bindsThroughTheCSRIn(plain))
 	})
 }
