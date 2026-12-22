@@ -344,17 +344,21 @@ v0.49.0-alpha, which predates the move).
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
   keyed by tenant. A tenant that names no record scope is `ErrInvalidTenant`.
-- **Endorsements.** An endorsement is an `ak-root` (a CA the AK certificate
-  must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
-  must verify under). They are managed with `PutEndorsement`,
-  `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:637`, `:732`, `:811`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:822`) stores a
+- **Endorsements.** An endorsement is a `reference-signer` (a CA or pinned
+  key a signed CoRIM must verify under) or a trust root of a registered
+  attestation format, such as `ak-root` (a CA the AK certificate must chain
+  to). The root kinds are the root purposes of the server's format registry
+  (`pkg/attestation/format`), read on each store, so a format registered at
+  start brings its own root kind; a root kind needs a CA certificate. They
+  are managed with `PutEndorsement`, `ListEndorsements` and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:652`, `:772`,
+  `:851`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:862`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:980`,
-  `:989`, `:1002`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1014`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1020`,
+  `:1029`, `:1042`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1054`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
