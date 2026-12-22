@@ -624,6 +624,38 @@ func TestVTPMEK_CompleteJudgesExpiryAfterSlowHostLookup(t *testing.T) {
 	}
 }
 
+
+// Begin keeps its own copy of the request: a caller that changes its keys
+// after Begin changes neither the certified EK nor the host judged.
+func TestVTPMEK_BeginSnapshotsRequestKeys(t *testing.T) {
+	ek := generateTestECDSAKey(t).Public().(*ecdsa.PublicKey)
+	f := newVTPMFixture(t, ek)
+	wantEK := *ek
+	hostEK := f.req.HostEKPublic.(*ecdsa.PublicKey)
+	ctx := context.Background()
+	ch, err := f.issuer.Begin(ctx, f.req)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+
+	*ek = *generateTestECDSAKey(t).Public().(*ecdsa.PublicKey)
+	*hostEK = *generateTestECDSAKey(t).Public().(*ecdsa.PublicKey)
+	clear(f.req.ActivationKeyPublic)
+	f.req.VMID = "vm-other"
+
+	cert, err := f.issuer.Complete(ctx, ch.ChallengeID, f.activated(), vtpmTestTenant)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if !wantEK.Equal(cert.PublicKey) {
+		t.Error("certified key is not the EK the challenge was built for")
+	}
+	wantCN := "vm:vm-17@host:" + hex.EncodeToString(f.hostDigest[:])
+	if cert.Subject.CommonName != wantCN {
+		t.Errorf("Subject CN = %q, want %q", cert.Subject.CommonName, wantCN)
+	}
+}
+
 func TestVTPMEK_BeginRefusesInvalidRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
