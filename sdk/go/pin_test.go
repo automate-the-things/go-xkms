@@ -76,7 +76,7 @@ func TestNewPINTPMBackend_Resolves(t *testing.T) {
 }
 
 func TestGeneratePIN(t *testing.T) {
-	var policy PINPolicy = PINPolicyUppercase | PINPolicyLowercase | PINPolicyDigits | PINPolicySymbols
+	policy := PINPolicyUppercase | PINPolicyLowercase | PINPolicyDigits | PINPolicySymbols
 	if policy != PINPolicyAll {
 		t.Fatal("PINPolicyAll must include all four character classes")
 	}
