@@ -121,6 +121,8 @@ var canonicalCapabilities = map[string]capability{
 	"ca.crl":                {GRPC: "GenerateCRL", MCP: "xkms.ca.crl", REST: "POST /api/v1/ca/crl"},
 	"ca.isRevoked":          {GRPC: "IsRevoked", MCP: "xkms.ca.is-revoked", REST: "GET /api/v1/ca/revoked/{serial}"},
 	"ca.issue":              {GRPC: "IssueCertificate", MCP: "xkms.ca.issue", REST: "POST /api/v1/ca/issue"},
+	"ca.offline.import":     {GRPC: "ImportIssuedCA", MCP: "xkms.ca.offline-import", REST: "POST /api/v1/ca/offline/import"},
+	"ca.offline.requests":   {GRPC: "OfflineSigningRequests", MCP: "xkms.ca.offline-requests", REST: "GET /api/v1/ca/offline/requests"},
 	"ca.revoke":             {GRPC: "RevokeCertificate", MCP: "xkms.ca.revoke", REST: "POST /api/v1/ca/revoke"},
 	"ca.signCSR":            {GRPC: "SignCSR", MCP: "xkms.ca.sign-csr", REST: "POST /api/v1/ca/sign-csr"},
 	"ca.tcg.enroll":         {GRPC: "EnrollDevice", MCP: "xkms.ca.tcg.enroll", REST: "POST /api/v1/ca/tcg/enroll"},

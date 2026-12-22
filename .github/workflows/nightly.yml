@@ -158,7 +158,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
@@ -278,6 +278,8 @@ jobs:
             suites: integration-test-awskms integration-test-frost integration-test-initceremony
           - shard: 9
             suites: integration-test-cli
+          - shard: 10
+            suites: integration-test-kubernetes
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}

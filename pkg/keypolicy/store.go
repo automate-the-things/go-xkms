@@ -125,7 +125,7 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 }
 
 // Put stores rec as the record of its key for tenant. A record whose
-// release condition is invalid is refused with an
+// release condition does not validate (validRelease) is refused with an
 // *InvalidReleaseConditionError and the stored record is left as it was.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
@@ -135,7 +135,7 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.Validate() == nil {
+	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.validateWrite() == nil {
 		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 			return &StoreError{Op: "put", Key: name, Err: err}
 		}
@@ -175,10 +175,10 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 // as Load reports with found false. swapped is false, with a nil error, when
 // another writer changed the record since expected was read; the caller
 // loads it again and decides afresh. A next that sets or changes the
-// release condition to an invalid one is refused as Put refuses it, before
-// any write; a write that leaves expected's condition as it was and the key
-// no more usable (a usage count, a disable or a revocation) is not judged on
-// it, while one that re-enables the key is.
+// release condition to one that does not validate is refused as Put
+// refuses it, before any write; a write that leaves expected's condition as
+// it was and the key no more usable (a usage count, a disable or a
+// revocation) is not judged on it, while one that re-enables the key is.
 func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
 	if next == nil {
 		return false, ErrNilRecord
@@ -215,9 +215,11 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	return swapped, nil
 }
 
-// validRelease refuses next when its release condition does not validate,
-// so every write path stores only a condition the releaser can judge. A
-// condition that does not validate is kept only while it is prev's, the
+// validRelease refuses next when its release condition does not validate
+// (validateWrite: ReleaseCondition.Validate, the check the releaser
+// applies, and a vTPM boundary named once), so every
+// write path stores only a condition the releaser can judge. A condition
+// that does not validate is kept only while it is prev's, the
 // record next replaces (nil when none is stored), and only by a write that
 // leaves the key no more usable: one that keeps prev's status (a usage
 // count) or retires the key (disabled, revoked, pending deletion). A write
@@ -231,7 +233,7 @@ func validRelease(prev, next *Record) error {
 		(next.Status == prev.Status || retiring(next.Status)) {
 		return nil
 	}
-	return next.Policy.Release.Validate()
+	return next.Policy.Release.validateWrite()
 }
 
 // retiring reports whether status leaves a key releasing nothing.

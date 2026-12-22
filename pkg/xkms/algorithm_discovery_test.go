@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// TestAlgorithms_ListsEveryKind pins the longer discovery answer of the
+// crypto-agility contract §1: besides the signing and encapsulation key
+// algorithms, it lists signatures, hashes, AEADs, key wraps and suites, each
+// a canonical name of its kind.
+func TestAlgorithms_ListsEveryKind(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	resp, err := newCryptoPolicyService(t).Algorithms(context.Background())
+	require.NoError(t, err)
+	// The signatures come from the backends' signing keys; this service
+	// wires none, so they are taken from a build with classical and
+	// post-quantum signing backends.
+	assert.Empty(t, resp.Signatures, "no signing backend, no signature")
+	resp.Signatures = BuildAlgorithmsResponse([]BackendType{BackendSoftware, "quantum"}, stubCapabilities(map[string]types.Capabilities{
+		"software": {Keys: true, KeyAlgorithms: classicalKeys},
+		"quantum":  {QuantumSigning: true, KeyAlgorithms: types.KeyAlgorithms{MLDSA: quantumKeys.MLDSA}},
+	})).Signatures
+
+	lists := map[cryptoagility.Kind][]string{
+		cryptoagility.KindSignature: resp.Signatures,
+		cryptoagility.KindHash:      resp.Hashes,
+		cryptoagility.KindAEAD:      resp.AEADs,
+		cryptoagility.KindKeyWrap:   resp.KeyWraps,
+		cryptoagility.KindSuite:     resp.Suites,
+	}
+	for kind, names := range lists {
+		require.NotEmpty(t, names, "discovery lists no %s", kind)
+		assert.IsIncreasing(t, names, "%s names are sorted", kind)
+		for _, n := range names {
+			_, err := cryptoagility.ParseName(kind, n)
+			assert.NoError(t, err, "%s %q is not a canonical name", kind, n)
+		}
+	}
+	assert.Contains(t, resp.Signatures, string(types.SigECDSAWithSHA384))
+	assert.Contains(t, resp.Hashes, string(types.HashSHA512))
+	assert.Contains(t, resp.AEADs, string(types.AEADAES256GCM))
+	assert.Contains(t, resp.KeyWraps, string(types.WrapAES256KWP))
+	assert.Contains(t, resp.Signatures, string(types.SigSHA256WithRSAPSS))
+	assert.Contains(t, resp.Signatures, string(types.SigEd25519))
+	assert.Contains(t, resp.Signatures, string(types.QuantumAlgorithmMLDSA65))
+	assert.Contains(t, resp.Suites, "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM")
+}
+
+// TestAlgorithms_AnonymousGetsNoTenantSet proves only an authenticated
+// caller gets an allowed set, and that it is its own tenant's: the operator
+// and the tenant policy both filter it.
+func TestAlgorithms_AnonymousGetsNoTenantSet(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		digestPolicy(types.HashSHA384, types.HashSHA512))
+	require.NoError(t, err)
+	_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0,
+		digestPolicy(types.HashSHA512))
+	require.NoError(t, err)
+
+	anon, err := svc.Algorithms(context.Background())
+	require.NoError(t, err)
+	assert.Nil(t, anon.Allowed, "an anonymous caller gets no tenant set")
+
+	got, err := svc.Algorithms(tenantCtx("tenant-a"))
+	require.NoError(t, err)
+	require.NotNil(t, got.Allowed)
+	assert.Equal(t, "tenant-a", got.Allowed.Tenant)
+	require.Len(t, got.Allowed.Uses, len(cryptoagility.Uses()))
+
+	byUse := make(map[string]types.AllowedUse)
+	for _, u := range got.Allowed.Uses {
+		byUse[u.Use] = u
+	}
+	digest := byUse[string(cryptoagility.UseMeasurementLogDigest)]
+	assert.Equal(t, []string{string(types.HashSHA512)}, digest.Allowed, "tenant narrows the operator's set")
+	assert.Equal(t, string(types.HashSHA512), digest.Default, "default replaced by the strongest allowed")
+
+	other, err := svc.Algorithms(tenantCtx("tenant-b"))
+	require.NoError(t, err)
+	require.NotNil(t, other.Allowed)
+	for _, u := range other.Allowed.Uses {
+		if u.Use == string(cryptoagility.UseMeasurementLogDigest) {
+			assert.Equal(t, []string{string(types.HashSHA384), string(types.HashSHA512)}, u.Allowed,
+				"a tenant without a policy gets the operator's set")
+			assert.Equal(t, string(types.HashSHA384), u.Default)
+		}
+	}
+
+	stored := byUse[string(cryptoagility.UseStoredSecret)]
+	assert.Contains(t, stored.Allowed, string(types.AEADAES256GCM), "a use without policy allows every supported name")
+	assert.Equal(t, string(types.AEADAES256GCM), stored.Default)
+}
+
+// TestAlgorithms_PolicyReadFailureServesThePublicAnswer proves discovery
+// does not fail for an authenticated caller whose policies cannot be read:
+// it gets the public lists without an allowed set, as an anonymous caller
+// does, and no store error text.
+func TestAlgorithms_PolicyReadFailureServesThePublicAnswer(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		digestPolicy(types.HashSHA384, types.HashSHA512))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(tenantCtx("tenant-a"))
+	cancel()
+	_, _, readErr := svc.CryptoPolicies(ctx)
+	require.Error(t, readErr, "the policy read must fail for this test to drive the fallback")
+
+	got, err := svc.Algorithms(ctx)
+	require.NoError(t, err, "discovery does not fail on a policy read error")
+	require.NotNil(t, got)
+	assert.Nil(t, got.Allowed, "no allowed set when it cannot be computed")
+	assert.Equal(t, DiscoverAlgorithms().Hashes, got.Hashes, "the public lists are served")
+}

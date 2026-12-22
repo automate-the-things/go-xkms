@@ -26,6 +26,7 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -128,6 +129,20 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 	store, err := truststore.NewDAOStore(daos)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
+	}
+	return store, nil
+}
+
+// BuildCryptoPolicyStore builds the cryptographic agility policy store over
+// the policystore.DatabaseName database daos serves. The XKMSService it is
+// wired into (SetCryptoPolicyStore) serves it as the crypto_policy verbs.
+func BuildCryptoPolicyStore(daos *qrdbsdk.DAOFactory) (*policystore.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureCryptoPolicies, Dependency: "DAO factory"}
+	}
+	store, err := policystore.New(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureCryptoPolicies, Err: err}
 	}
 	return store, nil
 }
@@ -315,7 +330,23 @@ type CAParams struct {
 
 	// Logger receives construction diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues (ca.MultiIdentityParams.IssuanceLog).
+	// Exclusive with UnloggedIssuance. Optional.
+	IssuanceLog ca.IssuanceLog
+
+	// UnloggedIssuance is the CA's internal opt-out from the transparency
+	// log (ca.MultiIdentityParams.UnloggedIssuance), chosen by the caller,
+	// never from configuration. With neither it nor IssuanceLog the CA
+	// refuses to issue. Set, BuildCA warns on Logger that the CA issues
+	// without a log entry. Optional.
+	UnloggedIssuance bool
 }
+
+// unloggedIssuanceWarning is the line BuildCA logs for a CA built with
+// CAParams.UnloggedIssuance.
+const unloggedIssuanceWarning = "ca: certificates are issued without a transparency log entry until the verifiable log is connected"
 
 // BuildCA builds the Certificate Authority and brings it to a usable state:
 // it loads the persisted hierarchy, or initializes a new one when the store
@@ -344,6 +375,13 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		return nil, &CANoIdentitiesError{}
 	}
 	root := p.Config.Identity[0]
+	if root.IsOfflineRoot() {
+		// An offline root has no key here (go-xkms#3061): the CA's own
+		// keystore is the issuing identity's.
+		if issuing := p.Config.IssuingIdentity(); issuing != nil {
+			root = *issuing
+		}
+	}
 	keyStore, err := p.BackendForStore(root.Subject.CommonName, root.GetStoreType())
 	if err != nil {
 		return nil, &CAOperationError{Operation: "resolve keystore", Err: err}
@@ -365,16 +403,23 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
-		Config:          p.Config,
-		KeyStore:        keyStore,
-		CertStore:       certStore,
-		SerialGen:       ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
-		RevocationStore: revocationStore,
-		BackendForStore: p.BackendForStore,
-		AuditLogger:     p.AuditLogger,
+		Config:           p.Config,
+		KeyStore:         keyStore,
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
+		RevocationStore:  revocationStore,
+		BackendForStore:  p.BackendForStore,
+		AuditLogger:      p.AuditLogger,
+		IssuanceLog:      p.IssuanceLog,
+		UnloggedIssuance: p.UnloggedIssuance,
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}
+	}
+	// A CA that issues without a transparency log entry says so, on every
+	// path that builds one here: the node's and an embedding host's.
+	if p.UnloggedIssuance {
+		logger.Warn(unloggedIssuanceWarning, "spec_row", "transparency-log")
 	}
 
 	if p.AdoptCertStore != nil {
@@ -391,12 +436,25 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
 	// created over existing state.
+	//
+	// Under an offline root, ca.ErrAwaitingIssuedCA from Load or Init is a
+	// state, not a failed start (go-xkms#3061): the CA is returned and
+	// refuses issuance until `xkmsctl ca import` brings the certificates
+	// the offline root signed for the requests `xkmsctl ca requests` gives.
 	if err := trustedCA.Load(ctx); err != nil {
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+			return trustedCA, nil
+		}
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}
 		}
 		logger.Info("No existing CA found, initializing new CA", "reason", err.Error())
 		if err := trustedCA.Init(ctx); err != nil {
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+				return trustedCA, nil
+			}
 			return nil, &CAOperationError{Operation: "initialize new CA", Err: err}
 		}
 	}
