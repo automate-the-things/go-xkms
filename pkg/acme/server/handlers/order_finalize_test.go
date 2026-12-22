@@ -1479,7 +1479,8 @@ func TestSendFinalizeResponse_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	serialNumber := "d431" // hex encoding of decimal 54321
-	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
 	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
@@ -1515,7 +1516,8 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 
 	// 128 bits of hex digits: far larger than math.MaxUint64.
 	serialNumber := "ffeeddccbbaa99887766554433221100"
-	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
 	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
@@ -1532,6 +1534,23 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 	stored, err := certDAO.Get(ctx, entities.StringToEntityID(serialNumber))
 	require.NoError(t, err)
 	assert.Equal(t, serialNumber, stored.Serial)
+	assert.True(t, stored.ExpiresAt.Equal(notAfter), "stored expiry %s, leaf NotAfter %s", stored.ExpiresAt, notAfter)
+}
+
+// leafPEMExpiring is a self-signed certificate PEM whose NotAfter is notAfter.
+func leafPEMExpiring(t *testing.T, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "leaf.example.com"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     notAfter,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	return encodeCertificatePEM(der)
 }
 
 func TestOrderFinalizeHandler_MalformedJWS(t *testing.T) {

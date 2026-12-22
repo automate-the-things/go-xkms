@@ -177,6 +177,13 @@ func TestPublisherOrder_IssuesAfterDNS01(t *testing.T) {
 	assert.Equal(t, []string{publisherTestName}, leaf.DNSNames)
 	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, leaf.ExtKeyUsage)
 	assert.Equal(t, x509.KeyUsageDigitalSignature, leaf.KeyUsage)
+
+	// The stored record expires with the 365-day leaf, not after 90 days.
+	certDAO, err := service.storageFactory.CertificateDAO()
+	require.NoError(t, err)
+	stored, err := certDAO.Get(context.Background(), (&entities.ACMECertificate{Serial: leaf.SerialNumber.Text(16)}).EntityID())
+	require.NoError(t, err)
+	assert.True(t, stored.ExpiresAt.Equal(leaf.NotAfter), "stored expiry %s, leaf NotAfter %s", stored.ExpiresAt, leaf.NotAfter)
 }
 
 func TestPublisherOrder_FinalizeRefusesWithoutDNS01(t *testing.T) {

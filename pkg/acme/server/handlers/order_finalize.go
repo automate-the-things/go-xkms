@@ -1364,12 +1364,22 @@ func (s *RestService) sendFinalizeResponse(
 
 	certURL := fmt.Sprintf("%s/acme/cert/%s", s.baseRESTURI, serialNumber)
 
+	// The record expires when the issued leaf does: profiles fix lifetimes
+	// other than 90 days (publisher: 365), so no lifetime is assumed here.
+	expiresAt, err := leafNotAfter(pem)
+	if err != nil {
+		s.logger.Error("Failed to read the issued certificate's expiry", "error", err, "serial", serialNumber)
+		s.runOrderFinalizeCommitHooks(hookCtx, err)
+		writeError(w, common.ServerInternal("Failed to read the issued certificate"))
+		return
+	}
+
 	certificate := &entities.ACMECertificate{
 		Serial:    serialNumber,
 		CertURL:   certURL,
 		PEM:       string(pem),
 		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
+		ExpiresAt: expiresAt,
 	}
 
 	certDAO, err := s.storageFactory.CertificateDAO()
@@ -1410,6 +1420,20 @@ func (s *RestService) sendFinalizeResponse(
 	metrics.ObserveCertificateIssuanceDuration(time.Since(start).Seconds())
 
 	s.orderResponse(w, order)
+}
+
+// leafNotAfter returns the NotAfter of the first certificate in chainPEM,
+// the issued leaf.
+func leafNotAfter(chainPEM []byte) (time.Time, error) {
+	block, _ := pem.Decode(chainPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return time.Time{}, errors.New("handlers: the issued chain has no leading certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("handlers: the issued leaf does not parse: %w", err)
+	}
+	return leaf.NotAfter, nil
 }
 
 // runOrderFinalizeCommitHooks runs the registered order finalize commit hooks
