@@ -176,19 +176,7 @@ jobs:
           export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           version=$(<../../VERSION)
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm pkg set "version=$version"
-          npm run build
-          output="$RUNNER_TEMP/repro-handoff/assets"
-          mkdir -p "$output"
-          npm pack --pack-destination "$output"
-          cd "$output"
-          tgz="go-xkms-sdk-$version.tgz"
-          tar -tzf "$tgz" > "$RUNNER_TEMP/sdk-tarball.list"
-          grep -qx 'package/dist/index.js' "$RUNNER_TEMP/sdk-tarball.list"
-          packed=$(tar -xzOf "$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')
-          [[ "$packed" == "$version" ]]
-          sha256sum "$tgz" > "$tgz.sha256"
+          bash "$GITHUB_WORKSPACE/.release-tools/scripts/release-sdk-pack.sh" "$version" "$RUNNER_TEMP/repro-handoff/assets"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
