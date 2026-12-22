@@ -8274,8 +8274,12 @@ type SetKeySafetyRequest struct {
 	MaxBytes       uint64                 `protobuf:"varint,3,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
 	WarningPercent int32                  `protobuf:"varint,4,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
 	Backend        string                 `protobuf:"bytes,5,opt,name=backend,proto3" json:"backend,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// rotate_at_percent is the usage percentage at which a key whose rotation
+	// policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+	// the critical level (95).
+	RotateAtPercent int32 `protobuf:"varint,6,opt,name=rotate_at_percent,json=rotateAtPercent,proto3" json:"rotate_at_percent,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SetKeySafetyRequest) Reset() {
@@ -8341,6 +8345,13 @@ func (x *SetKeySafetyRequest) GetBackend() string {
 		return x.Backend
 	}
 	return ""
+}
+
+func (x *SetKeySafetyRequest) GetRotateAtPercent() int32 {
+	if x != nil {
+		return x.RotateAtPercent
+	}
+	return 0
 }
 
 type SetKeySafetyResponse struct {
@@ -31584,13 +31595,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vduration_ms\x18\x02 \x01(\x03R\n" +
 	"durationMs\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xb3\x01\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xdf\x01\n" +
 	"\x13SetKeySafetyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12%\n" +
 	"\x0emax_operations\x18\x02 \x01(\x04R\rmaxOperations\x12\x1b\n" +
 	"\tmax_bytes\x18\x03 \x01(\x04R\bmaxBytes\x12'\n" +
 	"\x0fwarning_percent\x18\x04 \x01(\x05R\x0ewarningPercent\x12\x18\n" +
-	"\abackend\x18\x05 \x01(\tR\abackend\"K\n" +
+	"\abackend\x18\x05 \x01(\tR\abackend\x12*\n" +
+	"\x11rotate_at_percent\x18\x06 \x01(\x05R\x0frotateAtPercent\"K\n" +
 	"\x14SetKeySafetyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"H\n" +
