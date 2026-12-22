@@ -248,6 +248,7 @@ func TestTenantAwareAdminService_UpdateTenant_KeepsEvidenceRequirement(t *testin
 	required := true
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{
+		AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:       "tenant-evidence-setting",
 		Name:     "Evidence",
 		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &required},
