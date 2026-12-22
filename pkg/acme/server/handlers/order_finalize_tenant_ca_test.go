@@ -296,7 +296,6 @@ func TestOrderFinalizeHandler_SignerIssuerMismatch_Refused(t *testing.T) {
 	assert.Equal(t, "urn:ietf:params:acme:error:"+common.ErrTypeServerInternal, order.Error.Type)
 }
 
-
 // TestTenantIssuerCertificate_LegacySlotMustHoldSelectedIntermediate: a
 // KMS service without TenantCAKeys keeps one tenant-intermediate slot. An
 // order resolved to the tenant's code-signing intermediate is signed from

@@ -161,7 +161,6 @@ func TestSigningPurpose_PublisherUsesCodeSigningIntermediate(t *testing.T) {
 	assert.Equal(t, entities.CAPurposeTPMEndorsement, signingPurpose(true, false))
 }
 
-
 // revocationCA is the global CA of a verifyIssuedPublisher test: it trusts
 // one root and answers revocation lookups as told.
 type revocationCA struct {

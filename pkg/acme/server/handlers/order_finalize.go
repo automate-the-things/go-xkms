@@ -401,7 +401,6 @@ func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo
 	return cert, nil
 }
 
-
 // legacySlotHoldsSelectedCA reports whether cert, read from the KMS
 // service's single tenant-intermediate slot, is the intermediate
 // signingCAInfo selected. The selection is identified by its certificate,

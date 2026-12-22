@@ -87,7 +87,6 @@ func (m *mockResolver) LookupTXT(ctx context.Context, name string) ([]string, er
 	return []string{}, nil
 }
 
-
 // TestVerifyRecord_ReadsOnly: the server's dns-01 check needs no DNS
 // service and writes no zone, so a publisher whose record is served by
 // any DNS provider is verified (review finding 2 of go-xkms#3629).

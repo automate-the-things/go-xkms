@@ -211,7 +211,6 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 	}
 }
 
-
 // TestBuildChallengeMap_DNS01VerifiesWithoutDNSService: the stock server
 // offers dns-01 (and a publisher order offers only dns-01) with no DNS
 // service configured. Its verifier reads the client's TXT record from DNS
