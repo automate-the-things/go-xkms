@@ -103,10 +103,6 @@ type VTPMEKIssuerConfig struct {
 
 	// Now is the issuer's clock. Nil means time.Now.
 	Now func() time.Time
-
-	// newChallenge builds the credential challenge; tests replace it to
-	// learn the secret a vTPM would recover.
-	newChallenge func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 }
 
 // VTPMEKRequest asks for a vTPM EK certificate.
@@ -183,9 +179,6 @@ func (ca *CA) NewVTPMEKIssuer(cfg VTPMEKIssuerConfig) (*VTPMEKIssuer, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.newChallenge == nil {
-		cfg.newChallenge = tpm2.NewCredentialChallenge
-	}
 	return &VTPMEKIssuer{ca: ca, cfg: cfg}, nil
 }
 
@@ -215,7 +208,7 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "activation key", Cause: err}
 	}
-	challenge, secret, err := v.cfg.newChallenge(req.EKPublic, akName)
+	challenge, secret, err := tpm2.NewCredentialChallenge(req.EKPublic, akName)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGMakeCredentialFailed, Detail: "vTPM EK " + req.VMID, Cause: err}
 	}
