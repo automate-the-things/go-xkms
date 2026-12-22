@@ -60,31 +60,13 @@ env:
   #
   # Bump together with ci.yml's pin as 1.27.x patch releases ship.
   GO_VERSION: '1.27.5'
-  # BUILD AND SCAN IMAGES BY DIGEST (go-xkms#1332). The runners share one
-  # Docker daemon with pull_request jobs, and `docker create`/`docker run`
-  # use whatever image that daemon has cached under a tag -- a PR's test code
-  # can re-tag a malicious image as golang:1.27.5-bookworm or
-  # aquasec/trivy:0.75.0 and the next release would compile in it, or pass a
-  # fake gate. A digest names content, not a mutable tag: every use below
-  # pulls by digest first and runs by digest, so a re-tagged local image is
-  # never selected. Each value is the multi-arch index digest of the tag in
-  # its comment; bump the digest in the same edit as GO_VERSION (resolve it
-  # with `docker buildx imagetools inspect golang:<GO_VERSION>-bookworm`), and
-  # TRIVY_DIGEST together with ci.yml's copy of it.
-  #
-  # DEBIAN_SLIM_DIGEST is the runtime base of both PUBLISHED images (the
-  # generated server Dockerfile and Dockerfile.cli). Refresh it with
-  # `docker buildx imagetools inspect debian:bookworm-slim` when Debian
-  # rebuilds the tag; the runtime stages still run `apt-get upgrade -y`
-  # (go-xkms#135), so a pinned base is reproducible and still patched.
-  # Dockerfile.cli receives GO_IMAGE/RUNTIME_IMAGE as build args from these
-  # values; its ARG defaults mirror them for ci.yml, so bump both together.
-  GO_IMAGE_DIGEST: 'sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f' # golang:1.27.5-bookworm
-  DEBIAN_SLIM_DIGEST: 'sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587' # debian:bookworm-slim
+  # The reusable reproducible.yml build reads the digest-pinned Go and
+  # runtime images from scripts/tool-pins.sh. Dockerfile.release and
+  # Dockerfile.cli mirror those pins for direct builds. Keep all three in
+  # step on a base update. The published images are compared before this
+  # workflow runs their digest-pinned vulnerability scanner.
   TRIVY_DIGEST: 'sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa' # aquasec/trivy:0.75.0
   REGISTRY: ghcr.io
-  IMAGE_NAME_SERVER: jeremyhahn/xkms-server
-  IMAGE_NAME_CLI: jeremyhahn/xkms-cli
   # NO GOPROXY / GOSUMDB OVERRIDES HERE (ci-template v1.1 prohibition, go-xkms#112).
   # ci.yml carries the same prohibition; it lands harder on THIS workflow,
   # because this is the one that publishes. A release is the one artifact a
@@ -112,7 +94,7 @@ env:
   #
   # This is not a change of resolution behavior for the compiled artifacts.
   # The binaries and images are built INSIDE containers that never received
-  # these two variables in the first place -- `docker create` at build-binaries
+  # these two variables in the first place -- `docker create` in reproducible.yml
   # forwards GOPRIVATE and GIT_CONFIG_* and nothing else, and `docker build`
   # inherits no job environment at all (the credentials reach it as the
   # gomodauth secret mount). So the module resolution the release actually
@@ -357,453 +339,93 @@ jobs:
     uses: ./.github/workflows/reproducible.yml
     with:
       ref: ${{ needs.create-release.outputs.commit }}
-      runner: ubuntu-latest
+      runner: '"ubuntu-latest"'
 
-  build-docker:
-    name: Build Docker Server Image
+  publish-images:
+    name: Publish compared image (${{ matrix.image }})
     needs: [create-release, reproducible]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, cli]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-
-      # The release tooling (scripts/retry.sh, scripts/release-assets.sh)
-      # comes from the commit this workflow runs from, not from the tag being
-      # released. A workflow_dispatch repair of an older tag runs this
-      # workflow from main against a checkout that predates the tooling it
-      # calls (go-xkms#1026 follow-up: v0.30.0-alpha's repair failed with
-      # "scripts/retry.sh: No such file or directory").
-      - name: Checkout release tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           path: .release-tools
           sparse-checkout: scripts
-
-      # go-xkms#1026: QEMU/binfmt is needed ONLY by the multi-arch PUSH step
-      # at the bottom of this job (`platforms: linux/amd64,linux/arm64`),
-      # which is itself gated to `github.server_url == 'https://github.com'`
-      # -- on this org's Gitea instance it never runs at all, since
-      # secrets.GITHUB_TOKEN authenticates nothing on ghcr.io (see the login
-      # step below). Before this change QEMU/binfmt still registered on
-      # EVERY release run regardless, for a multi-arch build that could
-      # never execute here -- pure contention for the runner host's docker
-      # daemon and the binfmt image cache, and a plausible contributor to
-      # the v0.24.0-alpha "Docker server image" failure (issue table) since
-      # it ran concurrently with build-binaries' own QEMU legs. Buildx setup
-      # stays unconditional: the amd64-only scan build below needs it
-      # regardless of platform.
-      - name: Set up QEMU
-        if: github.server_url == 'https://github.com'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache-image: false
+          name: repro-verified-images
+          path: verified-images
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Scan the compared OCI content before any registry upload. Copy the
+      # layout to the scanner container through its API, because the runner's
+      # checkout path may not exist on the shared Docker daemon's host.
+      - name: Trivy image gate
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          archive="verified-images/$IMAGE.tar"
+          layout=$(mktemp -d)
+          CID=
+          cleanup() {
+            if [[ -n "$CID" ]]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
+            rm -rf "$layout"
+          }
+          trap cleanup EXIT
+          platforms=$(bash .release-tools/scripts/repro-compare-images.sh --platforms "$archive")
+          tar -xf "$archive" -C "$layout"
+          scanner="aquasec/trivy:0.75.0@${TRIVY_DIGEST}"
+          docker pull "$scanner"
+          while read -r platform digest; do
+            CID=$(docker create "$scanner" image --input "/layout@$digest" --platform "$platform" \
+              --format table --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --no-progress)
+            docker cp "$layout/." "$CID:/layout"
+            docker start -a "$CID"
+            docker rm "$CID"
+            CID=
+          done <<< "$platforms"
 
-      # ghcr.io is GitHub's registry. On Gitea, secrets.GITHUB_TOKEN is the
-      # LOCAL Gitea Actions token -- it authenticates to nothing on ghcr.io
-      # and this step hard-fails the whole job before any Dockerfile is even
-      # built ("denied: denied", runner-log-proven on task 2899). The scan
-      # build below (push: false, load: true) needs no registry auth at all,
-      # so guarding only login + the final push keeps that build+scan
-      # working on Gitea while skipping what only GitHub can do.
-      - name: Log in to GitHub Container Registry
+      # Gitea's Actions token cannot authenticate to ghcr.io. Its release
+      # still builds, compares and scans the same multi-platform OCI files.
+      - name: Extract registry tags
         if: github.server_url == 'https://github.com'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_SERVER }}
-          # value= names the release tag: on a workflow_dispatch repair the
-          # ref is a branch, and semver read from it gives no tag at all, so
-          # the push had nothing to push. On a tag push it is the same tag.
-          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
-          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
+          images: ${{ env.REGISTRY }}/jeremyhahn/xkms-${{ matrix.image }}
           tags: |
             type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
             type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Create Dockerfile for server
-        run: |
-          # Create a production Dockerfile for the multi-protocol server
-          cat > Dockerfile.release << 'EOF'
-          # Multi-stage Dockerfile for xkms production deployment
-          # Stage 1: Builder
-          FROM golang:${{ env.GO_VERSION }}-bookworm@${{ env.GO_IMAGE_DIGEST }} AS builder
-
-          ENV GOTOOLCHAIN=auto
-
-          # Install build dependencies. libicu-dev/libusb-1.0-0-dev are cgo
-          # build deps of the module graph itself (dolthub/go-icu-regex,
-          # google/gousb via go-qrdb), not gated by any backend tag.
-          RUN apt-get update && apt-get install -y --no-install-recommends \
-              build-essential \
-              pkg-config \
-              libtss2-dev \
-              libicu-dev \
-              libusb-1.0-0-dev \
-              ca-certificates \
-              && rm -rf /var/lib/apt/lists/*
-
-          # SoftHSM 2.7.0 for the runtime stage, from its pinned,
-          # checksum-verified release (scripts/build-softhsm.sh) instead of
-          # Debian's 2.6.1, which answers an AES-GCM tag mismatch with the
-          # ambiguous CKR_GENERAL_ERROR (go-xkms#1418). xkmsd itself needs no
-          # SoftHSM to build: PKCS#11 modules are dlopen()ed at run time.
-          COPY scripts/build-softhsm.sh /build/build-softhsm.sh
-          RUN apt-get update && apt-get install -y --no-install-recommends \
-              autoconf automake libtool libssl-dev && \
-              rm -rf /var/lib/apt/lists/* && \
-              DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
-
-          WORKDIR /build
-
-          # Copy go mod files
-          COPY go.mod go.sum ./
-          COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-
-
-          # In-house modules resolve from Gitea tags (dependency-resolution.md
-          # §6). The fetch token arrives as a BuildKit secret, never a build
-          # arg or ENV, so it never becomes a layer. The mount is optional by
-          # design: with no secret supplied these modules resolve from the
-          # public proxy once tags are mirrored (§7).
-          RUN --mount=type=secret,id=gomodauth \
-              set -eu; \
-              if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-              go mod download
-
-          # Copy source code
-          COPY . .
-
-          # Build the server with all backends enabled
-          ARG VERSION
-          ARG COMMIT
-          ARG DATE
-
-          RUN CGO_ENABLED=1 GOOS=linux go build \
-              -buildvcs=false \
-              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost" \
-              -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
-              -o /build/xkmsd \
-              ./cmd/xkmsd
-
-          # Stage 2: Runtime
-          FROM debian:bookworm-slim@${{ env.DEBIAN_SLIM_DIGEST }}
-
-          # Install runtime dependencies.
-          #
-          # `apt-get upgrade -y` before the install (go-xkms#135). This
-          # generated Dockerfile is what builds the PUBLISHED xkms-server
-          # image, and it was one of the two runtime stages still missing the
-          # upgrade -- Dockerfile.server and the three protocol images already
-          # carried it, and Dockerfile.cli, which builds the published
-          # xkms-cli image, gains it in this same change. So the two stages
-          # that were missing it were exactly the two that PUBLISH.
-          #
-          # A pinned base is a reproducible base, not a patched one:
-          # debian:bookworm-slim is rebuilt only periodically, so without this
-          # the published image ships whatever CVEs its base snapshot carried.
-          #
-          # This also keeps the Trivy gate below meaningful in the right
-          # direction. That gate runs with --ignore-unfixed, so a FIXABLE
-          # CRITICAL/HIGH in a base package fails the release outright. With
-          # the upgrade, such a CVE is patched at build time instead of
-          # blocking a release on something the build could have fixed itself.
-          RUN apt-get update && apt-get upgrade -y && \
-              apt-get install -y --no-install-recommends \
-              ca-certificates \
-              libssl3 \
-              libtss2-esys-3.0.2-0 \
-              libtss2-tcti-device0 \
-              && rm -rf /var/lib/apt/lists/*
-
-          # Create non-root user
-          RUN useradd -m -u 1000 xkms
-
-          # Create directories
-          RUN mkdir -p /etc/xkms /var/lib/xkms /var/lib/softhsm/tokens && \
-              chown -R xkms:xkms /etc/xkms /var/lib/xkms /var/lib/softhsm
-
-          # SoftHSM 2.7.0 built in the builder stage:
-          # /usr/lib/softhsm/libsofthsm2.so, softhsm2-util, /etc/softhsm.
-          COPY --from=builder /build/softhsm-install/ /
-
-          # Copy binary from builder
-          COPY --from=builder /build/xkmsd /usr/local/bin/xkmsd
-
-          # Switch to non-root user
-          USER xkms
-
-          # Expose ports for all protocols: REST, gRPC, QUIC, MCP
-          EXPOSE 8080 8443 9090 9091
-
-          ENTRYPOINT ["/usr/local/bin/xkmsd"]
-          CMD ["-config", "/etc/xkms/config.yaml"]
-          EOF
-
-      # docker build does NOT inherit the job environment
-      # (dependency-resolution.md §6), so the Gitea fetch credentials the
-      # runner injects into this job's shell (GOPRIVATE/GIT_CONFIG_*) have to
-      # be staged into a file and handed to buildx as a secret mount. Empty
-      # on GitHub Actions (those vars are unset there), which is fine: the
-      # Dockerfile's RUN --mount=type=secret is optional and falls back to
-      # public resolution.
-      - name: Stage Gitea module credentials
-        run: |
-          umask 077
-          : > gomodauth.env
-          if [ -n "${GIT_CONFIG_KEY_0:-}" ]; then
-            {
-              echo "export GOPRIVATE=${GOPRIVATE:-}"
-              echo "export GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT:-1}"
-              echo "export GIT_CONFIG_KEY_0=${GIT_CONFIG_KEY_0:-}"
-              echo "export GIT_CONFIG_VALUE_0=${GIT_CONFIG_VALUE_0:-}"
-            } > gomodauth.env
-          fi
-
-      # devops.md §8: no image reaches a registry unscanned. Built amd64-only
-      # and loaded into the local daemon so Trivy can read it; the multi-arch
-      # push below shares the same buildx cache, so this costs a load rather
-      # than a rebuild.
-      #
-      # A direct `docker buildx build` rather than docker/build-push-action
-      # (go-xkms#1026): this is the step the v0.24.0-alpha "Docker server
-      # image" failure (issue table) actually ran, since the push step below
-      # never executes on Gitea, and a `uses:` step cannot be wrapped in a
-      # plain shell retry loop. Same context/file/platform/tags/build-args/
-      # secret as before; `--cache-from`/`--cache-to` are added only on
-      # GitHub, matching the previous conditional exactly.
-      - name: Build server image for scanning
+      - name: Publish compared OCI archive without rebuilding
+        if: github.server_url == 'https://github.com'
+        env:
+          IMAGE: ${{ matrix.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          CACHE_ARGS=()
-          if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
-          fi
-          .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
-            docker buildx build \
-              --file Dockerfile.release \
-              --platform linux/amd64 \
-              --tag "${REGISTRY}/${IMAGE_NAME_SERVER}:release-scan" \
-              --build-arg VERSION="${{ needs.create-release.outputs.version }}" \
-              --build-arg COMMIT="${{ needs.create-release.outputs.commit }}" \
-              --build-arg DATE="${{ github.event.repository.updated_at }}" \
-              --secret id=gomodauth,src=./gomodauth.env \
-              --load \
-              "${CACHE_ARGS[@]}" \
-              .
-        env:
-          REGISTRY: ${{ env.REGISTRY }}
-          IMAGE_NAME_SERVER: ${{ env.IMAGE_NAME_SERVER }}
-
-      - name: Trivy image gate (fail on CRITICAL/HIGH)
-        # --ignore-unfixed matches ci.yml's Docker job gate (09abcaa): base-
-        # image CVEs with no available fix (e.g. zlib1g CVE-2023-45853,
-        # marked will_not_fix upstream) fail this scan every run otherwise
-        # (task 3604). The scanner is pinned to the version nightly.yml
-        # installs (#325); bump every trivy pin together.
-        run: |
-          # By digest, pulled first (go-xkms#1332): see TRIVY_DIGEST above.
-          docker pull "aquasec/trivy:0.75.0@${TRIVY_DIGEST}"
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            "aquasec/trivy:0.75.0@${TRIVY_DIGEST}" image \
-              --format table \
-              --severity CRITICAL,HIGH \
-              --ignore-unfixed \
-              --exit-code 1 \
-              --no-progress \
-              "${REGISTRY}/${IMAGE_NAME_SERVER}:release-scan"
-        env:
-          REGISTRY: ${{ env.REGISTRY }}
-          IMAGE_NAME_SERVER: ${{ env.IMAGE_NAME_SERVER }}
-
-      # No credentials to push with on Gitea (see the login step above) --
-      # skip the push there rather than fail after a successful scan.
-      - name: Build and push Docker image
-        if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile.release
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ needs.create-release.outputs.version }}
-            COMMIT=${{ needs.create-release.outputs.commit }}
-            DATE=${{ github.event.repository.updated_at }}
-          secret-files: |
-            gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
-
-  build-docker-cli:
-    name: Build Docker CLI Image
-    needs: [create-release, reproducible]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
-
-      # The release tooling (scripts/retry.sh, scripts/release-assets.sh)
-      # comes from the commit this workflow runs from, not from the tag being
-      # released. A workflow_dispatch repair of an older tag runs this
-      # workflow from main against a checkout that predates the tooling it
-      # calls (go-xkms#1026 follow-up: v0.30.0-alpha's repair failed with
-      # "scripts/retry.sh: No such file or directory").
-      - name: Checkout release tooling
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: scripts
-
-      # See the server-image job's comment: QEMU here is needed only by the
-      # multi-arch push step below, which never runs on Gitea.
-      - name: Set up QEMU
-        if: github.server_url == 'https://github.com'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          cache-image: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      # See the server-image job's comment: ghcr.io login always fails on
-      # Gitea (no valid credential), so it's guarded to GitHub only.
-      - name: Log in to GitHub Container Registry
-        if: github.server_url == 'https://github.com'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}
-          # value= names the release tag: on a workflow_dispatch repair the
-          # ref is a branch, and semver read from it gives no tag at all, so
-          # the push had nothing to push. On a tag push it is the same tag.
-          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
-          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
-          tags: |
-            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
-            type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      # docker build does NOT inherit the job environment
-      # (dependency-resolution.md §6); see the server job for why this file
-      # is staged and handed to buildx as a secret.
-      - name: Stage Gitea module credentials
-        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          auth="$RUNNER_TEMP/release-registry-auth.json"
+          trap 'rm -f "$auth"' EXIT
           umask 077
-          : > gomodauth.env
-          if [ -n "${GIT_CONFIG_KEY_0:-}" ]; then
-            {
-              echo "export GOPRIVATE=${GOPRIVATE:-}"
-              echo "export GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT:-1}"
-              echo "export GIT_CONFIG_KEY_0=${GIT_CONFIG_KEY_0:-}"
-              echo "export GIT_CONFIG_VALUE_0=${GIT_CONFIG_VALUE_0:-}"
-            } > gomodauth.env
-          fi
-
-      # devops.md §8: no image reaches a registry unscanned. See the server job
-      # for why this builds amd64-only and loads rather than pushing, and why
-      # it is a direct `docker buildx build` wrapped in scripts/retry.sh
-      # rather than docker/build-push-action (go-xkms#1026).
-      - name: Build CLI image for scanning
-        run: |
-          set -euo pipefail
-          CACHE_ARGS=()
-          if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
-          fi
-          .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
-            docker buildx build \
-              --file Dockerfile.cli \
-              --platform linux/amd64 \
-              --tag "${REGISTRY}/${IMAGE_NAME_CLI}:release-scan" \
-              --build-arg GO_IMAGE="golang:${GO_VERSION}-bookworm@${GO_IMAGE_DIGEST}" \
-              --build-arg RUNTIME_IMAGE="debian:bookworm-slim@${DEBIAN_SLIM_DIGEST}" \
-              --build-arg VERSION="${{ needs.create-release.outputs.version }}" \
-              --build-arg COMMIT="${{ needs.create-release.outputs.commit }}" \
-              --build-arg DATE="${{ github.event.repository.updated_at }}" \
-              --secret id=gomodauth,src=./gomodauth.env \
-              --load \
-              "${CACHE_ARGS[@]}" \
-              .
-        env:
-          REGISTRY: ${{ env.REGISTRY }}
-          IMAGE_NAME_CLI: ${{ env.IMAGE_NAME_CLI }}
-
-      - name: Trivy image gate (fail on CRITICAL/HIGH)
-        # --ignore-unfixed matches ci.yml's Docker job gate (09abcaa) and the
-        # server image gate above (task 3605). Scanner pinned per #325; bump
-        # every trivy pin together.
-        run: |
-          # By digest, pulled first (go-xkms#1332): see TRIVY_DIGEST above.
-          docker pull "aquasec/trivy:0.75.0@${TRIVY_DIGEST}"
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            "aquasec/trivy:0.75.0@${TRIVY_DIGEST}" image \
-              --format table \
-              --severity CRITICAL,HIGH \
-              --ignore-unfixed \
-              --exit-code 1 \
-              --no-progress \
-              "${REGISTRY}/${IMAGE_NAME_CLI}:release-scan"
-        env:
-          REGISTRY: ${{ env.REGISTRY }}
-          IMAGE_NAME_CLI: ${{ env.IMAGE_NAME_CLI }}
-
-      # No credentials to push with on Gitea (see the login step above).
-      - name: Build and push CLI Docker image
-        if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile.cli
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            GO_IMAGE=golang:${{ env.GO_VERSION }}-bookworm@${{ env.GO_IMAGE_DIGEST }}
-            RUNTIME_IMAGE=debian:bookworm-slim@${{ env.DEBIAN_SLIM_DIGEST }}
-            VERSION=${{ needs.create-release.outputs.version }}
-            COMMIT=${{ needs.create-release.outputs.commit }}
-            DATE=${{ github.event.repository.updated_at }}
-          secret-files: |
-            gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$auth" \
+              --username "$GITHUB_ACTOR" --password-stdin "$REGISTRY"
+          [[ -n "$TAGS" ]]
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            skopeo copy --all --preserve-digests --dest-authfile "$auth" \
+              "oci-archive:verified-images/$IMAGE.tar" "docker://$tag"
+          done <<< "$TAGS"
 
   create-checksums:
     name: Publish compared release assets
@@ -853,14 +475,13 @@ jobs:
     # Gated on the checksums job rather than on this run's build matrix, so
     # a recovery run whose only job was the flaked leg still announces once
     # the release is verified complete (#447).
-    needs: [create-release, create-checksums, build-docker, build-docker-cli]
+    needs: [create-release, create-checksums, publish-images]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: >-
       always() &&
       needs.create-checksums.result == 'success' &&
-      needs.build-docker.result == 'success' &&
-      needs.build-docker-cli.result == 'success'
+      needs.publish-images.result == 'success'
     steps:
       - name: Update release notes
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -929,8 +550,8 @@ jobs:
 
   # go-xkms#1026: the run's true terminal state, independent of whether every
   # upstream job in THIS run went green. It runs whenever a release object
-  # was created at all -- even if build-binaries, build-docker,
-  # build-docker-cli or create-checksums failed outright -- and states plainly
+  # was created at all -- even if reproducibility, image publication or
+  # create-checksums failed outright -- and states plainly
   # whether the release Gitea is actually serving is complete: exactly the
   # build matrix's assets plus checksums.txt, nothing missing, nothing extra.
   #
@@ -947,8 +568,7 @@ jobs:
       [
         create-release,
         reproducible,
-        build-docker,
-        build-docker-cli,
+        publish-images,
         create-checksums,
         announce-release,
       ]

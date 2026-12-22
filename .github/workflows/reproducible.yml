@@ -6,6 +6,7 @@ on:
         required: true
         type: string
       runner:
+        description: JSON runner selector
         required: true
         type: string
       test-clock:
@@ -18,7 +19,7 @@ permissions:
 jobs:
   reproducible-build:
     name: Release binaries (${{ matrix.leg }}, ${{ matrix.arch }}, ${{ matrix.variant }})
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -127,7 +128,7 @@ jobs:
 
   reproducible-sdk:
     name: Release SDK (${{ matrix.leg }})
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -161,7 +162,7 @@ jobs:
           mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
           echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
-          PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
+          npm_config_cache="$RUNNER_TEMP/repro-npm-cache" PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
           rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
 
@@ -172,7 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
-          export SOURCE_DATE_EPOCH
+          export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           version=$(<../../VERSION)
           npm ci --ignore-scripts --no-audit --no-fund
@@ -197,10 +198,109 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  reproducible-image:
+    name: Release image (${{ matrix.leg }}, ${{ matrix.image }})
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+        image: [server, cli]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Mask runner credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash .release-tools/scripts/ci-mask-lan.sh
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          cache-image: false
+          platforms: arm64
+          image: tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Build multi-platform OCI layout
+        working-directory: source-${{ matrix.leg }}
+        env:
+          LEG: ${{ matrix.leg }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
+          tools="$GITHUB_WORKSPACE/.release-tools"
+          . "$tools/scripts/tool-pins.sh"
+          epoch=$(git log -1 --format=%ct)
+          commit=$(git rev-parse HEAD)
+          date=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
+          version=$(<VERSION)
+          if [[ "$IMAGE" == server ]]; then file=Dockerfile.release; else file=Dockerfile.cli; fi
+
+          # Recovery dispatches may build an older tag that predates the
+          # release tooling. The build definition comes from the workflow ref.
+          cp "$tools/scripts/release-apt-sources.sh" scripts/release-apt-sources.sh
+          cp "$tools/scripts/build-softhsm.sh" scripts/build-softhsm.sh
+          chmod 755 scripts/release-apt-sources.sh scripts/build-softhsm.sh
+          auth="$RUNNER_TEMP/gomodauth.env"
+          trap 'rm -f "$auth"' EXIT
+          (umask 077; python3 - > "$auth" <<'PY'
+          import os
+          import shlex
+          for var in ("GOPRIVATE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+              if os.environ.get(var):
+                  print("export " + var + "=" + shlex.quote(os.environ[var]))
+          PY
+          )
+          layout="$RUNNER_TEMP/repro-layout"
+          "$tools/scripts/retry.sh" --attempts 3 --backoff 20 -- \
+            docker buildx build --no-cache --file "$tools/$file" \
+              --platform linux/amd64,linux/arm64 \
+              --tag "ghcr.io/jeremyhahn/xkms-${IMAGE}:$version" \
+              --build-arg GO_IMAGE="$GO_IMAGE" --build-arg RUNTIME_IMAGE="$RELEASE_RUNTIME_IMAGE" \
+              --build-arg SOURCE_DATE_EPOCH="$epoch" \
+              --build-arg VERSION="$version" --build-arg GIT_COMMIT="$commit" --build-arg DATE="$date" \
+              --label org.opencontainers.image.created="$date" \
+              --label org.opencontainers.image.version="$version" \
+              --label org.opencontainers.image.revision="$commit" \
+              --label org.opencontainers.image.source=https://github.com/jeremyhahn/go-xkms \
+              --secret id=gomodauth,src="$auth" --provenance=false --sbom=false \
+              --output "type=oci,dest=$layout,tar=false,rewrite-timestamp=true" .
+          mkdir -p "$RUNNER_TEMP/repro-image"
+          bash "$tools/scripts/repro-pack-image.sh" "$layout" "$epoch" "$RUNNER_TEMP/repro-image/$IMAGE.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-image-${{ matrix.leg }}-${{ matrix.image }}
+          path: ${{ runner.temp }}/repro-image
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
   reproducible-compare:
     name: Compare complete release assets
-    needs: [reproducible-build, reproducible-sdk]
-    runs-on: ${{ inputs.runner }}
+    needs: [reproducible-build, reproducible-sdk, reproducible-image]
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -218,6 +318,32 @@ jobs:
         with:
           pattern: repro-leg-*
           path: ${{ runner.temp }}/repro-download
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repro-image-*
+          path: ${{ runner.temp }}/repro-images
+
+      - name: Compare every OCI archive
+        run: |
+          set -euo pipefail
+          bash .release-tools/scripts/repro-compare-images_test.sh
+          mkdir -p "$RUNNER_TEMP/repro-verified-images"
+          for image in server cli; do
+            first="$RUNNER_TEMP/repro-images/repro-image-a-$image/$image.tar"
+            second="$RUNNER_TEMP/repro-images/repro-image-b-$image/$image.tar"
+            bash .release-tools/scripts/repro-compare-images.sh "$first" "$second"
+            cp "$first" "$RUNNER_TEMP/repro-verified-images/$image.tar"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-verified-images
+          path: ${{ runner.temp }}/repro-verified-images
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Require byte-identical assets and checksums
         run: |
@@ -242,7 +368,9 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
           bash scripts/ci-mask-lan.sh
-          make test-release-build
+          # The mutation test has its own cache, including on pooled runners.
+          GOCACHE="$RUNNER_TEMP/repro-clock-cache" GOMODCACHE="$RUNNER_TEMP/repro-clock-modules" \
+            GOFLAGS=-mod=readonly make test-release-build
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
