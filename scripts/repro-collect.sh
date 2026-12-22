@@ -19,22 +19,26 @@ collect() {
     local artifact=$1 destination=$2
     shift 2
     local files=("$artifact/assets/"*)
-    local name
+    local name file found failed=0
     for name in "$@"; do
         if [[ ! -f "$artifact/assets/$name" || -L "$artifact/assets/$name" ]]; then
             echo "$artifact: missing regular asset $name" >&2
-            return 1
+            failed=1
+        else
+            cp "$artifact/assets/$name" "$destination/$name"
         fi
-        cp "$artifact/assets/$name" "$destination/$name"
     done
-    if [[ ${#files[@]} != $# ]]; then
-        for file in "${files[@]}"; do
-            if [[ ! -f "$destination/${file##*/}" ]]; then
-                echo "$artifact: unexpected asset ${file##*/}" >&2
-            fi
+    for file in "${files[@]}"; do
+        found=0
+        for name in "$@"; do
+            if [[ "${file##*/}" == "$name" ]]; then found=1; break; fi
         done
-        return 1
-    fi
+        if [[ "$found" == 0 ]]; then
+            echo "$artifact: unexpected asset ${file##*/}" >&2
+            failed=1
+        fi
+    done
+    return "$failed"
 }
 
 for leg in a b; do
@@ -64,6 +68,13 @@ for leg in a b; do
     collect "$root/repro-leg-$leg-sdk" "$work/$leg" "$sdk" "$sdk.sha256"
     (
         cd "$work/$leg"
+        for sidecar in *.sha256; do
+            expected=$(sha256sum -- "${sidecar%.sha256}")
+            if ! cmp -s "$sidecar" <(printf '%s\n' "$expected"); then
+                echo "incorrect checksum: $sidecar" >&2
+                exit 1
+            fi
+        done
         LC_ALL=C sort -k2 -- *.sha256 > checksums.txt
         sha256sum -c checksums.txt
     )

@@ -40,6 +40,25 @@ fi
 [[ "$result" == *"${asset##*/}"* ]]
 mv "$tmp/missing" "$asset"
 
+extra="$tmp/repro-leg-b-amd64-fips/assets/unexpected"
+printf 'extra' > "$extra"
+if result=$(bash "$script" "$tmp" "$version" "$tmp/verified" 2>&1); then
+    echo "Accepted extra asset" >&2
+    exit 1
+fi
+[[ "$result" == *"unexpected asset unexpected"* ]]
+rm "$extra"
+
+sidecar="$asset.sha256"
+cp "$sidecar" "$tmp/checksum"
+(cd "$(dirname "$asset")"; sha256sum "xkmsd-$version-linux-amd64" > "${sidecar##*/}")
+if result=$(bash "$script" "$tmp" "$version" "$tmp/verified" 2>&1); then
+    echo "Accepted a checksum for the wrong file" >&2
+    exit 1
+fi
+[[ "$result" == *"incorrect checksum: ${sidecar##*/}"* ]]
+mv "$tmp/checksum" "$sidecar"
+
 printf 'changed' >> "$asset"
 (cd "$(dirname "$asset")"; sha256sum "${asset##*/}" > "${asset##*/}.sha256")
 if result=$(bash "$script" "$tmp" "$version" "$tmp/verified" 2>&1); then
