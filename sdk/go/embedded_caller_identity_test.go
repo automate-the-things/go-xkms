@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -43,6 +44,7 @@ func newCallerIdentityClient(t *testing.T) Client {
 	require.NoError(t, err)
 	client, err := NewEmbeddedClient(EmbeddedServiceConfig{
 		KeyDir: t.TempDir(), KeyVersions: versions, KeyPolicies: policies,
+		KeyUseAudit: audittest.Discard{},
 	})
 	require.NoError(t, err)
 
