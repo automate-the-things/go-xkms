@@ -392,7 +392,6 @@ func declaredSignerSignatures(use cryptoagility.Use, allowed cryptoagility.Set, 
 	return out, nil
 }
 
-
 // withIssuerSignatures adds to allowed the issuer signatures
 // (issuerSignatures) that issuer, the key of the CA that signs the
 // tenant's certificates, makes and the operator and tenant policies allow

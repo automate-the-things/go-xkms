@@ -357,7 +357,6 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 	return account.TenantID
 }
 
-
 // IssuerSignaturePolicy rates issuer, the certificate of the CA about to
 // sign a certificate for tenant, under the crypto policies that govern
 // the issuer signature; an error refuses the issuance.

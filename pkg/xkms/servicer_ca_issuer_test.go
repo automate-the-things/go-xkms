@@ -168,7 +168,6 @@ func TestCAIssuance_RecordsThatSelectNoIssuerLeaveTheServiceCA(t *testing.T) {
 	assert.NoError(t, err, "a tenant whose records select no issuer is the service CA's, checked as the CA key")
 }
 
-
 // TestCAIssuance_AwaitedTenantRecordsHoldIssuance: while the daemon has
 // declared tenant records it has not wired yet (xkmsd serves before
 // finalizeAdminModule installs them), neither verb signs with the service
@@ -253,7 +252,6 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-a": caCert, "tenant-b": caCert}})
 	check("matching issuer")
 }
-
 
 // TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy: ACME
 // finalization, which resolves its own signer, rates the CA it is about
@@ -356,7 +354,6 @@ func TestCAIssuance_IssuerPolicyAppliesOnlyToUnitCertificates(t *testing.T) {
 	assert.NoError(t, err, "IssueCertificate code-signing")
 }
 
-
 // TestCAIssuance_MalformedStoredPolicyRefuses: a stored tenant policy
 // listing the certificate-issuer use twice, an empty rule first and a
 // retirement of the issuer's signature second, written past the store's
@@ -392,7 +389,6 @@ func TestCAIssuance_MalformedStoredPolicyRefuses(t *testing.T) {
 		assert.NoError(t, issue(tenantCtx("tenant-b")), name+": another tenant")
 	}
 }
-
 
 // profileResolvingCA is a mock CA that resolves profile names as the
 // concrete CA's registry does (provider.ProfileUsageCA).

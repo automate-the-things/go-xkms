@@ -576,14 +576,14 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks   *OrderFinalizeHookRegistry
-	orderCommitHooks     *OrderFinalizeCommitHookRegistry
-	params               *Params
-	preIssuanceHooks     *PreIssuanceHookRegistry
-	preSignHooks         *OrderPreSignHookRegistry
+	orderFinalizeHooks *OrderFinalizeHookRegistry
+	orderCommitHooks   *OrderFinalizeCommitHookRegistry
+	params             *Params
+	preIssuanceHooks   *PreIssuanceHookRegistry
+	preSignHooks       *OrderPreSignHookRegistry
 	// issuerSignaturePolicy is Params.IssuerSignaturePolicy (nil: none).
 	issuerSignaturePolicy IssuerSignaturePolicy
-	deviceConfigurations *deviceconfig.Store
+	deviceConfigurations  *deviceconfig.Store
 	// orderWrites serializes an order's state changes against the device
 	// configuration probe's conditional record (orderWriteLocks).
 	orderWrites orderWriteLocks

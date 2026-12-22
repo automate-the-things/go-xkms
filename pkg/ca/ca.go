@@ -2569,7 +2569,6 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	return provider, nil
 }
 
-
 // ProfileExtKeyUsage returns the extended key usages of the profile a
 // certificate issued under name gets, resolved as issuance resolves it
 // (resolveIssuanceProfile): the registered profile's, whatever name it is

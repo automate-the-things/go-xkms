@@ -160,7 +160,6 @@ func TestFinalizeRefusesALintErrorAsBadCSR(t *testing.T) {
 	assert.Equal(t, "urn:ietf:params:acme:error:badCSR", problemType(t, resp))
 }
 
-
 // TestFinalizeAppliesTheIssuerSignaturePolicy: ACME finalization rates the
 // CA it signs with under the issuer signature policy before it produces
 // the precertificate or the certificate, as the XKMS issuance verbs do; a

@@ -227,7 +227,6 @@ func TestAlgorithms_IssuerDefaultIsTheTenantsCA(t *testing.T) {
 	assert.Equal(t, string(types.SigECDSAWithSHA256), byUse[string(cryptoagility.UseTransparencyLogSignature)])
 }
 
-
 // TestAlgorithms_IssuerSignatureOfAKMSIssuerOutsideTheBackends: a tenant
 // issuer held in a KMS outside the backends (an Ed25519 CA beside an
 // ECDSA-only inventory) still lists, and defaults to, the signature its

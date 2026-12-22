@@ -148,7 +148,6 @@ func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
 	})
 }
 
-
 // backendCapabilities returns the names and capabilities of the backends
 // configured on s, read under the service's read lock, which is released
 // on every exit. A nil backend, or one whose key provider is nil,
