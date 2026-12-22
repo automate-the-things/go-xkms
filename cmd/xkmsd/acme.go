@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,11 +31,13 @@ import (
 	"github.com/gorilla/mux"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	dns01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01"
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	acmekms "github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -282,8 +285,12 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	// Create the storage factory for ACME accounts/orders/authorizations.
 	// ACME entities persist through the server's datastore: the DAOs come
 	// from its go-qrdb DAO factory, so ACME state lives in the same
-	// configured engine as the rest of xkmsd.
-	storageFactory, err := acmeobjstore.NewFactory(ds.DAOFactory())
+	// configured engine as the rest of xkmsd. The factory is tenant-aware:
+	// tenant records and each tenant's external account bindings live under
+	// that tenant, and the admin service and new-account share this factory,
+	// so a binding an admin creates for a tenant is read from that tenant's
+	// store and the tenant's signing CA is found at order time.
+	storageFactory, err := acmeobjstore.NewTenantAwareFactory(ds.DAOFactory())
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
@@ -394,6 +401,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		AllowLoopbackIdentifier:     acmeCfg.Enrollment.AllowLoopbackIdentifier,
 		AttestingVerifiers:          attestingVerifiers,
 		AuditLogger:                 auditLogger,
+		KMSService:                  acmeKMSService(srv),
 		BaseRESTURI:                 acmeCfg.ExternalURL,
 		CA:                          tcgCA,
 		CAAIdentities:               acmeCfg.CAAIdentities,
@@ -427,6 +435,12 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	})
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create REST service", Sentinel: ErrACMERestService, Err: err}
+	}
+	// go-qrdb's tenant status gates every tenant-bound order and tenant
+	// signing CA resolution. It is in-module wiring, not a Params field.
+	if status := acmeTenantStatus(srv); status != nil && !tenantca.InstallStatus(service, status) {
+		return nil, &acmeInitError{Stage: "wire tenant status", Sentinel: ErrACMERestService,
+			Err: errors.New("the ACME REST service took no tenant status check")}
 	}
 
 	// Build the HTTP router and mount the ACME routes.
@@ -492,6 +506,40 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	}()
 
 	return as, nil
+}
+
+// acmeKMSService is the server's tenant CA key service, the one the tenant
+// admin service makes tenant CA keys in, so a tenant-bound order signs with
+// the tenant's own CA. Nil (no tenant-bound issuance) without a server.
+func acmeKMSService(srv *server.Server) acmekms.KMSService {
+	if srv == nil {
+		return nil
+	}
+	return srv.TenantCAKeys()
+}
+
+// acmeTenantStatus reads a tenant's status from go-qrdb's tenant service, the
+// status UpdateTenantStatus moves, so an account of a suspended or disabled
+// tenant neither orders nor finalizes. Nil without a server or tenant
+// service.
+func acmeTenantStatus(srv *server.Server) func(context.Context, string) (bool, error) {
+	if srv == nil {
+		return nil
+	}
+	tenants := srv.TenantService()
+	if tenants == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		t, err := tenants.GetTenant(ctx, tenantID)
+		if err != nil {
+			return false, fmt.Errorf("read tenant %s status: %w", tenantID, err)
+		}
+		if t == nil {
+			return false, fmt.Errorf("read tenant %s status: no tenant returned", tenantID)
+		}
+		return t.Status == qrdbsdk.TenantStatusActive, nil
+	}
 }
 
 // CA returns the TCG-capable certificate authority the ACME server issues

@@ -448,7 +448,7 @@ func TestCoverageBoost_GetTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete the tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-deleted",
 		Name: "Deleted Tenant",
 	})
@@ -577,6 +577,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Revoke(t *testing.T) {
 		defaultIntCA: "int-1",
 	}
 	service.mu.Unlock()
+	saveTenantRecordWithIntermediates(t, service, "tenant-revoke", "int-1")
 
 	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-revoke", "int-1", "revoked")
 	require.NoError(t, err)
@@ -689,7 +690,7 @@ func TestCoverageBoost_UpdateTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-to-delete",
 		Name: "Delete Me",
 	})

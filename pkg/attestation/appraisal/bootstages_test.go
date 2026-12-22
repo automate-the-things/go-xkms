@@ -703,7 +703,7 @@ func TestFinalValues_MissingPCRDoesNotHideMismatch(t *testing.T) {
 		for idx, value := range pcrs {
 			quoted[int(idx)] = value
 		}
-		exclude := map[int]bool{10: true}
+		exclude := judgedRegisters{launch: map[int]bool{10: true}}
 		check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude, true)
 		if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "[4]") {
 			t.Fatalf("compareFinalValues = %+v, want forged on PCR 4 though launch PCR 10 is unquoted", check)
