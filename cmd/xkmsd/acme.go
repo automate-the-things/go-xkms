@@ -456,8 +456,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	// HTTPS server the joiner already reaches for enrollment. A no-op for
 	// barrier/hsm (which deliver nothing).
 	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
-		if muxRouter, ok := router.(*mux.Router); ok {
-			muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, delivery.Handler()).Methods(http.MethodPost)
+		if mountClusterSecretDelivery(router, delivery.Handler()) {
 			logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
 		}
 	}
@@ -827,6 +826,20 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)
 	r.HandleFunc(directoryPath+"/health", svc.HealthHandler).Methods(http.MethodGet)
 	return r
+}
+
+// mountClusterSecretDelivery mounts the cluster CA secret-delivery endpoint
+// (POST clustercasdk.SecretDeliveryPath) on the ACME router. It reports false,
+// mounting nothing, when router is not the *mux.Router buildACMERouter
+// returns. The route is on the xkmsd route golden
+// (route_surface_golden_test.go, docs/SPEC.md row public-surface-stability).
+func mountClusterSecretDelivery(router http.Handler, h http.HandlerFunc) bool {
+	muxRouter, ok := router.(*mux.Router)
+	if !ok {
+		return false
+	}
+	muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, h).Methods(http.MethodPost)
+	return true
 }
 
 // acmeRouterLimiters bundles the tenant-aware overall quota and the RFC 8555

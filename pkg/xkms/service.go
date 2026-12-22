@@ -135,6 +135,9 @@ type XKMSService struct {
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
+	// onSafetyLevel is the host's callback for a key reaching a safety
+	// level (SetOnSafetyLevel); nil when none is set.
+	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.

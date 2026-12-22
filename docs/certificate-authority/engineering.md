@@ -332,6 +332,12 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
 
 ### TCG naming and defaults
 
+Hosts using `sdk/go/acme` (package `trustedca`) configure
+`CAConfig.TCGConfig` with `&trustedca.TCGConfig{TrustAnchors: &truststore.Config{...}}`,
+where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
+`ErrTCGEKCertUntrusted` sentinel as `trustedca.ErrTCGEKCertUntrusted` for
+`errors.Is` checks on EK verification failures.
+
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
   `iak-<model>-<serial>` (`tcg.go:297`); `IAKCertificateReader`
   (`interface.go:848`) reads one back. The SDK re-exports both
