@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
@@ -90,9 +89,9 @@ func main() {
 		log.Fatalf("Failed to get signer: %v", err)
 	}
 
-	// Hash and sign (same pattern as RSA/ECDSA)
-	hash := sha256.Sum256(message)
-	signature, err := signer.Sign(rand.Reader, hash[:], crypto.SHA256)
+	// ML-DSA signs the message itself, not a digest of it, so the options
+	// name no hash
+	signature, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
 	if err != nil {
 		log.Fatalf("Failed to sign: %v", err)
 	}
@@ -201,8 +200,7 @@ func main() {
 	}
 
 	persistenceTestMsg := []byte("Testing key persistence")
-	persistenceHash := sha256.Sum256(persistenceTestMsg)
-	persistenceSig, err := retrievedSigner.Sign(rand.Reader, persistenceHash[:], crypto.SHA256)
+	persistenceSig, err := retrievedSigner.Sign(rand.Reader, persistenceTestMsg, crypto.Hash(0))
 	if err != nil {
 		log.Fatalf("Failed to sign with retrieved key: %v", err)
 	}
