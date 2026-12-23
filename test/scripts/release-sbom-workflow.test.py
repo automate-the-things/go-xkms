@@ -14,7 +14,7 @@ VERSION = "0.99.1-alpha"
 MODULE = "github.com/jeremyhahn/go-xkms"
 
 
-def step(name):
+def step(name, server="https://github.com"):
     marker = f"      - name: {name}\n"
     _, body = WORKFLOW.split(marker, 1)
     lines = body.splitlines()
@@ -26,7 +26,8 @@ def step(name):
         else:
             break
     return textwrap.dedent("\n".join(script)).replace(
-        "${{ needs.create-release.outputs.version }}", VERSION)
+        "${{ needs.create-release.outputs.version }}", VERSION).replace(
+        "${{ github.server_url }}", server)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -52,8 +53,11 @@ upload)
 download)
   cp published/*.cdx.json* "$2/"
   ;;
-sboms)
+sdk|sboms)
   exec "$REAL_RELEASE_ASSETS" "$@"
+  ;;
+verify|verify-complete)
+  printf '%s\\n' "$@" > gate-arguments
   ;;
 *) exit 1 ;;
 esac
@@ -67,8 +71,8 @@ esac
         self.env["RELEASE_SIGNING_PUBLIC_KEY"] = key.with_suffix(".pub").read_text()
         self.env["REAL_RELEASE_ASSETS"] = str(ROOT / "scripts/release-assets.sh")
 
-    def execute(self, name, success=True):
-        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step(name)],
+    def execute(self, name, success=True, **options):
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step(name, **options)],
                                 cwd=self.work, env=self.env, capture_output=True, text=True)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -101,6 +105,22 @@ esac
         (self.work / "dist").mkdir()
         self.execute("Generate module SBOMs from the build", success=False)
         self.assertEqual(list(self.published.iterdir()), [])
+
+    def test_release_gates_expect_every_sbom_pair(self):
+        def names(*args):
+            return subprocess.run([self.env["REAL_RELEASE_ASSETS"], *args], check=True,
+                                  capture_output=True, text=True).stdout.splitlines()
+
+        sdk = names("sdk", VERSION)
+        for gate, command, scope in (
+                ("Verify the release carries every matrix and SDK asset", "verify", "modules"),
+                ("Verify the published release is complete", "verify-complete", "all")):
+            for server, sboms in (("https://github.com", names("sboms", VERSION, scope)),
+                                  ("https://forge.example.invalid", [])):
+                with self.subTest(gate=gate, server=server):
+                    self.execute(gate, server=server)
+                    self.assertEqual((self.work / "gate-arguments").read_text().splitlines(),
+                                     [command, VERSION, *sdk, *sboms])
 
 
 if __name__ == "__main__":
