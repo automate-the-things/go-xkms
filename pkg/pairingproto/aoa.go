@@ -11,8 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build usb
-
 package pairingproto
 
 // Android Open Accessory (AOA) protocol constants and helpers.

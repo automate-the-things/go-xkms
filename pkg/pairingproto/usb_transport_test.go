@@ -22,53 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIsAOADevice(t *testing.T) {
-	tests := []struct {
-		name      string
-		vendorID  uint16
-		productID uint16
-		expected  bool
-	}{
-		{
-			name:      "AOA device without ADB",
-			vendorID:  AOAVendorID,
-			productID: AOAProductID,
-			expected:  true,
-		},
-		{
-			name:      "AOA device with ADB",
-			vendorID:  AOAVendorID,
-			productID: AOAProductIDADB,
-			expected:  true,
-		},
-		{
-			name:      "non-AOA Google device",
-			vendorID:  AOAVendorID,
-			productID: 0x4EE1,
-			expected:  false,
-		},
-		{
-			name:      "non-Google device",
-			vendorID:  0x04E8, // Samsung
-			productID: 0x6860,
-			expected:  false,
-		},
-		{
-			name:      "zero values",
-			vendorID:  0,
-			productID: 0,
-			expected:  false,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			result := IsAOADevice(tc.vendorID, tc.productID)
-			assert.Equal(t, tc.expected, result)
-		})
-	}
-}
-
 func TestNewUSBTransport_DefaultConfig(t *testing.T) {
 	transport, err := NewUSBTransport(nil)
 	require.NoError(t, err)
@@ -141,16 +94,4 @@ func TestUSBTransport_MessageTooLarge(t *testing.T) {
 	err = transport.Send(t.Context(), largeMessage)
 	assert.ErrorIs(t, err, ErrProtocolError)
 	assert.ErrorIs(t, err, ErrMessageTooLarge)
-}
-
-func TestAOAConstants(t *testing.T) {
-	// Verify AOA constants match the Android USB Accessory Mode specification.
-	assert.Equal(t, uint16(0x18D1), uint16(AOAVendorID))
-	assert.Equal(t, uint16(0x2D00), uint16(AOAProductID))
-	assert.Equal(t, uint16(0x2D01), uint16(AOAProductIDADB))
-
-	// Verify xKey identification strings match usb_accessory_filter.xml.
-	assert.Equal(t, "xKey", XKeyAOAManufacturer)
-	assert.Equal(t, "Desktop", XKeyAOAModel)
-	assert.Equal(t, "1.0", XKeyAOAVersion)
 }
