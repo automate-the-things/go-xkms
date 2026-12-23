@@ -185,6 +185,12 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionRolesRead":          qrdbsdk.PermissionRolesRead,
 		"PermissionRolesUpdate":        qrdbsdk.PermissionRolesUpdate,
 		"PermissionRolesDelete":        qrdbsdk.PermissionRolesDelete,
+		"PermissionPINRead":            qrdbsdk.PermissionPINRead,
+		"PermissionPINWrite":           qrdbsdk.PermissionPINWrite,
+		"PermissionPIVRead":            qrdbsdk.PermissionPIVRead,
+		"PermissionPIVWrite":           qrdbsdk.PermissionPIVWrite,
+		"PermissionPIVUse":             qrdbsdk.PermissionPIVUse,
+		"PermissionPIVDelete":          qrdbsdk.PermissionPIVDelete,
 	}
 }
 
@@ -201,10 +207,8 @@ func Constants() map[string]string {
 		"ResourceAdmin":           auth.ResourceAdmin,
 		"ResourceSeal":            auth.ResourceSeal,
 		"ResourceBarrier":         auth.ResourceBarrier,
-		"ResourcePIV":             auth.ResourcePIV,
 		"ResourceSSH":             auth.ResourceSSH,
 		"ResourcePasswords":       auth.ResourcePasswords,
-		"ResourcePIN":             auth.ResourcePIN,
 		"ResourceTenantBarrier":   auth.ResourceTenantBarrier,
 		"ResourceCeremony":        auth.ResourceCeremony,
 		"ResourceCredentials":     auth.ResourceCredentials,
