@@ -600,7 +600,10 @@ func (s *XKMSService) DeleteKeyRotationPolicy(ctx context.Context, req *transpor
 // the usage percentage it is reported at. NIST SP 800-38D §8.3 caps an
 // AES-GCM key at 2^32 invocations with random IVs, so a higher operation
 // limit is refused; RFC 8439 §4 bounds ChaCha20-Poly1305 far above any
-// practical limit. Setting limits starts counting from zero.
+// practical limit. Setting limits starts counting from zero. A key whose
+// rotation policy sets auto_rotate is marked due for the rotation scheduler
+// when its usage crosses RotateAtPercent (the critical level when 0), so it
+// rotates before the limit refuses it (keypolicy.Record.Crossed).
 func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySafetyRequest) (*transport.KeyManagementResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key safety request"}
@@ -610,6 +613,8 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, &InvalidKeyPolicyError{Field: "max_operations", Reason: "set max_operations, max_bytes or both"}
 	case req.WarningPercent < 0 || req.WarningPercent > 100:
 		return nil, &InvalidKeyPolicyError{Field: "warning_percent", Reason: "want 0 to 100"}
+	case req.RotateAtPercent < 0 || req.RotateAtPercent > 100:
+		return nil, &InvalidKeyPolicyError{Field: "rotate_at_percent", Reason: "want 0 to 100"}
 	}
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
@@ -623,7 +628,12 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, &InvalidKeyPolicyError{Field: "max_operations", Reason: "over the 2^32 AES-GCM invocations NIST SP 800-38D §8.3 allows"}
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		rec.Safety = &keypolicy.Safety{MaxOperations: req.MaxOperations, MaxBytes: req.MaxBytes, WarningPercent: req.WarningPercent}
+		rec.Safety = &keypolicy.Safety{
+			MaxOperations:   req.MaxOperations,
+			MaxBytes:        req.MaxBytes,
+			WarningPercent:  req.WarningPercent,
+			RotateAtPercent: req.RotateAtPercent,
+		}
 		rec.Usage.RestartSafety()
 		return nil
 	}); err != nil {
@@ -995,6 +1005,7 @@ func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
 	if rec.Rotation != nil && rec.Rotation.Enabled {
 		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
 		rec.Rotation.SkippedUntil = 0
+		rec.Rotation.Deadline = 0
 	}
 }
 

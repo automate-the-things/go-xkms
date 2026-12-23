@@ -16,6 +16,7 @@ package ssh
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -171,8 +172,8 @@ func (k *grpcKeysClient) Generate(ctx context.Context, req GenerateRequest) (*Ke
 }
 
 func (k *grpcKeysClient) Import(ctx context.Context, req ImportRequest, _ secure.PassphraseProvider) (*Key, error) {
-	// The gRPC import path forwards the PEM bytes; encrypted PEMs are
-	// rejected server-side (no passphrase channel over the wire).
+	// The gRPC and MCP import path forwards the PEM bytes; encrypted PEMs are
+	// rejected server-side (the RPC has no passphrase field).
 	resp, err := k.svc.SSHImportKey(ctx, &pb.SSHImportKeyRequest{
 		Scope:   req.Scope,
 		Owner:   req.Owner,
@@ -271,6 +272,10 @@ func (s *grpcSigner) SignContextWithAlgorithm(ctx context.Context, _ io.Reader, 
 	})
 	if err != nil {
 		if refusal, ok := grpcSignRefusal(err, algorithm); ok {
+			return nil, refusal
+		}
+		// Over MCP the refusal has no status details, only its message.
+		if refusal, ok := mcpSignRefusal(err, algorithm); ok {
 			return nil, refusal
 		}
 		return nil, mapGRPCError(err)
@@ -486,9 +491,15 @@ func protoToKey(k *pb.SSHKeyInfo) *Key {
 }
 
 // mapGRPCError maps a gRPC status error back to a transport-neutral SDK error.
+// A *ProtocolError comes from mcpConn, already classified, and is returned
+// unchanged.
 func mapGRPCError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var classified *ProtocolError
+	if errors.As(err, &classified) {
+		return err
 	}
 	st, ok := status.FromError(err)
 	if !ok {

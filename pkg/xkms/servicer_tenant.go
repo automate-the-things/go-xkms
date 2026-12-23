@@ -44,10 +44,14 @@ type TenantRecords interface {
 	CreateTenantRecord(ctx context.Context, tenantID, name string, settings *transport.TenantSettingsInfo) error
 	// TenantRecord returns the tenant's record, or nil when none is kept.
 	TenantRecord(ctx context.Context, tenantID string) (*transport.TenantRecord, error)
-	// ReleaseTenant removes the CA data kept for a tenant about to be
-	// deleted (roles, CA material), best-effort.
-	ReleaseTenant(ctx context.Context, tenantID string)
-	// DeleteTenantRecord removes the record of a deleted tenant.
+	// PrepareTenantRelease reads the inventory of the CA data kept for a
+	// tenant about to be deleted (roles, CA material) and removes nothing.
+	// The returned release removes it, best-effort, and is called only
+	// after the tenant's deletion has committed. It removes nothing a
+	// tenant made again under the ID meanwhile holds.
+	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
+	// DeleteTenantRecord removes the record of a deleted tenant, never that
+	// of a tenant made again under the ID.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
 
@@ -326,22 +330,33 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		return ErrTenantServiceNotConfigured
 	}
 
+	// The tenant's CA data is inventoried first and released only once the
+	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
+	release := func(context.Context) {}
 	if records != nil {
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err != nil {
 			return err
 		}
-		records.ReleaseTenant(ctx, tenantID)
+		release = records.PrepareTenantRelease(ctx, tenantID)
 	}
-	if err := s.tenantService.DeleteTenant(ctx, tenantID); err != nil {
-		return err
-	}
-	if records != nil {
-		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
-			return &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err}
+	deleteErr := s.tenantService.DeleteTenant(ctx, tenantID)
+	if deleteErr != nil {
+		// An error may come from cleanup after the deletion committed
+		// (its login keys, say): a tenant that is gone is still released,
+		// so a tenant made again under the ID inherits nothing.
+		if _, err := s.tenantService.GetTenant(ctx, tenantID); err == nil ||
+			(!errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)) {
+			return deleteErr
 		}
 	}
-	return nil
+	release(ctx)
+	if records != nil {
+		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
+			return errors.Join(deleteErr, &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err})
+		}
+	}
+	return deleteErr
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements (which

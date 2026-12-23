@@ -417,8 +417,9 @@ var NewACMEChallengeClient = validation.NewClient
 // ACMEChallengeClient.
 var ACMEVerifyHTTP01 = http01.Verify
 
-// ACMEVerifyDNS01 verifies a DNS-01 ACME challenge.
-var ACMEVerifyDNS01 = dns01.Verify
+// ACMEVerifyDNS01 verifies a DNS-01 ACME challenge: it reads the client's
+// _acme-challenge TXT record and changes no zone.
+var ACMEVerifyDNS01 = dns01.VerifyRecord
 
 // ACMEComputeDNS01ChallengeValue computes the DNS-01 TXT record value
 // (base64url SHA-256 of the key authorization) for a challenge.
