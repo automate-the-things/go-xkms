@@ -285,5 +285,5 @@ not exposed over MCP (`pkg/api/mcp/server.go:393-396`).
 ## CLI
 
 `xkmsctl` reaches the same surface. Its global flags are in
-`cmd/xkmsctl/root.go:116-153`; see [quick-reference.md](./quick-reference.md#binaries)
+`cmd/xkmsctl/root.go:116-153`; see [engineering.md](./engineering.md#binaries)
 and each feature folder's `cli.md`.
