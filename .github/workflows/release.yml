@@ -286,9 +286,45 @@ jobs:
           if [ "$rc" -eq 0 ]; then echo "OK: every released cross-pin equals v$VERSION"; fi
           exit "$rc"
 
+  # The SBOMs are signed after the binaries and images are public, so an
+  # absent, malformed or mismatched signing setting must be found before the
+  # release exists (go-xkms#3608). The signer checks each signature under the
+  # public key, so signing one constant document proves the pair. The job runs
+  # on every forge and only its last step is GitHub's: a skipped job would
+  # skip create-release, which needs it, on a forge that signs nothing.
+  check-signing-key:
+    name: Check SBOM Signing Key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Sign and verify a constant SBOM
+        if: github.server_url == 'https://github.com'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          probe_dir=$(mktemp -d)
+          trap 'rm -rf "$probe_dir"' EXIT
+          printf '%s\n' '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}' \
+            > "$probe_dir/probe.cdx.json"
+          python3 .release-tools/scripts/release-sbom-sign.py sign "$probe_dir/probe.cdx.json"
+          unset RELEASE_SIGNING_KEY
+          python3 .release-tools/scripts/release-sbom-sign.py verify "$probe_dir/probe.cdx.json"
+
   create-release:
     name: Create Release
-    needs: validate
+    needs: [validate, check-signing-key]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
