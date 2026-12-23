@@ -552,7 +552,6 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	return &transport.KeyRotationPolicyResponse{KeyID: k.keyID, Policy: rotationPolicyOf(rec.Rotation), Timestamp: time.Now().Unix()}, nil
 }
 
-
 // keepDueMark carries onto rot, the policy being saved, the due mark a use
 // left on old, the stored policy (Rotation.Deadline). Only the use that
 // crosses the rotate-on-limit threshold marks a key, so a mark dropped here
