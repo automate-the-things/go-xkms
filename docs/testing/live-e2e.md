@@ -1,7 +1,7 @@
 # Live-Backend E2E Testing
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` / `test-e2e-live` Make targets.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` Make targets.
 
 This document describes the end-to-end testing tier that exercises the
 **real** xkey Wails app against a **real** xkms-server. It exists to
@@ -32,7 +32,9 @@ The live tier is the only tier that proves the full chain actually works.
 
 ## Three-terminal workflow
 
-From the repo root:
+Terminal 1 runs from this repository's root. Terminals 2 and 3 run in a
+go-xkey checkout: the xkey app and the live Playwright suite live there, and
+this repository's Makefile has no target for either.
 
 ```shell
 # ── Terminal 1: start the xkms-server ──
@@ -44,12 +46,13 @@ make dev-server-up
 # Pin the host ports instead of taking ephemeral ones:
 # XKMS_HOST_REST_PORT=8443 XKMS_HOST_NOISE_PORT=8445 make dev-server-up
 
-# ── Terminal 2: start xkey in Wails dev (browser) mode ──
+# ── Terminal 2 (go-xkey): start xkey in Wails dev (browser) mode ──
 # Serves the app on http://localhost:34115 for Playwright to connect to.
-cd xkey && make dev-browser
 
-# ── Terminal 3: run live Playwright tests ──
-make test-e2e-live
+# ── Terminal 3 (go-xkey): run the live Playwright tests ──
+# Set the LIVE_XKMS_* variables that requireLiveEnv() reads
+# (live/helpers.ts) from the connection info dev-server-up printed, then
+# run frontend/tests/e2e/live/.
 ```
 
 When finished:
@@ -62,12 +65,10 @@ make dev-server-down
 
 | Target | Purpose |
 |---|---|
-| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:4723`) |
-| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:4739`) |
+| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5715`) |
+| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5731`) |
 | `make dev-server-info` | Re-print CA cert / SPKI pin / Noise key / xkey wiring hints |
 | `make dev-server-logs` | Tail server logs |
-| `cd xkey && make dev-browser` | Launch xkey in browser-accessible dev mode (:34115) |
-| `make test-e2e-live` | Run the live Playwright suite; exports the `LIVE_XKMS_*` variables from the running container (`Makefile:4758`) |
 
 ## Writing a new live test
 
@@ -97,7 +98,7 @@ admin access (CA issue, key generate, admin backends), we need to:
 2. Flip `auth.enabled: true` and `tls.client_auth: require_and_verify`
    in the generated `xkmsd.yaml`.
 3. Plumb the admin client cert/key into the xkey GUI config (Settings →
-   Server → mTLS Client Cert / Key) when running `make dev-browser`.
+   Server → mTLS Client Cert / Key) when running xkey in browser dev mode.
 
 This is tracked as a separate task — needed before the CA / Keys /
 Admin / Tenant rows of the parity matrix can be tested.
