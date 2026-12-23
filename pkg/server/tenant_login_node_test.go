@@ -137,7 +137,6 @@ func TestTenantLogin_EmbeddedNodeCeremonyLookups(t *testing.T) {
 	require.Error(t, err, "an admin verb on an unauthenticated context must stay refused")
 }
 
-
 // TestTenantLogin_EmbeddedNodeOtherTenantRefused is the cross-tenant negative
 // of the ceremony lookups (go-xkms#2335) on a real embedded RBAC node: the
 // tenant-b invitation is unusable when the invite verbs name another tenant
