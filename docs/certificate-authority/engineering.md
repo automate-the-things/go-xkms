@@ -532,17 +532,24 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
     an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:901`);
+  - the PIV login factor's enrollment certificate the enrolling tenant (`Enroll`,
+    `pkg/factor/piv/factor.go`), and the decoy certificates answered for an
+    unknown user the tenant of the holder they imitate
+    (`pkg/factor/piv/decoy.go`);
+  - a tenant's go-qrdb login CA certificate its own tenant
+    (`pkg/server/tenant_ca_keyprovider.go`, which sets the OU itself);
   - the xkmsd bootstrap listener certificate the system tenant, and a persisted
     one without it is regenerated (`ensureBootstrapCert`,
     `pkg/server/unified_tls.go:267`);
   - a hybrid (classical + ML-DSA) leaf certificate the caller's `tenantID`,
     stamped on the working copy before the first signature, and an empty
     tenant is refused with `ErrTenantRequired` (`CreateHybridCertificate`,
-    `pkg/ca/hybrid.go:146-153`); a hybrid CA template keeps its subject;
+    `pkg/ca/hybrid.go:146-153`); a hybrid CA template for a tenant is
+    stamped the same way, and one with no tenant keeps its subject;
   - ACME issuance is in [acme-issuance](../acme-issuance/engineering.md#invariants).
 
-  Not stamped: CA hierarchy certificates (roots, intermediates, subordinate
-  CAs, per-tenant ACME roots), whose subject names the CA; the TCG LAK, whose
+  Not stamped: the system CA hierarchy (roots, intermediates, subordinate
+  CAs), whose subject names the CA; the TCG LAK, whose
   subject must be empty; and the FIDO2 attestation profile, which rewrites the
   subject to WebAuthn §8.2.1's fixed OU after the tenant is required; and the
   virtual-authenticator attestation CSR
@@ -994,7 +1001,7 @@ under the YAML field `key_type`, which the struct tag does not bind) failed
 restart, and `initializeCA` silently re-ran `Init`, minting a new
 self-signed root certificate (new serial, new validity window; the key
 itself was often reused because `getOrGenerateCAKey` is get-or-generate) on
-every `xkmsd run` over the same data directory. This invalidated every
+every `xkmsd` start over the same data directory. This invalidated every
 certificate issued from the previous root and every client's pin to it.
 
 **The contract going forward:** an identity's key attributes must resolve
@@ -1219,6 +1226,31 @@ Issuance and revocation emit audit records through `pkg/audit`
 (see [`../audit-log/`](../audit-log/engineering.md)); every request carries a
 correlation ID. Certificate lifetimes and CRL generation are exposed through
 `pkg/metrics`.
+
+## authz-tenant-ou
+
+The detail behind the `authz-tenant-ou` row of [SPEC.md](../SPEC.md). The
+issuing paths that stamp the tenant, and the certificates that are not
+stamped, stand under [Invariants](#invariants). They also include caller-named
+CSRs (`pkg/ca/subordinate.go`) and SPIFFE SVIDs (`pkg/ca/service_adapter.go`),
+both through `issueSignedSpec`.
+
+- `Issuer.Template` refuses, before signing, a tenant issuance whose finished
+  subject, or raw subject, lacks the tenant OU (`CheckOwnerOU`,
+  `ErrOwnerOUMissing`). The tests stand in `pkg/ca/owner_ou_issuer_test.go`.
+- The ACME admin tenant root and intermediate CAs carry the tenant OU in both
+  the certificate subject and the request subject
+  (`pkg/acme/admin/tenant_service.go`), so the check admits them with no
+  exemption. The test stands in `pkg/acme/admin/tenant_ca_owner_ou_test.go`.
+- The exemptions follow the certificate kind (`OwnerOUKindFor` and `Exempt` in
+  `pkg/ca/owner_ou.go`): the FIDO2 attestation profile, the TCG LAK
+  certificate, and the system root, intermediate and subordinate CA
+  certificates. The virtual-authenticator attestation CSR keeps the OU
+  `Authenticator Attestation`, fixed by WebAuthn Level 2 §8.2.1.
+
+Open: confirmation of these exemptions in the row.
+
+Parent: `authz-tenant-iam`.
 
 ## ca-ek-anchors
 

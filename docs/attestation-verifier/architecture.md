@@ -405,7 +405,7 @@ v0.49.0-alpha, which predates the move).
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
   the signing-key verbs, because the service binds every call to the
-  caller's tenant. See [`api.md`](api.md#attestation-verifier).
+  caller's tenant. See [`api.md`](api.md#endorsements-reference-values-and-quote-appraisal).
 
 ## Repository signing keys
 

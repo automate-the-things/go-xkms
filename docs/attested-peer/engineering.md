@@ -262,6 +262,10 @@ return `false` for any of them, including a nil certificate.
 | Connection cannot export keying material | `*peer.ChannelBindingError` |
 | Store `Put` fails | `*StoreError` (`Op` "put"); with a `DAOStore` at capacity it wraps `*CapacityError` |
 
+## attested-caller-gate
+
+The gate has its own page: [attested-caller-gate](../attested-caller-gate/engineering.md).
+
 ## Tests
 
 `pkg/attestation/peer/*_test.go` — no simulator, no network beyond an

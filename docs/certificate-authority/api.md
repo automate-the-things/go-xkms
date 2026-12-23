@@ -287,6 +287,13 @@ a keystore key (`TrustedCASignOptions.BoundKey`, refused with
 reached through the SDK's `TrustedCA` only. See
 [engineering.md](engineering.md#built-in-profiles).
 
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/ca/provider` | The CA interface a host supplies | `CA` |
+| `sdk/go/certstore` | Certificate storage in process | `New`, `Config` |
+
 ## Request and response schemas
 
 Go types in `pkg/api/transport/types.go` (re-exported by `sdk/go/transport`),

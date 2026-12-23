@@ -342,8 +342,9 @@ KeyChange:  baseRESTURI + "/acme/key-change"
 
 `baseRESTURI` is configured, not derived from the request, and
 `service.go:581` documents the trap it prevents: a mis-set base produces
-doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. Set it
-once, to the externally visible base.
+doubled prefixes such as `https://host/acme/acme/new-account`. `xkmsd` takes it
+from `acme.external_url`: set that once, to the externally visible scheme, host
+and port, without the ACME path.
 
 `meta.profiles` lists the order profiles a newOrder may name, with their
 descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
@@ -1846,7 +1847,7 @@ cluster:
     key_backend: tpm2
     acme:
       enabled: true
-      directory_url: "https://node1.example.com:8443/api/v1/acme/directory"
+      directory_url: "https://node1.example.com:8443/acme/directory"
       challenge_port: "8080"
 ```
 
@@ -2502,6 +2503,29 @@ automatically join the Prometheus registry or the dashboards above. OCSP
 stapling, CRL distribution-point automation, CT log submission automation
 and cross-signing automation remain roadmap items, not implemented. They are
 deliberately not documented here as if they existed.
+
+## dns01-provider-tags (planned)
+
+The requirement in full behind the `dns01-provider-tags` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- Each cloud DNS-01 provider (`pkg/acme/challenges/dns-01/providers`) is
+  compiled only under its service's build tag (`awsroute53`, `gcpdns`,
+  `azuredns`), and a configured name whose tag is off returns the typed
+  not-compiled error.
+- The ACME client builds any registered provider from its settings block, with
+  no switch on the name.
+- Every provider takes its credential from a credential source
+  (`provider-identity`) and passes one exported conformance suite, on a fake
+  in CI, and on the live service on a schedule only on a free-tier account
+  with a configured spending ceiling, skipping and saying so otherwise.
+- The provider contract covers record sets: a provider lists a zone's record
+  sets and creates, replaces and deletes a record set (name, type, TTL,
+  values) in a zone, and the DNS-01 TXT record is one use of it.
+- The contract and each cloud provider's code are written once, here; the DANE
+  publisher and go-quicbaas row `dns` use the same contract, and a first-party
+  DNS provider plugin is this code behind the plugin protocol.
+
+Parent: `acme-issuance`.
 
 ## acme-issuance
 

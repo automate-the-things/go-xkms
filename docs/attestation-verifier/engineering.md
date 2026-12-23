@@ -334,6 +334,96 @@ share `akChainPEM`, so it covers both.
   shape; not itself a production consumer (see
   [`architecture.md`](architecture.md)).
 
+## release-signing-key
+
+The detail behind the `release-signing-key` row of [SPEC.md](../SPEC.md). The
+binding verbs, the default key and the invariants stand under [Repository
+signing keys](#repository-signing-keys).
+
+- The tenant scope is `TenantScopedBackend.Signer`
+  (`pkg/xkms/backend_tenant.go`). The per-board OTA key is named by
+  `OTAImageKeyID` (`pkg/xkms/ota_image_keys.go`).
+- `SignReleaseCoRIM` (`pkg/xkms/release_signing.go`) signs a CoRIM with the
+  resolved key through `refvalue.Sign`, whose output `refvalue.VerifySigned`
+  accepts.
+- `RepositorySigner` (`pkg/xkms/release_signing.go`) gives
+  `image.NewRepositorySigner` the image signer, re-exported for go-quicbaas as
+  `NewRepositoryImageSigner`.
+- The CLI verbs are `xkmsctl key signing-key sign`, `set`, `get`, `list`,
+  `delete` and `resolve`.
+
+Tests: `TestSignReleaseCoRIM_DefaultsToReleaseKey`,
+`TestRepositorySigner_DefaultsToReleaseKey`,
+`TestRepositorySigner_BindingOverridesReleaseKey`,
+`TestSigningKeys_TenantIsolation`, `TestSigningKeys_SignNeedsPermission`,
+`TestRepositoryImageSigner_SDKOnly` and `TestSigningKeyCLI_EveryTransport`.
+
+Seams: provides go-quicbaas (per-repository signing-key naming through
+`sdk/go`); default signer for `image-signing`.
+
+## verifier-appraisal-seam
+
+The detail behind the `verifier-appraisal-seam` row of [SPEC.md](../SPEC.md).
+The history the move carried stands in [architecture.md](architecture.md).
+
+- `NewAppraiser` builds the `Appraiser`; its methods include
+  `PutReferenceValues`, `AppraiseQuote`, `AppraiseHost` and
+  `AppraiseContainer`. `NewStore` builds the tenant-scoped endorsement and
+  reference-values store.
+- `XKMSService` takes the Appraiser through `SetAttestationAppraiser`
+  (`pkg/xkms/servicer_attestation.go`). `sdk/go` re-exports the constructors
+  as `NewAttestationAppraiser` and `NewAttestationAppraisalStore`.
+
+Open: the go-quicbaas re-export is not yet released. go-quicbaas v0.16.1-alpha
+requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal`.
+
+Seams: receives from go-quicbaas, which re-exports the moved code.
+
+## attestation-manifest (planned)
+
+The requirement in full behind the `attestation-manifest` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- A service's manifest is a head and one document per layer (hardware,
+  firmware, boot, os, node, vm, unit, application, properties, declarations)
+  in one published EAT profile with a submodule per layer.
+- The head, signed by the Verifier in the algorithm the cryptographic agility
+  contract selects
+  ([crypto-agility/engineering.md](../crypto-agility/engineering.md)), binds
+  the service identity, the serving-key digests, a serial, the previous head's
+  digest, every layer document's digest, and a validity no longer than the
+  attestation result's.
+- Every registered mandatory field is present with a value or an explicit
+  `not-measured`, `not-available` or `withheld`.
+- Each head is a transparency-log entry, and a head without a receipt, or one
+  that does not extend the previous serial, is refused.
+- Builds on `attestation-results`.
+
+Seams: go-quicbaas `unit-manifest-claims` and `application-manifest-claims`
+supply the unit and application layers; provides go-trusted-platform
+`manifest-service`, whose host manifest this schema replaces, and go-quicbaas
+`manifest-sdk`.
+
+## manifest-policy (planned)
+
+The requirement in full behind the `manifest-policy` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- One evaluator answers a declarative filter over a manifest: predicates on
+  registered claim paths, `all`, `any` and `none` over lists, and a weakest
+  accepted class per predicate that defaults to `verified`, so a predicate
+  matches an endorsed or declared claim only when it says so and names the
+  endorser.
+- The same document is a release condition, a placement constraint and a call
+  policy.
+- The grammar has no functions, regular expressions or joins, so every
+  predicate maps to an index lookup.
+- The two reference queries (only local hardware key storage; or also keys of
+  a named cloud validated to FIPS 140-3) are golden tests.
+- Builds on `attestation-manifest`.
+
+Seams: serves `attested-key-release`; provides go-quicbaas
+`manifest-placement` and `manifest-call-policy`, re-exported by go-quicbaas
+`manifest-sdk`.
+
 ## attestation-results
 
 The detail behind the `attestation-results` row of [SPEC.md](../SPEC.md).
