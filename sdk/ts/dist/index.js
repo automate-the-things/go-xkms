@@ -3,7 +3,7 @@ import {
   encodeHostKeyResponse,
   encodeResize,
   parseControl
-} from "./chunk-JUMKVBAM.js";
+} from "./chunk-LPWA3QSF.js";
 
 // src/errors.ts
 var XkmsApiError = class extends Error {
@@ -169,6 +169,7 @@ var ENDORSEMENTS = "/api/v1/attestation/endorsements";
 var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
 var REFERENCE_VALUES_ENTRY = "/api/v1/attestation/reference-values/entry";
 var APPRAISE = "/api/v1/attestation/appraise";
+var LAUNCH_LOG_BANKS = /* @__PURE__ */ new Set(["sha256", "sha384", "sha512"]);
 var AttestationAppraisalClient = class {
   constructor(http) {
     __publicField(this, "http", http);
@@ -201,8 +202,25 @@ var AttestationAppraisalClient = class {
   async deleteReferenceValues(name) {
     await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
-  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one. A bank the
+   * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+   * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+   * the same way.
+   */
   appraiseQuote(req) {
+    if (req.launch_log !== void 0 && !req.pcr_bank) {
+      return Promise.reject(new TypeError("appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in"));
+    }
+    if (req.launch_log !== void 0 && !LAUNCH_LOG_BANKS.has(req.pcr_bank)) {
+      return Promise.reject(
+        new TypeError(`appraiseQuote: pcr_bank ${JSON.stringify(req.pcr_bank)} is not a bank a launch_log replays in (sha256, sha384, sha512)`)
+      );
+    }
     return this.http.request("POST", APPRAISE, { body: req });
   }
 };
@@ -1346,7 +1364,10 @@ var TpmPolicyClient = class {
    */
   update(name, tenantId, branchUpdate) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name, ...branchUpdate }
+      // Only the update's own fields are copied: a branchUpdate object with
+      // extra properties (TypeScript admits them) must never replace the
+      // explicit tenantId or name.
+      body: branchUpdate ? { tenant_id: tenantId, name, branch: branchUpdate.branch, reference_values: branchUpdate.reference_values } : { tenant_id: tenantId, name }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1885,4 +1906,3 @@ export {
   unlockVaultPasskey,
   unlockWithXkey
 };
-//# sourceMappingURL=index.js.map

@@ -21,14 +21,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // kmsSigner is pkg/image's KMSSigner, restated here because pkg/image
-// imports this package: a crypto.Signer that names the store of its key.
+// imports this package: a crypto.Signer whose backend proves the store of
+// its key (KMSKey). KeyStore is the store the proof carries.
 type kmsSigner interface {
 	crypto.Signer
 	KeyStore() types.StoreType
+	KMSKey() kmsprovenance.Key
 }
 
 // TestSigners_NameThePKCS11Store proves every signer this backend returns
@@ -47,6 +50,8 @@ func TestSigners_NameThePKCS11Store(t *testing.T) {
 			held, ok := signer.(kmsSigner)
 			require.True(t, ok, "%T names the store that holds its key", signer)
 			require.Equal(t, types.StorePKCS11, held.KeyStore())
+			require.Equal(t, types.StorePKCS11, held.KMSKey().Store(), "the backend's proof names the PKCS#11 store")
+			require.Same(t, signer, held.KMSKey().Signer(), "the proof signs through the backend's own signer")
 		})
 	}
 }

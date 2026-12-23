@@ -54,6 +54,7 @@ type XKMSServicer interface {
 	TPMPolicyServicer
 	SigningKeyServicer
 	TrustRootServicer
+	CryptoPolicyServicer
 	OIDCCredentialServicer
 	TenantServicer
 	CredentialManagementServicer
@@ -87,8 +88,9 @@ type InviteServicer interface {
 	ActivateInvitePIV(ctx context.Context, req *ActivateInvitePIVRequest) (*ActivateInvitePIVResponse, error)
 }
 
-// DeviceServicer pairs devices into, and revokes them from, the caller's
-// tenant device registry (SPEC row device-share-policy). Each verb is gated
+// DeviceServicer pairs devices into, revokes them from, shares them out of
+// and syncs the caller's tenant device registry (SPEC row
+// device-share-policy). Each verb is gated
 // on its device:* permission through the Authorizer and acts on the caller's
 // own tenant only.
 type DeviceServicer interface {
@@ -100,6 +102,20 @@ type DeviceServicer interface {
 	// device:revoke. A device already revoked keeps its first revocation
 	// time and the call succeeds.
 	RevokeDevice(ctx context.Context, deviceID string) error
+
+	// ShareDevice grants subject use of the caller's tenant's device
+	// deviceID, gated on device:share. A revoked device cannot be shared,
+	// and a subject already shared keeps its first share.
+	ShareDevice(ctx context.Context, deviceID, subject string) error
+
+	// UnshareDevice withdraws subject's use of the caller's tenant's device
+	// deviceID, gated on device:share. A subject the device is not shared
+	// with is a success.
+	UnshareDevice(ctx context.Context, deviceID, subject string) error
+
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, gated on device:sync.
+	SyncDevices(ctx context.Context) (*SyncDevicesResponse, error)
 }
 
 // HealthServicer handles health checks.
@@ -236,6 +252,16 @@ type CAServicer interface {
 	RevokeCertificate(ctx context.Context, req *RevokeCertificateRequest) (*RevokeCertificateResponse, error)
 	GenerateCRL(ctx context.Context, req *GenerateCRLRequest) (*GenerateCRLResponse, error)
 	IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error)
+
+	// OfflineSigningRequests returns the signing requests of the children
+	// of an offline root still waiting for their certificate (SPEC row
+	// ca-continuity), gated on certs:read.
+	OfflineSigningRequests(ctx context.Context, req *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
+
+	// ImportIssuedCA stores one CA certificate the offline root signed for
+	// a waiting child, gated on certs:issue. The last import makes the CA
+	// work.
+	ImportIssuedCA(ctx context.Context, req *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
 }
 
 // TCGCAServicer handles TCG-specific Certificate Authority operations.
@@ -317,6 +343,13 @@ type TPMPolicyServicer interface {
 // is TrustRootService's: every transport calls through it unchanged.
 type TrustRootServicer interface {
 	TrustRootService
+}
+
+// CryptoPolicyServicer reads and writes the operator and tenant crypto
+// policies. Its method set is CryptoPolicyService's: every transport calls
+// through it unchanged.
+type CryptoPolicyServicer interface {
+	CryptoPolicyService
 }
 
 // EscrowServicer provides external key-escrow operations (pkg/escrow):

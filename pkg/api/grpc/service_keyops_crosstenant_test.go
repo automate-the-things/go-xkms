@@ -119,6 +119,10 @@ type crossTenantRPC struct {
 
 func crossTenantRPCs() []crossTenantRPC {
 	return []crossTenantRPC{
+		{"sign", func(s *Service, ctx context.Context, keyID string) error {
+			_, err := s.Sign(ctx, &pb.SignRequest{KeyId: keyID, Backend: crossTenantSource, Data: []byte("d")})
+			return err
+		}},
 		{"delete", func(s *Service, ctx context.Context, keyID string) error {
 			_, err := s.DeleteKey(ctx, &pb.DeleteKeyRequest{KeyId: keyID, Backend: crossTenantSource})
 			return err
@@ -266,4 +270,37 @@ func publicKeyDER(t *testing.T, key crypto.PrivateKey) []byte {
 	der, err := x509.MarshalPKIXPublicKey(signer.Public())
 	require.NoError(t, err)
 	return der
+}
+
+// TestGenerateKey_StaysInTheCallersTenant is the generate path of the
+// kms-caller-identity row (#2415) over gRPC: tenant A generating under tenant
+// B's key ID creates tenant A's own key in tenant A's scope, taken from the
+// authenticated identity (the request names no tenant), and tenant B's key is
+// neither replaced nor reached.
+func TestGenerateKey_StaysInTheCallersTenant(t *testing.T) {
+	s, svc := crossTenantService(t)
+	withKeyPolicyStore(t)
+	scopedB, err := svc.LookupTenantBackend(crossTenantSource, crossTenantB)
+	require.NoError(t, err)
+	attrs := tenantKeys(t, svc, crossTenantSource, crossTenantB)[0]
+	before, err := scopedB.GetKey(context.Background(), attrs)
+	require.NoError(t, err)
+
+	_, err = s.GenerateKey(tenantCtx(crossTenantA), &pb.GenerateKeyRequest{
+		KeyId: crossTenantBKey, Backend: crossTenantSource, KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.NoError(t, err, "tenant A's key of the same ID lives in tenant A's scope")
+
+	own := make([]string, 0, 2)
+	for _, k := range tenantKeys(t, svc, crossTenantSource, crossTenantA) {
+		own = append(own, k.CN)
+	}
+	assert.ElementsMatch(t, []string{crossTenantAKey, crossTenantBKey}, own,
+		"the generated key must land in tenant A's scope")
+	require.Len(t, tenantKeys(t, svc, crossTenantSource, crossTenantB), 1,
+		"tenant A's generate changed tenant B's keys")
+	after, err := scopedB.GetKey(context.Background(), attrs)
+	require.NoError(t, err)
+	assert.Equal(t, publicKeyDER(t, before), publicKeyDER(t, after),
+		"tenant A's generate replaced tenant B's key")
 }

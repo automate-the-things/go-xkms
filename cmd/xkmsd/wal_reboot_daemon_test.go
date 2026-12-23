@@ -387,32 +387,35 @@ func walDaemonUnsealAnswer(status int, body []byte) error {
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
 // reproduction of the #2290 restart loop: after a post-unseal boot failure
 // run() must not return, and the daemon must still answer on its listener
-// and report the boot error precisely (stage and encfs cause).
+// and report the boot error precisely (stage and sealed state). Since go-qrdb
+// v0.59 the standalone node re-seals its barrier on a boot-completion
+// failure, as the clustered one does, so the report reads sealed=true: the
+// daemon stays up instead of exiting into a restart loop that needs an unseal
+// per boot.
 func TestDaemon_WALRebootBootFailureKeepsDaemonUp(t *testing.T) {
-	walDaemonBootFailureStaysUp(t, `"sealed":false`)
+	walDaemonBootFailureStaysUp(t, `"sealed":true`)
 }
 
-// TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp covers the clustered
-// path (errors.go: completeClusteredBoot re-seals the barrier on a
-// boot-completion failure): the daemon stays up and reports sealed=true
-// instead of exiting into a restart loop that needs an unseal per boot. The
-// standalone node never re-seals, so the test marks the real boot failure
-// re-sealed at the server.New seam.
-func TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp(t *testing.T) {
+// TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp covers a
+// boot-completion failure that left the barrier unsealed (a node that does
+// not re-seal on it): the daemon stays up and reports sealed=false. go-qrdb
+// v0.59 re-seals on every such failure, so the test marks the real boot
+// failure not re-sealed at the server.New seam.
+func TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp(t *testing.T) {
 	orig := newServer
 	newServer = func(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
 		srv, err := orig(cfg, opts...)
 		var nodeErr *server.QRDBNodeError
 		for e := err; errors.As(e, &nodeErr); e = nodeErr.Err {
 			if nodeErr.Stage == server.StageBootAfterSealedWindow {
-				nodeErr.Resealed = true
+				nodeErr.Resealed = false
 				break
 			}
 		}
 		return srv, err
 	}
 	t.Cleanup(func() { newServer = orig })
-	walDaemonBootFailureStaysUp(t, `"sealed":true`)
+	walDaemonBootFailureStaysUp(t, `"sealed":false`)
 }
 
 // walDaemonBootFailureStaysUp provisions a daemon, corrupts an interior WAL

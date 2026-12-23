@@ -140,8 +140,10 @@ ota-image export <board-id>` calls it (`cmd/xkmsctl/key_ota_image.go:73`).
 
 Where each call is defined:
 
-- REST: the routes are at `pkg/api/rest/routes.go:166-168`. Sign uses the
-  bulk body limit (`permBulk`, `:168`).
+- REST: the four `/ota-image-keys/{board}` routes are at
+  `pkg/api/rest/routes.go:213-216`, each gated on a go-qrdb
+  `qrdbsdk.PermissionKeys*` constant. Sign uses the bulk body limit
+  (`permQRDBBulk`, `:216`).
 - gRPC: the RPCs and their permissions are at
   `pkg/api/grpc/proto/xkmsv1/xkms.proto:66-80`. Unix carries the same RPCs
   over its socket (`pkg/api/transport/unix/transport.go:475`, `:498`,
@@ -435,26 +437,38 @@ call decoded to a zero-value response. Both local types are deleted; REST and
 MCP now build `transport.GetTLSCertificateResponse` directly, the one type
 this call has ever needed.
 
-### Key versioning — declared, unserved
+### Key versioning
 
-`xkmsv1.KeystoreService` declares `ListKeyVersions`, `EnableKeyVersion`,
-`DisableKeyVersion`, `EnableAllKeyVersions` and `DisableAllKeyVersions`. **No
-production server implements them.** `pkg/api/grpc.Service` embeds
-`pb.UnimplementedKeystoreServiceServer` (`pkg/api/grpc/service.go:90`), so every
-call falls through to `codes.Unimplemented`. The only implementations in the
-tree are test mocks under `pkg/api/transport/{grpc,unix}/*_test.go`. There is no
-REST route, no MCP method, no CLI verb, and no SDK accessor.
+A key has numbered versions: version 1 is the key as generated, and
+`RotateKey` adds the next version and makes it current. Sign and encrypt use
+the current version; verify and decrypt accept an explicit version
+(`VerifyRequest.KeyVersion`, `DecryptRequest.KeyVersion`). Every call acts on
+the caller's own tenant.
 
-This is an API surface that lies: a generated client lists five methods that can
-never succeed. Resolving it means either implementing versioning or removing the
-RPCs (a breaking change) — an owner decision, recorded in the report rather than
-taken here.
+| Operation | gRPC (`KeystoreService`) | REST | MCP | CLI |
+|---|---|---|---|---|
+| List versions | `ListKeyVersions` | `GET /api/v1/keys/{id}/versions` (`keys:list`) | `xkms.listKeyVersions` | `key versions <key-id>` |
+| Enable one | `EnableKeyVersion` | `POST /api/v1/keys/{id}/versions/{version}/enable` (`keys:rotate`) | `xkms.enableKeyVersion` | `key version enable <key-id> <version>` |
+| Disable one | `DisableKeyVersion` | `POST /api/v1/keys/{id}/versions/{version}/disable` (`keys:rotate`) | `xkms.disableKeyVersion` | `key version disable <key-id> <version>` |
+| Retire one | `RetireKeyVersion` | `POST /api/v1/keys/{id}/versions/{version}/retire` (`keys:delete`) | `xkms.retireKeyVersion` | `key version retire <key-id> <version>` |
+| Enable all | `EnableAllKeyVersions` | `POST /api/v1/keys/{id}/versions/enable-all` (`keys:rotate`) | `xkms.enableAllKeyVersions` | `key version enable-all <key-id>` |
+| Disable all | `DisableAllKeyVersions` | `POST /api/v1/keys/{id}/versions/disable-all` (`keys:rotate`) | `xkms.disableAllKeyVersions` | `key version disable-all <key-id>` |
+
+`pkg/api/grpc.Service` implements them in `pkg/api/grpc/service_key_version.go`;
+QUIC and the Unix socket carry the same RPCs. The client contract is
+`transport.KeyVersionService` (`pkg/api/transport/client.go`, aliased in
+`sdk/go/transport`). The current version cannot be disabled or retired, and a
+retired version cannot be enabled again: retiring deletes that version's key
+material, which is why it needs `keys:delete`.
 
 ### Additional gRPC-only surface
 
-`UseResidentKey`, `DestroyResidentKey` and `GenerateEphemeralECDH` exist on
-`KeystoreService` with no REST/QUIC/MCP counterpart and no CLI verb. Recorded as
-**MISSING — docs/13** on the other transports.
+`UseResidentKey`, `DestroyResidentKey` and `GenerateEphemeralECDH` are declared
+on `KeystoreService` in `pkg/api/grpc/proto/xkmsv1/xkms.proto`, but
+`pkg/api/grpc.Service` does not implement them, so a call returns
+`codes.Unimplemented`. They have no REST/QUIC/MCP counterpart and no CLI verb.
+Key agreement on the served surface is `DeriveECDH`
+(`POST /api/v1/keys/derive-ecdh`, `key derive-ecdh`).
 
 ## Request and response schemas
 

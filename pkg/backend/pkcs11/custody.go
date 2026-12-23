@@ -38,7 +38,8 @@ var custodyAttributes = []uint{pkcs11.CKA_EXTRACTABLE, pkcs11.CKA_SENSITIVE, pkc
 var _ types.KeyCustodyReporter = (*Backend)(nil)
 
 // KeyCustody reports the custody of the private key attrs names, read from
-// the key object DeriveKeyECDH and DeleteKey use: the object is found by
+// the key object DeriveKeyECDH and DeleteKey use, on the token of the
+// backend's session pool all three run on: the object is found by
 // the CKA_ID resolveKeyID returns (the PIV slot's, the configured slot's or
 // the one derived from the name and algorithm), and attrs must name exactly
 // one private key object.
@@ -52,6 +53,16 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // attribute the token does not disclose (unsupported, sensitive, or empty)
 // is no evidence and the answer is KeyCustodyUnknown with
 // ErrCustodyUndisclosed, never non-exportable.
+//
+// Those attributes are API restrictions a software token sets as well, and
+// PKCS#11 states nothing about the selected key's hardware residency:
+// CKF_HW in a mechanism's CK_MECHANISM_INFO is a property of the slot and
+// mechanism, with no key handle (a module can generate and keep an EC key
+// in software while offloading ECDH to a device, and the same flag would
+// vouch for an RSA key), and CKF_HW_SLOT (PKCS#11 3.2) only says the slot is
+// a physical device. Without evidence tied to the key's generation and
+// hardware residency a sealed key is KeyCustodySoftwareNonExportable, never
+// KeyCustodyNonExportable (#3216).
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -96,7 +107,17 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyUnknown, err
 	}
-	return custody, nil
+	return withoutHardwareEvidence(custody), nil
+}
+
+// withoutHardwareEvidence judges a key object's custody on a token that
+// gives no evidence tied to the key of its hardware residency (PKCS#11 has
+// none): a sealed key is held, as far as anything shows, in software.
+func withoutHardwareEvidence(custody types.KeyCustody) types.KeyCustody {
+	if custody == types.KeyCustodyNonExportable {
+		return types.KeyCustodySoftwareNonExportable
+	}
+	return custody
 }
 
 // objectCustody reads the custody attributes of one private key object.

@@ -1,0 +1,505 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package luks
+
+// LUKS key release (SPEC row luks-key-release, #3074): a volume opened with
+// a keyslot credential that attested-key-release releases on the node's
+// evidence. The credential is a keyslot passphrase, not the volume key: it
+// goes from the release response into a go-enclave handle and from there
+// only to go-luks2, which hands the volume key to dm-crypt through the
+// kernel keyring. The LUKS2 token beside the keyslot records the key
+// identifier and the release policy; it carries no key material.
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+
+	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+)
+
+const (
+	// TokenTypeKeyRelease is the LUKS2 token type of a keyslot whose
+	// credential attested-key-release releases.
+	TokenTypeKeyRelease = "go-xkms-key-release"
+
+	// DefaultVolumeCipher is the volume cipher when neither the caller nor
+	// policy names one (crypto-agility/engineering.md section 3).
+	DefaultVolumeCipher = luks2.DefaultCipher
+
+	// IntegrityNone is the only integrity mode this row writes: block
+	// integrity is go-luks2's integrity, which this row does not claim.
+	IntegrityNone = "none"
+
+	// tokenKeyID, tokenReleasePolicy and tokenIntegrity are the members of
+	// a key-release token.
+	tokenKeyID         = "key_id"
+	tokenReleasePolicy = "release_policy"
+	tokenIntegrity     = "integrity"
+
+	// bootstrapCredentialBytes is the length of the one-use credential
+	// Format writes and removes once the released one is enrolled.
+	bootstrapCredentialBytes = 32
+)
+
+var (
+	// ErrReleaseRefused wraps every failure to obtain the credential from
+	// the release service, a refused evidence included; the volume is not
+	// opened.
+	ErrReleaseRefused = errors.New("luks: key release refused")
+
+	// ErrInvalidRelease is returned when a release response does not match
+	// the key it was asked for or cannot be opened.
+	ErrInvalidRelease = errors.New("luks: invalid key release response")
+
+	// ErrNoReleaseToken is returned when a volume carries no key-release
+	// token.
+	ErrNoReleaseToken = errors.New("luks: volume has no key-release token")
+
+	// ErrInvalidReleaseToken is returned for a key-release token whose
+	// members are missing or malformed.
+	ErrInvalidReleaseToken = errors.New("luks: invalid key-release token")
+
+	// ErrAlgorithmNotAllowed is returned when a volume parameter is
+	// outside the allowed set.
+	ErrAlgorithmNotAllowed = errors.New("luks: algorithm not allowed by policy")
+)
+
+// KeyReleaseRequest names the key whose release is the credential and the
+// release policy it was enrolled under.
+type KeyReleaseRequest struct {
+	KeyID         string
+	ReleasePolicy string
+}
+
+// ReleaseFunc is the node's ReleaseKey call: it presents the node's
+// evidence to the key service and returns the release, or the refusal
+// (a *keyrelease.RefusalError when the evidence is refused).
+type ReleaseFunc func(ctx context.Context, req KeyReleaseRequest) (*keyrelease.Release, error)
+
+// Recipient opens a release wrapped to the key the node's evidence binds.
+// The plaintext goes into a go-enclave handle only; the caller destroys it.
+type Recipient interface {
+	OpenRelease(keyID string, rel *keyrelease.Release) (enclave.ByteAccess, error)
+}
+
+// HPKERecipient opens releases with a P-256 private key held in process.
+type HPKERecipient struct {
+	key hpke.PrivateKey
+}
+
+// NewHPKERecipient returns a Recipient for priv, the key whose public half
+// the node's evidence binds.
+func NewHPKERecipient(priv *ecdh.PrivateKey) (*HPKERecipient, error) {
+	if priv == nil {
+		return nil, fmt.Errorf("%w: nil recipient key", ErrInvalidConfig)
+	}
+	k, err := hpke.NewDHKEMPrivateKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("luks: hpke recipient key: %w", err)
+	}
+	return &HPKERecipient{key: k}, nil
+}
+
+// OpenRelease checks that rel is a release of keyID under the suite this
+// package opens and returns its key material in an enclave. The HPKE info
+// is recomputed from the suite, the attestation result and keyID, never
+// taken from the response.
+func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (enclave.ByteAccess, error) {
+	switch {
+	case rel == nil:
+		return nil, fmt.Errorf("%w: no release", ErrInvalidRelease)
+	case rel.KeyID != keyID:
+		return nil, fmt.Errorf("%w: release of key %q, want %q", ErrInvalidRelease, rel.KeyID, keyID)
+	case rel.Suite != keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM:
+		return nil, fmt.Errorf("%w: suite %q", ErrInvalidRelease, rel.Suite)
+	case rel.ResultID == "":
+		return nil, fmt.Errorf("%w: release of key %q names no attestation result", ErrInvalidRelease, keyID)
+	}
+	info, err := keyrelease.Info(rel.Suite, rel.ResultID, keyID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRelease, err)
+	}
+	if !bytes.Equal(rel.Info, info) {
+		return nil, fmt.Errorf("%w: info does not name key %q", ErrInvalidRelease, keyID)
+	}
+	pt, err := hpke.Open(r.key, hpke.HKDFSHA256(), hpke.AES256GCM(), info, rel.Ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open key %q: %w", ErrInvalidRelease, keyID, err)
+	}
+	h, err := enclave.NewMemory(pt) // wipes pt on every path
+	if err != nil {
+		return nil, fmt.Errorf("luks: enclave for released key %q: %w", keyID, err)
+	}
+	return h, nil
+}
+
+// ReleaseProvider is a go-luks2 KeyProvider whose passphrase is a
+// ReleaseKey call and whose token records the key identifier and the
+// release policy.
+type ReleaseProvider struct {
+	keyID     string
+	policy    string
+	integrity string
+	keyslots  []int
+	release   ReleaseFunc
+	recipient Recipient
+}
+
+var _ luks2.KeyProvider = (*ReleaseProvider)(nil)
+
+// NewReleaseProvider returns the provider for keyID under releasePolicy.
+func NewReleaseProvider(keyID, releasePolicy string, release ReleaseFunc, recipient Recipient) (*ReleaseProvider, error) {
+	switch {
+	case keyID == "":
+		return nil, fmt.Errorf("%w: empty key id", ErrInvalidConfig)
+	case releasePolicy == "":
+		return nil, fmt.Errorf("%w: empty release policy", ErrInvalidConfig)
+	case release == nil:
+		return nil, fmt.Errorf("%w: nil release function", ErrInvalidConfig)
+	case recipient == nil:
+		return nil, fmt.Errorf("%w: nil recipient", ErrInvalidConfig)
+	}
+	return &ReleaseProvider{
+		keyID:     keyID,
+		policy:    releasePolicy,
+		integrity: IntegrityNone,
+		release:   release,
+		recipient: recipient,
+	}, nil
+}
+
+// ProviderFromToken returns the provider a key-release token describes,
+// limited to the keyslots the token names.
+func ProviderFromToken(t luks2.Token, release ReleaseFunc, recipient Recipient) (*ReleaseProvider, error) {
+	if t.Type != TokenTypeKeyRelease {
+		return nil, fmt.Errorf("%w: type %q", ErrInvalidReleaseToken, t.Type)
+	}
+	keyID, err := tokenString(t, tokenKeyID)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := tokenString(t, tokenReleasePolicy)
+	if err != nil {
+		return nil, err
+	}
+	integrity, err := tokenString(t, tokenIntegrity)
+	if err != nil {
+		return nil, err
+	}
+	if integrity != IntegrityNone {
+		return nil, fmt.Errorf("%w: integrity mode %q", ErrInvalidReleaseToken, integrity)
+	}
+	if len(t.Keyslots) == 0 {
+		return nil, fmt.Errorf("%w: names no keyslot", ErrInvalidReleaseToken)
+	}
+	p, err := NewReleaseProvider(keyID, policy, release, recipient)
+	if err != nil {
+		return nil, err
+	}
+	p.keyslots = slices.Clone(t.Keyslots)
+	return p, nil
+}
+
+func tokenString(t luks2.Token, member string) (string, error) {
+	raw, ok := t.Members[member]
+	if !ok {
+		return "", fmt.Errorf("%w: missing %s", ErrInvalidReleaseToken, member)
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil || v == "" {
+		return "", fmt.Errorf("%w: %s is not a non-empty string", ErrInvalidReleaseToken, member)
+	}
+	return v, nil
+}
+
+// KeyID returns the identifier of the released key.
+func (p *ReleaseProvider) KeyID() string { return p.keyID }
+
+// ReleasePolicy returns the release policy the credential is enrolled under.
+func (p *ReleaseProvider) ReleasePolicy() string { return p.policy }
+
+// Passphrase calls ReleaseKey and opens the release into an enclave the
+// caller destroys. A refused release returns an error wrapping
+// ErrReleaseRefused and the refusal, and no credential.
+func (p *ReleaseProvider) Passphrase(ctx context.Context) (enclave.ByteAccess, error) {
+	rel, err := p.release(ctx, KeyReleaseRequest{KeyID: p.keyID, ReleasePolicy: p.policy})
+	if err != nil {
+		return nil, fmt.Errorf("%w: key %q: %w", ErrReleaseRefused, p.keyID, err)
+	}
+	if rel == nil {
+		return nil, fmt.Errorf("%w: key %q: empty response", ErrReleaseRefused, p.keyID)
+	}
+	return p.recipient.OpenRelease(p.keyID, rel)
+}
+
+// Token returns the LUKS2 token recording the key identifier, the release
+// policy and the integrity mode.
+func (p *ReleaseProvider) Token() luks2.Token {
+	str := func(s string) json.RawMessage {
+		b, _ := json.Marshal(s) // a string always marshals
+		return b
+	}
+	return luks2.Token{
+		Type:     TokenTypeKeyRelease,
+		Keyslots: slices.Clone(p.keyslots),
+		Members: map[string]json.RawMessage{
+			tokenKeyID:         str(p.keyID),
+			tokenReleasePolicy: str(p.policy),
+			tokenIntegrity:     str(p.integrity),
+		},
+	}
+}
+
+// VolumeParams are the algorithm parameters of a released-key volume. Each
+// is recorded in the LUKS2 header: the cipher and key size in the data
+// segment, the KDF in the keyslot, the integrity mode in the token.
+type VolumeParams struct {
+	// Cipher is a cryptsetup cipher spec; empty: DefaultVolumeCipher.
+	Cipher string
+	// KeySize is the volume key size in bits; zero: go-luks2's default.
+	KeySize int
+	// KDF is the keyslot KDF; a zero Type is go-luks2's default for the
+	// running mode (PBKDF2 in FIPS mode).
+	KDF luks2.KDFParams
+	// Integrity is the integrity mode; empty or IntegrityNone.
+	Integrity string
+}
+
+// VolumePolicy is the allowed set an operator or tenant policy narrows the
+// volume algorithms to. An empty list allows what the build supports.
+type VolumePolicy struct {
+	Ciphers []string
+	KDFs    []luks2.KDFType
+}
+
+// Negotiate resolves p's defaults and refuses any parameter outside
+// policy or unsupported by the build.
+func (p VolumeParams) Negotiate(policy VolumePolicy) (VolumeParams, error) {
+	if p.Cipher == "" {
+		p.Cipher = DefaultVolumeCipher
+	}
+	if p.KDF.Type == "" {
+		p.KDF.Type = luks2.DefaultKDFType()
+	}
+	if p.Integrity == "" {
+		p.Integrity = IntegrityNone
+	}
+	if p.Integrity != IntegrityNone {
+		return VolumeParams{}, fmt.Errorf("%w: integrity mode %q (block integrity is go-luks2 integrity)", ErrAlgorithmNotAllowed, p.Integrity)
+	}
+	if len(policy.Ciphers) > 0 && !slices.Contains(policy.Ciphers, p.Cipher) {
+		return VolumeParams{}, fmt.Errorf("%w: cipher %q", ErrAlgorithmNotAllowed, p.Cipher)
+	}
+	if len(policy.KDFs) > 0 && !slices.Contains(policy.KDFs, p.KDF.Type) {
+		return VolumeParams{}, fmt.Errorf("%w: kdf %q", ErrAlgorithmNotAllowed, p.KDF.Type)
+	}
+	if err := p.formatParams().Validate(); err != nil {
+		return VolumeParams{}, fmt.Errorf("%w: %w", ErrAlgorithmNotAllowed, err)
+	}
+	return p, nil
+}
+
+func (p VolumeParams) formatParams() luks2.FormatParams {
+	return luks2.FormatParams{Cipher: p.Cipher, KeySize: p.KeySize, KDF: p.KDF}
+}
+
+// FormatWithRelease creates a LUKS2 container on v whose only keyslot
+// opens with the credential p releases. Format writes a one-use random
+// credential first, enrolls p's under the recovered volume key and then
+// removes the one-use keyslot, so the release is called once. A refused
+// release leaves no usable keyslot behind: the container is erased.
+func FormatWithRelease(ctx context.Context, v *luks2.Volume, p *ReleaseProvider, params VolumeParams, policy VolumePolicy) (luks2.Enrollment, error) {
+	if v == nil || p == nil {
+		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)
+	}
+	params, err := params.Negotiate(policy)
+	if err != nil {
+		return luks2.Enrollment{}, err
+	}
+	p.integrity = params.Integrity
+	boot, err := bootstrapCredential()
+	if err != nil {
+		return luks2.Enrollment{}, err
+	}
+	defer func() { _ = boot.Destroy() }()
+	if err := v.Format(ctx, boot, params.formatParams()); err != nil {
+		return luks2.Enrollment{}, fmt.Errorf("luks: format %s: %w", v.Path(), err)
+	}
+	key, err := v.Unlock(ctx, boot)
+	if err != nil {
+		return luks2.Enrollment{}, errors.Join(fmt.Errorf("luks: unlock new container %s: %w", v.Path(), err), eraseErr(ctx, v))
+	}
+	defer key.Destroy()
+	enr, err := v.Enroll(ctx, key, p, luks2.KeyslotParams{KDF: params.KDF})
+	if err != nil {
+		return luks2.Enrollment{}, errors.Join(fmt.Errorf("luks: enroll key %q on %s: %w", p.keyID, v.Path(), err), eraseErr(ctx, v))
+	}
+	if err := v.RemoveKeyslot(ctx, key.Keyslot()); err != nil {
+		return luks2.Enrollment{}, errors.Join(fmt.Errorf("luks: remove one-use keyslot %d on %s: %w", key.Keyslot(), v.Path(), err), eraseErr(ctx, v))
+	}
+	return enr, nil
+}
+
+func eraseErr(ctx context.Context, v *luks2.Volume) error {
+	if err := v.Erase(ctx); err != nil {
+		return fmt.Errorf("luks: erase %s after failed format: %w", v.Path(), err)
+	}
+	return nil
+}
+
+func bootstrapCredential() (enclave.ByteAccess, error) {
+	b := make([]byte, bootstrapCredentialBytes)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("luks: one-use credential: %w", err)
+	}
+	h, err := enclave.NewMemory(b)
+	if err != nil {
+		return nil, fmt.Errorf("luks: one-use credential enclave: %w", err)
+	}
+	return h, nil
+}
+
+// Enroll adds a keyslot for p's released credential under key, the
+// caller's already-recovered volume key, with p's token beside it.
+func Enroll(ctx context.Context, v *luks2.Volume, key *luks2.Key, p *ReleaseProvider, kdf luks2.KDFParams) (luks2.Enrollment, error) {
+	if v == nil || key == nil || p == nil {
+		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume, key or provider", ErrInvalidConfig)
+	}
+	enr, err := v.Enroll(ctx, key, p, luks2.KeyslotParams{KDF: kdf})
+	if err != nil {
+		return luks2.Enrollment{}, fmt.Errorf("luks: enroll key %q on %s: %w", p.keyID, v.Path(), err)
+	}
+	return enr, nil
+}
+
+// releaseToken is one key-release token of a volume header.
+type releaseToken struct {
+	id    int
+	token luks2.Token
+}
+
+func releaseTokens(ctx context.Context, v *luks2.Volume) ([]releaseToken, error) {
+	h, err := v.Header(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("luks: read header of %s: %w", v.Path(), err)
+	}
+	var out []releaseToken
+	for id, t := range h.Tokens() {
+		if t.Type == TokenTypeKeyRelease {
+			out = append(out, releaseToken{id: id, token: t})
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrNoReleaseToken, v.Path())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+	return out, nil
+}
+
+// unlockByToken tries each key-release token of v in id order and returns
+// the volume key with the token that opened it. Every failure, a refused
+// release included, is returned when none opens.
+func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient) (*luks2.Key, releaseToken, error) {
+	tokens, err := releaseTokens(ctx, v)
+	if err != nil {
+		return nil, releaseToken{}, err
+	}
+	var errs []error
+	for _, rt := range tokens {
+		p, err := ProviderFromToken(rt.token, release, recipient)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("token %d: %w", rt.id, err))
+			continue
+		}
+		key, err := v.UnlockWithProvider(ctx, p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("token %d (key %q): %w", rt.id, p.keyID, err))
+			continue
+		}
+		return key, rt, nil
+	}
+	return nil, releaseToken{}, fmt.Errorf("luks: unlock %s: %w", v.Path(), errors.Join(errs...))
+}
+
+// UnlockWithRelease recovers v's volume key with the credential its
+// key-release token names. A node whose evidence is refused gets no key.
+// The caller destroys the key.
+func UnlockWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient) (*luks2.Key, error) {
+	if v == nil || release == nil || recipient == nil {
+		return nil, fmt.Errorf("%w: nil volume, release function or recipient", ErrInvalidConfig)
+	}
+	key, _, err := unlockByToken(ctx, v, release, recipient)
+	return key, err
+}
+
+// ActivateWithRelease unlocks v with its released credential and maps it
+// as name; the volume key goes to dm-crypt through the kernel keyring and
+// is destroyed here.
+func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, name string) (*dmcrypt.Mapping, error) {
+	if err := dmcrypt.ValidateName(name); err != nil {
+		return nil, fmt.Errorf("luks: mapping name %q: %w", name, err)
+	}
+	if err := ensureKeyringAvailable(ctx); err != nil {
+		return nil, err
+	}
+	key, err := UnlockWithRelease(ctx, v, release, recipient)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Destroy()
+	m, err := dmcrypt.Activate(ctx, v, key, name)
+	if err != nil {
+		return nil, fmt.Errorf("luks: activate %s as %s: %w", v.Path(), name, err)
+	}
+	return m, nil
+}
+
+// RotateRelease changes v's released credential to the one next releases:
+// it opens v with the current key-release token, enrolls next's keyslot
+// and token under the recovered volume key, then removes the old keyslot
+// and token. The volume key and the data are untouched. A failure before
+// the old keyslot is removed leaves the old credential working.
+func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams) (luks2.Enrollment, error) {
+	if v == nil || next == nil {
+		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)
+	}
+	key, old, err := unlockByToken(ctx, v, next.release, next.recipient)
+	if err != nil {
+		return luks2.Enrollment{}, err
+	}
+	defer key.Destroy()
+	enr, err := v.Enroll(ctx, key, next, luks2.KeyslotParams{KDF: kdf})
+	if err != nil {
+		return luks2.Enrollment{}, fmt.Errorf("luks: enroll rotated key %q on %s: %w", next.keyID, v.Path(), err)
+	}
+	if err := v.RemoveKeyslot(ctx, key.Keyslot()); err != nil {
+		return enr, fmt.Errorf("luks: remove old keyslot %d on %s: %w", key.Keyslot(), v.Path(), err)
+	}
+	if err := v.RemoveToken(ctx, old.id); err != nil && !errors.Is(err, luks2.ErrTokenNotFound) {
+		return enr, fmt.Errorf("luks: remove old token %d on %s: %w", old.id, v.Path(), err)
+	}
+	return enr, nil
+}

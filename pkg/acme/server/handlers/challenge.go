@@ -227,14 +227,13 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// verifier attests (go-xkms#1392).
 	var endorseAuthorizedIdentity string
 	if IsEndorseChallengeType(challenge.Type) {
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err != nil {
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 			s.logger.Error("Failed to create EAB DAO for endorse-01 validation", slog.String("error", err.Error()))
 			writeError(w, common.ServerInternal("Failed to validate authorization"))
 			return
 		}
 
-		validator := NewEndorseEABValidator(eabDAO, s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+		validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 		eabAuth, err := validator.ValidateEndorseAuthorization(ctx, account, authz.Identifier.Value)
 		if err != nil {
 			s.logger.Warn("EAB authorization failed for endorse-01 challenge",

@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"context"
+	"crypto"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// cloudKeyModel is a cloud key store as the CA sees it: the key lives in the
+// cloud (remote) and survives a wipe, but the backend finds it only through a
+// metadata record in the data directory (records), which a wipe loses. It
+// adopts a key back by its name, as the AWS, GCP and Azure backends do.
+type cloudKeyModel struct {
+	types.KeyProvider // the remote key store
+
+	mu        sync.Mutex
+	records   map[string]bool
+	generated int
+	adopted   int
+}
+
+var _ types.KeyAdopter = (*cloudKeyModel)(nil)
+
+func newCloudKeyModel(t *testing.T) *cloudKeyModel {
+	t.Helper()
+	remote, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	return &cloudKeyModel{KeyProvider: remote, records: map[string]bool{}}
+}
+
+func (m *cloudKeyModel) hasRecord(cn string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.records[cn]
+}
+
+// wipe loses every metadata record; the remote keys stay.
+func (m *cloudKeyModel) wipe() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records = map[string]bool{}
+}
+
+func (m *cloudKeyModel) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := m.KeyProvider.GenerateKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records[attrs.CN] = true
+	m.generated++
+	return key, nil
+}
+
+func (m *cloudKeyModel) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if !m.hasRecord(attrs.CN) {
+		return nil, fmt.Errorf("cloud: no metadata record for %q: %w", attrs.CN, backendpkg.ErrKeyNotFound)
+	}
+	return m.KeyProvider.GetKey(ctx, attrs)
+}
+
+func (m *cloudKeyModel) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if !m.hasRecord(attrs.CN) {
+		return nil, fmt.Errorf("cloud: no metadata record for %q: %w", attrs.CN, backendpkg.ErrKeyNotFound)
+	}
+	return m.KeyProvider.Signer(ctx, attrs)
+}
+
+func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if m.hasRecord(attrs.CN) {
+		return nil
+	}
+	if _, err := m.KeyProvider.GetKey(ctx, attrs); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records[attrs.CN] = true
+	m.adopted++
+	return nil
+}
+
+// newCloudRootCA builds a root-only CA whose root key is held externally in
+// the cloud model, over the given certificate stores.
+func newCloudRootCA(t *testing.T, model *cloudKeyModel, s *pinnedRootStores, pin string) *CA {
+	t.Helper()
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: model, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+
+	config := DefaultMultiIdentityCAConfig()
+	config.Identity[0].Subject.CommonName = "Cloud Root CA"
+	config.Identity[0].Keys[0].Custody = types.KeyCustodyModeExternal
+	config.ExpectedRootSPKI = pin
+
+	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        s.certs,
+	})
+	require.NoError(t, err)
+	concrete, ok := caIface.(*CA)
+	require.True(t, ok)
+	return concrete
+}
+
+// TestInit_WipedStoreKeepsCloudKey: after a wipe that loses the key's record
+// and every certificate, Init adopts the root key the cloud still holds and
+// re-signs the same public key; with no remote key either, Init generates one.
+func TestInit_WipedStoreKeepsCloudKey(t *testing.T) {
+	t.Run("remote key adopted", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		first := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, first.Init(context.Background()))
+		firstRoot, err := first.CACertificate()
+		require.NoError(t, err)
+		require.Equal(t, 1, model.generated)
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		again := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, again.Init(context.Background()))
+		newRoot, err := again.CACertificate()
+		require.NoError(t, err)
+		assert.Equal(t, firstRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo, "the root public key must be unchanged")
+		assert.Equal(t, 1, model.generated, "no second root key may be created")
+		assert.Equal(t, 1, model.adopted)
+	})
+
+	t.Run("remote key adopted under a pin", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		first := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, first.Init(context.Background()))
+		firstRoot, err := first.CACertificate()
+		require.NoError(t, err)
+		pin, err := RootSPKIPin(firstRoot.PublicKey)
+		require.NoError(t, err)
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		pinned := newCloudRootCA(t, model, stores, pin)
+		require.NoError(t, pinned.Init(context.Background()))
+		newRoot, err := pinned.CACertificate()
+		require.NoError(t, err)
+		assert.Equal(t, firstRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo)
+		assert.Equal(t, 1, model.generated)
+		assert.Equal(t, 1, model.adopted)
+	})
+
+	t.Run("no remote key generates", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		c := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, c.Init(context.Background()))
+		assert.Equal(t, 1, model.generated, "a first start still generates the root key")
+		assert.Equal(t, 0, model.adopted)
+	})
+}

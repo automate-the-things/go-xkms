@@ -251,6 +251,60 @@ func TestCanceledShredNeverDestroys(t *testing.T) {
 	}
 }
 
+// blockingPQ is an ML-KEM key whose deletion blocks until released and,
+// like a PKCS#11 deletion, ignores its context.
+type blockingPQ struct {
+	*pqKey
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (k blockingPQ) Destroy(ctx context.Context) error {
+	close(k.entered)
+	<-k.release
+	return k.pqKey.Destroy(ctx)
+}
+
+// countingDelete is a hardware backend that counts its key deletions.
+type countingDelete struct {
+	KeyAgreementProvider
+	deletes atomic.Int32
+}
+
+func (b *countingDelete) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	b.deletes.Add(1)
+	return b.KeyAgreementProvider.DeleteKey(ctx, attrs)
+}
+
+// TestHybridShredStopsAtDeadline: a hybrid shred whose context ends while
+// the ML-KEM half is being deleted does not start the classical deletion;
+// a retry deletes only the classical half.
+func TestHybridShredStopsAtDeadline(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	ka := &countingDelete{KeyAgreementProvider: hardwareBackend{soft}}
+	classical, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	require.NoError(t, err)
+	pq := blockingPQ{pqKey: newPQKey(t), entered: make(chan struct{}), release: make(chan struct{})}
+	mk, err := NewHybridManifestKey(pq, classical)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mk.Destroy(ctx) }()
+	<-pq.entered
+	cancel()
+	close(pq.release)
+	err = <-done
+	require.ErrorIs(t, err, ErrShredInterrupted)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, pq.destroyed, "the ML-KEM deletion under way completes")
+	require.Zero(t, ka.deletes.Load(), "no classical deletion after the context ended")
+
+	require.NoError(t, mk.Destroy(t.Context()), "a retry finishes the shred")
+	require.Equal(t, 1, pq.destroyed, "the deleted ML-KEM half is not deleted again")
+	require.EqualValues(t, 1, ka.deletes.Load())
+}
+
 // TestCompletedShredSurvivesCanceledWait is the fourth finding of #3103: a
 // destruction that completed is reported as done whatever the waiting
 // shred's context does, and is never run again.

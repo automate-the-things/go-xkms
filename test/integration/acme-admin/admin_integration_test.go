@@ -28,15 +28,51 @@ import (
 	"strconv"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// testAdminUsername is the first admin every tenant these tests create names:
+// go-qrdb v0.59 creates a tenant only with its first admin, so a create that
+// names none is refused before it reaches the behaviour under test.
+const testAdminUsername = "tenant-admin"
+
+// platformAdminCtx is a request context carrying the platform (system
+// tenant) admin, the caller the admin plane's handlers put on a request.
+// go-qrdb v0.59's in-process client authorizes every call as the identity
+// on its context and refuses one that carries none.
+func platformAdminCtx() context.Context {
+	return adminCtx(qrdbsdk.SystemTenantID, "platform-admin")
+}
+
+// adminCtx is roleCtx with the tenant's built-in Admin role, the one go-xkms
+// binds a tenant's first admin to. go-qrdb v0.59 lets a tenant's roles and users be written
+// only by a caller in that tenant, so the role and user tests call as the
+// tenant's first admin.
+func adminCtx(tenantID, username string) context.Context {
+	return roleCtx(tenantID, username, qrdbsdk.RoleNameAdmin)
+}
+
+// roleCtx is a request context carrying username in tenantID holding that
+// tenant's built-in role roleName.
+func roleCtx(tenantID, username, roleName string) context.Context {
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenantID)
+	return auth.WithIdentity(ctx, &auth.Identity{
+		Subject:  username,
+		TenantID: tenantID,
+		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, roleName)},
+	})
+}
 
 // TestContext provides common test setup for integration tests
 type TestContext struct {
@@ -85,12 +121,17 @@ func setupTestContext(tb testing.TB) *TestContext {
 		Unix: config.UnixConfig{
 			SocketPath: filepath.Join(dir, "xkms.sock"),
 		},
-		Logging:   config.LoggingConfig{Level: "error", Format: "json"},
-		TLS:       config.TLSConfig{Enabled: true},
+		Logging: config.LoggingConfig{Level: "error", Format: "json"},
+		// With a CA and no cert files the node serves a CA-issued server
+		// certificate, which needs a Common Name.
+		TLS:       config.TLSConfig{Enabled: true, ServerCN: "localhost", IncludeLocalhostSANs: true},
 		Auth:      jwtAuthConfig(tb, dir),
 		Datastore: config.DatastoreConfig{Engine: "memory", Path: dir},
 		Barrier:   config.BarrierConfig{Enabled: true, Strategy: "none"},
-		Default:   config.DefaultConfig("software"),
+		// go-qrdb v0.59 serves the data plane only once first boot has
+		// bound the admin certificate, which it issues from this CA.
+		CA:      firstbootca.Config("acme-admin integration root CA"),
+		Default: config.DefaultConfig("software"),
 		Backends: config.BackendsConfig{
 			Software: &config.SoftwareConfig{Enabled: true, Path: filepath.Join(dir, "software")},
 		},
@@ -104,9 +145,14 @@ func setupTestContext(tb testing.TB) *TestContext {
 	storageFactory, err := objstore.NewTenantAwareFactory(srv.Datastore().DAOFactory())
 	require.NoError(tb, err)
 
-	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test")
+	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test", nil)
 	require.NoError(tb, err)
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
+	// As cmd/xkmsd wires it: go-qrdb v0.59 creates a tenant only together
+	// with its first admin, whom the xkms service binds.
+	require.NotNil(tb, srv.XKMSService(), "the server must publish its xkms service")
+	adminSvc.SetFirstAdminBinder(srv.XKMSService().FirstAdminBinder)
 
 	return &TestContext{
 		logger:         logger,
@@ -125,12 +171,14 @@ func TestAdminService_TenantLifecycle(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 
 	// Create tenant
 	tenant, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-		ID:   "test-tenant-1",
-		Name: "Test Tenant 1",
+		AdminUsername:       testAdminUsername,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+		ID:                  "test-tenant-1",
+		Name:                "Test Tenant 1",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "test-tenant-1", tenant.ID)
@@ -174,13 +222,15 @@ func TestAdminService_TenantCA(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 	tenantID := "ca-test-tenant"
 
 	// Create tenant first
 	_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "CA Test Tenant",
+		AdminUsername:       testAdminUsername,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+		ID:                  tenantID,
+		Name:                "CA Test Tenant",
 	})
 	require.NoError(t, err)
 
@@ -226,13 +276,15 @@ func TestAdminService_TenantEAB(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 	tenantID := "eab-test-tenant"
 
 	// Create tenant first
 	_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "EAB Test Tenant",
+		AdminUsername:       testAdminUsername,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+		ID:                  tenantID,
+		Name:                "EAB Test Tenant",
 	})
 	require.NoError(t, err)
 
@@ -273,15 +325,20 @@ func TestAdminService_TenantRole(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 	tenantID := "role-test-tenant"
 
 	// Create tenant first
 	_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "Role Test Tenant",
+		AdminUsername:       testAdminUsername,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+		ID:                  tenantID,
+		Name:                "Role Test Tenant",
 	})
 	require.NoError(t, err)
+
+	// The tenant's roles and users are written by its first admin.
+	testCtx = adminCtx(tenantID, testAdminUsername)
 
 	// Create role
 	role, err := ctx.adminService.CreateTenantRole(testCtx, tenantID, &db.CreateRoleRequest{
@@ -329,8 +386,9 @@ func TestAdminService_TenantRole(t *testing.T) {
 	}
 	assert.True(t, foundOurRole, "Our role should be in the list")
 
-	// Delete role
-	err = ctx.adminService.DeleteTenantRole(testCtx, tenantID, role.ID)
+	// Delete role: go-qrdb v0.59 gives role deletion to the tenant's
+	// Security Officer, not its Admin (and never to a caller outside it).
+	err = ctx.adminService.DeleteTenantRole(roleCtx(tenantID, "tenant-so", qrdbsdk.RoleNameSO), tenantID, role.ID)
 	require.NoError(t, err)
 
 	// Verify deleted
@@ -343,15 +401,20 @@ func TestAdminService_TenantUser(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 	tenantID := "user-test-tenant"
 
 	// Create tenant first
 	_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "User Test Tenant",
+		AdminUsername:       testAdminUsername,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+		ID:                  tenantID,
+		Name:                "User Test Tenant",
 	})
 	require.NoError(t, err)
+
+	// The tenant's roles and users are written by its first admin.
+	testCtx = adminCtx(tenantID, testAdminUsername)
 
 	// Create a role to assign to the user
 	role, err := ctx.adminService.CreateTenantRole(testCtx, tenantID, &db.CreateRoleRequest{
@@ -409,7 +472,7 @@ func TestAdminService_TenantUser(t *testing.T) {
 	assert.Error(t, err)
 
 	// Clean up role
-	_ = ctx.adminService.DeleteTenantRole(testCtx, tenantID, role.ID)
+	_ = ctx.adminService.DeleteTenantRole(roleCtx(tenantID, "tenant-so", qrdbsdk.RoleNameSO), tenantID, role.ID)
 }
 
 // TestConcurrentTenantOperations tests concurrent access to tenant operations
@@ -417,7 +480,7 @@ func TestConcurrentTenantOperations(t *testing.T) {
 	ctx := setupTestContext(t)
 	defer ctx.cleanup()
 
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 	numTenants := 10
 
 	// Create tenants concurrently
@@ -426,8 +489,10 @@ func TestConcurrentTenantOperations(t *testing.T) {
 		go func(idx int) {
 			tenantID := "concurrent-tenant-" + string(rune('a'+idx))
 			_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-				ID:   tenantID,
-				Name: "Concurrent Tenant " + string(rune('A'+idx)),
+				AdminUsername:       testAdminUsername,
+				AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+				ID:                  tenantID,
+				Name:                "Concurrent Tenant " + string(rune('A'+idx)),
 			})
 			if err != nil {
 				t.Logf("Error creating tenant %s: %v", tenantID, err)
@@ -456,13 +521,15 @@ func TestConcurrentTenantOperations(t *testing.T) {
 func BenchmarkTenantCreation(b *testing.B) {
 	ctx := setupTestContext(b)
 	defer ctx.cleanup()
-	testCtx := context.Background()
+	testCtx := platformAdminCtx()
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, err := ctx.adminService.CreateTenant(testCtx, admin.CreateTenantRequest{
-			ID:   "bench-tenant-" + strconv.Itoa(i),
-			Name: "Benchmark Tenant",
+			AdminUsername:       testAdminUsername,
+			AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+			ID:                  "bench-tenant-" + strconv.Itoa(i),
+			Name:                "Benchmark Tenant",
 		})
 		if err != nil {
 			b.Fatalf("CreateTenant: %v", err)
