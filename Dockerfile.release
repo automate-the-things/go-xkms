@@ -13,7 +13,10 @@ RUN sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.
 # Install build dependencies. libicu-dev/libusb-1.0-0-dev are cgo
 # build deps of the module graph itself (dolthub/go-icu-regex,
 # google/gousb via go-qrdb), not gated by any backend tag.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     build-essential \
     pkg-config \
     libtss2-dev \
@@ -28,7 +31,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ambiguous CKR_GENERAL_ERROR (go-xkms#1418). xkmsd itself needs no
 # SoftHSM to build: PKCS#11 modules are dlopen()ed at run time.
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     autoconf automake libtool libssl-dev && \
     rm -rf /var/lib/apt/lists/* && \
     DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
@@ -93,8 +99,11 @@ RUN sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.
 # CRITICAL/HIGH in a base package fails the release outright. With
 # the upgrade, such a CVE is patched at build time instead of
 # blocking a release on something the build could have fixed itself.
-RUN apt-get update && apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx upgrade -y && \
+    aptx install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
     libtss2-esys-3.0.2-0 \
@@ -122,4 +131,4 @@ USER xkms
 EXPOSE 8080 8443 9090 9091
 
 ENTRYPOINT ["/usr/local/bin/xkmsd"]
-CMD ["-config", "/etc/xkms/config.yaml"]
+CMD ["--config", "/etc/xkms/config.yaml"]
