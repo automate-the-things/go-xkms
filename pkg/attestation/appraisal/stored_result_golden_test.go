@@ -85,6 +85,7 @@ func storedResultFixture() *appraisal.AttestationResult {
 		PolicyExceptions: []appraisal.PolicyException{
 			{Kind: "allow-unsigned", Grant: "golden-grant", ImageDigest: "sha256:01"},
 		},
+		LaunchCoverage: appraisal.LaunchCoverageSinceBoot,
 		IMAMeasurements: &appraisal.IMAMeasurements{
 			Class: "measured", Unanchored: true, Entries: 9, Proven: 8, Unjudged: 1, OtherRegister: 1,
 			Matched: 2, Excused: 1, BootAggregate: "matched",
