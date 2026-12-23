@@ -217,14 +217,14 @@ func requireStampedTargetSet(t *testing.T, source string, got []string) {
 // with their own -ldflags rather than through the Makefile, with the
 // number of go build -ldflags definitions each must carry.
 var releaseBuildPaths = map[string]int{
-	"scripts/release-build.sh":      1,
-	"Dockerfile.release":            1,
-	"Dockerfile.cli":                1,
-	"Dockerfile.grpc":               1,
-	"Dockerfile.mcp":                1,
-	"Dockerfile.quic":               1,
-	"Dockerfile.rest":               1,
-	"Dockerfile.server":             1,
+	"scripts/release-build.sh": 1,
+	"Dockerfile.release":       1,
+	"Dockerfile.cli":           1,
+	"Dockerfile.grpc":          1,
+	"Dockerfile.mcp":           1,
+	"Dockerfile.quic":          1,
+	"Dockerfile.rest":          1,
+	"Dockerfile.server":        1,
 }
 
 // TestReleaseLDFlagsStampVersionTargets guards the release workflow and the
