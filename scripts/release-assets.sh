@@ -40,7 +40,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,25p' "$0" >&2; exit 2; }
+usage() { sed -n '3,26p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
