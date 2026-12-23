@@ -389,6 +389,9 @@ var (
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
+	// ErrEmptyExportedKey is the sentinel error "export returned no wrapped key material".
+	ErrEmptyExportedKey = errors.New("export returned no wrapped key material")
+
 	// ErrExportPIVCertificateFailed is the sentinel error "failed to export PIV certificate".
 	ErrExportPIVCertificateFailed = errors.New("failed to export PIV certificate")
 
@@ -625,6 +628,9 @@ var (
 
 	// ErrInvalidKeyType is the sentinel error "invalid key type".
 	ErrInvalidKeyType = errors.New("invalid key type")
+
+	// ErrInvalidValidityDays is the sentinel error "--validity must be between 0 and 106751 days".
+	ErrInvalidValidityDays = errors.New("--validity must be between 0 and 106751 days")
 
 	// ErrInvalidMessageHex is the sentinel error "invalid message hex".
 	ErrInvalidMessageHex = errors.New("invalid message hex")

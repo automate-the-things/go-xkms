@@ -646,8 +646,8 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
   (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
-- **Branch.** A branch is updated by name (`Policy.branch`,
-  `pkg/tpm2/policy/types.go:254`). Every branch has one: a create names it in
+- **Branch.** A branch is updated by name (`Policy.branchIndex`,
+  `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
@@ -671,7 +671,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:199`): the CoRIM's id, profile, signer
+  `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented and every policy
   re-signed at the new epoch, as for a re-capture (`reference.go:71-75`).
   A live re-capture (`UpdatePolicy`, `service.go:431`) drops every reference

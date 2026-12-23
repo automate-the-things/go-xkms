@@ -221,6 +221,12 @@ type SignResponse struct {
 	// KeyVersion is the key version that produced the signature: always the
 	// current one. It is metadata beside the signature, never inside it.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers
+	// ("SHA-256", "SHA-384", ...), the one Verify needs: the request's,
+	// or for an omitted hash the default the crypto-agility policies
+	// permit. Empty for a scheme that hashes nothing first (Ed25519,
+	// ML-DSA) and for an RSA digest signed under "NONE".
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyRequest contains parameters for signature verification.

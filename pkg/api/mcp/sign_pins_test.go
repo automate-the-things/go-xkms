@@ -49,4 +49,5 @@ func TestKeyVersionTools_SignRefusesStalePins(t *testing.T) {
 	var signed transport.SignResponse
 	require.NoError(t, json.Unmarshal(raw, &signed))
 	assert.Equal(t, uint32(2), signed.KeyVersion)
+	assert.Equal(t, "SHA-256", signed.Hash, "the result names the hash the signature covers")
 }

@@ -69,8 +69,10 @@ func ACMEAttestationVerifiers(client *ACMEChallengeClient, enroll, endorse bool)
 //     server-supplied CA to ACMEEnroll01TCGCSRVerifier (the concrete
 //     server TCGCA satisfies it) and returns ErrACMEEnrollCAUnsupported otherwise.
 //   - endorse-01 issues an EK certificate for TPMs lacking a manufacturer EK
-//     cert; server-side verification is a no-op (the CA is not consulted here),
-//     and issuance is gated by External Account Binding in the challenge handler.
+//     cert. The challenge handler gates it by External Account Binding, and
+//     the verifier completes the EK credential activation the device ran
+//     against the CA (TPM2_MakeCredential/ActivateCredential), whose
+//     single-use token finalization redeems (go-xkms#2875).
 //   - device-attest-01 verifies a TPM or DICE attestation object the client
 //     POSTs to the challenge URL (draft-ietf-acme-device-attest-10: the server
 //     never contacts the device) and reports the device identity the evidence
@@ -89,8 +91,8 @@ func ACMEAttestationVerifiers(client *ACMEChallengeClient, enroll, endorse bool)
 //     record finalization binds the TCG-CSR-IDEVID to (go-xkms#1391).
 //   - endorse-01: the EK the account's External Account Binding authorized
 //     (ACMEAttestationChallenge.AuthorizedIdentity, set by ChallengeHandler
-//     from the EAB). endorse-01 proves nothing about the device; the EAB is its
-//     only control (go-xkms#1392).
+//     from the EAB, go-xkms#1392), once the device proved with credential
+//     activation that it holds that EK (go-xkms#2875).
 //   - device-attest-01: the identity the evidence carries.
 //
 // ChallengeHandler enforces the comparison with the order's identifier for all

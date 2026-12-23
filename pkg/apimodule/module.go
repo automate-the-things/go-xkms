@@ -161,6 +161,22 @@ func WithCeremonyUserService(users func() auth.CeremonyUserService) Option {
 	}
 }
 
+// WithCertUserService wires the embedded node's own user service (an
+// embedded node's Node.UserService) into the self-built REST surface
+// (rest.HostConfig.CertUserService): the certificate user lookup of PIV
+// login (POST /api/v1/auth/login/piv) then resolves the certificate's user
+// on it, through the store constructor xkmsd uses, instead of on the host's
+// qrdb client, which has no caller on that public route and which a node
+// that requires authorization refuses (go-xkms#3591). Only that lookup uses
+// it; no other route reads the node's user service through it. The service
+// is fixed at composition: a request cannot select it. Without it the
+// lookup is unchanged.
+func WithCertUserService(users func() auth.CertUserResolver) Option {
+	return func(m *Module) {
+		m.certUserService = users
+	}
+}
+
 // openDatastore opens a datastore on the host's qrdb client, bound to the
 // host's service context (WithServiceContext).
 func (m *Module) openDatastore(client *qrdbsdk.Client) (*datastore.Datastore, error) {
@@ -387,6 +403,10 @@ type Module struct {
 
 	// ceremonyUserService is WithCeremonyUserService's node user service.
 	ceremonyUserService func() auth.CeremonyUserService
+
+	// certUserService is WithCertUserService's node user service, read by
+	// PIV login's certificate user lookup only.
+	certUserService func() auth.CertUserResolver
 
 	// Host composition inputs (module_host.go): the dependencies the module
 	// builds its store-backed features from when it self-builds.

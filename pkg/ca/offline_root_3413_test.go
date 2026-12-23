@@ -194,7 +194,7 @@ func TestOfflineRoot3413_SiblingChainsExpireOnTheirOwn(t *testing.T) {
 	ca.offlineIssuerNotAfter.Store(&expired)
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	_, err = ca.IssueEKCertificate(ctx, &CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: "ek"}}, ekKey.Public())
+	_, err = issueEKActivated(t, ca, ctx, &CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: "ek"}}, ekKey.Public())
 	require.ErrorIs(t, err, ErrCertificateExpired)
 	_, _, err = ca.IssuerForIdentity(ctx, offlineEKCN)
 	require.ErrorIs(t, err, ErrCertificateExpired)

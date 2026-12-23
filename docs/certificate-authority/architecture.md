@@ -1,6 +1,6 @@
 # Certificate Authority — Architecture
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -95,7 +95,7 @@ Issuance:
 
 ```
 CSR (PEM)
-  → POST /api/v1/ca/sign-csr        (session-authenticated, hasCA-gated)
+  → POST /api/v1/ca/sign-csr        (`certs:issue`, hasCA-gated)
     → TrustedCA.SignCSR(ctx, csrPEM, opts)
       → policy + extension construction (pkg/ca/ca_extensions.go, certpolicy)
         → CASigningIdentity.Signer(ctx)      — a crypto.Signer from the keystore
@@ -161,20 +161,20 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:856`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1558`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:2152`) — and so `Verify`
-  (`pkg/ca/ca.go:2030`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:502`,
-  `:538`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:231`) all call it. Before #1116 only OCSP read through;
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3691`) — and so `Verify`
+  (`pkg/ca/ca.go:3554`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
+  `:544`) — and the OCSP responder's `checkCertificateStatus`
+  (`pkg/ca/ocsp.go:242`) all call it. Before #1116 only OCSP read through;
   `IsRevoked` answered from the map alone, which is filled at `Load` and by
   this instance's own revocations, so a certificate revoked on node A still
   passed `Verify` on node B.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:888`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:914`), and
+  (`pkg/ca/ca_extensions.go:1590`) scans every record in `revocationStore`
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1399`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:179`). Before #1116 CRL generation built from
+  (`pkg/ca/crl_persistence.go:285`). Before #1116 CRL generation built from
   the map alone, so node B's regenerated CRL overwrote the shared
   `crl/<ski>` artifact without node A's revocations.
 
@@ -364,7 +364,7 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   `ImportDistributionCRLs` fetch through one bounded path, `fetchPKIObject`
   (`pkg/ca/pki_fetch.go:112`). It fetches only http and https URLs
   (`checkFetchURL`, `pki_fetch.go:86`). Its client is built by
-  `pkg/netguard.GuardedTransport` (`pki_fetch.go:63-81`), the same guarded
+  `pkg/netguard.GuardedTransport` (`newPKIFetchClient`, `pki_fetch.go:63`), the same guarded
   dialer the ACME challenge-validation client uses (see
   [`../acme-issuance/architecture.md`](../acme-issuance/architecture.md)):
   the dialer's `Control` hook refuses every `netguard.ReservedAddr` address
@@ -374,11 +374,11 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   capped at 64 KiB for a certificate and 32 MiB for a CRL
   (`netguard.ReadLimited`, `pki_fetch.go:137`). The AIA walk also verifies
   that each fetched certificate signed the certificate that named it
-  (`trust_chain_extensions.go:314`), ends on a repeated certificate
-  (`:310`), and refuses a walk more than five issuers deep (`:295`), so an
+  (`trust_chain_extensions.go:340`), ends on a repeated certificate
+  (`:335`), and refuses a walk more than five issuers deep (`:320`), so an
   AIA URL can neither plant an unrelated certificate in the store nor loop
   forever.
-- **Multi-keystore CAs** (`pkg/ca/multi_keystore*.go`) let one CA identity hold
+- **Multi-keystore CAs** (`pkg/ca`, tested by `pkg/ca/multi_keystore*_test.go`) let one CA identity hold
   parallel keys of different algorithms in different backends. Each is a
   distinct trust root even though they share a name — `CABundleFiltered(storeType, keyAlgorithm)`
   exists so a relying party gets the chain it can actually verify.
