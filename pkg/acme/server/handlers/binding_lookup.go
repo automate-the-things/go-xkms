@@ -15,10 +15,12 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 )
 
@@ -112,6 +114,34 @@ func (l *bindingLookup) get(ctx context.Context, kid string) (*entities.External
 		return nil, errBindingNotFound
 	}
 	return binding, nil
+}
+
+// macKey returns the MAC key of a binding get returned. A binding whose key
+// cannot be opened, or that has none, is refused: an empty key would let
+// anyone compute the MAC.
+func (l *bindingLookup) macKey(binding *entities.ExternalAccountBinding) ([]byte, error) {
+	encoded := binding.MACKey
+	if encoded == "" {
+		dao, _, err := l.storeFor(binding.ID)
+		if err != nil {
+			return nil, caerrors.StorageFailureError("failed to open binding store: %v", err)
+		}
+		opener, ok := dao.(storage.BindingKeyOpener)
+		if !ok {
+			return nil, caerrors.StorageFailureError("binding store cannot open MAC keys")
+		}
+		if encoded, err = opener.OpenMACKey(binding); err != nil {
+			return nil, caerrors.StorageFailureError("failed to open MAC key: %v", err)
+		}
+	}
+	key, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, caerrors.MalformedError("failed to decode MAC key: %v", err)
+	}
+	if len(key) == 0 {
+		return nil, caerrors.VerificationFailureError("external account binding has no MAC key")
+	}
+	return key, nil
 }
 
 // compareAndSwap writes next to the store its key identifier names only

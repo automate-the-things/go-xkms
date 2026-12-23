@@ -142,7 +142,10 @@ func setupTestContext(tb testing.TB) *TestContext {
 	require.NotNil(tb, srv.TenantService(), "the node barrier must compose qrdb's TenantService")
 
 	// Create tenant-aware storage factory for ACME storage (including EAB and tenants)
-	storageFactory, err := objstore.NewTenantAwareFactory(srv.Datastore().DAOFactory())
+	bindingKeys, err := objstore.NewBarrierKeySealer(srv.BarrierRegistry())
+	require.NoError(tb, err)
+	storageFactory, err := objstore.NewTenantAwareFactory(srv.Datastore().DAOFactory(),
+		objstore.WithBindingKeySealer(bindingKeys))
 	require.NoError(tb, err)
 
 	adminSvc, err := admin.NewTenantAwareAdminService(nil, storageFactory, srv.QRDBClient(), logger, "1.0.0-test", nil)

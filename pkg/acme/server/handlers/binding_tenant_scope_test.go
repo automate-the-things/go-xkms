@@ -48,7 +48,7 @@ func newTenantScopeFixture(t *testing.T) *tenantScopeFixture {
 
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
-	factory, err := objstore.NewTenantAwareFactoryFromKVStore(kv)
+	factory, err := objstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	service.storageFactory = factory
