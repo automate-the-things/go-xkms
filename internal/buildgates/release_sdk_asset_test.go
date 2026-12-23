@@ -41,6 +41,8 @@ type releaseSDKStep struct {
 type releaseSDKJobDef struct {
 	Needs       needsList         `yaml:"needs"`
 	If          string            `yaml:"if"`
+	Uses        string            `yaml:"uses"`
+	With        map[string]string `yaml:"with"`
 	Environment any               `yaml:"environment"`
 	Env         map[string]string `yaml:"env"`
 	Steps       []releaseSDKStep  `yaml:"steps"`
@@ -160,6 +162,25 @@ func TestReleasePacksTheSDK(t *testing.T) {
 // TestReleaseAlphaPublishes: nothing holds an alpha release back. No job
 // waits on an environment (a manual approval), the release is created as a
 // published pre-release, never a draft, and no xkey leg is left.
+// TestReproducibleJobsTakeTheDockerRunner: the reproducible jobs build in
+// containers, so ci.yml must hand them the preflight's Docker runner list.
+// Its plain runner list may name machines that have no Docker daemon.
+func TestReproducibleJobsTakeTheDockerRunner(t *testing.T) {
+	const ciWorkflow = ".github/workflows/ci.yml"
+	_, jobs := readSDKWorkflow(t, ciWorkflow)
+	job, ok := jobs[releaseCompareJob]
+	if !ok {
+		t.Fatalf("%s has no %s job", ciWorkflow, releaseCompareJob)
+	}
+	if want := "./" + reproducibleWorkflow; job.Uses != want {
+		t.Errorf("%s job %s uses %q, want %q", ciWorkflow, releaseCompareJob, job.Uses, want)
+	}
+	const want = `${{ github.server_url == 'https://github.com' && needs.preflight.outputs.runner_docker || '"bigdisk"' }}`
+	if got := job.With["runner"]; got != want {
+		t.Errorf("%s job %s runner = %q, want %q", ciWorkflow, releaseCompareJob, got, want)
+	}
+}
+
 func TestReleaseAlphaPublishes(t *testing.T) {
 	text, jobs := readReleaseSDKWorkflow(t)
 	for name, j := range jobs {
