@@ -2656,7 +2656,16 @@ integration-test-pkcs11-provider-keygen:
 # one algorithm, so a successful login is attributable to that key and that
 # mechanism.
 integration-test-pkcs11-ssh-login:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestSSH_AuthenticatesWith|TestSSH_Ed25519Key',integration-test-pkcs11-ssh-login)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) \1
+.PHONY: integration-test-pkcs11-android-signing
+## integration-test-pkcs11-android-signing: Sign an App Bundle (jarsigner) and an APK (apksigner) through Java's SunPKCS11 provider in remote mode
+# keytool makes the RSA key pair and its certificate in the token and lists
+# them; each signature is checked by jarsigner -verify or apksigner verify and
+# its signer compared with the token's certificate. A wrong PIN must fail with
+# CKR_PIN_INCORRECT. The runbook these steps follow is
+# docs/pkcs11-provider-module/android-signing.md.
+integration-test-pkcs11-android-signing:
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestAndroidSigning_',integration-test-pkcs11-android-signing)
 
 
 .PHONY: integration-test-pkcs11-openssl-all
