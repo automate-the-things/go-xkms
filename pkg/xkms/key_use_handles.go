@@ -22,12 +22,14 @@ import (
 	"reflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // errKeyHandleKeyChanged is returned by a Signer or Decrypter handle whose
 // key's current version is no longer the key the handle's Public reported:
-// the handle never signs or decrypts under a key its caller never saw.
+// the handle never signs or decrypts under a key its caller never saw. The
+// gate records it as a version-unavailable denial.
 var errKeyHandleKeyChanged = errors.New("xkms: the key behind this handle has changed since it was obtained")
 
 // gatedKeyHandle is the key a Signer or Decrypter handle names: every
@@ -53,15 +55,21 @@ func newGatedKeyHandle(ctx context.Context, b Backend, attrs *types.KeyAttribute
 
 // copyHandlePublicKey returns a copy of pub that shares no memory with it.
 // A key x509 can encode is copied through its PKIX form; raw key bytes (a
-// FROST group key) are copied as bytes; any other representation a
-// provider returns (an ML-DSA key) is kept as the provider's value, which
-// its provider does not change.
+// FROST group key) and an ML-DSA key's bytes are copied; any other
+// representation a provider returns is kept as the provider's value.
 func copyHandlePublicKey(pub crypto.PublicKey) (crypto.PublicKey, error) {
 	switch p := pub.(type) {
 	case nil:
 		return nil, errors.New("the key has no public half")
 	case []byte:
 		return bytes.Clone(p), nil
+	case *quantum.MLDSAPublicKey:
+		if p == nil {
+			return nil, errors.New("the key has no public half")
+		}
+		return &quantum.MLDSAPublicKey{Algorithm: p.Algorithm, Key: bytes.Clone(p.Key)}, nil
+	case quantum.MLDSAPublicKey:
+		return quantum.MLDSAPublicKey{Algorithm: p.Algorithm, Key: bytes.Clone(p.Key)}, nil
 	}
 	if der, err := x509.MarshalPKIXPublicKey(pub); err == nil {
 		return x509.ParsePKIXPublicKey(der)

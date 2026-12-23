@@ -68,7 +68,7 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 	var notCurrent *KeyVersionNotCurrentError
 	switch {
 	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing), errors.As(err, &versionNotFound),
-		errors.As(err, &versionRequired), errors.As(err, &notCurrent):
+		errors.As(err, &versionRequired), errors.As(err, &notCurrent), errors.Is(err, errKeyHandleKeyChanged):
 		// A use that must name a version and did not is refused for the
 		// version it selects, as one naming an unusable version is.
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true

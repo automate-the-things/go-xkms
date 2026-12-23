@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -104,16 +106,32 @@ func TestKeyHandles_EveryUseIsGated(t *testing.T) {
 // it was obtained with: each use reopens the key's selected version, whose
 // stored record holds no password, so the handle carries the caller's.
 func TestKeyHandles_PasswordProtectedKey(t *testing.T) {
-	software, _ := setupExtendedService(t)
+	// The real software backend stores the key as password-protected
+	// PKCS#8: its listing carries no password, and every reopen needs it.
 	ctx := context.Background()
-	svc, err := Get()
+	svc := admissionService(t)
+	software, err := svc.resolveTenantBackend("software", "")
 	require.NoError(t, err)
 	password, err := types.NewPasswordFromString("handle-key-password")
 	require.NoError(t, err)
-	attrs := &types.KeyAttributes{CN: "password-handle-key", Password: password}
+	attrs := &types.KeyAttributes{
+		CN: "password-handle-key", KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA,
+		StoreType: types.StoreSoftware, RSAAttributes: &types.RSAAttributes{KeySize: 2048}, Password: password,
+	}
 	_, err = software.GenerateRSA(ctx, attrs)
 	require.NoError(t, err)
 	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	// Without the password the key cannot be opened: the backend checks it.
+	noPassword := *attrs
+	noPassword.Password = nil
+	if bare, err := Signer(ctx, &noPassword); err == nil {
+		digest := sha256.Sum256([]byte("data"))
+		_, err = bare.Sign(rand.Reader, digest[:], crypto.SHA256)
+		require.Error(t, err, "the key opens only with its password")
+	}
+	rec = &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
 
 	signer, err := Signer(ctx, attrs)
@@ -153,16 +171,26 @@ func TestKeyHandles_StaleHandleSpendsNothing(t *testing.T) {
 	decrypter, err := Decrypter(ctx, &attrs)
 	require.NoError(t, err)
 	rotate(t, svc, "", "stale-handle")
-	before := len(rec.Records())
+	before := len(keyUseEvents(rec, "stale-handle"))
+	usesOf := func() uint64 {
+		r, _, err := svc.KeyPolicyStore().Load(ctx, k.tenant, "software", "stale-handle")
+		require.NoError(t, err)
+		return r.Usage.Uses
+	}
+	usesBefore := usesOf()
 
 	digest := sha256.Sum256([]byte("data"))
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.ErrorIs(t, err, errKeyHandleKeyChanged)
 	_, err = decrypter.Decrypt(rand.Reader, []byte("ciphertext"), &rsa.OAEPOptions{Hash: crypto.SHA256})
 	require.ErrorIs(t, err, errKeyHandleKeyChanged)
-	for _, ev := range rec.Records()[before:] {
-		assert.NotEqual(t, audit.OutcomeAllow, ev.Outcome, "no use of the replacement version was allowed")
+	events := keyUseEvents(rec, "stale-handle")[before:]
+	require.Len(t, events, 2, "each refused handle use is recorded once")
+	for _, ev := range events {
+		assert.Equal(t, audit.OutcomeDeny, ev.Outcome, "no use of the replacement version was allowed")
+		assert.Equal(t, KeyUseReasonVersionUnavailable, ev.Details["reason"])
 	}
+	assert.Equal(t, usesBefore, usesOf(), "the replacement key's counters are unchanged")
 }
 
 // opaquePublicKey stands in for a provider's public-key type x509 cannot
@@ -188,4 +216,20 @@ func TestKeyHandles_PinProviderPublicKeyTypes(t *testing.T) {
 	}
 	_, err := newGatedKeyHandle(context.Background(), nil, &types.KeyAttributes{CN: "k"}, nil)
 	require.Error(t, err, "a key with no public half is not pinned")
+
+	// An ML-DSA key's exported bytes are copied on acquisition and from
+	// Public: changing either copy leaves the pin intact.
+	provided := &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-65", Key: []byte{1, 2, 3}}
+	h, err := newGatedKeyHandle(context.Background(), nil, &types.KeyAttributes{CN: "k"}, provided)
+	require.NoError(t, err)
+	provided.Key[0] = 9
+	provided.Algorithm = "ML-DSA-44"
+	got, ok := h.Public().(*quantum.MLDSAPublicKey)
+	require.True(t, ok)
+	got.Key[1] = 9
+	got.Algorithm = "ML-DSA-87"
+	same := &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-65", Key: []byte{1, 2, 3}}
+	assert.True(t, h.samePublic(same), "the pin is unchanged by mutating the provider's value or Public's result")
+	assert.False(t, h.samePublic(provided))
+	assert.False(t, h.samePublic(got))
 }
