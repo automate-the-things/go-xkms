@@ -106,6 +106,40 @@ func (s *XKMSService) SetKeyPolicyStore(store *keypolicy.Store) { s.keyPolicies.
 // KeyPolicyStore returns the wired key-policy store, or nil.
 func (s *XKMSService) KeyPolicyStore() *keypolicy.Store { return s.keyPolicies.load() }
 
+// SafetyKey names the key a safety level callback reports.
+type SafetyKey struct {
+	Tenant  string
+	Backend string
+	KeyID   string
+}
+
+// SafetyLevelFunc is called when counted uses raise a key with usage limits
+// to a safety level: keypolicy.LevelWarning, LevelCritical, or LevelExceeded
+// once the limit is reached. It runs after the uses are recorded, outside
+// the key's lock, on the goroutine of the operation; it must not block.
+type SafetyLevelFunc func(key SafetyKey, level string)
+
+// SetOnSafetyLevel sets the host's callback for a key reaching a safety
+// level, for metrics and alerts; nil removes it. Each rise of a key's level
+// is reported once, by the use that raised it.
+func (s *XKMSService) SetOnSafetyLevel(fn SafetyLevelFunc) {
+	if fn == nil {
+		s.onSafetyLevel.Store(nil)
+		return
+	}
+	s.onSafetyLevel.Store(&fn)
+}
+
+// reportSafetyLevel calls the host's safety level callback, if one is set,
+// for a level the uses of k just raised it to.
+func (s *XKMSService) reportSafetyLevel(k *versionedKey, level string) {
+	fn := s.onSafetyLevel.Load()
+	if fn == nil || level == "" {
+		return
+	}
+	(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+}
+
 // requirePolicyStore returns the key-policy store, or
 // ErrKeyPoliciesNotConfigured.
 func (s *XKMSService) requirePolicyStore() (*keypolicy.Store, error) {
@@ -449,9 +483,23 @@ func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op key
 // meterKeyUseChecked is meterKeyUseAt with check, when not nil, run on the
 // version to be used before anything is charged (see admitKeyChecked).
 func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) error {
+	level, err := s.meterKeyUseLocked(ctx, k, op, mode, expect, check, sizes...)
+	if err != nil {
+		return err
+	}
+	// The host hears of a level the uses raised once they are recorded,
+	// and outside the key's lock, so a slow callback holds up no other use.
+	s.reportSafetyLevel(k, level)
+	return nil
+}
+
+// meterKeyUseLocked is meterKeyUseChecked under the key's lock. It returns
+// the safety level the counted uses raised the key to, "" when they raised
+// none.
+func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) (string, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
-		return nil
+		return "", nil
 	}
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
@@ -478,18 +526,18 @@ func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, o
 	// the caller may retry it.
 	for attempt := range maxPolicyUseAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
-			return err
+			return "", err
 		}
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		// A key whose deletion is under way, or died before its material
 		// went, is not used: the deletion is unresolved until it settles or
 		// an operator update recovers the key. A retirement claims one
 		// version only and leaves the key in use.
 		if rec.Deleting && rec.DeletingVersion == 0 {
-			return ErrKeyDeletionInProgress
+			return "", ErrKeyDeletionInProgress
 		}
 		var expected *keypolicy.Record
 		if found {
@@ -505,7 +553,7 @@ func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, o
 			// versions, not the deleted key's.
 			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
-				return err
+				return "", err
 			}
 			*k = *fresh
 		}
@@ -517,19 +565,19 @@ func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, o
 			// the new version.
 			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
-				return err
+				return "", err
 			}
 			*k = *fresh
 			if !rec.Material(k.record.Current) {
-				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+				return "", &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
 		}
 		if expect != 0 && k.record.Current != expect {
-			return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
+			return "", &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
 		}
 		if check != nil {
 			if err := check(k); err != nil {
-				return err
+				return "", err
 			}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
@@ -542,31 +590,36 @@ func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, o
 			// version 1, from when that version was created.
 			rotationReconciled(rec, versionCreatedAt(k, now))
 		}
+		// The uses that cross the key's rotate-on-limit threshold mark it
+		// due in this same guarded write; the scheduler rotates it on its
+		// next tick, never this operation.
+		before := rec.UsagePercent()
 		for _, n := range sizes {
 			if mode == meterLate {
 				if err := rec.CheckSafety(n); err != nil {
-					return err
+					return "", err
 				}
 				rec.ChargeSafety(n)
 				continue
 			}
 			if err := rec.CheckMetered(principal, op, mode != meterNone, n, now); err != nil {
-				return err
+				return "", err
 			}
 			rec.UseMetered(op, mode == meterFull, n, now)
 		}
+		crossed := rec.Crossed(before, now)
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if testHookAdmitSwapLost != nil && testHookAdmitSwapLost() {
 			swapped = false
 		}
 		if swapped {
-			return nil
+			return crossed.Level, nil
 		}
 	}
-	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+	return "", &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // testHookAdmitSwapLost, when set by a test and returning true, makes
