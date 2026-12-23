@@ -24,6 +24,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -164,6 +165,22 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 		return nil, &FeatureBuildError{Feature: FeatureDevices, Err: err}
 	}
 	return reg, nil
+}
+
+// BuildAttestationVerdictStore builds the store of re-attestation verdicts
+// over the appraisal.DatabaseName database daos serves. The XKMSService it is
+// wired into (SetAttestationVerdictStore) reads it; the re-attestation engine
+// a composing product runs writes the same records through a store of its own
+// over the same database.
+func BuildAttestationVerdictStore(daos *qrdbsdk.DAOFactory) (*continuous.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureAttestationVerdicts, Dependency: "DAO factory"}
+	}
+	store, err := continuous.NewStore(continuous.StoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationVerdicts, Err: err}
+	}
+	return store, nil
 }
 
 // BuildAttestationAppraiser builds the attestation Verifier's appraiser over

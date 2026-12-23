@@ -199,6 +199,12 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
 
+		// attestation_verdicts:list reads the re-attestation verdicts of one
+		// of the caller's own tenant's devices (pkg/xkms
+		// ListAttestationVerdicts, go-xkms#3652), bound like the Verifier's
+		// verbs; xkms owns this name too.
+		qrdbsdk.Permission(auth.ResourceAttestationVerdicts + ":" + auth.ActionList),
+
 		// passwords:administer_shared overrides ownership of a shared
 		// password-vault entry. The vault is the caller's tenant's store, so
 		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
