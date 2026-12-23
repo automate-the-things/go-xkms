@@ -5799,7 +5799,7 @@ jobs:
               exit 1
             fi
             rm -f "$probe"
-            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
             go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
             go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
             go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client
@@ -5840,7 +5840,7 @@ jobs:
             exit 1
           fi
           rm -f "$probe"
-          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
           go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
           go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
           go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client

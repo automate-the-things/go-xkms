@@ -162,6 +162,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		qrdbClient,
 		logger,
 		Version,
+		// The ACME listener signs with no tenant KMS (its RestService has
+		// none), so the admin service resolves tenant issuers as it does.
+		nil,
 	)
 	if err != nil {
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}

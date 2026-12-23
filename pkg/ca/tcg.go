@@ -904,6 +904,13 @@ func (ca *CA) issueTCGCertificate(
 	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
 		return nil, err
 	}
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
+		return nil, err
+	}
 	if !ownSigner {
 		return cert, nil
 	}
