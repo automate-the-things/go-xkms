@@ -37,7 +37,11 @@ type signRecordingServer struct {
 
 func (s *signRecordingServer) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
 	s.got = req
-	return s.mockKeystoreServer.Sign(ctx, req)
+	resp, err := s.mockKeystoreServer.Sign(ctx, req)
+	if resp != nil {
+		resp.Hash = "SHA-384"
+	}
+	return resp, err
 }
 
 // TestSign_CarriesTheCheckedVersionAndScheme checks finding #3468: the
@@ -58,11 +62,14 @@ func TestSign_CarriesTheCheckedVersionAndScheme(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	tr := &Transport{config: transport.DefaultConfig(), conn: conn, client: pb.NewKeystoreServiceClient(conn), connected: true}
 
-	_, err = tr.Sign(context.Background(), &transport.SignRequest{
+	signed, err := tr.Sign(context.Background(), &transport.SignRequest{
 		KeyID: "key-1", Backend: "software", Data: []byte("d"), KeyVersion: 2, SignatureAlgorithm: "ECDSA-SHA256",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, rec.got)
 	assert.Equal(t, uint32(2), rec.got.GetKeyVersion())
 	assert.Equal(t, "ECDSA-SHA256", rec.got.GetSignatureAlgorithm())
+	// The hash the service signed over comes back, so the caller can
+	// verify a signature whose hash the policy chose.
+	assert.Equal(t, "SHA-384", signed.Hash)
 }

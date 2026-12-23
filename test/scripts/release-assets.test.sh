@@ -96,6 +96,55 @@ section "expected"
 eq "the matrix is 24 assets (2 arch x 3 binaries x 2 variants x file+sha256)" "24" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
 true_ "a FIPS xkmsd for arm64 is expected" grep -qx "xkmsd-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
 true_ "a FIPS Kubernetes KMS for arm64 is expected" grep -qx "xkms-kubernetes-kms-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
+eq "the Kubernetes KMS plugin is expected for every arch and variant, file+sha256" "xkms-kubernetes-kms-$V-linux-amd64
+xkms-kubernetes-kms-$V-linux-amd64-fips
+xkms-kubernetes-kms-$V-linux-amd64-fips.sha256
+xkms-kubernetes-kms-$V-linux-amd64.sha256
+xkms-kubernetes-kms-$V-linux-arm64
+xkms-kubernetes-kms-$V-linux-arm64-fips
+xkms-kubernetes-kms-$V-linux-arm64-fips.sha256
+xkms-kubernetes-kms-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep "^xkms-kubernetes-kms-" | LC_ALL=C sort)"
+# The release binaries are built and renamed by reproducible.yml's
+# reproducible-build legs (the "for binary in ..." loop of "Build release
+# binaries in an independent container"), and release.yml's create-checksums
+# uploads exactly the compared assets. The renamed list is compared with the
+# expected set, so a binary added to or dropped from the build and not the
+# expected set (or the other way round) fails the release run at
+# verify-complete, and fails here first.
+WF="$ROOT/.github/workflows/reproducible.yml"
+WF_BINARIES=$(python3 - "$WF" <<'PY'
+import re, sys
+names = set()
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*for binary in ([A-Za-z0-9 _-]+); do\s*$", line)
+    if m:
+        names.update(m.group(1).split())
+print("\n".join(sorted(names)))
+PY
+)
+# The upload step of create-checksums: the assets it sends must be the
+# expected set itself, not a hand-kept list beside it.
+REL_WF="$ROOT/.github/workflows/release.yml"
+WF_UPLOADS=$(python3 - "$REL_WF" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+step = [i for i, l in enumerate(lines) if re.match(r"\s*- name: Upload exactly the compared assets\s*$", l)]
+if len(step) != 1:
+    sys.exit(f"want one 'Upload exactly the compared assets' step, got {len(step)}")
+body = []
+for l in lines[step[0] + 1:]:
+    if re.match(r"\s*- (name|uses):", l) or re.match(r"  [a-z-]+:\s*$", l):
+        break
+    body.append(l.strip())
+expected = any(re.fullmatch(r'mapfile -t binaries < <\("\$tool" expected "\$version"\)', l) for l in body)
+upload = any(l.startswith('"$tool" upload "${binaries[@]}"') for l in body)
+print("expected-set" if expected and upload else "")
+PY
+)
+EXPECTED_BINARIES=$("$SCRIPT" expected "$V" | grep -v "\.sha256$" | python3 -c 'import sys; v = "-" + sys.argv[1] + "-linux-"; print("\n".join(sorted({l.split(v)[0] for l in sys.stdin.read().split()})))' "$V")
+true_ "reproducible.yml names its renamed binaries in a for-binary loop" test -n "$WF_BINARIES"
+eq "the expected set names exactly the binaries reproducible.yml renames" "$WF_BINARIES" "$EXPECTED_BINARIES"
+eq "release.yml's upload step sends exactly the expected set" "expected-set" "$WF_UPLOADS"
 false_ "xkey is not a release asset here (it ships from go-xkey)" grep -q "^xkey-" <<<"$("$SCRIPT" expected "$V")"
 
 # --- verify: names what is missing, and only that ----------------------------
