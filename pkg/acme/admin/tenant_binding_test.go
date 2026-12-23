@@ -328,7 +328,12 @@ func TestTenantBinding_TenantCallerManagesOwnTenant(t *testing.T) {
 
 	_, err := svc.GetTenant(ctx, boundTenantA)
 	require.NoError(t, err)
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive))
+	// Its own status is the platform's to move: a suspended tenant must not
+	// reactivate itself.
+	err = svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive)
+	var scopeErr *PlatformScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	assert.ErrorIs(t, err, ErrForbidden)
 
 	role, err := svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleA.ID, Permissions: []string{"keys:create"}})
 	require.NoError(t, err)
@@ -389,11 +394,16 @@ func TestTenantBinding_PlatformReachesEveryTenant(t *testing.T) {
 	svc := f.svc
 	ctx := platformCtx()
 
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
+	tenants, _, err := svc.ListTenants(ctx, ListTenantsRequest{Status: entities.TenantStatusSuspended})
+	require.NoError(t, err)
+	require.Len(t, tenants, 1)
+	assert.Equal(t, boundTenantB, tenants[0].ID)
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusActive))
 
 	// Tenant IAM stays the tenant's own: go-qrdb's roles:* and users:* are
 	// self-scope, so the platform is refused and tenant-b's caller is not.
-	_, err := svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
+	_, err = svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
 	requireSelfScopeDenied(t, err, "platform update user")
 	requireSelfScopeDenied(t, svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID), "platform delete role")
 	user, err := svc.UpdateTenantUser(callerCtx(boundTenantB), boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
