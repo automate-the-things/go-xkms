@@ -191,9 +191,9 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		CA:                 m.caConfig,
 		// A host that gave WithCAIssuanceLog gets logged issuance. Any
 		// other takes the internal opt-out, never set from configuration,
-		// and issues without a transparency log entry (#2661) until the
-		// slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes it.
+		// and issues without a transparency log entry (#2661); a host that
+		// embeds a go-qrdb node passes WithCAIssuanceLog with a
+		// pkg/ca/tlog.IssuanceLog over its verifiable log.
 		CAIssuanceLog:       m.caIssuanceLog,
 		CAUnloggedIssuance:  m.caIssuanceLog == nil,
 		TPMBackend:          compose.TPM2Backend(x),
