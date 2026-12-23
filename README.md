@@ -273,7 +273,7 @@ make build-cli
 make build-server
 
 # Copy binaries to system path
-sudo cp bin/xkmsd bin/xkmsctl /usr/bin/
+sudo cp build/bin/xkmsd build/bin/xkmsctl /usr/bin/
 ```
 
 `make build-server` builds inside a container because the daemon links CGO
@@ -296,9 +296,9 @@ on first start.
 
 ### 1. Write a Configuration File
 
-Save this as `xkmsd.yaml`. It is the shipped development configuration
-([configs/xkmsd-dev.yaml](configs/xkmsd-dev.yaml)) with REST enabled, and it
-starts as-is:
+Save this as `xkmsd.yaml`. It is a trimmed copy of the shipped development
+configuration ([configs/xkmsd-dev.yaml](configs/xkmsd-dev.yaml)) with REST
+enabled and `info` logging, and it starts as-is:
 
 ```yaml
 server:
@@ -413,7 +413,8 @@ xkmsd --config xkmsd.yaml
 sudo systemctl start xkmsd
 ```
 
-`--config` defaults to `/etc/xkms/xkmsd.yaml` when not given. If the daemon
+`--config` defaults to `/etc/xkms/xkmsd.yaml` when not given; `XKMS_CONFIG`,
+when set, overrides it. If the daemon
 exits immediately, read the `gaps` field in the error — each entry names the
 exact configuration key to turn on.
 
