@@ -166,11 +166,12 @@ func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype 
 	cut := zoneCut{zone: ".", servers: w.roots}
 	var cuts []zoneCut
 	for delegations := 0; ; delegations++ {
-		cuts = append(cuts, cut)
-		msg, child, err := w.queryZone(ctx, st, cut, qname, qtype)
+		msg, child, from, err := w.queryZone(ctx, st, cut, qname, qtype)
 		if err != nil {
 			return nil, err
 		}
+		cut.servers = mergeServers([]nameServer{from}, cut.servers)
+		cuts = append(cuts, cut)
 		last := qname
 		switch {
 		case child != "":
@@ -216,17 +217,19 @@ func parentName(name string) string {
 // NS records of each name below cut.zone, from the highest down to last: a
 // referral is a cut, and so is an authoritative answer holding the NS
 // records of the name itself, the apex of a zone the same servers serve. The
-// servers of such a zone are the servers of cut, which answered for it,
-// then those its NS records name. A name error ends the search, as no name
-// exists below it. It returns nil when there is no cut.
+// servers of such a zone are the server that answered for it, then those its
+// NS records name, then the other servers of cut. Within cut, the server
+// that answered one name is asked first for the next. A name error ends the
+// search, as no name exists below it. It returns nil when there is no cut.
 func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, last string) (*zoneCut, error) {
 	labels := dns.SplitDomainName(last)
 	for n := dns.CountLabel(cut.zone) + 1; n <= len(labels); n++ {
 		name := dns.Fqdn(strings.Join(labels[len(labels)-n:], "."))
-		msg, child, err := w.queryZone(ctx, st, cut, name, dns.TypeNS)
+		msg, child, from, err := w.queryZone(ctx, st, cut, name, dns.TypeNS)
 		if err != nil {
 			return nil, err
 		}
+		cut.servers = mergeServers([]nameServer{from}, cut.servers)
 		if child != "" {
 			return &zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}, nil
 		}
@@ -235,18 +238,27 @@ func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, la
 		}
 		if apex := recordsAt(msg, name, dns.TypeNS); len(apex) > 0 {
 			named := referralServers(&dns.Msg{Ns: apex, Extra: msg.Extra}, cut.zone, name)
-			return &zoneCut{zone: name, servers: mergeServers(cut.servers, named)}, nil
+			return &zoneCut{zone: name, servers: mergeServers([]nameServer{from}, named, cut.servers)}, nil
 		}
 	}
 	return nil, nil
 }
 
-// mergeServers returns first, then each server of then not named in first.
-func mergeServers(first, then []nameServer) []nameServer {
-	out := append([]nameServer(nil), first...)
-	for _, s := range then {
-		if !slices.ContainsFunc(first, func(f nameServer) bool { return f.name == s.name }) {
-			out = append(out, s)
+// mergeServers joins lists of servers in order, each name once, at its first
+// place. A server's addresses are those of every entry of its name, in
+// order, each once, so an address only a later list knows is kept.
+func mergeServers(lists ...[]nameServer) []nameServer {
+	var out []nameServer
+	for _, s := range slices.Concat(lists...) {
+		i := slices.IndexFunc(out, func(o nameServer) bool { return o.name == s.name })
+		if i < 0 {
+			i = len(out)
+			out = append(out, nameServer{name: s.name})
+		}
+		for _, a := range s.addrs {
+			if !slices.Contains(out[i].addrs, a) {
+				out[i].addrs = append(out[i].addrs, a)
+			}
 		}
 	}
 	return out
@@ -279,16 +291,19 @@ func ownerIs(rr dns.RR, name string) bool {
 // queryZone asks the servers of cut, in turn, until one gives a usable
 // response: an authoritative answer (child is empty) or a referral to child,
 // a zone below cut. A server that does not answer, answers with a failure,
-// or gives a response that is neither is skipped. When no server gives one
-// the error says why the last one failed.
-func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qname string, qtype uint16) (*dns.Msg, string, error) {
+// or gives a response that is neither is skipped. from is the server that
+// gave the response, the address that answered first in its addresses. When
+// no server gives one the error says why the last one failed.
+func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qname string, qtype uint16) (msg *dns.Msg, child string, from nameServer, err error) {
 	servers := cut.servers
 	if len(servers) > maxServersPerZone {
 		servers = servers[:maxServersPerZone]
 	}
 	var lastErr error
-	// The servers whose addresses the referral gave are tried first; a
-	// server's own name is resolved only when those all failed.
+	// The servers with a known address are tried first, in the order of the
+	// list; a server's own name is resolved only when those all failed. The
+	// server that answered for a zone always has an address, so it stays
+	// first.
 	for _, glued := range []bool{true, false} {
 		for _, ns := range servers {
 			if glued != (len(ns.addrs) > 0) {
@@ -299,7 +314,7 @@ func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qn
 				var err error
 				if addrs, err = w.serverAddrs(ctx, st, ns.name); err != nil {
 					if stopsLookup(err) {
-						return nil, "", err
+						return nil, "", nameServer{}, err
 					}
 					lastErr = fmt.Errorf("address of server %s: %w", ns.name, err)
 					continue
@@ -313,11 +328,12 @@ func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qn
 				if err == nil {
 					var child string
 					if child, err = classify(msg, cut.zone, qname, qtype); err == nil {
-						return msg, child, nil
+						answered := []nameServer{{name: ns.name, addrs: []netip.Addr{addr}}, {name: ns.name, addrs: addrs}}
+						return msg, child, mergeServers(answered)[0], nil
 					}
 				}
 				if stopsLookup(err) {
-					return nil, "", err
+					return nil, "", nameServer{}, err
 				}
 				lastErr = fmt.Errorf("server %s at %s: %w", ns.name, addr, err)
 			}
@@ -326,7 +342,7 @@ func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qn
 	if lastErr == nil {
 		lastErr = errors.New("no server address known")
 	}
-	return nil, "", fmt.Errorf("no server of zone %s answered: %w", cut.zone, lastErr)
+	return nil, "", nameServer{}, fmt.Errorf("no server of zone %s answered: %w", cut.zone, lastErr)
 }
 
 // classify reads one server's response for zone: an authoritative answer
