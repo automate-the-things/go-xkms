@@ -1198,7 +1198,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		// publish a permanent, correlatable device identifier that TCG
 		// DevID v1.1 §11 keeps private. CT exists to audit Web PKI
 		// certificates (RFC 6962 §1), not private device identities.
-		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey)
+		// The token is the EK credential activation the endorse-01
+		// challenge completed (#2875); the CA spends it and refuses unless
+		// it names this EK and this tenant.
+		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey, endorse01Activation(validated))
 		if err != nil {
 			s.logger.Error("Failed to issue EK certificate", "error", err)
 			s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to issue EK certificate"))
