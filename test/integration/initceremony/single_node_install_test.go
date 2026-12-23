@@ -310,6 +310,25 @@ func TestSingleNodeInstallRefuses(t *testing.T) {
 		}
 	}
 
+	// The runbook's block, typed into a shell that goes on after a failed
+	// command: a file that fails its checksum must stop the install.
+	unit := filepath.Join(assets, "xkmsd.service")
+	good, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSingleNodeFile(t, unit, string(good)+"#", 0o644)
+	altered := t.TempDir()
+	cmd := exec.Command("bash", "-c", runbookBlocks(t, filepath.Join(assets, singleNodeRunbook))["install"])
+	cmd.Dir, cmd.Env = assets, append(os.Environ(), "DESTDIR="+altered)
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "xkmsd.service: FAILED") {
+		t.Errorf("install of an altered file = %v, want a refusal:\n%s", err, out)
+	}
+	if left, err := os.ReadDir(altered); err != nil || len(left) != 0 {
+		t.Errorf("an altered file was installed: %v (%v)", left, err)
+	}
+	writeSingleNodeFile(t, unit, string(good), 0o644)
+
 	second := filepath.Join(assets, "xkmsd-0.0.1-linux-"+runtime.GOARCH+"-fips")
 	writeSingleNodeFile(t, second, "", 0o644)
 	refused("more than one xkmsd")
