@@ -32,6 +32,18 @@ on:
         description: 'Existing tag to build a release for, e.g. v0.7.6-alpha. The tag is read, never written.'
         required: true
         type: string
+      # Set by release-on-push.yml, which tags every green push to main with
+      # the next vX.Y.Z-alpha and dispatches this workflow (a tag pushed with
+      # the workflow token starts no workflow by itself). Such a tag has no
+      # release commit behind it, so VERSION, CHANGELOG and the reciprocal
+      # pins still name the last hand-cut release; validate checks instead
+      # that the tag is a vX.Y.Z-alpha on a commit of main. A hand-cut tag
+      # (pushed, or dispatched with this false) is validated as before.
+      per_push:
+        description: 'The tag is a per-push vX.Y.Z-alpha on main (set by release-on-push.yml only).'
+        required: false
+        default: false
+        type: boolean
 
 env:
   # The tag this run is releasing. On a tag push github.ref_name IS the tag; on
@@ -39,6 +51,8 @@ env:
   # Every version derivation and every checkout below reads THIS, so the two
   # trigger paths cannot disagree about which tag is being released.
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # 'true' only on a release-on-push dispatch; a tag push has no inputs.
+  PER_PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.per_push && 'true' || 'false' }}
   # PINNED (devops.md §9, documented): same reason as ci.yml — Go 1.27.0 broke
   # github.com/cockroachdb/swiss (undefined fastrand64 / hashFn /
   # getRuntimeHasher; toolchain-gated runtime hooks the pinned commit predates).
@@ -83,8 +97,10 @@ env:
   DEBIAN_SLIM_DIGEST: 'sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587' # debian:bookworm-slim
   TRIVY_DIGEST: 'sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa' # aquasec/trivy:0.75.0
   REGISTRY: ghcr.io
-  IMAGE_NAME_SERVER: jeremyhahn/xkms-server
-  IMAGE_NAME_CLI: jeremyhahn/xkms-cli
+  # The image names live under the repository owner's namespace, lower-cased
+  # (ghcr refuses upper case), computed once in create-release
+  # (outputs.image_owner) and set as IMAGE_NAME_SERVER / IMAGE_NAME_CLI in
+  # each job that pushes or names an image. Never a hard-coded account.
   # NO GOPROXY / GOSUMDB OVERRIDES HERE (ci-template v1.1 prohibition, go-xkms#112).
   # ci.yml carries the same prohibition; it lands harder on THIS workflow,
   # because this is the one that publishes. A release is the one artifact a
@@ -179,6 +195,22 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
+          if [ "$PER_PUSH" = true ]; then
+            # A per-push tag: no release commit, so VERSION and CHANGELOG
+            # still name the last hand-cut release. Accept only the shape
+            # release-on-push.sh creates, on a commit of main.
+            if ! [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
+              echo "FAIL: per-push tag $RELEASE_TAG is not a vX.Y.Z-alpha version"
+              exit 1
+            fi
+            TAG_COMMIT="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+            if ! git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
+              echo "FAIL: per-push tag $RELEASE_TAG points at $TAG_COMMIT, which is not on origin/main"
+              exit 1
+            fi
+            echo "OK: per-push tag $RELEASE_TAG points at $TAG_COMMIT on origin/main"
+            exit 0
+          fi
           if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "FAIL: tag v$VERSION is not a semantic version"
             exit 1
@@ -240,6 +272,10 @@ jobs:
                 echo "OK:       $modfile pins $path at $ver"
               elif [ "$scope" = "advisory" ]; then
                 echo "ADVISORY: $modfile (unreleased module) pins $path at '$ver'"
+              elif [ "$PER_PUSH" = true ]; then
+                # A per-push tag moves no pin: the pins name the last
+                # hand-cut release, which the tagged commit requires.
+                echo "PER-PUSH: $modfile pins $path at '$ver' (last hand-cut release)"
               else
                 echo "FAIL:     $modfile pins $path at '$ver', expected 'v$VERSION'"
                 rc=1
@@ -263,6 +299,9 @@ jobs:
       # with a commit that is not the one it was built from. Resolved from the
       # checked-out RELEASE_TAG instead, and consumed by every build job.
       commit: ${{ steps.get_version.outputs.commit }}
+      # The registry namespace every image is pushed to and named under: the
+      # repository owner, lower-cased because ghcr refuses upper case.
+      image_owner: ${{ steps.get_version.outputs.image_owner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,11 +314,16 @@ jobs:
         id: get_version
         run: |
           VERSION=${RELEASE_TAG#v}
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           # The tag is checked out, so HEAD is the released commit -- true on
           # both trigger paths, unlike github.sha.
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${VERSION}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "image_owner=${REPOSITORY_OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION} at $(git rev-parse HEAD)"
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
 
       - name: Generate changelog
         id: changelog
@@ -326,10 +370,10 @@ jobs:
           ### Docker Images
           \`\`\`bash
           # Multi-protocol server (REST, gRPC, QUIC, MCP)
-          docker pull ghcr.io/jeremyhahn/xkms-server:${{ steps.get_version.outputs.version }}
+          docker pull ghcr.io/${{ steps.get_version.outputs.image_owner }}/xkms-server:${{ steps.get_version.outputs.version }}
 
           # CLI tool
-          docker pull ghcr.io/jeremyhahn/xkms-cli:${{ steps.get_version.outputs.version }}
+          docker pull ghcr.io/${{ steps.get_version.outputs.image_owner }}/xkms-cli:${{ steps.get_version.outputs.version }}
           \`\`\`
 
           ### Verify Checksums
@@ -454,13 +498,13 @@ jobs:
             # CGO_ENABLED=0 -- this is a required tag whenever cgo is off,
             # not merely an optional one (matches the Makefile's own
             # CLI_BUILD_TAGS).
-            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go"
+            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog"
             echo "Building FIPS 140-3 compliant binary with GOFIPS140=v1.0.0"
             echo "Note: FIPS builds exclude TPM2/PKCS11 backends (require CGO)"
             echo "Note: CGO_ENABLED=0 needs no C toolchain on either arch -- GOARCH=${GOARCH} cross-compiles natively, no QEMU (go-xkms#1026)"
           else
             # Standard build with all backends
-            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost"
+            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog"
             echo "Building standard binary with all backends"
           fi
 
@@ -722,7 +766,12 @@ jobs:
     name: Build Docker Server Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
+    env:
+      IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
+      IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -857,7 +906,7 @@ jobs:
 
           RUN CGO_ENABLED=1 GOOS=linux go build \
               -buildvcs=false \
-              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost" \
+              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog" \
               -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
               -o /build/xkmsd \
               ./cmd/xkmsd
@@ -953,7 +1002,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1012,13 +1061,18 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   build-docker-cli:
     name: Build Docker CLI Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
+    env:
+      IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
+      IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1102,7 +1156,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1162,7 +1216,7 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   # Runs whenever the release exists, not only when every matrix leg went
   # green in THIS run (#447): it checks the release for the complete asset
@@ -1384,7 +1438,7 @@ jobs:
               core.info('Release notes already carry the Docker Images section.');
               return;
             }
-            const dockerInfo = `\n\n## Docker Images\n\nMulti-protocol server supporting REST, gRPC, QUIC, and MCP:\n\n- \`ghcr.io/jeremyhahn/xkms-server:${{ needs.create-release.outputs.version }}\`\n\nCLI tool:\n\n- \`ghcr.io/jeremyhahn/xkms-cli:${{ needs.create-release.outputs.version }}\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
+            const dockerInfo = `\n\n## Docker Images\n\nMulti-protocol server supporting REST, gRPC, QUIC, and MCP:\n\n- \`ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-server:${{ needs.create-release.outputs.version }}\`\n\nCLI tool:\n\n- \`ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-cli:${{ needs.create-release.outputs.version }}\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
 
             await github.rest.repos.updateRelease({
               owner: context.repo.owner,
@@ -1419,10 +1473,10 @@ jobs:
             echo "### Docker Images"
             echo '```bash'
             echo "# Multi-protocol server (REST, gRPC, QUIC, MCP)"
-            echo "docker pull ghcr.io/jeremyhahn/xkms-server:${{ needs.create-release.outputs.version }}"
+            echo "docker pull ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-server:${{ needs.create-release.outputs.version }}"
             echo ""
             echo "# CLI tool"
-            echo "docker pull ghcr.io/jeremyhahn/xkms-cli:${{ needs.create-release.outputs.version }}"
+            echo "docker pull ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-cli:${{ needs.create-release.outputs.version }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

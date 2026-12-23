@@ -163,6 +163,10 @@ type Result struct {
 	// Token is that result as a compact JWS.
 	ID    string `json:"jti"`
 	Token string `json:"token"`
+	// TrustRootLists is the positions of the trust-root lists the host
+	// checks and the VM quote were judged by, the positions the kept vm
+	// layer reports (docs/SPEC.md trust-root-list-sync).
+	TrustRootLists []truststore.RootListPosition `json:"trust-root-lists,omitempty"`
 }
 
 // Appraiser appraises vTPM evidence.
@@ -231,11 +235,16 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	// The platform trust-root store's withdrawals, read afresh for this
 	// appraisal, apply to every certificate the steps below trust: an
 	// anchor, the endorsement intermediate or a delivered intermediate it
-	// holds in quarantine or has removed establishes nothing.
-	withdrawn, err := withdrawals.PlatformRoots(a.Quotes)
+	// holds in quarantine or has removed establishes nothing. The VM
+	// quote of step 5 is judged by this same read, and its appraisal
+	// reports the list positions it was taken with.
+	snap, err := withdrawals.PlatformRoots(ctx, a.Quotes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the platform trust-root withdrawals: %v", ErrAppraiserConfig, err)
 	}
+	withdrawn := snap.Withdrawn
+	positions, _ := snap.Positions.([]truststore.RootListPosition)
+	ctx = withdrawals.WithSnapshot(ctx, snap)
 	ekRoots, err := a.anchors(ctx, tenant, appraisal.EndorsementEKRoot, withdrawn)
 	if err != nil {
 		return nil, err
@@ -332,6 +341,9 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		ReferenceValues: ev.ReferenceValues,
 		AppraisedAt:     now,
 		Results:         []string{token},
+		// The positions of the lists the host checks and the VM quote
+		// were judged by (docs/SPEC.md trust-root-list-sync).
+		TrustRootLists: positions,
 	}); err != nil {
 		return nil, fmt.Errorf("vtpm appraisal: keep the vm result: %w", err)
 	}
@@ -351,6 +363,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		AppraisalID:     appraisalID,
 		ID:              signed.ID,
 		Token:           token,
+		TrustRootLists:  positions,
 	}, nil
 }
 
