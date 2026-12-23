@@ -3,9 +3,11 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/release-sbom-sign.py"
@@ -68,6 +70,50 @@ class SigningTests(unittest.TestCase):
     def test_missing_signature_is_refused(self):
         result = self.run_signer("verify", self.bom, public=self.keys[0])
         self.assertNotEqual(result.returncode, 0)
+
+    def test_private_key_is_private_and_removed_on_a_signal(self):
+        # The stand-in ssh-keygen records its arguments and the key's mode,
+        # then blocks, so the signal arrives while the key file exists.
+        tools = self.directory / "bin"
+        tools.mkdir()
+        fake = tools / "ssh-keygen"
+        fake.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$RECORD.tmp"
+stat -c 'mode=%a' "${@: -1}" >> "$RECORD.tmp"
+mv "$RECORD.tmp" "$RECORD"
+exec sleep 30
+""")
+        fake.chmod(0o700)
+        private = self.keys[0].read_text()
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=number):
+                scratch = self.directory / f"tmp-{number}"
+                scratch.mkdir()
+                record = self.directory / f"record-{number}"
+                env = dict(os.environ, RECORD=str(record), TMPDIR=str(scratch),
+                           PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                           RELEASE_SIGNING_KEY=private,
+                           RELEASE_SIGNING_PUBLIC_KEY=self.keys[0].with_suffix(".pub").read_text())
+                with subprocess.Popen([sys.executable, str(SCRIPT), "sign", str(self.bom)],
+                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True) as process:
+                    try:
+                        deadline = time.monotonic() + 20
+                        while not record.exists() and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                        self.assertTrue(record.exists(), "ssh-keygen was not started")
+                        self.assertEqual(len(list(scratch.glob("*/key"))), 1)
+                        process.send_signal(number)
+                        output, _ = process.communicate(timeout=20)
+                    finally:
+                        process.kill()
+                self.assertEqual(process.returncode, 128 + number)
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertFalse(self.signature.exists())
+                self.assertIn("mode=600", record.read_text())
+                for line in private.splitlines():
+                    self.assertNotIn(line, output)
+                    self.assertNotIn(line, record.read_text())
 
 
 if __name__ == "__main__":

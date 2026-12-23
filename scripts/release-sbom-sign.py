@@ -9,8 +9,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
+
+HANDLED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 def run_ssh(args, payload, subject):
@@ -72,11 +76,24 @@ def sign_or_verify(operation, files):
                 output.write_bytes(signature.read_bytes())
 
 
+def exit_on_signal(number, _frame):
+    """Unwind on a cancelled job, so the temporary private key is removed.
+
+    The default action of SIGTERM and SIGHUP ends the process at once and
+    would leave the key file behind. Later signals must not cut the removal.
+    """
+    for handled in HANDLED_SIGNALS:
+        signal.signal(handled, signal.SIG_IGN)
+    sys.exit(128 + number)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["sign", "verify"])
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()
+    for handled in HANDLED_SIGNALS:
+        signal.signal(handled, exit_on_signal)
     try:
         sign_or_verify(args.operation, args.files)
     except (ValueError, OSError) as exc:
