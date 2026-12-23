@@ -33,6 +33,15 @@ type ACMEChallenge struct {
 	// so finalization can bind the request to them. Nil for every other
 	// challenge type, and nil until this challenge has validated.
 	DeviceAttestation *DeviceAttestation `yaml:"device-attestation,omitempty" json:"device_attestation,omitempty"`
+
+	// EKActivationID is, for endorse-01, the CA's id of the EK credential
+	// challenge the begin step started on this ACME challenge, and
+	// EKActivationExpires (RFC 3339) when it lapses (#2875). Only a
+	// completion naming this id can validate the challenge, and no second
+	// activation starts on it while this one is live. Server-side records:
+	// authorization responses omit them (see publicChallenges).
+	EKActivationID      string `yaml:"ek-activation-id,omitempty" json:"ek_activation_id,omitempty"`
+	EKActivationExpires string `yaml:"ek-activation-expires,omitempty" json:"ek_activation_expires,omitempty"`
 }
 
 // SetEntityID sets the unique identifier for the challenge.

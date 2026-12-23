@@ -159,6 +159,7 @@ func TestNewEndorseVerifier(t *testing.T) {
 			IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "the-order-identifier",
 			AuthorizedIdentity: "the-eab-identity",
 			Payload:            mustJSON(t, completePayload(testActivationSecret)),
+			EKActivationID:     testActivationChallengeID,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "the-eab-identity", attested.Identifier, "the order's own identifier must not stand in for it")

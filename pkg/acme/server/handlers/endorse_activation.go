@@ -16,6 +16,7 @@ package handlers
 import (
 	"context"
 	"crypto"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,11 @@ var (
 	// ErrEndorseActivationMalformed is returned for an activation payload
 	// that does not decode, or that mixes the begin and complete steps.
 	ErrEndorseActivationMalformed = errors.New("handlers: malformed endorse-01 activation payload")
+
+	// ErrEndorseActivationNotBound is returned when the completion names an
+	// EK credential challenge other than the one the begin step started on
+	// this ACME challenge.
+	ErrEndorseActivationNotBound = errors.New("handlers: the endorse-01 completion names another challenge's EK activation")
 )
 
 // endorseActivationPayload is the client's endorse-01 challenge payload: the
@@ -112,9 +118,11 @@ func parseEndorseActivation(payload []byte) (*endorseActivationPayload, error) {
 func (s *RestService) beginEndorseActivation(
 	w http.ResponseWriter,
 	r *http.Request,
+	authz *entities.ACMEAuthorization,
 	challenge *entities.ACMEChallenge,
 	payload []byte,
 	authorizedIdentity, tenantID string,
+	save func(*entities.ACMEAuthorization) error,
 ) bool {
 	p, err := parseEndorseActivation(payload)
 	if err != nil {
@@ -122,7 +130,21 @@ func (s *RestService) beginEndorseActivation(
 		return true
 	}
 	if p.ActivationKey == "" {
+		// A completion naming another challenge's activation is refused
+		// here, before anything is consumed or the challenge changes state.
+		if p.ChallengeID != "" && subtle.ConstantTimeCompare([]byte(p.ChallengeID), []byte(challenge.EKActivationID)) != 1 {
+			writeError(w, common.MalformedError(ErrEndorseActivationNotBound.Error(), nil))
+			return true
+		}
 		return false
+	}
+	// One live activation per ACME challenge: a repeated begin step must
+	// not hold another CA entry while the first can still complete.
+	if challenge.EKActivationID != "" {
+		if expires, err := time.Parse(time.RFC3339, challenge.EKActivationExpires); err == nil && time.Now().Before(expires) {
+			writeError(w, common.MalformedError("EK credential activation already started on this challenge; it can be restarted after "+challenge.EKActivationExpires, nil))
+			return true
+		}
 	}
 	activationKey, err := base64.RawURLEncoding.DecodeString(p.ActivationKey)
 	if err != nil {
@@ -149,6 +171,20 @@ func (s *RestService) beginEndorseActivation(
 			return true
 		}
 		writeError(w, common.MalformedError("EK credential activation could not be started", nil))
+		return true
+	}
+
+	// Bind the CA challenge to this ACME challenge in storage, so only a
+	// completion naming it validates the challenge (from any replica).
+	challenge.EKActivationID = began.ChallengeID
+	challenge.EKActivationExpires = began.ExpiresAt.UTC().Format(time.RFC3339)
+	for i := range authz.Challenges {
+		if authz.Challenges[i].ID == challenge.ID {
+			authz.Challenges[i] = *challenge
+		}
+	}
+	if err := save(authz); err != nil {
+		writeError(w, common.ServerInternal("Failed to record the EK credential activation"))
 		return true
 	}
 
@@ -192,6 +228,9 @@ func completeEndorseActivation(caHandle common.CertificateAuthority, challenge c
 	if p.ChallengeID == "" || p.Secret == "" {
 		return "", ErrEndorseActivationRequired
 	}
+	if challenge.EKActivationID == "" || subtle.ConstantTimeCompare([]byte(p.ChallengeID), []byte(challenge.EKActivationID)) != 1 {
+		return "", ErrEndorseActivationNotBound
+	}
 	secret, err := base64.RawURLEncoding.DecodeString(p.Secret)
 	if err != nil {
 		return "", errors.Join(ErrEndorseActivationMalformed, err)
@@ -208,6 +247,14 @@ func completeEndorseActivation(caHandle common.CertificateAuthority, challenge c
 		return "", ErrEndorseActivationRequired
 	}
 	return token, nil
+}
+
+// endorseActivationLost reports whether a completion failed because the CA
+// no longer holds its activation: another request consumed it first, or it
+// lapsed. Such a request changes nothing; the challenge keeps the state the
+// request that consumed it wrote.
+func endorseActivationLost(err error) bool {
+	return errors.Is(err, ca.ErrTCGEnrollmentNotFound)
 }
 
 // endorse01Activation returns the activation token recorded on the order's

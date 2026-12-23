@@ -78,7 +78,11 @@ func (a *activatingCA) BeginEKActivation(_ context.Context, tenantID string, ekP
 func (a *activatingCA) CompleteEKActivation(_ context.Context, challengeID string, secret []byte, tenantID string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.began == 0 || a.completed || challengeID != testActivationChallengeID ||
+	if a.completed {
+		// The CA's answer for an activation already consumed.
+		return "", ca.ErrTCGEnrollmentNotFound
+	}
+	if a.began == 0 || challengeID != testActivationChallengeID ||
 		string(secret) != testActivationSecret || tenantID != a.tenant {
 		return "", errTestActivationRefused
 	}
@@ -205,7 +209,8 @@ func TestChallengeHandler_Endorse01_SecondCompletionMintsNothing(t *testing.T) {
 func TestNewEndorseVerifier_RefusesAnEmptyToken(t *testing.T) {
 	attested, err := NewEndorseVerifier().VerifyAttested(nil, &MockCA{}, common.AttestationChallenge{
 		IdentifierType: common.AuthzTypePermanentIdentifier, AuthorizedIdentity: "the-eab-identity",
-		Payload: mustJSON(t, completePayload(testActivationSecret)),
+		Payload:        mustJSON(t, completePayload(testActivationSecret)),
+		EKActivationID: testActivationChallengeID,
 	})
 	assert.ErrorIs(t, err, ErrEndorseActivationRequired)
 	assert.Nil(t, attested)
@@ -215,7 +220,8 @@ func TestNewEndorseVerifier_RefusesAnEmptyToken(t *testing.T) {
 func TestNewEndorseVerifier_RefusesACAWithoutActivation(t *testing.T) {
 	attested, err := NewEndorseVerifier().VerifyAttested(nil, nil, common.AttestationChallenge{
 		IdentifierType: common.AuthzTypePermanentIdentifier, AuthorizedIdentity: "the-eab-identity",
-		Payload: mustJSON(t, completePayload(testActivationSecret)),
+		Payload:        mustJSON(t, completePayload(testActivationSecret)),
+		EKActivationID: testActivationChallengeID,
 	})
 	assert.ErrorIs(t, err, ErrEndorseActivationUnsupported)
 	assert.Nil(t, attested)
@@ -254,4 +260,158 @@ func mustJSON(t *testing.T, v interface{}) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
+}
+
+// racingCA holds its first completion (the request that read the challenge
+// pending but loses the activation) until release closes, then reports the
+// activation consumed; the second completion succeeds at once.
+type racingCA struct {
+	*activatingCA
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *racingCA) CompleteEKActivation(ctx context.Context, challengeID string, secret []byte, tenantID string) (string, error) {
+	r.mu.Lock()
+	r.calls++
+	first := r.calls == 1
+	r.mu.Unlock()
+	if first {
+		close(r.entered)
+		<-r.release
+		return "", ca.ErrTCGEnrollmentNotFound
+	}
+	return r.activatingCA.CompleteEKActivation(ctx, challengeID, secret, tenantID)
+}
+
+// Finding 1 of the #3613 review: a completion naming an activation that
+// was not started on this ACME challenge is refused before the CA consumes
+// anything, and the challenge stays pending.
+func TestChallengeHandler_Endorse01_CompletionBoundToItsChallenge(t *testing.T) {
+	setup := newEndorseChallengeSetup(t, hashOf)
+	resp, began := setup.post(t, beginPayload())
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Equal(t, testActivationChallengeID, began.EKActivationID)
+
+	// Another challenge in the tenant started testActivationChallengeID;
+	// this one is bound to its own activation.
+	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.account.ID)
+	require.NoError(t, err)
+	stored, err := authzDAO.Get(context.Background(), setup.authz.ID)
+	require.NoError(t, err)
+	stored.Challenges[0].EKActivationID = "this-challenges-own-activation"
+	require.NoError(t, authzDAO.Save(context.Background(), stored))
+
+	resp, challenge := setup.post(t, completePayload(testActivationSecret))
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	assert.Equal(t, common.StatusPending, challenge.Status)
+	assert.Nil(t, challenge.DeviceAttestation)
+	assert.False(t, setup.service.ca.(*activatingCA).completed, "the other challenge's activation is not consumed")
+
+	// The verifier refuses the crossing too.
+	_, err = completeEndorseActivation(newActivatingCA(), common.AttestationChallenge{
+		Payload:        mustJSON(t, completePayload(testActivationSecret)),
+		EKActivationID: "this-challenges-own-activation",
+	})
+	assert.ErrorIs(t, err, ErrEndorseActivationNotBound)
+}
+
+// Finding 5 of the #3613 review (retries): a second begin step on a
+// challenge whose activation is live starts no second CA activation.
+func TestChallengeHandler_Endorse01_OneLiveActivationPerChallenge(t *testing.T) {
+	setup := newEndorseChallengeSetup(t, hashOf)
+	resp, _ := setup.post(t, beginPayload())
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	resp, challenge := setup.post(t, beginPayload())
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+	assert.Equal(t, common.StatusPending, challenge.Status)
+	assert.Equal(t, 1, setup.service.ca.(*activatingCA).began)
+}
+
+// Finding 2 of the #3613 review: a completion that loses the activation to a
+// concurrent one writes nothing, so it cannot overwrite the winner's valid
+// authorization and ready order.
+func TestChallengeHandler_Endorse01_ConcurrentCompletionKeepsTheWinner(t *testing.T) {
+	setup := newEndorseChallengeSetup(t, hashOf)
+	racing := &racingCA{activatingCA: setup.service.ca.(*activatingCA), entered: make(chan struct{}), release: make(chan struct{})}
+	setup.service.ca = racing
+	resp, _ := setup.post(t, beginPayload())
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	loser := make(chan *httptest.ResponseRecorder)
+	go func() {
+		url := fmt.Sprintf("%s/acme/challenge/%d", setup.service.baseRESTURI, setup.authz.Challenges[0].ID)
+		req := createJWSRequest(t, setup.service, setup.key, url, completePayload(testActivationSecret), true, setup.account.ID)
+		rec := httptest.NewRecorder()
+		setup.service.ChallengeHandler(rec, req)
+		loser <- rec
+	}()
+	<-racing.entered
+
+	resp, won := setup.post(t, completePayload(testActivationSecret))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Equal(t, common.StatusValid, won.Status)
+
+	close(racing.release)
+	lost := <-loser
+	assert.Equal(t, http.StatusOK, lost.Code, lost.Body.String())
+
+	_, final := setup.post(t, nil)
+	assert.Equal(t, common.StatusValid, final.Status)
+	orderDAO, err := setup.service.storageFactory.OrderDAO(setup.account.ID)
+	require.NoError(t, err)
+	order, err := orderDAO.Get(context.Background(), setup.authz.OrderID)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusReady, order.Status)
+}
+
+// Finding 3 of the #3613 review: a POST-as-GET (zero-length payload) between
+// the two steps reads the challenge and leaves the activation in progress.
+func TestChallengeHandler_Endorse01_PostAsGetKeepsTheActivation(t *testing.T) {
+	setup := newEndorseChallengeSetup(t, hashOf)
+	resp, _ := setup.post(t, beginPayload())
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	url := fmt.Sprintf("%s/acme/challenge/%d", setup.service.baseRESTURI, setup.authz.Challenges[0].ID)
+	rec := httptest.NewRecorder()
+	setup.service.ChallengeHandler(rec, createJWSRequest(t, setup.service, setup.key, url, nil, true, setup.account.ID))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"status":"pending"`)
+
+	resp, challenge := setup.post(t, completePayload(testActivationSecret))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Equal(t, common.StatusValid, challenge.Status)
+
+	// A JSON {} answer is still refused.
+	refused := newEndorseChallengeSetup(t, hashOf)
+	_, challenge = refused.post(t, map[string]interface{}{})
+	assert.Equal(t, common.StatusInvalid, challenge.Status)
+}
+
+// Finding 6 of the #3613 review: authorization reads (GET and POST-as-GET)
+// never carry the CA activation token or the activation binding.
+func TestAuthorization_Endorse01_ResponsesOmitTheActivationToken(t *testing.T) {
+	setup := newEndorseChallengeSetup(t, hashOf)
+	resp, challenge := setup.run(t)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotEmpty(t, challenge.DeviceAttestation.EKActivation)
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/", nil)
+		if method == http.MethodGet {
+			setup.service.authorizationGetHandler(rec, req, setup.account.ID, setup.authz.ID)
+		} else {
+			setup.service.authorizationPostHandler(rec, req, setup.account.ID, setup.authz.ID)
+		}
+		require.Equal(t, http.StatusOK, rec.Code, method)
+		body := rec.Body.String()
+		assert.NotContains(t, body, challenge.DeviceAttestation.EKActivation, method)
+		assert.NotContains(t, body, "ek_activation", method)
+		assert.NotContains(t, body, "device_attestation", method)
+	}
 }
