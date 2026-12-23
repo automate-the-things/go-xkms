@@ -120,8 +120,9 @@ func (m *Module) mcpToolHandler(spec xkmsmcp.MethodSpec) mcpserver.ToolHandlerFu
 		}
 		// The self-built service's authorizer and audit sink are wired before any MCP call.
 		if m.selfBuilds() {
-			if x := m.resolve(); x != nil {
-				m.hostStores(x)
+			if x := m.resolve(); x != nil && m.hostStores(x) == nil {
+				return mcpgo.NewToolResultError(
+					"xkms mcp surface is not yet available (the host's datastore is still starting)"), nil
 			}
 		}
 

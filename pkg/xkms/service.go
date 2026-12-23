@@ -152,6 +152,9 @@ type XKMSService struct {
 	// policy calls then refuse rather than run unjudged. nil while it was
 	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
+	// cryptoPolicyMu makes the store and its fault one state: a setter
+	// changes both under it, and cryptoPolicyState reads both under it.
+	cryptoPolicyMu sync.RWMutex
 	devices           subsystem[*devicereg.Registry]
 	peerEvidence      subsystem[*peergate.Collector]
 	appraiser         subsystem[*appraisal.Appraiser]
