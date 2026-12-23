@@ -103,6 +103,22 @@ func TestMissingFromFloor_CountsRepeats(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, missingFromFloor([]string{"a", "b"}, nil))
 }
 
+// observeNodeOptions names the go-qrdb server and node options the bring-up
+// hands to newQRDBNode. What pkg/embeddednode adds after that is checked at
+// go-qrdb's constructors by its own tests.
+func observeNodeOptions(serverNames, nodeNames *[]string) Option {
+	return func(s *Server) {
+		s.nodeOptionsObserver = func(so []qrdbserver.ServerOption, no []qrdbnode.NodeOption) {
+			for _, o := range so {
+				*serverNames = append(*serverNames, optionConstructor(o))
+			}
+			for _, o := range no {
+				*nodeNames = append(*nodeNames, optionConstructor(o))
+			}
+		}
+	}
+}
+
 // TestStartHostNode_PassesEveryNodeOption starts a sealed standalone node
 // with a host module through StartHostNode and checks that every go-qrdb
 // option xkmsd passed before the bring-up moved is still passed, and that
@@ -113,18 +129,6 @@ func TestStartHostNode_PassesEveryNodeOption(t *testing.T) {
 	defer xkms.Reset()
 
 	var serverNames, nodeNames []string
-	observed := false
-	observe := func(s *Server) {
-		s.nodeOptionsObserver = func(so []qrdbserver.ServerOption, no []qrdbnode.NodeOption) {
-			observed = true
-			for _, o := range so {
-				serverNames = append(serverNames, optionConstructor(o))
-			}
-			for _, o := range no {
-				nodeNames = append(nodeNames, optionConstructor(o))
-			}
-		}
-	}
 	cfg := qrdbBarrierConfig(t)
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 	bootCtx, cancel := context.WithCancel(context.Background())
@@ -134,12 +138,11 @@ func TestStartHostNode_PassesEveryNodeOption(t *testing.T) {
 		Config:      cfg,
 		Modules:     []qrdbserver.ServiceModule{&fakeServiceModule{name: "host"}},
 		BootContext: bootCtx,
-		Options:     []Option{observe},
+		Options:     []Option{observeNodeOptions(&serverNames, &nodeNames)},
 	})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, hn.Server.Shutdown()) }()
 
-	require.True(t, observed, "the bring-up must pass its options through the node constructor seam")
 	assert.Empty(t, missingFromFloor(hostNodeServerOptionFloor, serverNames),
 		"go-qrdb server options no longer passed; got %q", serverNames)
 	assert.Empty(t, missingFromFloor(hostNodeNodeOptionFloor, nodeNames),
@@ -159,4 +162,35 @@ func TestStartHostNode_PassesEveryNodeOption(t *testing.T) {
 	assert.Same(t, hn.Server.xkmsModule, hn.Module)
 	require.Len(t, hn.Server.extraModules, 1)
 	assert.Equal(t, "host", hn.Server.extraModules[0].Name())
+}
+
+// TestStartHostNode_PassesThePeerAttestationGate starts the same node with
+// attestation.peer_gate enabled: the gate's option joins the floor.
+func TestStartHostNode_PassesThePeerAttestationGate(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	var serverNames, nodeNames []string
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	cfg.Attestation = &config.AttestationConfig{PeerGate: "optional"}
+	bootCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hn, err := StartHostNode(HostNodeConfig{
+		Config:      cfg,
+		Modules:     []qrdbserver.ServiceModule{&fakeServiceModule{name: "host"}},
+		BootContext: bootCtx,
+		Options: []Option{
+			WithAttestedCallerPolicy(testAttestedCallerPolicy()),
+			observeNodeOptions(&serverNames, &nodeNames),
+		},
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, hn.Server.Shutdown()) }()
+
+	assert.Empty(t, missingFromFloor(hostNodeServerOptionFloor, serverNames),
+		"go-qrdb server options no longer passed; got %q", serverNames)
+	assert.Empty(t, missingFromFloor(append([]string{"node.WithPeerAttestationGate"}, hostNodeNodeOptionFloor...), nodeNames),
+		"go-qrdb node options no longer passed; got %q", nodeNames)
 }
