@@ -407,8 +407,8 @@ func signClaims(t *testing.T, key *ecdsa.PrivateKey, ear *EAR, change func(claim
 	return token
 }
 
-// TestVerifyEAR_MissingClaims: an EAR whose iat is absent or null is
-// refused.
+// TestVerifyEAR_MissingClaims: an EAR whose iat, exp, status or trust vector
+// is absent or null is refused.
 func TestVerifyEAR_MissingClaims(t *testing.T) {
 	iss, key := newIssuer(t)
 	keys := []crypto.PublicKey{&key.PublicKey}
@@ -429,6 +429,9 @@ func TestVerifyEAR_MissingClaims(t *testing.T) {
 		reason   string
 	}{
 		{"iat", false, "no issue time"},
+		{"exp", false, "not after its issue time"},
+		{"ear.status", true, "status does not match"},
+		{"ear.trustworthiness-vector", true, "status does not match"},
 	} {
 		for form, change := range map[string]func(m map[string]any){
 			"absent": func(m map[string]any) { delete(m, tc.claim) },
