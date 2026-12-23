@@ -89,7 +89,7 @@ func withTenantRecordStore(t testing.TB, svc *TenantAwareAdminService) {
 	}
 	kv, err := kvadapter.New(storage.NewMemory())
 	require.NoError(t, err)
-	records, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	records, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 	svc.tenantDAO, err = records.TenantDAO()
 	require.NoError(t, err)

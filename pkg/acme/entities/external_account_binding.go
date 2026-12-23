@@ -36,7 +36,14 @@ type ExternalAccountBinding struct {
 
 	// MACKey is the base64url-encoded MAC key used to sign the binding JWS.
 	// Per RFC 8555, this should be provided in base64url-encoded form.
-	MACKey string `json:"macKey" yaml:"macKey"`
+	// It is held in memory only, from creation until the binding is written,
+	// and is never serialized: the store holds SealedMACKey.
+	MACKey string `json:"-" yaml:"-"`
+
+	// SealedMACKey is the MAC key encrypted for the store. A record without
+	// it, written before MAC keys were encrypted, cannot be used: the binding
+	// is minted again.
+	SealedMACKey []byte `json:"sealedMacKey,omitempty" yaml:"sealedMacKey,omitempty"`
 
 	// MACAlgorithm is the algorithm used for MAC computation (e.g., "HS256", "HS384", "HS512").
 	// Per RFC 8555, only "HS256" is required, but "HS384" and "HS512" are recommended.

@@ -185,10 +185,11 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	// Step 5: Verify the MAC signature
-	macKey, err := base64.RawURLEncoding.DecodeString(binding.MACKey)
+	macKey, err := v.bindings.macKey(binding)
 	if err != nil {
-		return nil, caerrors.MalformedError("failed to decode MAC key: %v", err)
+		return nil, err
 	}
+	defer clear(macKey)
 
 	signatureInput := jws.Protected + "." + jws.Payload
 	if err := verifyMAC(header.Alg, macKey, []byte(signatureInput), jws.Signature); err != nil {
