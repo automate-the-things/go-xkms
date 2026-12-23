@@ -71,8 +71,8 @@ var measuredTogether = []struct {
 	seconds int
 }{
 	{[]string{
-		"integration-test-webauthn",
 		"integration-test-fido2",
+		"integration-test-webauthn",
 	}, 289},
 	{[]string{
 		"integration-test-pkcs11-openssl-provider",
