@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-enclave"
 )
 
 // useRoot points tsmReportRoot at root for the test and restores it.
@@ -190,7 +192,7 @@ func TestAttest_RefusesAnEntryWithNoProvider(t *testing.T) {
 
 func TestAttester_IsAnAttester(t *testing.T) {
 	var v any = &Attester{}
-	if _, ok := v.(attester); !ok {
-		t.Fatal("*Attester does not implement Attest(context.Context, []byte) (Evidence, error)")
+	if _, ok := v.(enclave.Attester); !ok {
+		t.Fatal("*Attester does not implement go-enclave's enclave.Attester")
 	}
 }

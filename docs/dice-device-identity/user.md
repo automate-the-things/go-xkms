@@ -139,6 +139,33 @@ if info.Layer != nil {
 `Layer`, `Index` and `SVN` are pointers: `nil` means the device did not report
 the field, and `0` is a real value it did report. Layer 0 is the DICE core.
 
+## Holding a device to its application
+
+An alias certificate's measurements claim (CWT claim key 273) carries the
+application evidence: one opaque 32-byte string, the sha-256 of the
+application the device runs. Register those 32 bytes and the verifier holds
+the device to them:
+
+```go
+opts := &xkms.DICEVerifyOptions{
+    TrustedRoots:         manufacturerRoots,
+    ExpectedNonce:        nonce,
+    ApplicationReference: registeredDigest, // 32 bytes
+}
+result, err := xkms.DICEVerify(chain, opts)
+if errors.Is(err, xkms.ErrDICEApplicationEvidenceMismatch) {
+    // the device runs something other than the registered application
+}
+```
+
+Over ACME `device-attest-01`, set `ACMEProvisionedDevice.ApplicationReference`
+in the device registry instead. It is checked at the challenge and again at
+finalization, so a reference changed in between refuses the order.
+
+A nil reference checks nothing. `DICEApplicationEvidence` reads the 32 bytes
+out of a measurements claim yourself, and `DICEVerifyApplicationReference`
+re-checks a claims set against a reference without verifying the chain again.
+
 ## Common refusals
 
 | Error | What happened |
@@ -159,6 +186,9 @@ the field, and `0` is a real value it did report. Layer 0 is the DICE core.
 | `ErrNoMeasurement` | `RequireMeasurement` was set and the leaf carried no FWID — or the `dice-idevid` profile was asked to issue against evidence that measures nothing. |
 | `ErrCriticalEvidenceUnreadable` | A certificate in the chain marks DICE evidence critical that this verifier cannot decode. Anchoring tells `crypto/x509` those extensions were handled, so it only says that about extensions it actually read. |
 | `ErrUnsupportedSignatureAlgorithm` | A certificate a device key signed is not ECDSA-SHA256. With `RequireDeviceSignedLeaf` that includes the leaf, whose issuer is the device even when its certificate is not in the chain. |
+| `ErrApplicationEvidenceMismatch` | `ApplicationReference` was set and the leaf's measurements claim carries other application evidence, or no measurements claim at all. |
+| `ErrInvalidApplicationReference` | `ApplicationReference` is set but is not 32 bytes: a configuration error, not the device's. |
+| `ErrMeasurementsShape` | The measurements claim is not the application evidence shape: one `[258, CoSWID]` entry whose one file `"app"` carries a sha-256 digest. |
 
 Over ACME `device-attest-01`, the device registry adds its own refusals, all
 joined under `deviceattest01.ErrDeviceNotAuthorized` and answered as
@@ -168,14 +198,15 @@ joined under `deviceattest01.ErrDeviceNotAuthorized` and answered as
 |-------|---------------|
 | `ErrNoDeviceResolver` | The server has no device registry. A stock `xkmsd` has none. |
 | `ErrDeviceNotProvisioned` | The registry holds no record for the device's UEID. |
-| `ErrProvisioningRecordInvalid` | The record sets neither or both fields, or holds a key that is not P-256 or a certificate that does not parse. |
+| `ErrProvisioningRecordInvalid` | The record sets neither or both fields, or holds a key that is not P-256 or a certificate that does not parse, or a reference that is not 32 bytes. |
+| `ErrApplicationEvidenceMismatch` | The alias certificate's measurements claim does not carry the record's `ApplicationReference`, at the challenge or at finalization. |
 | `ErrAttestedKeyMismatch` | The alias certificate's key is not the provisioned DeviceID key, or the record was re-keyed before finalization. |
 | `ErrAliasSignatureInvalid` | The alias certificate does not verify under the provisioned DeviceID key. |
 | `ErrDeviceEndorsementInvalid` | The provisioned DeviceID certificate names another UEID, or does not chain the alias to `DICERoots`. |
 
-`sdk/go/acme` re-exports the three a registry implementer or caller branches
-on: `ACMEErrDeviceNotAuthorized`, `ACMEErrDeviceNotProvisioned` and
-`ACMEErrNoDeviceResolver`, beside `ACMEDeviceResolver` and
+`sdk/go/acme` re-exports the four a registry implementer or caller branches
+on: `ACMEErrDeviceNotAuthorized`, `ACMEErrDeviceNotProvisioned`,
+`ACMEErrNoDeviceResolver` and `ACMEErrProvisioningRecordInvalid`, beside `ACMEDeviceResolver` and
 `ACMEProvisionedDevice`.
 
 Every one of the `dice` errors above is reachable from `sdk/go` as `ErrDICE<Name>` — for example

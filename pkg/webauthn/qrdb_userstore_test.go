@@ -16,6 +16,7 @@ package webauthn
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -140,6 +141,19 @@ func (f *fakeUserClient) setStanding(t *testing.T, tenantID, email string, state
 	}
 	u.Lifecycle = string(state)
 	u.AuthMethods = methods
+}
+
+// setRoleIDs sets the go-qrdb role IDs on a stored account, as an operator
+// assigning roles in go-qrdb would.
+func (f *fakeUserClient) setRoleIDs(t *testing.T, tenantID, email string, ids []string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byEmail[f.emailKeyFor(tenantID, email)]
+	if !ok {
+		t.Fatalf("setRoleIDs: no account for %q", email)
+	}
+	u.RoleIDs = ids
 }
 
 func (f *fakeUserClient) GetUserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbtransport.User, error) {
@@ -350,6 +364,46 @@ func TestQRDBAdapter_GetByID(t *testing.T) {
 	}
 	if got.WebAuthnName() != "bob@example.com" {
 		t.Fatalf("name mismatch")
+	}
+}
+
+// TestQRDBAdapter_GetByIDCarriesRoleIDs proves every read path hydrates the
+// bound go-qrdb user's role IDs, as copies the caller cannot write back
+// through.
+func TestQRDBAdapter_GetByIDCarriesRoleIDs(t *testing.T) {
+	us, _, accounts := newTestAdapter(t)
+	ctx := context.Background()
+	user, err := us.Create(ctx, "carol@example.com", "Carol")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	want := []string{"role-id-a", "role-id-b"}
+	accounts.setRoleIDs(t, "system", "carol@example.com", want)
+
+	type roleIDHolder interface{ RoleIDs() []string }
+	byID, err := us.GetByID(ctx, user.WebAuthnID())
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	byEmail, err := us.GetByEmail(ctx, "carol@example.com")
+	if err != nil {
+		t.Fatalf("GetByEmail: %v", err)
+	}
+	for name, got := range map[string]User{"GetByID": byID, "GetByEmail": byEmail} {
+		holder, ok := got.(roleIDHolder)
+		if !ok {
+			t.Fatalf("%s: user %T carries no role IDs", name, got)
+		}
+		if ids := holder.RoleIDs(); !reflect.DeepEqual(ids, want) {
+			t.Fatalf("%s: RoleIDs = %v, want %v", name, ids, want)
+		}
+	}
+
+	holder := byID.(roleIDHolder)
+	first := holder.RoleIDs()
+	first[0] = "tampered"
+	if ids := holder.RoleIDs(); !reflect.DeepEqual(ids, want) {
+		t.Fatalf("RoleIDs returned the stored slice: second read %v, want %v", ids, want)
 	}
 }
 

@@ -336,6 +336,13 @@ const (
 	ActionLock   = "lock"
 	ActionUnlock = "unlock"
 
+	// ActionAdministerShared (passwords:administer_shared) lets its holder
+	// update or delete a shared password-vault entry it does not own.
+	// passwords:write and passwords:delete, which User and Operator hold,
+	// never imply it. qrdb does not declare this name: xkms owns it and
+	// registers its scope, duty and grants (pkg/apimodule).
+	ActionAdministerShared = "administer_shared"
+
 	// ActionRestore overwrites live state from a backup (backup:restore). It
 	// is the most destructive backup action, so qrdb grants it separately
 	// from backup:create/backup:read. Mirrors go-qrdb permission.BackupRestore

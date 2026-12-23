@@ -73,7 +73,7 @@ func deleteKeyRegressionFixture(t *testing.T) (tpm TrustedPlatformModule, srkAtt
 	childTemplate := createKey(t, tpm, false)
 	srkAttrs = childTemplate.Parent
 
-	storageFactory, err := store.NewStorageFactory(slog.Default(), "")
+	storageFactory, err := store.NewMemoryStorageFactory(slog.Default())
 	require.NoError(t, err)
 	backend = storageFactory.KeyBackend()
 
