@@ -85,13 +85,14 @@ func (k *MLDSAPrivateKey) Public() crypto.PublicKey {
 	return k.PublicKey
 }
 
-// Sign signs digest with the private key.
-// The signature algorithm is determined by the key's parameter set (ML-DSA-44,
-// ML-DSA-65, ML-DSA-87), carried inside the crypto/mldsa private key itself.
-// ML-DSA signs the full message (not a pre-hash), so the digest parameter is
-// treated as the message. opts and rand are ignored: crypto/mldsa.Sign signs
-// directly when opts is nil.
-func (k *MLDSAPrivateKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+// Sign signs message, the whole message and not a digest of it, with the
+// private key. The signature algorithm is determined by the key's parameter
+// set (ML-DSA-44, ML-DSA-65, ML-DSA-87), carried inside the crypto/mldsa
+// private key itself. opts may be nil, name no hash, or be a *mldsa.Options
+// whose Context the signature is made under; without one the FIPS 204 context
+// is empty. Options that name a hash say the input is a digest, and are
+// refused with ErrSigningFailed: there is no pre-hash form. rand is ignored.
+func (k *MLDSAPrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if k.sk == nil {
 		return nil, ErrNotInitialized
 	}
@@ -100,7 +101,13 @@ func (k *MLDSAPrivateKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpt
 	if !ok {
 		return nil, ErrSigningFailed
 	}
-	return sk.Sign(nil, digest, nil)
+	if opts != nil && opts.HashFunc() != 0 {
+		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: "ML-DSA signs the message, not a " + opts.HashFunc().String() + " digest"}
+	}
+	if o, ok := opts.(*mldsa.Options); ok && o != nil {
+		return sk.Sign(nil, message, o)
+	}
+	return sk.Sign(nil, message, nil)
 }
 
 // Verify verifies a ML-DSA signature against the message using the public key.
