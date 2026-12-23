@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -34,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/webui"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -216,6 +218,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// cannot latch nil. NOTE for the Phase 4 cutover: an RPC arriving during
 	// server composition reads s.xkmsService without synchronization; the
 	// cutover must publish it safely (or enable transports post-composition).
+	var gateRegistry atomic.Pointer[seal.BarrierRegistry]
 	moduleOpts := []apimodule.Option{
 		apimodule.WithSSHClient(func() sdkssh.Client { return s.ensureSSHClient() }),
 		apimodule.WithRESTServer(func() *rest.Server { return s.ModuleRESTServer() }),
@@ -223,6 +226,11 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// The unified surface applies the same cors policy as the REST
 		// router (#2329).
 		apimodule.WithCORS(s.corsOptions()),
+		// The tenant gate on every KeystoreService method, gRPC and the
+		// MCP tools go-qrdb derives from them: the registry adopted below
+		// once the node barrier is unsealed, published through an atomic
+		// because the node serves before this function returns.
+		apimodule.WithBarrierRegistry(gateRegistry.Load),
 	}
 	// Embedded web UI: registration is config-driven (assets are installed
 	// after construction via SetUIAssets and late-bind through the REST
@@ -319,6 +327,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		}
 		if registry := node.BarrierRegistry(); registry != nil {
 			s.barrierRegistry = registry
+			gateRegistry.Store(registry)
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
@@ -353,12 +362,15 @@ func (s *Server) initEmbeddedQRDBNode() error {
 // heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
 // type are signed by the CA. The node is built before the CA: the provider
 // resolves s.CA() on each use and answers *tlog.CAUnboundError until
-// initializeCA sets it. A server without a CA passes nothing.
+// initializeCA sets it. A server without a CA passes nothing. The provider is
+// kept in s.headSignerProvider: the CA's log appender reads the log key type
+// from it (transparencyLog).
 func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
 	provider := s.tlogHeadSignerProvider()
 	if provider == nil {
 		return nil
 	}
+	s.headSignerProvider = provider
 	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
 }
 

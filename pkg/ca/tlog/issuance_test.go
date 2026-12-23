@@ -25,8 +25,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
-
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 type tenantKey struct{}
@@ -37,9 +35,9 @@ func tenantCtx(ctx context.Context, tenantID string) (context.Context, error) {
 	return context.WithValue(ctx, tenantKey{}, tenantID), nil
 }
 
-// fakeVlog is an in-memory VlogClient whose logs are per tenant, the
+// issuanceVlog is an in-memory VlogClient whose logs are per tenant, the
 // tenant taken from the call's context. A call without a tenant fails.
-type fakeVlog struct {
+type issuanceVlog struct {
 	mu      sync.Mutex
 	logs    map[string]map[string][][]byte
 	creates int
@@ -54,9 +52,9 @@ type fakeVlog struct {
 	raceCreate bool
 }
 
-func newFakeVlog() *fakeVlog { return &fakeVlog{logs: map[string]map[string][][]byte{}} }
+func newIssuanceVlog() *issuanceVlog { return &issuanceVlog{logs: map[string]map[string][][]byte{}} }
 
-func (f *fakeVlog) tenantLogs(ctx context.Context) (map[string][][]byte, error) {
+func (f *issuanceVlog) tenantLogs(ctx context.Context) (map[string][][]byte, error) {
 	f.calls++
 	tenant, ok := ctx.Value(tenantKey{}).(string)
 	if !ok || tenant == "" {
@@ -68,7 +66,7 @@ func (f *fakeVlog) tenantLogs(ctx context.Context) (map[string][][]byte, error) 
 	return f.logs[tenant], nil
 }
 
-func (f *fakeVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) (*vlogwire.CreateResult, error) {
+func (f *issuanceVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) (*vlogwire.CreateResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	logs, err := f.tenantLogs(ctx)
@@ -92,7 +90,7 @@ func (f *fakeVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) 
 	return &vlogwire.CreateResult{Log: req.Log}, nil
 }
 
-func (f *fakeVlog) VlogList(ctx context.Context, _ *vlogwire.ListRequest) (*vlogwire.ListResult, error) {
+func (f *issuanceVlog) VlogList(ctx context.Context, _ *vlogwire.ListRequest) (*vlogwire.ListResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	logs, err := f.tenantLogs(ctx)
@@ -109,7 +107,7 @@ func (f *fakeVlog) VlogList(ctx context.Context, _ *vlogwire.ListRequest) (*vlog
 	return res, nil
 }
 
-func (f *fakeVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
+func (f *issuanceVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	logs, err := f.tenantLogs(ctx)
@@ -127,15 +125,15 @@ func (f *fakeVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) 
 	return &vlogwire.AppendResult{FirstIndex: uint64(len(entries)), Count: len(req.Entries)}, nil
 }
 
-func (f *fakeVlog) entries(tenant string) [][]byte {
+func (f *issuanceVlog) entries(tenant string) [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.logs[tenant][IssuanceLogName]
 }
 
-func issuedEntry(tenant string) *ca.IssuedEntry {
-	return &ca.IssuedEntry{
-		Kind:              ca.EntryKindCertIssued,
+func issuedEntry(tenant string) *IssuedEntry {
+	return &IssuedEntry{
+		Kind:              KindCertIssued,
 		CertificateSHA256: sha256.Sum256([]byte("cert")),
 		Serial:            big.NewInt(0xabc),
 		Profile:           "tls-server",
@@ -147,13 +145,13 @@ func TestNewIssuanceLog_RefusesMissingParts(t *testing.T) {
 	if _, err := NewIssuanceLog(nil, tenantCtx); !errors.Is(err, ErrNoVlogClient) {
 		t.Fatalf("NewIssuanceLog(nil client) = %v, want ErrNoVlogClient", err)
 	}
-	if _, err := NewIssuanceLog(newFakeVlog(), nil); !errors.Is(err, ErrNoCallContext) {
+	if _, err := NewIssuanceLog(newIssuanceVlog(), nil); !errors.Is(err, ErrNoCallContext) {
 		t.Fatalf("NewIssuanceLog(nil call context) = %v, want ErrNoCallContext", err)
 	}
 }
 
 func TestIssuanceLog_AppendsEntry(t *testing.T) {
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	l, err := NewIssuanceLog(f, tenantCtx)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +174,7 @@ func TestIssuanceLog_AppendsEntry(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte("cert"))
 	want := map[string]string{
-		"kind":               ca.EntryKindCertIssued,
+		"kind":               KindCertIssued,
 		"certificate_sha256": hex.EncodeToString(sum[:]),
 		"serial":             "abc",
 		"profile":            "tls-server",
@@ -195,7 +193,7 @@ func TestIssuanceLog_AppendsEntry(t *testing.T) {
 // TestIssuanceLog_TenantIsolation: each entry goes to its own tenant's
 // log, never another's; a tenantless entry goes to the system tenant's.
 func TestIssuanceLog_TenantIsolation(t *testing.T) {
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	l, _ := NewIssuanceLog(f, tenantCtx)
 	for _, tenant := range []string{"tenant-a", "tenant-b", "tenant-a", ""} {
 		if err := l.AppendIssued(context.Background(), issuedEntry(tenant)); err != nil {
@@ -228,7 +226,7 @@ func TestIssuanceLog_TenantIsolation(t *testing.T) {
 }
 
 func TestIssuanceLog_UsesExistingLog(t *testing.T) {
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	f.logs["tenant-a"] = map[string][][]byte{IssuanceLogName: {[]byte("earlier")}}
 	l, _ := NewIssuanceLog(f, tenantCtx)
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err != nil {
@@ -243,7 +241,7 @@ func TestIssuanceLog_UsesExistingLog(t *testing.T) {
 }
 
 func TestIssuanceLog_CreateRaceUsesOtherNodesLog(t *testing.T) {
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	f.raceCreate = true
 	l, _ := NewIssuanceLog(f, tenantCtx)
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err != nil {
@@ -258,15 +256,15 @@ func TestIssuanceLog_RefusesOnFailures(t *testing.T) {
 	boom := errors.New("boom")
 	tests := []struct {
 		name  string
-		setup func(*fakeVlog)
+		setup func(*issuanceVlog)
 	}{
-		{"list fails", func(f *fakeVlog) { f.listErr = boom }},
-		{"create fails", func(f *fakeVlog) { f.createErr = boom }},
-		{"append fails", func(f *fakeVlog) { f.appendErr = boom }},
+		{"list fails", func(f *issuanceVlog) { f.listErr = boom }},
+		{"create fails", func(f *issuanceVlog) { f.createErr = boom }},
+		{"append fails", func(f *issuanceVlog) { f.appendErr = boom }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeVlog()
+			f := newIssuanceVlog()
 			tc.setup(f)
 			l, _ := NewIssuanceLog(f, tenantCtx)
 			err := l.AppendIssued(context.Background(), issuedEntry("tenant-a"))
@@ -281,7 +279,7 @@ func TestIssuanceLog_RefusesOnFailures(t *testing.T) {
 }
 
 func TestIssuanceLog_RetriesCreateAfterFailure(t *testing.T) {
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	f.createErr = errors.New("not leader")
 	l, _ := NewIssuanceLog(f, tenantCtx)
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err == nil {
@@ -297,14 +295,14 @@ func TestIssuanceLog_RetriesCreateAfterFailure(t *testing.T) {
 }
 
 // unconfirmedVlog answers an append with no entry appended.
-type unconfirmedVlog struct{ *fakeVlog }
+type unconfirmedVlog struct{ *issuanceVlog }
 
 func (u unconfirmedVlog) VlogAppend(context.Context, *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
 	return &vlogwire.AppendResult{Count: 0}, nil
 }
 
 func TestIssuanceLog_RefusesUnconfirmedAppend(t *testing.T) {
-	l, _ := NewIssuanceLog(unconfirmedVlog{newFakeVlog()}, tenantCtx)
+	l, _ := NewIssuanceLog(unconfirmedVlog{newIssuanceVlog()}, tenantCtx)
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err == nil {
 		t.Fatal("AppendIssued accepted an append of no entry")
 	}
@@ -317,9 +315,9 @@ func TestIssuanceLog_RefusesInvalidEntry(t *testing.T) {
 	noSerial.Serial = nil
 	negative := issuedEntry("tenant-a")
 	negative.Serial = big.NewInt(-1)
-	for name, e := range map[string]*ca.IssuedEntry{"nil": nil, "kind": wrongKind, "serial": noSerial, "negative": negative} {
+	for name, e := range map[string]*IssuedEntry{"nil": nil, "kind": wrongKind, "serial": noSerial, "negative": negative} {
 		t.Run(name, func(t *testing.T) {
-			f := newFakeVlog()
+			f := newIssuanceVlog()
 			l, _ := NewIssuanceLog(f, tenantCtx)
 			if err := l.AppendIssued(context.Background(), e); !errors.Is(err, ErrInvalidIssuedEntry) {
 				t.Fatalf("AppendIssued = %v, want ErrInvalidIssuedEntry", err)
@@ -333,7 +331,7 @@ func TestIssuanceLog_RefusesInvalidEntry(t *testing.T) {
 
 func TestIssuanceLog_RefusesOnCallContextError(t *testing.T) {
 	boom := errors.New("sealed")
-	f := newFakeVlog()
+	f := newIssuanceVlog()
 	l, _ := NewIssuanceLog(f, func(context.Context, string) (context.Context, error) { return nil, boom })
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); !errors.Is(err, boom) {
 		t.Fatalf("AppendIssued = %v, want the call-context error", err)

@@ -93,13 +93,18 @@ func isQUICServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	client := newQUICClient(cfg.QUICBaseURL)
 	defer client.Close()
 
-	resp, err := client.doRequest("GET", "/health", nil)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	return resp.StatusCode == http.StatusOK
+	url := cfg.QUICBaseURL + "/health"
+	return probeServer(t, "QUIC "+cfg.QUICBaseURL, func() error {
+		resp, err := client.doRequest("GET", "/health", nil)
+		if err != nil {
+			return &errs.Wrapped{Msg: "health probe", Err: err}
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &errs.Message{Msg: fmt.Sprintf("GET %s: status %d", url, resp.StatusCode)}
+		}
+		return nil
+	})
 }
 
 // TestQUIC_HealthEndpoint tests the health check endpoint via HTTP/3

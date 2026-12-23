@@ -15,17 +15,17 @@ package tlog
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
-
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // IssuanceLogName is the name of the verifiable log the CA writes its
@@ -97,7 +97,26 @@ type tenantInit struct {
 	done bool
 }
 
-var _ ca.IssuanceLog = (*IssuanceLog)(nil)
+// IssuedEntry is the cert-issued entry for one certificate, the entry the
+// CA hands its issuance log (ca.IssuanceLog, whose ca.IssuedEntry is this
+// type).
+type IssuedEntry struct {
+	// Kind is KindCertIssued.
+	Kind string
+
+	// CertificateSHA256 is the SHA-256 digest of the certificate's DER.
+	CertificateSHA256 [sha256.Size]byte
+
+	// Serial is the certificate's serial number.
+	Serial *big.Int
+
+	// Profile is the name of the issuance profile, empty when the
+	// issuance named none.
+	Profile string
+
+	// TenantID is the issuing tenant, empty for a tenantless issuance.
+	TenantID string
+}
 
 // NewIssuanceLog returns the issuance log over client, whose calls are
 // made under callCtx. A nil client or call context is refused: without the
@@ -125,11 +144,11 @@ type issuedEntryWire struct {
 // kind, the certificate's SHA-256 and the serial in lowercase hex, and the
 // profile and tenant when set. It refuses an entry that is not a complete
 // cert-issued entry.
-func encodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
+func encodeIssuedEntry(e *IssuedEntry) ([]byte, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: nil entry", ErrInvalidIssuedEntry)
 	}
-	if e.Kind != ca.EntryKindCertIssued {
+	if e.Kind != KindCertIssued {
 		return nil, fmt.Errorf("%w: kind %q", ErrInvalidIssuedEntry, e.Kind)
 	}
 	if e.Serial == nil || e.Serial.Sign() < 0 {
@@ -147,7 +166,7 @@ func encodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
 // AppendIssued appends e's cert-issued entry. It returns an error, and the
 // CA refuses the issuance, when the entry is invalid, the log cannot be
 // created or the append is not confirmed.
-func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error {
+func (l *IssuanceLog) AppendIssued(ctx context.Context, e *IssuedEntry) error {
 	body, err := encodeIssuedEntry(e)
 	if err != nil {
 		return err

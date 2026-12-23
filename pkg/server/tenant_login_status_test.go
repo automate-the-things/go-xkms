@@ -88,7 +88,7 @@ func TestTenantLogin_EmbeddedNodeSuspendedTenantRefusesLoginAndRefresh(t *testin
 	})
 	require.NoError(t, err)
 
-	tenants, err := admin.NewTenantAwareAdminService(nil, nil, nil, slog.Default(), "test")
+	tenants, err := admin.NewTenantAwareAdminService(nil, nil, nil, slog.Default(), "test", nil)
 	require.NoError(t, err)
 	tenants.SetTenantService(svc.TenantService())
 	sysAdmin := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{

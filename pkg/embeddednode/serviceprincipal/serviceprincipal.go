@@ -59,6 +59,9 @@ const Name = "xkms"
 //     (pkg/ca/tlog.IssuanceLog), creating the log on first use.
 //   - vlog:get -- the node reads its tenants' issuance-log entries back
 //     (the CA's audit of what it logged).
+//   - vlog:create, vlog:append -- the CA transparency log
+//     (tlog.NodeAppender) also creates its log when missing and appends
+//     each entry.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",

@@ -45,7 +45,7 @@ func TestIssuanceLog_EntryEncoderIsInternal(t *testing.T) {
 
 // blockingListVlog blocks VlogList for one tenant until release is closed.
 type blockingListVlog struct {
-	*fakeVlog
+	*issuanceVlog
 	blockTenant string
 	entered     chan struct{}
 	release     chan struct{}
@@ -56,13 +56,13 @@ func (b *blockingListVlog) VlogList(ctx context.Context, req *vlogwire.ListReque
 		close(b.entered)
 		<-b.release
 	}
-	return b.fakeVlog.VlogList(ctx, req)
+	return b.issuanceVlog.VlogList(ctx, req)
 }
 
 // TestIssuanceLog_SlowTenantInitDoesNotBlockOthers: while one tenant's
 // first log lookup hangs, another tenant's issuance is appended.
 func TestIssuanceLog_SlowTenantInitDoesNotBlockOthers(t *testing.T) {
-	fake := &blockingListVlog{fakeVlog: newFakeVlog(), blockTenant: "slow", entered: make(chan struct{}), release: make(chan struct{})}
+	fake := &blockingListVlog{issuanceVlog: newIssuanceVlog(), blockTenant: "slow", entered: make(chan struct{}), release: make(chan struct{})}
 	l, err := NewIssuanceLog(fake, tenantCtx)
 	if err != nil {
 		t.Fatal(err)
