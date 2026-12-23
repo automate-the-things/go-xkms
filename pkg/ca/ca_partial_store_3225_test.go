@@ -223,11 +223,11 @@ func TestCA_PartialStore_LoadAndInit_3225(t *testing.T) {
 }
 
 // TestCA_PartialStore_RootKeyWithoutCertificates_3225 covers a store holding
-// every CA key and no certificate of any configured identity. Load finds no
-// configured certificate and reports ErrCertificateNotFound, so start-up
-// calls Init; Init sees the stored root key, refuses with ErrCAStateExists
-// naming it, and writes nothing: the root key stays and no certificate is
-// stored.
+// every CA key and no certificate of any configured identity. Load finds the
+// root key with no certificate and reports ErrCAIncomplete, not
+// ErrCertificateNotFound (go-xkms#3264); Init, if called anyway, sees the
+// stored root key, refuses with ErrCAStateExists naming it, and writes
+// nothing: the root key stays and no certificate is stored.
 func TestCA_PartialStore_RootKeyWithoutCertificates_3225(t *testing.T) {
 	ctx := context.Background()
 	backend, cs := newB9Backend(t)
@@ -248,7 +248,8 @@ func TestCA_PartialStore_RootKeyWithoutCertificates_3225(t *testing.T) {
 
 	err := restarted.Load(ctx)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrCertificateNotFound)
+	assert.ErrorIs(t, err, ErrCAIncomplete)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound)
 
 	err = restarted.Init(ctx)
 	require.Error(t, err)
