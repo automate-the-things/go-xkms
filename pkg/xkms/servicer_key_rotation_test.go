@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,36 @@ func TestRotateDueKeys_NotYetDueIsUntouched(t *testing.T) {
 	assert.Equal(t, before, rotationOf(t, svc, "manual").NextRotation, "a policy without auto_rotate is not touched")
 }
 
+// More due keys than one tick rotates, each due again by the next tick: the
+// tick takes the oldest due dates first, so the key the first tick left is
+// rotated by the second rather than starved by the keys listed before it
+// (#3266).
+func TestRotateDueKeys_LimitedTickDoesNotStarveOverdueKeys(t *testing.T) {
+	svc, _ := policyKVService(t)
+	start := time.Now()
+	var keyIDs []string
+	for i := range maxRotationsPerTick + 1 {
+		keyID := fmt.Sprintf("k%03d", i)
+		keyIDs = append(keyIDs, keyID)
+		genKey(t, svc, "", keyID, "aes-256-gcm", 0)
+		setScheduledRotation(t, svc, keyID, true, start.Add(-time.Minute))
+	}
+	last := keyIDs[maxRotationsPerTick]
+
+	// Each tick is two hours on: more than the one-hour interval, so every
+	// key rotated on one tick is due again on the next.
+	rotated, err := svc.RotateDueKeys(context.Background(), "", start)
+	require.NoError(t, err)
+	require.Len(t, rotated, maxRotationsPerTick)
+	require.NotContains(t, rotated, last, "the first tick leaves one key")
+
+	rotated, err = svc.RotateDueKeys(context.Background(), "", start.Add(2*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, rotated, maxRotationsPerTick)
+	assert.Equal(t, last, rotated[0], "the oldest due date goes first")
+	assert.Equal(t, uint32(2), currentVersion(t, svc, last))
+}
+
 // Two nodes over one store both find a key due. The rotation of one holds
 // the key's claim while the other tries: the other's attempt is refused,
 // which is not an error, and the key gains one version. A tick of either
@@ -216,7 +247,6 @@ func TestRotateDueKeys_DisabledRevokedAndPendingDeletionAreSkipped(t *testing.T)
 		assert.Equal(t, []uint32{1}, versionsOf(t, svc, keyID), keyID)
 	}
 }
-
 
 // A key left by an interrupted whole-key deletion -- its deletion claim
 // expired, the key still enabled -- is neither rotated nor reconciled: the
