@@ -133,7 +133,7 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err := policy.Validate(); err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
-		if err := s.refuseCryptoPolicyLockout(policy); err != nil {
+		if err := s.refuseCryptoPolicyLockout(ctx, policy); err != nil {
 			return nil, err
 		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)
@@ -167,7 +167,11 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 // policy, the two cryptoagility.Allowed applies to a call. A policy that is
 // not stored is nil: it limits nothing. With no store wired the call fails
 // with ErrNotConfigured, and with a store that could not be built, with why,
-// so no caller reads an unavailable store as an empty policy.
+// so no caller reads an unavailable store as an empty policy. Both stored
+// policies are validated as they are read (cryptoagility.Policy.Validate):
+// a malformed record, such as one listing a use twice, fails the call with
+// ErrInvalidCryptoPolicy, so no caller decides from it whether a use is
+// restricted before Allowed would have refused it.
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	store, err := s.cryptoPolicyStore()
 	if err != nil {
@@ -177,6 +181,12 @@ func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cry
 	if err != nil {
 		return nil, nil, err
 	}
+	return cryptoPoliciesOf(ctx, store, name)
+}
+
+// cryptoPoliciesOf returns the operator policy and the policy of the named
+// tenant from store, each validated as CryptoPolicies validates them.
+func cryptoPoliciesOf(ctx context.Context, store *policystore.Store, name string) (operator, tenant *cryptoagility.Policy, err error) {
 	op, err := store.Operator(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -185,7 +195,14 @@ func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cry
 	if err != nil {
 		return nil, nil, err
 	}
-	return storedPolicy(op), storedPolicy(tn), nil
+	operator, tenant = storedPolicy(op), storedPolicy(tn)
+	if err := operator.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("%w: the stored operator policy: %w", ErrInvalidCryptoPolicy, err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("%w: the stored policy of tenant %q: %w", ErrInvalidCryptoPolicy, name, err)
+	}
+	return operator, tenant, nil
 }
 
 // storedPolicy returns a record's policy, nil when none is stored.
