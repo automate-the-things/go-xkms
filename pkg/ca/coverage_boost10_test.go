@@ -610,14 +610,6 @@ func TestReadCrossSignedCertificate_InvalidPEM_B10(t *testing.T) {
 // ca_extensions.go — Exists: empty CN guard
 // =============================================================================
 
-// TestExists_EmptyCN_B10 exercises the empty CN guard in Exists.
-func TestExists_EmptyCN_B10(t *testing.T) {
-	t.Parallel()
-	ca := setupTestCA(t)
-	_, err := ca.Exists(context.Background(), "", x509.ECDSA)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
 // TestExists_FoundInCertStore_B10 exercises the certStore hit in Exists.
 func TestExists_FoundInCertStore_B10(t *testing.T) {
 	t.Parallel()

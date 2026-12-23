@@ -37,7 +37,7 @@ func Permit(use Use, name Name, operator, tenant *Policy) error {
 			continue
 		}
 		kind, err := use.KindOf(name)
-		if err != nil || !up.permits(kind, name) {
+		if err != nil || !up.permits(kind, name, nil, 0) {
 			return fmt.Errorf("%w: %s %q is outside the policy", ErrNoAllowedAlgorithm, use, name)
 		}
 	}
@@ -63,7 +63,7 @@ func PermitVerify(use Use, name Name, operator, tenant *Policy, now time.Time) e
 			continue
 		}
 		kind, err := use.KindOf(name)
-		if err != nil || !up.permits(kind, name) {
+		if err != nil || !up.permits(kind, name, nil, 0) {
 			return fmt.Errorf("%w: %s %q is outside the policy", ErrNoAllowedAlgorithm, use, name)
 		}
 	}

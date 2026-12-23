@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -44,7 +45,7 @@ const schedulerLeaseKey = "xkms/oidc/scheduler"
 
 // raftCoordinator boots a real single-replica raft qrdb node -- the run mode
 // in which qrdb serves leases -- and returns its coordination client.
-func raftCoordinator(t *testing.T) *qrdbsdk.Coordinator {
+func raftCoordinator(t *testing.T) (*qrdbsdk.Coordinator, credential.CallContext) {
 	t.Helper()
 	port, err := qrdbdharness.ReserveTCPPort()
 	require.NoError(t, err)
@@ -65,21 +66,34 @@ func raftCoordinator(t *testing.T) *qrdbsdk.Coordinator {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	node, err := qrdbnode.NewClusteredNode(ctx, cfg, map[uint64]string{1: cfg.Raft.RaftAddress}, nil)
+	// xkmsd's embedded node carries its service principal
+	// (pkg/embeddednode adds serviceprincipal.Option to every node it
+	// builds), and the refresh leases run on its ServiceContext
+	// (pkg/server buildOIDCCredentials). go-qrdb v0.59 refuses a call that
+	// carries no identity, so this node is built and called the same way.
+	node, err := qrdbnode.NewClusteredNode(ctx, cfg, map[uint64]string{1: cfg.Raft.RaftAddress}, nil,
+		serviceprincipal.Option())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, node.Close()) })
+
+	svcCtx, err := node.ServiceContext(ctx)
+	require.NoError(t, err)
 
 	// The replica accepts writes once it has elected itself.
 	kv := node.Client().KV()
 	deadline := time.Now().Add(30 * time.Second)
-	for kv.Put(ctx, "oidc-it/ready", []byte{1}) != nil {
-		require.True(t, time.Now().Before(deadline), "raft node never became writable")
+	for {
+		putErr := kv.Put(svcCtx, "oidc-it/ready", []byte{1})
+		if putErr == nil {
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "raft node never became writable: %v", putErr)
 		timer := time.NewTimer(100 * time.Millisecond)
 		<-timer.C
 	}
 	coord, err := node.Client().Coordination()
 	require.NoError(t, err)
-	return coord
+	return coord, node.ServiceContext
 }
 
 // rotatingIdP is a token endpoint whose refresh tokens rotate on use and
@@ -146,10 +160,11 @@ func (p *rotatingIdP) count() int {
 
 // node is one credential service, as one xkmsd node runs it: its own
 // process-local locks, the cluster's lease primitive, the shared barriers.
-func newNode(t *testing.T, registry *seal.BarrierRegistry, coord *qrdbsdk.Coordinator, idp *rotatingIdP) *credential.Service {
+func newNode(t *testing.T, registry *seal.BarrierRegistry, coord *qrdbsdk.Coordinator, leaseCtx credential.CallContext, idp *rotatingIdP) *credential.Service {
 	t.Helper()
 	svc, err := credential.New(credential.RegistryBarriers(registry),
-		credential.WithLeases(coord), credential.WithHTTPClient(idp.srv.Client()))
+		credential.WithLeases(coord), credential.WithLeaseContext(leaseCtx),
+		credential.WithHTTPClient(idp.srv.Client()))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, svc.Close()) })
 	return svc
@@ -179,11 +194,11 @@ var platform = scope.Principal{TenantID: scope.SystemTenant, Subject: "it", Auth
 // every caller on both nodes gets its token; a second refresh would have
 // presented the spent token and lost the login.
 func TestLeaseSerializesRefreshAcrossNodes(t *testing.T) {
-	coord := raftCoordinator(t)
+	coord, leaseCtx := raftCoordinator(t)
 	registry := barriertest.NewRegistry(t)
 	idp := newRotatingIdP(t)
-	nodeA := newNode(t, registry, coord, idp)
-	nodeB := newNode(t, registry, coord, idp)
+	nodeA := newNode(t, registry, coord, leaseCtx, idp)
+	nodeB := newNode(t, registry, coord, leaseCtx, idp)
 	ref := importDue(t, nodeA, idp, "codex")
 
 	gate := make(chan struct{})
@@ -232,11 +247,11 @@ func TestLeaseSerializesRefreshAcrossNodes(t *testing.T) {
 // TestSchedulerLeaderElectionOverRaft proves only the lease holder's
 // scheduler refreshes, and that another node takes over when it stops.
 func TestSchedulerLeaderElectionOverRaft(t *testing.T) {
-	coord := raftCoordinator(t)
+	coord, leaseCtx := raftCoordinator(t)
 	registry := barriertest.NewRegistry(t)
 	idp := newRotatingIdP(t)
-	leader := newNode(t, registry, coord, idp)
-	follower := newNode(t, registry, coord, idp)
+	leader := newNode(t, registry, coord, leaseCtx, idp)
+	follower := newNode(t, registry, coord, leaseCtx, idp)
 
 	leaderEvents := make(chan credential.Event, 16)
 	followerEvents := make(chan credential.Event, 16)
@@ -244,7 +259,7 @@ func TestSchedulerLeaderElectionOverRaft(t *testing.T) {
 	defer follower.Subscribe(func(ev credential.Event) { followerEvents <- ev })()
 
 	leader.Start(200 * time.Millisecond)
-	waitLeaseHeld(t, coord)
+	waitLeaseHeld(t, coord, leaseCtx)
 	follower.Start(200 * time.Millisecond)
 
 	importDue(t, leader, idp, "first")
@@ -262,11 +277,13 @@ func TestSchedulerLeaderElectionOverRaft(t *testing.T) {
 	assert.Equal(t, "second", ev.Ref.Name)
 }
 
-func waitLeaseHeld(t *testing.T, coord *qrdbsdk.Coordinator) {
+func waitLeaseHeld(t *testing.T, coord *qrdbsdk.Coordinator, leaseCtx credential.CallContext) {
 	t.Helper()
+	ctx, err := leaseCtx(context.Background())
+	require.NoError(t, err)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		v, err := coord.Get(context.Background(), schedulerLeaseKey)
+		v, err := coord.Get(ctx, schedulerLeaseKey)
 		require.NoError(t, err)
 		if v != nil {
 			return

@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -104,6 +105,10 @@ type XKMSService struct {
 	// (SetTenantRecords); until then tenants have no record and read as
 	// active.
 	tenantRecords subsystem[TenantRecords]
+	// tenantRecordsPending is set by AwaitTenantRecords and cleared by
+	// SetTenantRecords: while set, the tenant issuers are unknown
+	// (ErrTenantRecordsPending).
+	tenantRecordsPending atomic.Bool
 
 	pinManager    subsystem[qrdbsdk.PINBackend]
 	passwordStore subsystem[*staticpw.DAOStore]
@@ -118,6 +123,10 @@ type XKMSService struct {
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
 	users qrdbtransport.UserClient
+	// firstAdminUsers returns the embedded node's user service a new
+	// tenant's first admin is created through (SetFirstAdminUsers); nil when
+	// none is wired, and then the admin goes through users.
+	firstAdminUsers func() FirstAdminUserService
 	// ceremonyUsers returns the tenant-confined user client of invitation
 	// redemption; nil uses users.
 	ceremonyUsers func(tenantID string) qrdbtransport.UserClient
@@ -126,6 +135,9 @@ type XKMSService struct {
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
+	// onSafetyLevel is the host's callback for a key reaching a safety
+	// level (SetOnSafetyLevel); nil when none is set.
+	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.
@@ -271,7 +283,16 @@ type XKMSService struct {
 	// yields a link with no origin, and empty TTL bounds fall back to
 	// qrdbsdk.DefaultInviteTTL and a 7-day cap (see effectiveInviteTTL).
 	inviteConfig InviteConfig
+
+	// tenantCAKeys holds tenant CA keys and certificates in a backend,
+	// addressed by tenant and CA identifier. pkg/server builds one instance
+	// and hands the same one to ACME, the tenant admin service and this
+	// service (SetTenantCAKeys). Nil until set.
+	tenantCAKeys atomic.Pointer[tenantCAKeysHolder]
 }
+
+// tenantCAKeysHolder boxes the kms.TenantCAKeys interface for atomic.Pointer.
+type tenantCAKeysHolder struct{ keys kms.TenantCAKeys }
 
 // ServiceConfig configures the xkms service
 type ServiceConfig struct {
@@ -373,6 +394,26 @@ func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.loa
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
+
+// SetTenantCAKeys hands the service the server's tenant CA key service, the
+// one that holds every tenant CA key in a backend. A nil keys clears it.
+func (s *XKMSService) SetTenantCAKeys(keys kms.TenantCAKeys) {
+	if keys == nil {
+		s.tenantCAKeys.Store(nil)
+		return
+	}
+	s.tenantCAKeys.Store(&tenantCAKeysHolder{keys: keys})
+}
+
+// TenantCAKeys returns the tenant CA key service set by SetTenantCAKeys, or
+// nil when none is set.
+func (s *XKMSService) TenantCAKeys() kms.TenantCAKeys {
+	h := s.tenantCAKeys.Load()
+	if h == nil {
+		return nil
+	}
+	return h.keys
+}
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
 func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }
@@ -623,7 +664,28 @@ func (s *XKMSService) TenantService() qrdbsdk.ServiceTenantServicer { return s.t
 
 // SetTenantRecords wires the keeper of the tenants' CA records into the
 // tenant lifecycle. It may run while transports already serve requests.
-func (s *XKMSService) SetTenantRecords(r TenantRecords) { s.tenantRecords.store(r) }
+func (s *XKMSService) SetTenantRecords(r TenantRecords) {
+	s.tenantRecords.store(r)
+	s.tenantRecordsPending.Store(false)
+}
+
+// AwaitTenantRecords declares that SetTenantRecords will run once the
+// daemon has settled whether tenant records resolve tenant issuers (xkmsd
+// wires them after it starts serving). Until then SignCSR,
+// IssueCertificate and the crypto policy checks of the tenant issuers
+// refuse with ErrTenantRecordsPending, and discovery offers no issuer
+// default, rather than take the service-wide CA for an issuer the records
+// may name otherwise. SetTenantRecords, with records or nil, ends the wait.
+func (s *XKMSService) AwaitTenantRecords() { s.tenantRecordsPending.Store(true) }
+
+// tenantRecordsAwaited reports ErrTenantRecordsPending while the tenant
+// records are awaited (AwaitTenantRecords) and not yet wired.
+func (s *XKMSService) tenantRecordsAwaited() error {
+	if s.tenantRecordsPending.Load() {
+		return ErrTenantRecordsPending
+	}
+	return nil
+}
 
 // SetPasswordStoreManager sets the per-tenant password store manager.
 func (s *XKMSService) SetPasswordStoreManager(m *staticpw.TenantPasswordStoreManager) {
@@ -830,6 +892,11 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	// registering both.
 	if err := validateConfiguredBackendNames(config); err != nil {
 		return nil, err
+	}
+	for name, b := range config.Backends {
+		if b == nil {
+			return nil, &ErrBackendLookup{Sentinel: ErrNilBackend, Name: "backend " + validation.SanitizeForLog(name)}
+		}
 	}
 
 	// Resolve the default backend deterministically. A name the caller
@@ -1049,6 +1116,9 @@ func RegisterServiceBackend(name string, backend Backend) error {
 	}
 	if err := validation.ValidateBackendName(name); err != nil {
 		return &ErrBackendNameValidation{Err: err}
+	}
+	if backend == nil {
+		return &ErrBackendLookup{Sentinel: ErrNilBackend, Name: validation.SanitizeForLog(name)}
 	}
 
 	service.mu.Lock()

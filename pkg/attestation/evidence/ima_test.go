@@ -19,6 +19,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,8 +63,11 @@ func encodeIMA(entries ...imaTestEntry) []byte {
 		if e.violation {
 			out = append(out, make([]byte, 20)...)
 		} else {
-			// The SHA-1 template digest is never used: any non-zero value.
-			out = append(out, bytes.Repeat([]byte{0x11}, 20)...)
+			// The SHA-1 template digest of the template data, as the
+			// kernel writes it.
+			h := crypto.SHA1.New()
+			h.Write(data)
+			out = append(out, h.Sum(nil)...)
 		}
 		out = binary.LittleEndian.AppendUint32(out, uint32(len(e.template)))
 		out = append(out, e.template...)
@@ -139,12 +145,33 @@ func TestIMA_AlteredRemovedOrMovedEntryIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay of the unaltered list: %v", err)
 	}
-	if r.Proven != len(list) || r.Unjudged != 0 || r.Unanchored {
+	if r.Proven != len(list) || r.Prefix != len(list) || r.Unjudged != 0 || r.Unanchored {
 		t.Fatalf("replay = %+v", r)
 	}
 	if got := log.Entries[2]; got.Template != "ima-sig" || got.Path != "/usr/bin/signed tool" || !bytes.Equal(got.Signature, list[2].sig) ||
 		got.FileHash != crypto.SHA256 || !bytes.Equal(got.FileDigest, list[2].digest) {
 		t.Fatalf("entry 2 = %+v", got)
+	}
+}
+
+// TestIMA_AlteredTemplateDigestIsRefused: the replay never reads the
+// recorded SHA-1 template digest, so a change confined to it is caught by
+// comparing it with the template data's SHA-1 (#3471).
+func TestIMA_AlteredTemplateDigestIsRefused(t *testing.T) {
+	list := imaTestList()
+	data := encodeIMA(list...)
+	if _, err := ParseIMA(data); err != nil {
+		t.Fatalf("ParseIMA of the genuine list: %v", err)
+	}
+	// The second entry's template digest starts after the first entry
+	// and the second entry's register.
+	second := len(encodeIMA(list[0])) + 4
+	for _, offset := range []int{4, second, second + 19} {
+		altered := bytes.Clone(data)
+		altered[offset] ^= 0x01
+		if _, err := ParseIMA(altered); !errors.Is(err, ErrIMAMalformed) {
+			t.Fatalf("ParseIMA with byte %d of a template digest altered: err = %v, want ErrIMAMalformed", offset, err)
+		}
 	}
 }
 
@@ -158,7 +185,7 @@ func TestIMA_LongerListIsProvenToTheQuote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if r.Proven != 2 || r.Unjudged != 2 || r.Unanchored {
+	if r.Proven != 2 || r.Prefix != 2 || r.Unjudged != 2 || r.Unanchored {
 		t.Fatalf("replay = %+v, want 2 proven and 2 unjudged", r)
 	}
 
@@ -184,8 +211,34 @@ func TestIMA_LongerListIsProvenToTheQuote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay with another register: %v", err)
 	}
-	if r.Proven != 3 || r.OtherRegister != 1 {
-		t.Fatalf("replay with another register = %+v", r)
+	// The prefix reaches past the other register's entry, but that entry
+	// is not counted as proven.
+	if r.Prefix != 3 || r.Proven != 2 || r.OtherRegister != 1 || r.Unjudged != 0 {
+		t.Fatalf("replay with another register = %+v, want prefix 3, 2 proven, 1 other", r)
+	}
+}
+
+// TestIMA_ResetRegisterNeverProvesAnything: a register at its reset value
+// was never extended, so a list holding only entries of other registers is
+// unanchored too, never an empty successful replay.
+func TestIMA_ResetRegisterNeverProvesAnything(t *testing.T) {
+	other := imaFile("/opt/other-register")
+	other.pcr = 11
+	log, err := ParseIMA(encodeIMA(other, other))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, make([]byte, sha256.Size))
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if !r.Unanchored || r.Proven != 0 || r.Prefix != 0 || r.Unjudged != 2 {
+		t.Fatalf("replay of other registers at reset = %+v, want unanchored", r)
+	}
+	// Against a register that is not at reset, a list without one of its
+	// entries reaches no point: refused.
+	if _, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, imaFile("/x"))); !errors.Is(err, ErrIMAReplay) {
+		t.Fatalf("Replay without an entry of the register: err = %v, want ErrIMAReplay", err)
 	}
 }
 
@@ -207,13 +260,26 @@ func TestIMA_Violation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if len(r.Violations) != 1 || r.Violations[0] != v.path {
-		t.Fatalf("violations = %q, want [%q]", r.Violations, v.path)
+	if r.Violations != 1 || len(r.ViolationPaths) != 1 || r.ViolationPaths[0] != v.path {
+		t.Fatalf("violations = %d %q, want 1 [%q]", r.Violations, r.ViolationPaths, v.path)
+	}
+
+	// The occurrence is proven, the path is not: a violation extends a
+	// fixed value, so the same quote replays with another path in it.
+	renamed := append([]imaTestEntry(nil), list...)
+	renamed[2].path = "/etc/shadow"
+	log2, err := ParseIMA(encodeIMA(renamed...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	r2, err := log2.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list...))
+	if err != nil || r2.Violations != 1 || r2.ViolationPaths[0] != "/etc/shadow" {
+		t.Fatalf("renamed violation = %+v, %v; want it replayed with the list's path", r2, err)
 	}
 
 	// A violation after the quote is not judged, so not reported.
 	r, err = log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list[:2]...))
-	if err != nil || len(r.Violations) != 0 {
+	if err != nil || r.Violations != 0 || len(r.ViolationPaths) != 0 {
 		t.Fatalf("replay before the violation = %+v, %v", r, err)
 	}
 }
@@ -243,23 +309,77 @@ func TestIMA_SHA256AndSHA384Banks(t *testing.T) {
 }
 
 func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
-	for _, name := range []string{"ima", "ima-buf", "ima-modsig"} {
+	// The kernel's legacy ima record has no outer data length: the SHA-1
+	// file digest follows the name, then the path's length and the path
+	// without its NUL (ima_fs.c, ima_measurements_show). Digest bytes that
+	// read as an impossible length must not hide the template's name.
+	legacy := binary.LittleEndian.AppendUint32(nil, IMAPCR)
+	legacy = append(legacy, bytes.Repeat([]byte{0x11}, 20)...)
+	legacy = binary.LittleEndian.AppendUint32(legacy, 3)
+	legacy = append(legacy, "ima"...)
+	legacy = append(legacy, bytes.Repeat([]byte{0xFE}, 20)...)
+	legacy = binary.LittleEndian.AppendUint32(legacy, uint32(len("/usr/bin/bash")))
+	legacy = append(legacy, "/usr/bin/bash"...)
+	_, err := ParseIMA(append(encodeIMA(imaFile("boot_aggregate")), legacy...))
+	if !errors.Is(err, ErrIMATemplate) || !strings.Contains(err.Error(), `"ima"`) {
+		t.Fatalf("legacy ima entry: err = %v, want ErrIMATemplate naming it", err)
+	}
+
+	for _, name := range []string{"ima-buf", "ima-modsig"} {
 		e := imaFile("/usr/bin/bash")
 		e.template = name
 		_, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), e))
 		if !errors.Is(err, ErrIMATemplate) || !strings.Contains(err.Error(), `"`+name+`"`) {
 			t.Fatalf("template %s: err = %v, want ErrIMATemplate naming it", name, err)
 		}
+		var te *IMATemplateError
+		if !errors.As(err, &te) || te.Template != name || te.Entry != 1 {
+			t.Fatalf("template %s: err = %#v, want IMATemplateError of entry 1", name, err)
+		}
+	}
+}
+
+// TestIMA_UnknownTemplateReturnsThePrefix: the entries parsed before an
+// unsupported template are returned with the error (#3395); a list whose
+// first entry is unsupported returns none.
+func TestIMA_UnknownTemplateReturnsThePrefix(t *testing.T) {
+	e := imaFile("/usr/bin/bash")
+	e.template = "ima-buf"
+	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile("/usr/bin/ls"), e))
+	var unsupported *IMATemplateError
+	if !errors.As(err, &unsupported) || unsupported.Entry != 2 {
+		t.Fatalf("err = %v, want the template error of entry 2", err)
+	}
+	if log == nil || len(log.Entries) != 2 || log.Entries[1].Path != "/usr/bin/ls" {
+		t.Fatalf("log = %+v, want the two entries before it", log)
+	}
+	if log, err := ParseIMA(encodeIMA(e)); !errors.Is(err, ErrIMATemplate) || log != nil {
+		t.Fatalf("first entry unsupported: log = %+v, err = %v", log, err)
+	}
+}
+
+// TestIMA_PathLengthIsBounded: a path of PATH_MAX bytes, its NUL included,
+// is read; one byte more is malformed, so a single path never holds the
+// list's whole size budget.
+func TestIMA_PathLengthIsBounded(t *testing.T) {
+	longest := "/" + strings.Repeat("a", MaxIMAPath-2)
+	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile(longest)))
+	if err != nil || log.Entries[1].Path != longest {
+		t.Fatalf("path of %d bytes: err = %v", MaxIMAPath-1, err)
+	}
+	if _, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile(longest+"a"))); !errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("path of %d bytes: err = %v, want ErrIMAMalformed", MaxIMAPath, err)
 	}
 }
 
 func TestIMA_Limits(t *testing.T) {
 	data := encodeIMA(imaTestList()...)
-	if _, err := parseIMA(data, len(data)-1, MaxIMAEntries); !errors.Is(err, ErrIMAMalformed) {
-		t.Fatalf("over the size limit: err = %v", err)
+	// A limit is the Verifier's own bound, not a fault of the list.
+	if _, err := parseIMA(data, len(data)-1, MaxIMAEntries); !errors.Is(err, ErrIMALimit) || errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the size limit: err = %v, want ErrIMALimit", err)
 	}
-	if _, err := parseIMA(data, MaxIMASize, 3); !errors.Is(err, ErrIMAMalformed) {
-		t.Fatalf("over the entry limit: err = %v", err)
+	if _, err := parseIMA(data, MaxIMASize, 3); !errors.Is(err, ErrIMALimit) || errors.Is(err, ErrIMAMalformed) {
+		t.Fatalf("over the entry limit: err = %v, want ErrIMALimit", err)
 	}
 	if _, err := parseIMA(data, len(data), 4); err != nil {
 		t.Fatalf("at the limits: %v", err)
@@ -274,6 +394,63 @@ func TestIMA_Limits(t *testing.T) {
 	}
 }
 
+// imaFIPSOnlyList names the file of a precomputed list that the child
+// process of TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic parses.
+const imaFIPSOnlyList = "XKMS_TEST_IMA_FIPS_ONLY_LIST"
+
+// Under GODEBUG=fips140=only SHA-1 panics at Sum; a list whose quoted bank
+// and file digests are all SHA-256 is then reported as not evaluated, and
+// the process lives. The setting is read once at start, so the test runs
+// itself again with it, on a list precomputed in this process.
+func TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic(t *testing.T) {
+	if path := os.Getenv(imaFIPSOnlyList); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := ParseIMA(data)
+		if !errors.Is(err, ErrIMAUnavailable) || log != nil {
+			t.Fatalf("ParseIMA under fips140=only: log = %v, err = %v, want ErrIMAUnavailable", log, err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "ima.bin")
+	if err := os.WriteFile(path, encodeIMA(imaTestList()...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIMA_FIPSOnlyIsNotEvaluatedNotAPanic$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", imaFIPSOnlyList+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child under fips140=only: %v\n%s", err, out)
+	}
+}
+
+// imaRefusal reports whether err is one of the refusals ParseIMA
+// documents: anything else is a parser defect.
+func imaRefusal(err error) bool {
+	for _, class := range []error{ErrIMAMalformed, ErrIMATemplate, ErrIMALimit, ErrIMAUnavailable} {
+		if errors.Is(err, class) {
+			return true
+		}
+	}
+	return false
+}
+
+// The fuzz target accepts every refusal ParseIMA documents, its limits
+// among them.
+func TestIMA_FuzzAcceptsEveryDocumentedRefusal(t *testing.T) {
+	_, err := parseIMA(encodeIMA(imaTestList()...), MaxIMASize, 1)
+	if !errors.Is(err, ErrIMALimit) {
+		t.Fatalf("parse over one entry: err = %v, want ErrIMALimit", err)
+	}
+	if !imaRefusal(err) {
+		t.Fatalf("the fuzz target refuses the limit error %v", err)
+	}
+	if imaRefusal(errors.New("other")) {
+		t.Fatal("the fuzz target accepts an undocumented error")
+	}
+}
+
 func FuzzParseIMA(f *testing.F) {
 	list := imaTestList()
 	f.Add(encodeIMA(list...))
@@ -285,7 +462,7 @@ func FuzzParseIMA(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		log, err := ParseIMA(data)
 		if err != nil {
-			if !errors.Is(err, ErrIMAMalformed) && !errors.Is(err, ErrIMATemplate) {
+			if !imaRefusal(err) {
 				t.Fatalf("unexpected error class: %v", err)
 			}
 			return

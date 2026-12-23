@@ -54,7 +54,9 @@ func (r *endorsementRecords) TenantRecord(context.Context, string) (*transport.T
 	return nil, nil
 }
 
-func (r *endorsementRecords) ReleaseTenant(context.Context, string) {}
+func (r *endorsementRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	return func(context.Context) {}
+}
 
 func (r *endorsementRecords) DeleteTenantRecord(context.Context, string) error { return nil }
 

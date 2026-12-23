@@ -241,7 +241,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -441,7 +441,7 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -718,10 +718,10 @@ func (ca *CA) SignTCGCSRIDevID(
 	// post-signing storage call (ca.go:1349). The two subjects differ (see
 	// iakSubject above), so the second store does not replace the first.
 	if ca.certStore != nil {
-		if storeErr := ca.certStore.StoreCertificate(iakCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, iakCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store iak: %v", storeErr)}
 		}
-		if storeErr := ca.certStore.StoreCertificate(idevidCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, idevidCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store idevid: %v", storeErr)}
 		}
 	}
@@ -902,6 +902,13 @@ func (ca *CA) issueTCGCertificate(
 	// returned, whichever signer issued it: a certificate whose entry could
 	// not be written is refused.
 	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
 	}
 	if !ownSigner {
@@ -1100,7 +1107,7 @@ func (ca *CA) ImportEndorsementKeyCertificate(cert *x509.Certificate) error {
 			"cn", cert.Subject.CommonName)
 	}
 
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(context.Background(), cert); err != nil {
 		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("failed to store EK certificate: %v", err)}
 	}
 

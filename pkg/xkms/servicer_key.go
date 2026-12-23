@@ -416,14 +416,18 @@ func (s *XKMSService) GetKey(ctx context.Context, backendName, keyID string) (re
 	}, nil
 }
 
-// DeleteKey deletes a key from the specified backend.
+// DeleteKey schedules the deletion of a key from the specified backend.
 //
 // The lookup is confined to the caller's tenant, taken from the authenticated
 // identity on ctx exactly as ListKeys takes it, so a tenant can delete only
 // its own keys; another tenant's key is ErrKeyNotFound, indistinguishable
 // from a key no tenant holds (go-xkms#1218).
 //
-// Every version of the key is deleted, and its version record with them.
+// The key is not deleted at once: it goes pending deletion for the default
+// window (keypolicy.DefaultDeletionWindow) and is refused every use; the
+// purge deletes every version, and its version record with them, once the
+// window has passed. Without a key-policy store DeleteKey is refused and the
+// key is kept.
 func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) (err error) {
 	start := time.Now()
 	metricsBackend := s.metricsBackendName(backendName)

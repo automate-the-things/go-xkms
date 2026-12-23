@@ -618,7 +618,7 @@ func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, opera
 	if err != nil {
 		return 0, false
 	}
-	name, err := cryptoagility.Choose(cryptoagility.UseSignedDocument, allowed)
+	name, err := cryptoagility.Choose(cryptoagility.UseSignedDocument, allowed, operator, tenant, nil)
 	if err != nil {
 		return 0, false
 	}

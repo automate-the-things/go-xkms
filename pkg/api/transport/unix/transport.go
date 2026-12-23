@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -35,8 +36,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -1652,6 +1655,11 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 	if t.client == nil {
 		return nil, ErrNotConnected
 	}
+	// The wire carries the reason as int32: a reason it cannot hold is
+	// refused here, never narrowed into another, possibly assigned, reason.
+	if req.Reason < math.MinInt32 || req.Reason > math.MaxInt32 {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.Reason)
+	}
 
 	resp, err := t.client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
 		SerialNumber: req.SerialNumber,
@@ -2646,9 +2654,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)
