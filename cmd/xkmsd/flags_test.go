@@ -126,6 +126,65 @@ func TestServerHost_UnsetFlagDoesNotClobber(t *testing.T) {
 	})
 }
 
+// writeRESTHTTP3Config writes the host test configuration with a rest
+// section carrying http3: <value>.
+func writeRESTHTTP3Config(t *testing.T, value string) string {
+	t.Helper()
+	path := writeHostConfig(t, "10.0.0.1")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open config: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString("rest:\n  http3: " + value + "\n"); err != nil {
+		t.Fatalf("append rest section: %v", err)
+	}
+	return path
+}
+
+// TestRESTHTTP3_Precedence pins --rest-http3 (#2653): the flag wins over the
+// environment and the file in both directions, and an absent flag leaves
+// what the environment and the file resolved untouched.
+func TestRESTHTTP3_Precedence(t *testing.T) {
+	t.Run("flag false over env and file true", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "true")
+		cfg := loadWithServerFlags(t, writeRESTHTTP3Config(t, "true"), []string{"-rest-http3=false"})
+		if cfg.REST.HTTP3Enabled() {
+			t.Fatal("REST.HTTP3Enabled() = true, want the flag value false")
+		}
+	})
+
+	t.Run("flag true over env and file false", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "false")
+		cfg := loadWithServerFlags(t, writeRESTHTTP3Config(t, "false"), []string{"-rest-http3=true"})
+		if !cfg.REST.HTTP3Enabled() {
+			t.Fatal("REST.HTTP3Enabled() = false, want the flag value true")
+		}
+	})
+
+	t.Run("absent flag keeps the env value", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "false")
+		cfg := loadWithServerFlags(t, writeRESTHTTP3Config(t, "true"), nil)
+		if cfg.REST.HTTP3Enabled() {
+			t.Fatal("REST.HTTP3Enabled() = true, want env value false untouched by an unset flag")
+		}
+	})
+
+	t.Run("absent flag keeps the file value", func(t *testing.T) {
+		cfg := loadWithServerFlags(t, writeRESTHTTP3Config(t, "false"), nil)
+		if cfg.REST.HTTP3Enabled() {
+			t.Fatal("REST.HTTP3Enabled() = true, want file value false untouched by an unset flag")
+		}
+	})
+
+	t.Run("absent everywhere is on", func(t *testing.T) {
+		cfg := loadWithServerFlags(t, writeHostConfig(t, "10.0.0.1"), nil)
+		if cfg.REST.HTTP3 != nil || !cfg.REST.HTTP3Enabled() {
+			t.Fatalf("REST.HTTP3 = %v, want nil (on) with no flag, env or file key", cfg.REST.HTTP3)
+		}
+	})
+}
+
 // TestFlagWasSet covers the Changed() equivalent for the standard flag set.
 func TestFlagWasSet(t *testing.T) {
 	fs := flag.NewFlagSet("xkmsd", flag.ContinueOnError)
