@@ -621,6 +621,27 @@ func measuredClaim(stage, class string, pcr, pos int, algorithm string, digest [
 	}
 }
 
+// unaffirmedStages names each claim of firmware and boot that is neither
+// measured nor endorsed: an unlisted event by its register (and position,
+// when it has one), an absent stage by its name.
+func unaffirmedStages(firmware, boot StageList) []string {
+	var out []string
+	for _, c := range append(append(StageList(nil), firmware...), boot...) {
+		switch {
+		case c.Class == StageMeasured || c.Class == StageEndorsed:
+		case c.Stage != "":
+			out = append(out, "stage "+strconv.Quote(c.Stage)+" is "+c.Class)
+		case c.Register != nil && c.Position != nil:
+			out = append(out, "the event at PCR "+strconv.FormatUint(uint64(*c.Register), 10)+" event "+strconv.FormatUint(uint64(*c.Position), 10)+" is "+c.Class)
+		case c.Register != nil:
+			out = append(out, "events on PCR "+strconv.FormatUint(uint64(*c.Register), 10)+" are "+c.Class)
+		default:
+			out = append(out, "an event is "+c.Class)
+		}
+	}
+	return out
+}
+
 // eventPlace converts an entry's register and position to indices of the
 // replayed events, reporting false for any a bank or log cannot hold.
 func eventPlace(register, position uint64) (int, int, bool) {
