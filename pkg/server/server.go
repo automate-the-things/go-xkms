@@ -322,8 +322,11 @@ type Server struct {
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
 	// ownedAuditLogger is the file sink opened when no node is hosted; nil
-	// when auditLogger is the node's sink.
+	// when auditLogger is the node's sink or the host's logger.
 	ownedAuditLogger qrdbsdk.NodeAuditLogger
+	// hostAuditLogger is the host's audit logger (WithAuditLogger); nil
+	// when the server opens its own sink. The server never closes it.
+	hostAuditLogger qrdbsdk.NodeAuditLogger
 
 	// barrier is the qrdb node's system barrier, adopted at node
 	// construction (initEmbeddedQRDBNode); nil without a node seal.
@@ -743,6 +746,14 @@ func (s *Server) decoratorUsers() DecoratorUsers {
 // qrdbserver.WithModule does for any other duplicate.
 func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithAuditLogger makes the host's audit logger the server's one audit sink:
+// the embedded node's, the CA's and every service's. The host keeps ownership:
+// Shutdown leaves the logger open, and the host closes it afterwards. A nil
+// logger leaves the sink the configuration names.
+func WithAuditLogger(logger qrdbsdk.NodeAuditLogger) Option {
+	return func(s *Server) { s.hostAuditLogger = logger }
 }
 
 // WithBootContext ties server construction to ctx: when ctx is cancelled
@@ -2021,6 +2032,13 @@ func (s *Server) initializeAuditLogger() error {
 	if s.qrdbAuditSink != nil {
 		s.auditLogger = s.qrdbAuditSink
 		s.logger.Info("Audit logging routed to qrdb chained subsystem")
+		return nil
+	}
+
+	// No hosted node, but the host brought its logger; the host closes it.
+	if s.hostAuditLogger != nil {
+		s.auditLogger = s.hostAuditLogger
+		s.logger.Info("Audit logging routed to the host's audit logger")
 		return nil
 	}
 
