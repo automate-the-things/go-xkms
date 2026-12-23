@@ -143,6 +143,14 @@ func MalformedError(detail string, subproblems []entities.SubProblem) *entities.
 	return entities.NewError(ErrTypeMalformedError, detail, http.StatusBadRequest, subproblems)
 }
 
+// NotFound creates an ACME error for a resource the server does not hold.
+// RFC 8555 Section 6.7 defines no dedicated type for this, so it is
+// "malformed" (the request names nothing the server can answer) carried
+// with HTTP 404.
+func NotFound(detail string) *entities.Error {
+	return entities.NewError(ErrTypeMalformedError, detail, http.StatusNotFound, nil)
+}
+
 // OrderNotReady creates an ACME error when an order is not yet ready for finalization.
 func OrderNotReady(detail string) *entities.Error {
 	return entities.NewError(ErrTypeOrderNotReady, detail, http.StatusForbidden, nil)

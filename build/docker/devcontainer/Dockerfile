@@ -24,10 +24,12 @@
 # - gRPC: protoc, grpcurl
 # - The gate tools: golangci-lint, actionlint, shellcheck, gosec, govulncheck, trivy
 ARG GO_IMAGE
-# GO_BUILD_PROXY is the GOPROXY of the tools and modules stages. The Makefile
-# passes its GO_BUILD_PROXY (CI sets Athens first, ci-template v1.29.5); this
-# default applies only when none is set. Checksum verification stays on.
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# The GOPROXY of the tools and modules stages' fetches is the Makefile's
+# GO_BUILD_PROXY (CI sets Athens first, ci-template v1.29.5), read from the
+# BuildKit secret goproxy by each RUN that fetches, never a build argument or
+# ENV: BuildKit records a build argument in the history of every RUN in its
+# scope, and ENV lands in the image config (handbook devcontainer.md §4).
+# Without one, https://proxy.golang.org applies. Checksum verification stays on.
 # NODE_CI_BASE is the base of the CI-only node-ci stage: a LOCAL tag the
 # Makefile (docker-build-node-ci) gives the toolchain image the job runs;
 # never a registry reference.
@@ -43,9 +45,8 @@ FROM ${GO_IMAGE} AS tools
 # Every apt RUN calls apt-get through aptx: when the proxied call fails (the
 # cache is down), aptx drops the proxy, refreshes the lists upstream and runs
 # the call again, so a cache outage slows the build instead of failing it.
-ARG GO_BUILD_PROXY
 ARG TARGETARCH
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 # apt retries transient fetch errors: one "Network is unreachable" reaching
 # deb.debian.org reddened CI (run 58741). Repeated per FROM ${GO_IMAGE} stage.
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
@@ -57,7 +58,10 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # The chain retries 3 times: one proxy.golang.org reset otherwise
 # fails an on-runner build.
-RUN . /tmp/tool-pins.sh && \
+RUN --mount=type=secret,id=goproxy \
+    . /tmp/tool-pins.sh && \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
     for attempt in 1 2 3; do \
         go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION} && \
         go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
@@ -72,7 +76,10 @@ RUN . /tmp/tool-pins.sh && \
 # type-check. A throwaway module carries the upgraded requirement. The
 # command package is named in go get, not the module root, so go.sum gets
 # every module cmd/gosec imports.
-RUN . /tmp/tool-pins.sh && \
+RUN --mount=type=secret,id=goproxy \
+    . /tmp/tool-pins.sh && \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
     mkdir /tmp/gosec && cd /tmp/gosec && go mod init gosec-build && \
     go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@${XNET_VERSION} && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
@@ -80,7 +87,10 @@ RUN . /tmp/tool-pins.sh && \
 # grpcurl is built from source the same way, against a current grpc: its
 # release binaries (Go 1.21, grpc v1.57) failed the trivy publish gate
 # (DS-11341). go get retries like the tools chain above.
-RUN . /tmp/tool-pins.sh && \
+RUN --mount=type=secret,id=goproxy \
+    . /tmp/tool-pins.sh && \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
     for attempt in 1 2 3; do \
         go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@${XNET_VERSION} && break; \
@@ -90,7 +100,10 @@ RUN . /tmp/tool-pins.sh && \
     go install -ldflags "-X main.version=v${GRPCURL_VERSION}" github.com/fullstorydev/grpcurl/cmd/grpcurl && \
     rm -rf /tmp/grpcurl
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
-RUN . /tmp/tool-pins.sh && \
+RUN --mount=type=secret,id=goproxy \
+    . /tmp/tool-pins.sh && \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
     GOBIN=/devout go install github.com/go-delve/delve/cmd/dlv@${DELVE_VERSION} && \
     GOBIN=/devout go install golang.org/x/tools/gopls@${GOPLS_VERSION} && \
     GOBIN=/devout go install github.com/fatih/gomodifytags@${GOMODIFYTAGS_VERSION} && \
@@ -345,8 +358,7 @@ RUN . /tmp/tool-pins.sh && \
 # modules: every module's build list, downloaded once and verified.
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod
 WORKDIR /src
 # The root module, sdk/go, xkey and web/desktop replace each other locally,
 # so all four go.mod/go.sum pairs are needed to resolve any one of them.
@@ -356,9 +368,11 @@ COPY xkey/go.mod xkey/go.sum ./xkey/
 COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
-# everything resolves through GO_BUILD_PROXY. Besides each build list this fetches the
+# everything resolves through the goproxy secret's GO_BUILD_PROXY. Besides each build list this fetches the
 # wails CLI `make check-wailsjs` runs, so the test stage needs no network for it.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}" && export GOPROXY && \
     if [ -s /run/secrets/gomodauth ]; then \
         set -a; . /run/secrets/gomodauth; set +a; \
         echo "modules: forge credentials loaded from the gomodauth secret"; \
