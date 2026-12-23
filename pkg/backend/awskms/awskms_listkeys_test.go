@@ -106,6 +106,42 @@ func TestListKeys_SymmetricKeyTypeRoundTrips(t *testing.T) {
 	}
 }
 
+// TestListKeys_SymmetricDefaultIsAlwaysAES256GCM: a SYMMETRIC_DEFAULT key is
+// AES-256-GCM, whatever algorithm its record names. Reporting a stored
+// ChaCha20 name would lift the AES-GCM invocation limit (go-xkms#3266).
+func TestListKeys_SymmetricDefaultIsAlwaysAES256GCM(t *testing.T) {
+	ctx := context.Background()
+	config := &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New()}
+	b, err := NewBackendWithClient(config, &MockKMSClient{})
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+	for cn, algorithm := range map[string]string{
+		"chacha":  `,"algorithm":"chacha20-poly1305"`,
+		"xchacha": `,"algorithm":"xchacha20-poly1305"`,
+		"aes":     `,"algorithm":"aes256-gcm"`,
+		"none":    ``,
+	} {
+		record := []byte(`{"key_id":"id-` + cn + `","key_spec":"SYMMETRIC_DEFAULT","key_type":"SECRET","cn":"` + cn + `"` + algorithm + `}`)
+		if err := storage.SaveKey(ctx, config.KeyStorage, cn, record); err != nil {
+			t.Fatalf("SaveKey(%s) error = %v", cn, err)
+		}
+	}
+
+	keys, err := b.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys() error = %v", err)
+	}
+	if len(keys) != 4 {
+		t.Fatalf("ListKeys() returned %d keys, want 4", len(keys))
+	}
+	for _, k := range keys {
+		if k.SymmetricAlgorithm != types.SymmetricAES256GCM {
+			t.Errorf("ListKeys() %s SymmetricAlgorithm = %q, want %q", k.CN, k.SymmetricAlgorithm, types.SymmetricAES256GCM)
+		}
+	}
+}
+
 // TestListKeys_AsymmetricKeyTypeRoundTrips is the CreateKey-path companion to
 // TestListKeys_SymmetricKeyTypeRoundTrips: it proves the fix does not
 // regress the asymmetric key path, whose CreateKey stores key_type using the
