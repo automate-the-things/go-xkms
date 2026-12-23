@@ -158,11 +158,42 @@ func malformedVariables(replay *bootReplay) []string {
 		default:
 			continue
 		}
-		if !variableDataParses(ev.Data) {
-			out = append(out, "the EFI variable event at PCR "+strconv.Itoa(ev.PCR)+" event "+strconv.Itoa(pos)+" does not parse")
+		place := "the EFI variable event at PCR " + strconv.Itoa(ev.PCR) + " event " + strconv.Itoa(pos)
+		switch {
+		case !variableDataParses(ev.Data):
+			out = append(out, place+" does not parse")
+		case !variableDataBound(ev.Type, ev.Data, ev.Digests[replay.bank], replay.bank):
+			out = append(out, place+" does not match its recorded digest")
 		}
 	}
 	return out
+}
+
+// variableDataBound reports whether the recorded digest of a parsed EFI
+// variable event, in bank, is the digest of its data: the replay proves the
+// digest, not the data, so data the digest does not bind is not the variable
+// that was measured. The digest covers the whole UEFI_VARIABLE_DATA; for
+// EV_EFI_VARIABLE_BOOT the profile measures the variable's data alone, so
+// that digest is accepted as well.
+func variableDataBound(eventType uint32, data, digest []byte, bank tpm2.TPMAlgID) bool {
+	hash, err := tpm2.TPMIAlgHash(bank).Hash()
+	if err != nil || !hash.Available() {
+		return false
+	}
+	sum := func(b []byte) []byte {
+		h := hash.New()
+		h.Write(b)
+		return h.Sum(nil)
+	}
+	if subtle.ConstantTimeCompare(sum(data), digest) == 1 {
+		return true
+	}
+	if eventType != evEFIVariableBoot {
+		return false
+	}
+	// variableDataParses passed: the variable's data is the tail of data.
+	dataLen := binary.LittleEndian.Uint64(data[24:32])
+	return subtle.ConstantTimeCompare(sum(data[uint64(len(data))-dataLen:]), digest) == 1
 }
 
 // variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
