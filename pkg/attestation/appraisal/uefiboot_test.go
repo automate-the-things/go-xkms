@@ -420,6 +420,41 @@ func TestUEFI_BootOptionValueDigestOnlyInPCR1(t *testing.T) {
 	})
 }
 
+// An event before the separator of PCR 7 whose data neither parses nor
+// hashes to its digest may be a second value of any variable, so none is
+// claimed as the state.
+func TestUEFI_UnreadableEventLeavesNoSingleValuedClaim(t *testing.T) {
+	eachBank(t, func(t *testing.T, hash crypto.Hash) {
+		off := appraisaltest.DataEvent(hash, 7, appraisaltest.EventEFIVariableConfig,
+			appraisaltest.UEFIVariable(appraisaltest.EFIGlobalVariable, "SecureBoot", []byte{0}))
+		for pos := range 2 {
+			t.Run("Event"+strconv.Itoa(pos), func(t *testing.T) {
+				events := append([]appraisaltest.LogEvent{off}, appraisaltest.PCBoot(hash)...)
+				ev := &events[at(t, events, 7, pos)]
+				ev.Type, ev.Data = appraisaltest.EventEFIAction, ev.Data[:len(ev.Data)-1]
+				result := appraisePC(t, hash, events)
+				assertUEFIClaims(t, "firmware", hash, events, claimsOn(result.UEFIFirmware, 7), []wantClaim{
+					{pcr: 7, pos: 0}, {pcr: 7, pos: 1}, {pcr: 7, pos: 2}, {pcr: 7, pos: 3}, {pcr: 7, pos: 4}, {pcr: 7, pos: 5},
+					{stage: UEFIStageSecureBootAuthority, pcr: 7, pos: 7, contents: []byte("the signer used")},
+				})
+				if result.UEFIFirmware.Affirms() {
+					t.Fatal("the firmware layer affirms with an event that cannot be read")
+				}
+			})
+		}
+		// Data that hashes to its digest is what was measured: an action
+		// string is no variable, and hides none.
+		t.Run("AnActionStringIsNoVariable", func(t *testing.T) {
+			action := appraisaltest.DataEvent(hash, 7, appraisaltest.EventEFIAction, []byte("DMA Protection Disabled"))
+			events := append([]appraisaltest.LogEvent{action}, appraisaltest.PCBoot(hash)...)
+			got := claimsOn(appraisePC(t, hash, events).UEFIFirmware, 7)
+			assertUEFIClaims(t, "firmware", hash, events, got[:2], []wantClaim{
+				{pcr: 7, pos: 0}, {stage: UEFIStageSecureBoot, pcr: 7, pos: 1, contents: []byte{1}},
+			})
+		})
+	})
+}
+
 // Data must hash to the digest of every bank the log carries: the quote
 // proves one bank, and a digest of another that differs is of other data.
 func TestUEFI_DataIsComparedInEveryBank(t *testing.T) {

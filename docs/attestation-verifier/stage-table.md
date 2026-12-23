@@ -145,6 +145,11 @@ kernel image's section names in PCR 11, also makes named claims by itself, in
   caller that admits on `verified` alone must read the signed results too, or
   use a stage table. A boot with several images in PCR 4 (shim and GRUB, or a
   separate boot manager) has such events.
+- `secure-boot`, `secure-boot-pk`, `secure-boot-kek`, `secure-boot-db` and
+  `secure-boot-dbx` have one value each. A variable measured twice before the
+  separator of PCR 7 is not claimed, and none of the five is while an event
+  there neither parses as a variable nor hashes to its digest: these events
+  are `unclassified`.
 - The other registers make no claim here; the final register values and the
   stage table cover them.
 - Past 1024 claims or 512 KiB of contents, the remaining events are
