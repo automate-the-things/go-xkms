@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // DefaultWrapAlgorithm wraps the key material of the Import and Export
@@ -294,6 +295,7 @@ func unwrapPublic(wrapped []byte, recipient *rsa.PrivateKey, alg backend.Wrappin
 	if err != nil {
 		return nil, fmt.Errorf("unwrap the exported key: %w", err)
 	}
+	defer secure.Wipe(material)
 	key, err := x509.ParsePKCS8PrivateKey(material)
 	if err != nil {
 		return nil, fmt.Errorf("parse the exported key: %w", err)
