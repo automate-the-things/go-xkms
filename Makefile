@@ -915,6 +915,11 @@ test:
 test-release-module-sbom:
 	@python3 test/scripts/release-module-sbom.test.py
 
+.PHONY: test-release-image-sbom
+## test-release-image-sbom: Test CycloneDX collection for published image manifests
+test-release-image-sbom:
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-image-sbom.test.py
+
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
 # These need no Docker daemon: they drive the scripts against a fake `docker`
@@ -929,6 +934,7 @@ test-scripts:
 	@bash test/scripts/release-on-push.test.sh
 	@bash test/scripts/release-assets.test.sh
 	@$(MAKE) test-release-module-sbom
+	@$(MAKE) test-release-image-sbom
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
