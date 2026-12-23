@@ -38,6 +38,9 @@ import type {
   RevokeRequest,
 } from '@trustedca/shared/api/types';
 
+/** The OrderInfo members that carry 64-bit identifiers (types.ts WideId). */
+const ORDER_WIDE_IDS = { wideIds: ['id', 'account_id'] } as const;
+
 export const adminApi = {
   // =========================================================================
   // Status & Stats  (/admin/*)
@@ -76,12 +79,12 @@ export const adminApi = {
   // Orders  (/admin/orders/*)
   // =========================================================================
   listOrders: (params?: ListOrdersParams) =>
-    apiClient.get<ApiResponse<OrderInfo[]>>('/admin/orders', params as Record<string, unknown>),
+    apiClient.get<ApiResponse<OrderInfo[]>>('/admin/orders', params as Record<string, unknown>, ORDER_WIDE_IDS),
 
   // The server finds an order only under its account, so the lookup names it.
   // The IDs are the exact decimal text orderView (./order-path) gives.
   getOrder: (id: string, accountId: string) =>
-    apiClient.get<OrderInfo>(`/admin/orders/${encodeURIComponent(id)}`, { account_id: accountId }),
+    apiClient.get<OrderInfo>(`/admin/orders/${encodeURIComponent(id)}`, { account_id: accountId }, ORDER_WIDE_IDS),
 
   // =========================================================================
   // Tenants  (/api/v1/tenants/*)
