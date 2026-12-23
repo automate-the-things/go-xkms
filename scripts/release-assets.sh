@@ -104,11 +104,11 @@ release_id() {
 # one statement of the matrix outside the workflow; keep it in step with the
 # `include:` list of build-binaries in .github/workflows/release.yml and with
 # the binaries its "for binary in" loop renames and uploads (every matrix leg
-# builds all three). test/scripts/release-assets.test.sh checks the binaries.
+# builds all four). test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"

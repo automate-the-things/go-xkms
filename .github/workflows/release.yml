@@ -584,6 +584,11 @@ jobs:
             -o /src/dist/xkms-kubernetes-kms \
             ./cmd/xkms-kubernetes-kms
 
+          echo "Building xkms-kubernetes-signer..."
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes \
+            -o /src/dist/xkms-kubernetes-signer \
+            ./cmd/xkms-kubernetes-signer
+
           # Verify binaries are statically linked
           echo ""
           echo "Verifying static builds..."
@@ -720,7 +725,7 @@ jobs:
           # Create renamed binaries with platform/variant info
           cd dist
 
-          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
             if [ -f "$binary" ]; then
               # Create binary with full name including platform/arch/variant
               NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
@@ -736,7 +741,7 @@ jobs:
           cd ..
 
           echo "Created release assets:"
-          ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
+          ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-* xkms-kubernetes-signer-*
 
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
@@ -759,6 +764,7 @@ jobs:
             "xkmsctl-${V}-linux-${A}${SUFFIX}" "xkmsctl-${V}-linux-${A}${SUFFIX}.sha256"
             "xkmsd-${V}-linux-${A}${SUFFIX}"   "xkmsd-${V}-linux-${A}${SUFFIX}.sha256"
             "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}.sha256"
+            "xkms-kubernetes-signer-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-signer-${V}-linux-${A}${SUFFIX}.sha256"
           )
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
 
