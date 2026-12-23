@@ -101,7 +101,25 @@ func (s *RestService) authorizationGetHandler(
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Replay-Nonce", nonce)
 	w.Header().Set("Link", fmt.Sprintf("<%s/acme/directory>;rel=\"index\"", s.baseRESTURI))
-	s.encodeJSON(w, authorization)
+	public := *authorization
+	public.Challenges = publicChallenges(authorization.Challenges)
+	s.encodeJSON(w, &public)
+}
+
+// publicChallenges returns copies of challenges without the server-side
+// records an authorization response never carries: the validation record
+// finalization reads (DeviceAttestation, which holds endorse-01's
+// single-use CA activation token) and the endorse-01 activation binding.
+// Storage keeps them.
+func publicChallenges(challenges []entities.ACMEChallenge) []entities.ACMEChallenge {
+	out := make([]entities.ACMEChallenge, len(challenges))
+	for i, ch := range challenges {
+		ch.DeviceAttestation = nil
+		ch.EKActivationID = ""
+		ch.EKActivationExpires = ""
+		out[i] = ch
+	}
+	return out
 }
 
 // handleAuthorizationPost handles POST requests to respond to a challenge.
@@ -155,7 +173,7 @@ func (s *RestService) authorizationPostHandler(
 		Identifier: authz.Identifier,
 		Status:     authz.Status,
 		Expires:    authz.Expires,
-		Challenges: authz.Challenges,
+		Challenges: publicChallenges(authz.Challenges),
 	}
 
 	if authz.Wildcard {
