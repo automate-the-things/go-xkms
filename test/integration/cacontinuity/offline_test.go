@@ -134,10 +134,6 @@ func (r *offlineRoot) ceremony(srv *xkmsdtest.Server) error {
 	return nil
 }
 
-// TestOfflineRootSurvivesWipe gives xkmsd the certificate of a root whose
-// key it never sees. The wipe deletes the issuing CA with its key; the new
-// xkmsd makes a new one, and the operator signs its request with the same
-// offline root, which is what clients trust.
 // signingRequests runs `xkmsctl ca requests` until srv answers it. The port
 // answers first as the listener that takes the barrier passphrase and closes
 // before the unsealed server opens it again, so an early call may find no
@@ -159,6 +155,10 @@ func signingRequests(srv *xkmsdtest.Server, trust string) ([]byte, error) {
 	}
 }
 
+// TestOfflineRootSurvivesWipe gives xkmsd the certificate of a root whose
+// key it never sees. The wipe deletes the issuing CA with its key; the new
+// xkmsd makes a new one, and the operator signs its request with the same
+// offline root, which is what clients trust.
 func TestOfflineRootSurvivesWipe(t *testing.T) {
 	root := newOfflineRoot(t)
 	identities := fmt.Sprintf(`    - subject:
