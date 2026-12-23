@@ -105,6 +105,10 @@ type XKMSService struct {
 	// (SetTenantRecords); until then tenants have no record and read as
 	// active.
 	tenantRecords subsystem[TenantRecords]
+	// tenantRecordsPending is set by AwaitTenantRecords and cleared by
+	// SetTenantRecords: while set, the tenant issuers are unknown
+	// (ErrTenantRecordsPending).
+	tenantRecordsPending atomic.Bool
 
 	pinManager    subsystem[qrdbsdk.PINBackend]
 	passwordStore subsystem[*staticpw.DAOStore]
@@ -131,6 +135,9 @@ type XKMSService struct {
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
+	// onSafetyLevel is the host's callback for a key reaching a safety
+	// level (SetOnSafetyLevel); nil when none is set.
+	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.
@@ -138,8 +145,12 @@ type XKMSService struct {
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	cryptoPolicies  subsystem[*policystore.Store]
-	// cryptoPolicyFault is why the crypto policy store could not be built;
-	// nil while it was, or was never asked for.
+	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
+	cryptoPolicyCache cryptoPolicyCache
+	// cryptoPolicyFault is why a configured crypto-policy store could not
+	// be built (SetCryptoPolicyStoreFailed): the key verbs and the crypto
+	// policy calls then refuse rather than run unjudged. nil while it was
+	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
 	devices           subsystem[*devicereg.Registry]
 	peerEvidence      subsystem[*peergate.Collector]
@@ -653,7 +664,28 @@ func (s *XKMSService) TenantService() qrdbsdk.ServiceTenantServicer { return s.t
 
 // SetTenantRecords wires the keeper of the tenants' CA records into the
 // tenant lifecycle. It may run while transports already serve requests.
-func (s *XKMSService) SetTenantRecords(r TenantRecords) { s.tenantRecords.store(r) }
+func (s *XKMSService) SetTenantRecords(r TenantRecords) {
+	s.tenantRecords.store(r)
+	s.tenantRecordsPending.Store(false)
+}
+
+// AwaitTenantRecords declares that SetTenantRecords will run once the
+// daemon has settled whether tenant records resolve tenant issuers (xkmsd
+// wires them after it starts serving). Until then SignCSR,
+// IssueCertificate and the crypto policy checks of the tenant issuers
+// refuse with ErrTenantRecordsPending, and discovery offers no issuer
+// default, rather than take the service-wide CA for an issuer the records
+// may name otherwise. SetTenantRecords, with records or nil, ends the wait.
+func (s *XKMSService) AwaitTenantRecords() { s.tenantRecordsPending.Store(true) }
+
+// tenantRecordsAwaited reports ErrTenantRecordsPending while the tenant
+// records are awaited (AwaitTenantRecords) and not yet wired.
+func (s *XKMSService) tenantRecordsAwaited() error {
+	if s.tenantRecordsPending.Load() {
+		return ErrTenantRecordsPending
+	}
+	return nil
+}
 
 // SetPasswordStoreManager sets the per-tenant password store manager.
 func (s *XKMSService) SetPasswordStoreManager(m *staticpw.TenantPasswordStoreManager) {
@@ -860,6 +892,11 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	// registering both.
 	if err := validateConfiguredBackendNames(config); err != nil {
 		return nil, err
+	}
+	for name, b := range config.Backends {
+		if b == nil {
+			return nil, &ErrBackendLookup{Sentinel: ErrNilBackend, Name: "backend " + validation.SanitizeForLog(name)}
+		}
 	}
 
 	// Resolve the default backend deterministically. A name the caller
@@ -1079,6 +1116,9 @@ func RegisterServiceBackend(name string, backend Backend) error {
 	}
 	if err := validation.ValidateBackendName(name); err != nil {
 		return &ErrBackendNameValidation{Err: err}
+	}
+	if backend == nil {
+		return &ErrBackendLookup{Sentinel: ErrNilBackend, Name: validation.SanitizeForLog(name)}
 	}
 
 	service.mu.Lock()
