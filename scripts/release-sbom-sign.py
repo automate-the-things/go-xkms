@@ -29,11 +29,26 @@ IMAGES = ("xkms-server", "xkms-cli")
 ARCHES = ("amd64", "arm64")
 
 
-def run_ssh(args, payload, subject):
+def failure_reason(stderr, private):
+    """What ssh-keygen said, or a notice in its place if it repeats the key."""
+    reason = " ".join((stderr or b"").decode("utf-8", "replace").split())
+    # Whole key lines and parts of them: ssh-keygen may cut what it repeats.
+    key = "".join(private.split())
+    said = "".join(reason.split())
+    size = min(16, len(key))
+    if size and any(key[start:start + size] in said for start in range(len(key) - size + 1)):
+        return "its message is withheld because it repeats the private key"
+    return reason or "it gave no reason"
+
+
+def run_ssh(args, payload, subject, private=""):
     try:
         result = subprocess.run(["ssh-keygen", *args], input=payload,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=30, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"ssh-keygen for {subject} failed with exit {exc.returncode}: "
+                         f"{failure_reason(exc.stderr, private)}") from None
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"ssh-keygen for {subject} failed: {exc}") from exc
     return result.stdout
@@ -121,7 +136,7 @@ def sign_or_verify(operation, files, version=None, digests=None):
             if operation == "sign":
                 signature = temp / f"signature-{index}"
                 signature.write_bytes(run_ssh(
-                    ["-Y", "sign", "-n", "sbom", "-f", str(key)], data, path))
+                    ["-Y", "sign", "-n", "sbom", "-f", str(key)], data, path, private))
             run_ssh(["-Y", "verify", "-f", str(allowed), "-I", "release",
                      "-n", "sbom", "-s", str(signature)], data, path)
             signatures.append((output, signature))

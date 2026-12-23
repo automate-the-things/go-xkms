@@ -147,6 +147,39 @@ class SigningTests(unittest.TestCase):
                                          public=self.keys[0])
                 self.assertEqual(result.returncode, 2)
 
+    def test_failure_says_why_ssh_keygen_failed(self):
+        self.bom.with_suffix(".json.sig").write_text("not a signature")
+        result = self.run_signer("verify", self.bom, public=self.keys[0])
+        self.assertEqual(result.returncode, 1)
+        # Compared with ssh-keygen's own words, which vary between versions.
+        allowed = self.directory / "allowed"
+        allowed.write_text(f"release {self.keys[0].with_suffix('.pub').read_text()}")
+        direct = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "release",
+                                 "-n", "sbom", "-s", str(self.signature)],
+                                input=self.bom.read_text(), capture_output=True, text=True)
+        self.assertTrue(direct.stderr.strip())
+        self.assertIn(" ".join(direct.stderr.split()), result.stderr)
+
+    def test_failure_never_repeats_the_private_key(self):
+        private = self.keys[0].read_text()
+        tools = self.directory / "bin"
+        tools.mkdir()
+        fake = tools / "ssh-keygen"
+        for complaint in ('cat -- "$key" >&2', 'sed -n 2p "$key" | cut -c 5-40 >&2'):
+            with self.subTest(complaint=complaint):
+                fake.write_text(f'#!/usr/bin/env bash\nkey="${{@: -1}}"\necho refused >&2\n'
+                                f'{complaint}\nexit 255\n')
+                fake.chmod(0o700)
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "sign", str(self.bom)],
+                    env=dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                             RELEASE_SIGNING_KEY=private,
+                             RELEASE_SIGNING_PUBLIC_KEY=self.keys[0].with_suffix(".pub").read_text()),
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("withheld", result.stderr)
+                self.assertNotIn(private.splitlines()[1][4:40], result.stderr)
+
     def test_private_key_is_private_and_removed_on_a_signal(self):
         # The stand-in ssh-keygen records its arguments and the key's mode,
         # then blocks, so the signal arrives while the key file exists.
