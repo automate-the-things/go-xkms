@@ -45,7 +45,22 @@ Write a SunPKCS11 configuration file, for example `xkms-pkcs11.cfg`:
 name = xkms
 library = /usr/local/lib/libxkms_pkcs11.so
 slot = 0
+attributes(generate, CKO_PRIVATE_KEY, CKK_RSA) = {
+  CKA_TOKEN = true
+  CKA_PRIVATE = true
+  CKA_SENSITIVE = true
+  CKA_EXTRACTABLE = false
+  CKA_SIGN = true
+}
+attributes(generate, CKO_PUBLIC_KEY, CKK_RSA) = {
+  CKA_TOKEN = true
+  CKA_VERIFY = true
+}
 ```
+
+The module sets every key usage attribute to false unless the template asks
+for it, so the `attributes` blocks name the ones a signing key needs and keep
+the private key sensitive and unextractable.
 
 ## 3. Put the PIN in the environment
 
