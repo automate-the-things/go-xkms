@@ -403,32 +403,24 @@ func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo
 
 // legacySlotHoldsSelectedCA reports whether cert, read from the KMS
 // service's single tenant-intermediate slot, is the intermediate
-// signingCAInfo selected. The selection is identified by its certificate,
-// else its serial number; a selection with neither is accepted only for
-// the general purpose, the one the slot was provisioned for.
+// signingCAInfo selected. Only the selection's own certificate identifies
+// it: a serial number is chosen by whoever issued the intermediate and two
+// issuers may share one, so a selection without a certificate cannot be
+// shown to be in the slot and is refused, whatever its purpose.
 func legacySlotHoldsSelectedCA(signingCAInfo *entities.SigningCAInfo, cert *x509.Certificate) error {
 	if signingCAInfo.Type != entities.SigningCATypeIntermediate || signingCAInfo.IntermediateCA == nil {
 		return nil
 	}
 	selected := signingCAInfo.IntermediateCA
-	if selected.CertificatePEM != "" {
-		block, _ := pem.Decode([]byte(selected.CertificatePEM))
-		if block == nil {
-			return fmt.Errorf("intermediate %q: certificate PEM does not decode", selected.ID)
-		}
-		if !bytes.Equal(block.Bytes, cert.Raw) {
-			return fmt.Errorf("intermediate %q: the KMS slot holds another certificate", selected.ID)
-		}
-		return nil
+	if selected.CertificatePEM == "" {
+		return fmt.Errorf("intermediate %q: no certificate to match the KMS slot against", selected.ID)
 	}
-	if selected.SerialNumber != "" {
-		if cert.SerialNumber == nil || cert.SerialNumber.String() != selected.SerialNumber {
-			return fmt.Errorf("intermediate %q: the KMS slot holds another serial", selected.ID)
-		}
-		return nil
+	block, _ := pem.Decode([]byte(selected.CertificatePEM))
+	if block == nil {
+		return fmt.Errorf("intermediate %q: certificate PEM does not decode", selected.ID)
 	}
-	if selected.Purpose != "" && selected.Purpose != entities.CAPurposeGeneral {
-		return fmt.Errorf("intermediate %q (%s): the KMS slot cannot be shown to hold it", selected.ID, selected.Purpose)
+	if !bytes.Equal(block.Bytes, cert.Raw) {
+		return fmt.Errorf("intermediate %q: the KMS slot holds another certificate", selected.ID)
 	}
 	return nil
 }
@@ -889,10 +881,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		// docs/SPEC.md publisher-identity: the publisher key is held in the
-		// KMS or a hardware token. The CA issues the profile only for a
-		// bound keystore key (ca.ErrPublisherResidencyRequired), and a
-		// finalize request carries no evidence naming one, so the order is
-		// refused here, before it moves, and stays ready.
+		// KMS or a hardware token. A finalize request carries no evidence
+		// naming one, and the CA's generic signing refuses the profile
+		// (ca.ErrPublisherProfileRefused), so the order is refused here,
+		// before it moves, and stays ready.
 		writeError(w, common.Unauthorized(errPublisherResidencyUnproved.Error()))
 		return
 	}
@@ -1068,7 +1060,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// The purpose follows the challenge that validated the order, never the
 	// identifier type: device-attest-01 also validates a permanent
 	// identifier, and its device identity is not an EK certificate.
-	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, signingPurpose(isEndorse01, publisherName != ""))
+	purpose := entities.CAPurposeGeneral
+	if isEndorse01 {
+		purpose = entities.CAPurposeTPMEndorsement
+	}
+	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
 	if err != nil {
 		s.logger.Error("Failed to resolve tenant signing CA",
 			"error", err, "account_id", account.ID, "tenant_id", account.TenantID)
@@ -1274,13 +1270,6 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			signOpts.Subject = &ca.Subject{}
 			signOpts.SANS = &ca.SubjectAlternativeNames{URIs: []string{svid.String()}}
 		}
-		// A publisher certificate names the order's one DNS name, as its
-		// common name and its one dNSName (matchesIdentifier held the CSR to
-		// that name); the publisher profile refuses any other name.
-		if publisherName != "" {
-			signOpts.Profile = ca.ProfileNamePublisher
-			signOpts.PublisherDNSName = publisherName
-		}
 
 		// Execute pre-sign extension hooks and append returned extensions to signOpts.
 		if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
@@ -1362,11 +1351,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	if ekIssuerCert != nil {
 		verifyIssuer = ekIssuerCert
 	}
-	verify := s.verifyIssued
-	if publisherName != "" {
-		verify = s.verifyIssuedPublisher
-	}
-	if err := verify(cert, verifyIssuer); err != nil {
+	if err := s.verifyIssued(cert, verifyIssuer); err != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to verify certificate"))
 		return
 	}

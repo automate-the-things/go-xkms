@@ -44,8 +44,8 @@ func setupPublisherService(t *testing.T) *RestService {
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
 	setCAWithLint(t, service, newSVIDRootCA(t), linter.PrivatePKIConfig())
-	// Both http-01 and dns-01 can be offered for a dns name, so a publisher
-	// order's dns-01-only offer is the order's own doing.
+	// Both http-01 and dns-01 are offered for a dns name; the finalize gate
+	// tests mark one of them valid themselves.
 	pass := func(*net.Resolver, common.CertificateAuthority, string, string, string, string) error { return nil }
 	service.challengeMap[common.ChallengeTypeHTTP01] = pass
 	service.challengeMap[common.ChallengeTypeDNS01] = pass
@@ -54,6 +54,26 @@ func setupPublisherService(t *testing.T) *RestService {
 
 func publisherOrderRequest(identifiers ...entities.ACMEIdentifier) NewOrderRequest {
 	return NewOrderRequest{Profile: ca.ProfileNamePublisher, Identifiers: identifiers}
+}
+
+// storedPublisherOrder creates an order for publisherTestName through
+// newOrder, which refuses the publisher profile, and then names the
+// profile on the stored order: the finalize gate is tested against an
+// order no client can create today.
+func storedPublisherOrder(t *testing.T, service *RestService, key *TestKey, account *entities.ACMEAccount) uint64 {
+	t.Helper()
+	resp := postNewOrder(t, service, key, account, NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{dnsIdentifier(publisherTestName)},
+	})
+	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+	orderID := orderIDFromLocation(t, resp)
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	order, err := orderDAO.Get(context.Background(), orderID)
+	require.NoError(t, err)
+	order.Profile = ca.ProfileNamePublisher
+	require.NoError(t, orderDAO.Save(context.Background(), order))
+	return orderID
 }
 
 // orderAuthzs reads back the authorizations of order orderID.
@@ -101,7 +121,9 @@ func validatePublisherOrder(t *testing.T, service *RestService, accountID, order
 	require.NoError(t, orderDAO.Save(ctx, order))
 }
 
-func TestDirectoryHandler_ListsPublisherProfile(t *testing.T) {
+// TestDirectoryHandler_OmitsPublisherProfile: finalize cannot issue a
+// publisher certificate yet, so discovery does not offer the profile.
+func TestDirectoryHandler_OmitsPublisherProfile(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -111,37 +133,21 @@ func TestDirectoryHandler_ListsPublisherProfile(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code)
 	var directory common.Directory
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&directory))
-	assert.Contains(t, directory.Meta.Profiles, ca.ProfileNamePublisher)
+	assert.NotContains(t, directory.Meta.Profiles, ca.ProfileNamePublisher)
+	assert.Contains(t, directory.Meta.Profiles, ca.ProfileNameX509SVID, "other profiles are still offered")
 }
 
-func TestPublisherOrder_OffersOnlyDNS01(t *testing.T) {
-	service := setupPublisherService(t)
-	key, account := svidAccount(t, service, "")
-
-	resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
-	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-
-	order, authzs := orderAuthzs(t, service, account.ID, orderIDFromLocation(t, resp))
-	assert.Equal(t, ca.ProfileNamePublisher, order.Profile)
-	assert.Equal(t, common.StatusPending, order.Status)
-	require.Len(t, authzs, 1)
-	require.NotEmpty(t, authzs[0].Challenges)
-	for _, challenge := range authzs[0].Challenges {
-		assert.Equal(t, common.ChallengeTypeDNS01, challenge.Type)
-	}
-}
-
-func TestPublisherOrder_NewOrderRefusals(t *testing.T) {
+// TestPublisherOrder_NewOrderRefused: a publisher newOrder, for a name the
+// profile would accept or not, is invalidProfile before any authorization
+// exists, so no client provisions DNS for a certificate it cannot obtain.
+func TestPublisherOrder_NewOrderRefused(t *testing.T) {
 	tests := []struct {
 		name        string
 		identifiers []entities.ACMEIdentifier
-		errType     string
 	}{
-		{"no identifier", nil, "malformed"},
-		{"two names", []entities.ACMEIdentifier{dnsIdentifier("a.example.com"), dnsIdentifier("b.example.com")}, "malformed"},
-		{"an IP address", []entities.ACMEIdentifier{{Type: common.AuthzTypeIP, Value: "192.0.2.1"}}, "malformed"},
-		{"a wildcard", []entities.ACMEIdentifier{dnsIdentifier("*.example.com")}, "rejectedIdentifier"},
-		{"an upper-case name", []entities.ACMEIdentifier{dnsIdentifier("Pkg.example.com")}, "malformed"},
+		{"one canonical name", []entities.ACMEIdentifier{dnsIdentifier(publisherTestName)}},
+		{"two names", []entities.ACMEIdentifier{dnsIdentifier("a.example.com"), dnsIdentifier("b.example.com")}},
+		{"a wildcard", []entities.ACMEIdentifier{dnsIdentifier("*.example.com")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,8 +155,9 @@ func TestPublisherOrder_NewOrderRefusals(t *testing.T) {
 			key, account := svidAccount(t, service, "")
 
 			resp := postNewOrder(t, service, key, account, publisherOrderRequest(tt.identifiers...))
-			require.NotEqual(t, http.StatusCreated, resp.Code)
-			assert.Contains(t, resp.Body.String(), tt.errType)
+			require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), "invalidProfile")
+			assert.Empty(t, resp.Header().Get("Location"), "no order is created")
 		})
 	}
 }
@@ -164,12 +171,10 @@ func TestPublisherOrder_FinalizeRefusesUnprovedResidency(t *testing.T) {
 	service := setupPublisherService(t)
 	key, account := svidAccount(t, service, "")
 
-	resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
-	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-	orderID := orderIDFromLocation(t, resp)
+	orderID := storedPublisherOrder(t, service, key, account)
 	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
 
-	resp = postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
 		Subject:  pkix.Name{CommonName: publisherTestName},
 		DNSNames: []string{publisherTestName},
 	})
@@ -185,12 +190,10 @@ func TestPublisherOrder_FinalizeRefusesWithoutDNS01(t *testing.T) {
 	service := setupPublisherService(t)
 	key, account := svidAccount(t, service, "")
 
-	resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
-	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-	orderID := orderIDFromLocation(t, resp)
+	orderID := storedPublisherOrder(t, service, key, account)
 	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeHTTP01)
 
-	resp = postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
 		Subject:  pkix.Name{CommonName: publisherTestName},
 		DNSNames: []string{publisherTestName},
 	})
@@ -214,12 +217,10 @@ func TestPublisherOrder_FinalizeRefusesOtherNames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := setupPublisherService(t)
 			key, account := svidAccount(t, service, "")
-			resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
-			require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-			orderID := orderIDFromLocation(t, resp)
+			orderID := storedPublisherOrder(t, service, key, account)
 			validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
 
-			resp = postFinalize(t, service, key, account, orderID, tt.template)
+			resp := postFinalize(t, service, key, account, orderID, tt.template)
 			require.NotEqual(t, http.StatusOK, resp.Code, resp.Body.String())
 
 			order, _ := orderAuthzs(t, service, account.ID, orderID)
@@ -234,12 +235,10 @@ func TestPublisherOrder_FinalizeRefusesOtherNames(t *testing.T) {
 func TestPublisherOrder_FinalizeRefusesCorrectableCSRAndStaysReady(t *testing.T) {
 	service := setupPublisherService(t)
 	key, account := svidAccount(t, service, "")
-	resp := postNewOrder(t, service, key, account, publisherOrderRequest(dnsIdentifier(publisherTestName)))
-	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-	orderID := orderIDFromLocation(t, resp)
+	orderID := storedPublisherOrder(t, service, key, account)
 	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
 
-	resp = postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: publisherTestName},
 	})
 	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())

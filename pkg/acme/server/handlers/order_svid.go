@@ -33,9 +33,13 @@ import (
 // the description the directory publishes in meta.profiles
 // (draft-aaron-acme-profiles). An order that names no profile is issued as
 // before.
+//
+// The publisher profile is not listed: finalize cannot yet verify that a
+// publisher key is KMS- or hardware-resident (docs/SPEC.md
+// publisher-identity), so no client is asked to provision DNS for a
+// certificate it cannot obtain, and newOrder refuses it as invalidProfile.
 var orderProfiles = map[string]string{
-	ca.ProfileNamePublisher: "Publisher certificate: one DNS name proven by dns-01, codeSigning; it states only that its holder controlled the name",
-	ca.ProfileNameX509SVID:  "X.509-SVID for a tenant service: one spiffe identifier, spiffe://<tenant>/svc/<name>, ordered by an account bound to that tenant",
+	ca.ProfileNameX509SVID: "X.509-SVID for a tenant service: one spiffe identifier, spiffe://<tenant>/svc/<name>, ordered by an account bound to that tenant",
 }
 
 var (

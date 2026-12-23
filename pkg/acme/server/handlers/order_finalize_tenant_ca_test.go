@@ -340,8 +340,30 @@ func TestTenantIssuerCertificate_LegacySlotMustHoldSelectedIntermediate(t *testi
 			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
 		},
 		{
+			// selfSignedCertDER gives every certificate serial 1, so the
+			// serial matches the slot while the certificate is another one.
+			name:     "code-signing selected by the slot certificate's serial alone",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning, SerialNumber: "1"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
 			name:     "general intermediate with nothing to compare",
 			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "general intermediate selected by the slot certificate's serial alone",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, SerialNumber: "1"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "general intermediate selected by an undecodable certificate",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, CertificatePEM: "not a pem"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "slot holds the selected general intermediate",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, CertificatePEM: pemOf(generalDER)},
 			slotKey:  generalKey, slotDER: generalDER, wantErr: false,
 		},
 	}

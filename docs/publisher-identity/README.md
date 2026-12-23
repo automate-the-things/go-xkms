@@ -13,21 +13,22 @@ A publisher certificate for a DNS name is issued only after a DNS-01 challenge f
 
 ## The publisher order
 
-An ACME client orders a publisher certificate with the newOrder profile `publisher` (draft-aaron-acme-profiles); the directory lists it in `meta.profiles`.
+The newOrder profile `publisher` (draft-aaron-acme-profiles) is defined but not offered yet: no issuance path can show that the CSR key is held in a KMS backend or a hardware token. Until it can, the directory leaves `publisher` out of `meta.profiles`, newOrder refuses it (`invalidProfile`) before any authorization exists, and no publisher certificate is issued, so no client provisions DNS for a certificate it cannot obtain.
 
-- **The order** names exactly one `dns` identifier in canonical form: lower case, no trailing dot, no wildcard. Anything else is refused (`malformed`, or `rejectedIdentifier` for a wildcard).
-- **The challenge**: the order's authorization offers `dns-01` only. When `dns-01` cannot be offered, the order is refused. The server only reads the `_acme-challenge` TXT record, so the publisher may serve it from any DNS provider.
-- **Finalize** refuses (`unauthorized`) unless every authorization of the order is valid for that name and was validated by `dns-01` and by no other challenge type. The CSR must name that DNS name and nothing else.
-- **The certificate** is issued under the `publisher` certificate profile (`pkg/ca/profile_publisher.go`):
+- **The order**, once offered, names exactly one `dns` identifier in canonical form: lower case, no trailing dot, no wildcard.
+- **The challenge** is `dns-01`. The server only reads the TXT record at the absolute name `_acme-challenge.<name>.` (with the trailing dot, so no resolver search domain is tried), so the publisher may serve it from any DNS provider.
+- **Finalize** of an order naming the `publisher` profile refuses (`unauthorized`) unless every authorization of the order is valid for that name and was validated by `dns-01` and by no other challenge type. The CSR must name that DNS name and nothing else and meet the profile's rules (`badCSR` otherwise). Even then finalize refuses (`unauthorized`) for want of residency evidence, and the order stays `ready`.
+- **The certificate profile** `publisher` (`pkg/ca/profile_publisher.go`):
   - Key usage digitalSignature, extended key usage codeSigning; not a CA.
   - The subject is the DNS name as its one common name; the issued certificate adds the tenant as its organizational unit.
   - Exactly one dNSName, equal to the common name, and no other subject alternative name. A requested name of any other type is refused, including one the parsed CSR would drop.
   - Lifetime: 365 days by default, 460 at most.
   - The key algorithm is the CSR's and the signature algorithm the issuing CA's. The profile fixes neither.
-- **Verification**: before delivery the server checks that the certificate chains to the CA that signed it, for the codeSigning usage, and that the global CA's revocation store reports it unrevoked.
-- **Generic issuance** (SignCSR on REST, gRPC and MCP) refuses the `publisher` profile: only ACME finalize, after `dns-01`, reaches it.
+- **Generic issuance** (SignCSR on REST, gRPC and MCP, and the CA's signing API) refuses the `publisher` profile, by name in any case and by alias (`403`, `PermissionDenied`, `forbidden`). No caller can name the DNS name it claims to control: only an issuance path that consumes a validated `dns-01` authorization will apply the profile.
+- **Tenant intermediates**: when a KMS service holds a single tenant-intermediate slot, issuance under a tenant intermediate is refused unless the slot holds exactly the selected intermediate's certificate. A serial number alone, or a selection with no certificate, is refused.
 
 Not yet in place (later slices of this row):
 
-- the key-residency check: a KMS backend key or a hardware-token attestation, never a key file. Until it exists, finalize refuses every publisher order (`unauthorized`) and the order stays `ready`;
+- the key-residency check: a KMS backend key or a hardware-token attestation, never a key file, and the issuance path that consumes the `dns-01` authorization and applies the `publisher` profile; then the directory offers the profile;
+- verification before delivery that the certificate chains to its issuer for codeSigning and is unrevoked;
 - revocation refusing every package signed from the revocation time.

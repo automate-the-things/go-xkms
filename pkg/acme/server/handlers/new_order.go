@@ -93,16 +93,6 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A publisher order names one canonical DNS name and is proven by dns-01
-	// only (SPEC row publisher-identity).
-	isPublisher := req.Profile == ca.ProfileNamePublisher
-	if isPublisher {
-		if _, err := publisherIdentifier(req.Identifiers); err != nil {
-			writeError(w, publisherOrderProblem(err))
-			return
-		}
-	}
-
 	isSVID := req.Profile == ca.ProfileNameX509SVID
 	if isSVID {
 		if err := s.authorizeSVIDOrder(ctx, account, req.Identifiers); err != nil {
@@ -221,12 +211,6 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, common.ServerInternal("Failed to create authorization challenge"))
 			return
-		}
-		if isPublisher {
-			if challenges, err = publisherChallenges(challenges); err != nil {
-				writeError(w, publisherOrderProblem(err))
-				return
-			}
 		}
 
 		// Save authorization
