@@ -5718,6 +5718,10 @@ integration-test-threshold-ca:
 integration-test-dispersal-key-provider:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration pkcs11 $(BUILD_TAGS))' ./test/integration/dispersal-key-provider/... -timeout 10m,integration-test-dispersal-key-provider)
 
+.PHONY: integration-test-cca-evidence
+## integration-test-cca-evidence: Run the Arm CCA evidence suite: a recorded token verifies and yields the realm measurement as measured, a broken chain is refused (runs in devcontainer)
+integration-test-cca-evidence:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/cca-evidence/... -timeout 10m,integration-test-cca-evidence)
 
 # ------------------------------------------------------------------
 # Developer backend server (xkms-server reachable from host)
