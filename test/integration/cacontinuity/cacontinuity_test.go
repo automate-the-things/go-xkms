@@ -40,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -47,15 +48,18 @@ import (
 )
 
 const (
-	// xkmsdTags builds xkmsd with the PKCS#11 backend compiled in; the TPM
-	// and AWS KMS backends need no tag.
-	xkmsdTags = "codec_cbor codec_json codec_msgpack pkcs11"
+	// xkmsdTags builds xkmsd with the PKCS#11 and AWS KMS backends compiled
+	// in; the TPM backend needs no tag.
+	xkmsdTags = "codec_cbor codec_json codec_msgpack pkcs11 awskms"
 
 	// acceptTimeout bounds the wait for a new server to answer a client.
 	acceptTimeout = time.Minute
 
 	// commandTimeout bounds one run of xkmsctl.
 	commandTimeout = 30 * time.Second
+
+	// logTail is the number of lines of xkmsd's log a failed case prints.
+	logTail = 200
 
 	// leafName is the DNS name of the leaf issued before the wipe.
 	leafName = "before-the-wipe.example.com"
@@ -114,10 +118,11 @@ func caSection(identities string, selected int, pin string) string {
 // itself and whose key is the entry key of its keys. There is no
 // intermediate: without a pin xkmsd builds the CA from the issuing identity
 // alone, so a root above a selected intermediate would not exist before the
-// first pin is known.
+// first pin is known. AWS KMS keeps the key under an alias made of the root's
+// common name, and an alias has no spaces.
 func rootCA(key string) func(pin string) string {
 	identity := fmt.Sprintf(`    - subject:
-        cn: "Continuity Root CA"
+        cn: "continuity-root-ca"
         organization: "XKMS Tests"
       valid: 10
       is-root: true
@@ -155,7 +160,12 @@ func proveContinuity(t *testing.T, section func(pin string) string, rootBackend 
 
 	second, err := first.Recreate(xkmsdtest.WithCA(section(pinOf(t, oldRoot))))
 	require.NoError(t, err, "xkmsd must start again under the pin of its first root")
-	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("log of the xkmsd started after the wipe:\n%s", second.LogTail(logTail))
+		}
+		require.NoError(t, second.Close())
+	})
 
 	newRoot, newIssuers := splitBundle(t, second.CAFile)
 	require.Equal(t, oldRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo,
@@ -181,6 +191,30 @@ func proveContinuity(t *testing.T, section func(pin string) string, rootBackend 
 		Intermediates: intermediates,
 	})
 	require.NoError(t, err, "the leaf issued before the wipe must verify against the new server's root")
+}
+
+// sealedCredential returns the configuration by which xkmsd keeps the secret
+// of a backend as the credential called name, under its barrier in the data
+// directory, and the option that submits value to each new deployment before
+// it configures that backend. It follows the backends section.
+func sealedCredential(name, value string) (section string, seed xkmsdtest.Option) {
+	section = `backend_pin:
+  strategy: sealed
+credentials:
+  seal_strategy: barrier
+`
+	return section, xkmsdtest.WithSeed(`backends:
+  software:
+    enabled: true
+    path: data/software
+`+section, func(srv *xkmsdtest.Server) error {
+		out, err := xkmsctl(srv, srv.URL, srv.CAFile,
+			"credential", "submit", "--name", name, "--value", value)
+		if err != nil {
+			return fmt.Errorf("xkmsctl credential submit: %w\n%s", err, out)
+		}
+		return nil
+	})
 }
 
 // keepTrustFile copies the CA bundle a client of srv trusts to a place no
@@ -258,13 +292,10 @@ func issueLeaf(t *testing.T, srv *xkmsdtest.Server) (leaf *x509.Certificate, cha
 func requireAccepted(t *testing.T, srv *xkmsdtest.Server, trust string) {
 	t.Helper()
 	for _, transport := range []string{"rest", "grpc"} {
-		var out []byte
-		var err error
-		require.Eventually(t, func() bool {
-			out, err = xkmsctl(srv, srv.URLs[transport], trust, "ca", "bundle")
-			return err == nil
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			out, err := xkmsctl(srv, srv.URLs[transport], trust, "ca", "bundle")
+			assert.NoError(c, err, "%s", out)
 		}, acceptTimeout, 250*time.Millisecond, "a client with the trust file %s must accept the %s listener", trust, transport)
-		require.NoError(t, err, "%s", out)
 	}
 }
 
