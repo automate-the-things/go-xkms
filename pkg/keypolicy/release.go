@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -74,17 +75,20 @@ type ReleaseCondition struct {
 	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
 
 	// legacyLaunch is the launch_measurements array as it was read when it
-	// was stored in the old {name, digest} form, nil otherwise. While
-	// LaunchMeasurements still holds what it decodes to, the condition
-	// encodes it back as read, so a stored record re-encodes to its stored
-	// bytes and a guarded write of it compares equal.
+	// was stored in the old {name, digest} form, nil otherwise.
 	legacyLaunch json.RawMessage
 
 	// legacyZeroAge reports that max_evidence_age_seconds was read as an
 	// explicit 0, as the store wrote it before the field had omitempty.
-	// While MaxEvidenceAgeSeconds is still 0, the condition encodes it back,
-	// so the stored record re-encodes to its stored bytes.
 	legacyZeroAge bool
+
+	// stored is the condition's JSON as it was read, for a condition in an
+	// old form or read from the store in bytes this build would not write,
+	// nil otherwise. While the condition
+	// still holds what it decodes to, it encodes back to these bytes, so a
+	// guarded write of a stored record compares equal to it whatever build
+	// wrote the record.
+	stored json.RawMessage
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
@@ -112,48 +116,67 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	c.LaunchMeasurements, c.legacyLaunch = digests, nil
+	c.LaunchMeasurements, c.legacyLaunch, c.stored = digests, nil, nil
 	if legacy {
 		c.legacyLaunch = slices.Clone(doc.LaunchMeasurements)
+	}
+	if legacy || c.legacyZeroAge {
+		c.stored = slices.Clone(data)
 	}
 	return nil
 }
 
-// MarshalJSON encodes the condition with its launch measurements as bare
-// base64 digests, except a condition read in the old form whose launch
-// measurements are unchanged: those are encoded as they were read. A
-// condition read with an explicit zero evidence age, still zero, encodes
-// it back.
+// MarshalJSON encodes a condition that keeps its stored bytes as those
+// bytes while it is unchanged, and any other in the current form, its
+// launch measurements as bare base64 digests. A changed
+// condition that still holds the launch measurements of the old form, or
+// the explicit zero evidence age, encodes those as they were read: both
+// release nothing, and must not read back as a condition that does.
 func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
+	if c.unchanged() {
+		return slices.Clone(c.stored), nil
+	}
 	type plain ReleaseCondition
-	p := plain(c)
-	zeroAge := c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0
-	if zeroAge {
-		p.MaxEvidenceAgeSeconds = 1 // a placeholder the stored 0 replaces
+	oldLaunch, zeroAge := c.legacyLaunchUnchanged(), c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0
+	if !oldLaunch && !zeroAge {
+		return json.Marshal(plain(c))
 	}
-	enc, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
+	doc := struct {
+		plain
+		LaunchMeasurements    any    `json:"launch_measurements,omitempty"`
+		MaxEvidenceAgeSeconds *int64 `json:"max_evidence_age_seconds,omitempty"`
+	}{plain: plain(c)}
+	if oldLaunch {
+		doc.LaunchMeasurements = c.legacyLaunch
+	} else if len(c.LaunchMeasurements) > 0 {
+		doc.LaunchMeasurements = c.LaunchMeasurements
 	}
-	if zeroAge {
-		// The field is the last that can hold this text: min_tcb, the only
-		// earlier object, precedes it, and later fields are strings.
-		key := []byte(`"max_evidence_age_seconds":1`)
-		if i := bytes.LastIndex(enc, key); i >= 0 {
-			enc[i+len(key)-1] = '0'
-		}
+	if zeroAge || c.MaxEvidenceAgeSeconds != 0 {
+		doc.MaxEvidenceAgeSeconds = &c.MaxEvidenceAgeSeconds
 	}
-	if !c.legacyLaunchUnchanged() {
-		// A list read in the current form, or changed since it was read
-		// in the old one, is written in the current form.
-		return enc, nil
+	return json.Marshal(doc)
+}
+
+// unchanged reports whether the condition has its stored bytes and still
+// holds what they decode to.
+func (c ReleaseCondition) unchanged() bool {
+	if c.stored == nil {
+		return false
 	}
-	current, err := json.Marshal(c.LaunchMeasurements)
-	if err != nil {
-		return nil, err
+	var read ReleaseCondition
+	return json.Unmarshal(c.stored, &read) == nil && c.equal(&read)
+}
+
+// equal reports whether c and o are the same condition, in the same stored
+// form of its launch measurements and evidence age; the bytes either was
+// read from do not count.
+func (c *ReleaseCondition) equal(o *ReleaseCondition) bool {
+	if c == nil || o == nil {
+		return c == o
 	}
-	key := `"launch_measurements":`
-	return bytes.Replace(enc, []byte(key+string(current)), []byte(key+string(c.legacyLaunch)), 1), nil
+	a, b := *c, *o
+	a.stored, b.stored = nil, nil
+	return reflect.DeepEqual(a, b)
 }
 
 // legacyLaunchUnchanged reports whether the condition was read with launch

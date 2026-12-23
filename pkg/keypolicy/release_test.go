@@ -19,8 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -681,7 +679,7 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	got, found, err := s.Load(context.Background(), "acme", "software", "k")
 	require.NoError(t, err, "a record a later version wrote still loads")
 	require.True(t, found)
-	assert.Equal(t, validCondition(), got.Policy.Release)
+	assert.True(t, validCondition().equal(got.Policy.Release), "the condition loaded is the one stored: %+v", got.Policy.Release)
 }
 
 // legacyEntity writes a key-policy record as the store wrote it before
@@ -865,36 +863,9 @@ func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
 	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
 }
 
-// MarshalJSON writes a stored zero evidence age back by patching the last
-// "max_evidence_age_seconds":1 in the encoding. That holds while every
-// field encoded after it is text, which JSON escapes so it cannot hold the
-// key, and every object field that could hold it as a key comes before it.
-// A field added or moved against that order fails here.
-func TestReleaseCondition_FieldOrderKeepsTheZeroAgePatchSound(t *testing.T) {
-	typ := reflect.TypeFor[ReleaseCondition]()
-	after := false
-	for i := range typ.NumField() {
-		f := typ.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "max_evidence_age_seconds" {
-			after = true
-			continue
-		}
-		if !after {
-			continue
-		}
-		kind := f.Type.Kind()
-		if kind == reflect.Slice {
-			kind = f.Type.Elem().Kind()
-		}
-		assert.Equal(t, reflect.String, kind, "field %s after max_evidence_age_seconds must encode as text", f.Name)
-	}
-	require.True(t, after, "the condition encodes max_evidence_age_seconds")
-
-	// A TCB component named as the key, encoded before the field, is left.
+// A stored zero evidence age encodes back beside a TCB component that has
+// the field's name.
+func TestReleaseCondition_ZeroAgeLeavesATCBComponentOfItsName(t *testing.T) {
 	var c ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
 		`"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0,"min_root_class":"virtual"}`), &c))
