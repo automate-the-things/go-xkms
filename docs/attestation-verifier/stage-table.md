@@ -25,14 +25,22 @@ The entry's measurement says where the event is and what it must be:
   quote (SHA-256, SHA-384, ...), exactly one digest per bank.
 - **A stage only the hardware root vouches for** (a boot ROM, say) has a
   measurement with no key. Its digest is optional. The Verifier never
-  reports such a stage as measured: its claim is `endorsed` and names the
-  passing report of the hardware root (the EK chain, the Android key
-  attestation, or the attestation-key chain to your `ak-root`
-  endorsements), or `absent` when the appraisal holds no such report.
+  reports such a stage as measured. Its claim is `endorsed` only with a
+  verified hardware report that binds that stage to the device, and no
+  check of this release verifies one: a passing EK or attestation-key
+  chain certifies the TPM, not what its boot ROM ran. Such a stage is
+  therefore `absent`, and its layer does not affirm.
+
+Upload refuses an entry the Verifier cannot place: a measurement keyed by
+anything but a register (an OID or a UUID, say), and two entries naming the
+same register and position, in one layer or two.
 
 The table must also carry the final PCR values, as every reference document
-does: they are still compared after the stages, so a table can only add
-reasons to refuse a quote.
+does, in at least one bank that holds both the entries' digests and the
+final value of every register they name; upload refuses a table no bank can
+appraise. The final values are compared whether or not the stages could be
+judged, so a table can only add reasons to refuse a quote, and a final
+value the quote proves wrong refuses it even without an event log.
 
 ## How the Verifier reads it
 
@@ -55,13 +63,15 @@ reasons to refuse a quote.
    - `endorsed` or `absent`: a stage with no register, as above.
 5. The signed results gain a `firmware` result, between `hardware` and
    `boot`, only when there are firmware stage claims. Each lists its stages
-   under `basis.stages`. An appraisal against a document without stages
+   under `basis.stages`. The firmware result rests on the quote, the event
+   log and the baseline; a container launch log's check stays in the boot
+   result. The stage lists reach the CLI over every transport. An appraisal against a document without stages
    gets the same two results as before.
 
 `xkmsctl attestation appraise` prints one line per stage, for example:
 
 ```
-Firmware stage boot-rom: endorsed by ak-certificate (sha256 b0b0...)
+Firmware stage boot-rom: absent
 Firmware stage trusted-firmware: measured at PCR 0 event 1 (sha256 0202...)
 Firmware event at PCR 0 event 2: unlisted (sha256 0e0e...)
 Boot stage kernel: measured at PCR 4 event 0 (sha256 0404...)
