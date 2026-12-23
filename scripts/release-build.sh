@@ -31,7 +31,9 @@ export SOURCE_DATE_EPOCH
 checkout=$(pwd -P)
 SOURCE_DATE_EPOCH=$(git -c safe.directory="$checkout" log -1 --format=%ct)
 commit=$(git -c safe.directory="$checkout" rev-parse HEAD)
-version=$(<VERSION)
+# A per-push release tag is ahead of the VERSION file, so its caller names the
+# version.
+version=${RELEASE_VERSION:-$(<VERSION)}
 [[ -n "$version" ]]
 build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 

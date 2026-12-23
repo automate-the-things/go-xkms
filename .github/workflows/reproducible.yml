@@ -9,6 +9,10 @@ on:
         description: JSON runner selector
         required: true
         type: string
+      version:
+        description: Version to build, without the leading v. Empty builds the VERSION file's.
+        type: string
+        default: ''
       test-clock:
         type: boolean
         default: false
@@ -56,6 +60,7 @@ jobs:
           LEG: ${{ matrix.leg }}
           ARCH: ${{ matrix.arch }}
           VARIANT: ${{ matrix.variant }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           tools="$GITHUB_WORKSPACE/.release-tools/scripts"
@@ -87,6 +92,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/repro-dist"
             if CID=$(docker create -w "$source_path" --hostname "$host" \
                  -e REPRO_BUILD_USER="$builder" -e TZ="$zone" -e REPRO_UMASK="$mask" \
+                 -e RELEASE_VERSION="$RELEASE_VERSION" \
                  -e GOPRIVATE="${GOPRIVATE:-}" \
                  -e GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}" \
                  -e GIT_CONFIG_KEY_0="${GIT_CONFIG_KEY_0:-}" \
@@ -108,7 +114,7 @@ jobs:
             fi
           done
 
-          version=$(<VERSION)
+          version=${RELEASE_VERSION:-$(<VERSION)}
           suffix=
           [[ "$VARIANT" != fips ]] || suffix=-fips
           for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
@@ -170,12 +176,13 @@ jobs:
         working-directory: source-${{ matrix.leg }}/sdk/ts
         env:
           LEG: ${{ matrix.leg }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
           export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          version=$(<../../VERSION)
+          version=${RELEASE_VERSION:-$(<../../VERSION)}
           bash "$GITHUB_WORKSPACE/.release-tools/scripts/release-sdk-pack.sh" "$version" "$RUNNER_TEMP/repro-handoff/assets"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,6 +240,7 @@ jobs:
         env:
           LEG: ${{ matrix.leg }}
           IMAGE: ${{ matrix.image }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
@@ -241,7 +249,7 @@ jobs:
           epoch=$(git log -1 --format=%ct)
           commit=$(git rev-parse HEAD)
           date=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
-          version=$(<VERSION)
+          version=${RELEASE_VERSION:-$(<VERSION)}
           if [[ "$IMAGE" == server ]]; then file=Dockerfile.release; else file=Dockerfile.cli; fi
 
           # Recovery dispatches may build an older tag that predates the
@@ -336,11 +344,14 @@ jobs:
           if-no-files-found: error
 
       - name: Require byte-identical assets and checksums
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          version=${RELEASE_VERSION:-$(<VERSION)}
           bash .release-tools/scripts/repro-compare_test.sh
           bash .release-tools/scripts/repro-collect_test.sh
-          bash .release-tools/scripts/repro-collect.sh "$RUNNER_TEMP/repro-download" "$(<VERSION)" "$RUNNER_TEMP/repro-verified"
+          bash .release-tools/scripts/repro-collect.sh "$RUNNER_TEMP/repro-download" "$version" "$RUNNER_TEMP/repro-verified"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: inputs.test-clock
