@@ -26,6 +26,10 @@ const (
 	// LayerHardware is the device identity: the endorsement and
 	// attestation-key chains (TPM) or the key attestation chain (Android).
 	LayerHardware Layer = "hardware"
+	// LayerFirmware is the firmware stages a stage table names. It has a
+	// result only when the appraisal made firmware stage claims; it rests
+	// on the same quote, event log and baseline as the boot layer.
+	LayerFirmware Layer = "firmware"
 	// LayerBoot is the measured boot: the signed quote, the event log and
 	// the reference-value baseline.
 	LayerBoot Layer = "boot"
@@ -47,6 +51,8 @@ type Basis struct {
 	BaselineSource  string                     `json:"baseline-source,omitempty"`
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
+	// Stages are the layer's stage claims, when a stage table named any.
+	Stages appraisal.StageList `json:"stages,omitempty"`
 }
 
 // Result is one layer's attestation result, the JWS payload the Issuer
@@ -153,19 +159,35 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 		})
 	}
 	if checks := layerChecks(ar, LayerBoot); len(checks) > 0 {
-		v := TrustVector{
-			InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
-			Executables: judge(checks, appraisal.AppraisalCheckEventLog,
-				appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
-			Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
+		// The firmware stages rest on the boot layer's evidence, so they
+		// have a result of their own only when the appraisal made them:
+		// an appraisal without stage claims keeps its two results.
+		if len(ar.FirmwareStages) > 0 {
+			out = append(out, measuredResult(ar, LayerFirmware, class, checks, ar.FirmwareStages))
 		}
-		out = append(out, Result{
-			Layer: LayerBoot, Class: class, TrustVector: v, Status: v.Status(),
-			Basis: Basis{
-				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
-				Signer: ar.Signer, BaselineSource: ar.BaselineSource,
-			},
-		})
+		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages))
 	}
 	return out
+}
+
+// measuredResult is the result of a measured layer: the quote, the event
+// log and the baseline, with the layer's stage claims. A stage that is
+// unlisted or absent keeps the layer's executables from affirming.
+func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, checks []appraisal.AppraisalCheck, stages appraisal.StageList) Result {
+	v := TrustVector{
+		InstanceIdentity: judge(checks, appraisal.AppraisalCheckQuote),
+		Executables: judge(checks, appraisal.AppraisalCheckEventLog,
+			appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
+		Configuration: judge(checks, appraisal.AppraisalCheckBaseline),
+	}
+	if !stages.Affirms() && v.Executables == ValueAffirming {
+		v.Executables = ValueWarning
+	}
+	return Result{
+		Layer: layer, Class: class, TrustVector: v, Status: v.Status(),
+		Basis: Basis{
+			Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
+			Signer: ar.Signer, BaselineSource: ar.BaselineSource, Stages: stages,
+		},
+	}
 }
