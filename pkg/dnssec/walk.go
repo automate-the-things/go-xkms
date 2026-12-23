@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/miekg/dns"
@@ -86,6 +87,10 @@ type walkResult struct {
 type lookupState struct {
 	queries int
 	depth   int
+	// redirections are the CNAME records followed in the whole lookup, the
+	// lookups of server names included, so a nested lookup never starts
+	// the count again.
+	redirections int
 }
 
 // lookup resolves qname and qtype from the root. An error is always
@@ -109,8 +114,8 @@ func (w *walker) lookup(ctx context.Context, qname string, qtype uint16) (*walkR
 }
 
 // resolve walks to qname and follows each CNAME the answering zone gives, up
-// to maxRedirections. Each CNAME target is walked from the root again, so no
-// record is taken from a zone that is not its own.
+// to maxRedirections in the whole lookup. Each CNAME target is walked from
+// the root again, so no record is taken from a zone that is not its own.
 func (w *walker) resolve(ctx context.Context, st *lookupState, qname string, qtype uint16) (*walkResult, error) {
 	var chain []*dns.CNAME
 	name := qname
@@ -125,9 +130,10 @@ func (w *walker) resolve(ctx context.Context, st *lookupState, qname string, qty
 			res.redirections = chain
 			return res, nil
 		}
-		if len(chain) == maxRedirections {
+		if st.redirections == maxRedirections {
 			return nil, &limitError{limit: limitRedirections}
 		}
+		st.redirections++
 		chain = append(chain, cname)
 		name = dns.CanonicalName(cname.Target)
 	}
@@ -140,7 +146,7 @@ func cnameAt(res *walkResult, name string) *dns.CNAME {
 		return nil
 	}
 	for _, rr := range res.msg.Answer {
-		if c, ok := rr.(*dns.CNAME); ok && ownerIs(rr, name) {
+		if c, ok := rr.(*dns.CNAME); ok && isIN(rr) && ownerIs(rr, name) {
 			return c
 		}
 	}
@@ -148,7 +154,11 @@ func cnameAt(res *walkResult, name string) *dns.CNAME {
 }
 
 // walk asks the root's servers for qname and qtype and follows each
-// referral to the zone whose server answers.
+// referral to the zone whose server answers. A server that answers for a
+// zone and for a zone below it answers across the cut between them with no
+// referral, so before an answer is taken the walk looks for such a cut
+// (hiddenCut) and, when it finds one, asks again from the lower zone: every
+// zone cut down to the answer is in the result.
 func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype uint16) (*walkResult, error) {
 	cut := zoneCut{zone: ".", servers: w.roots}
 	var cuts []zoneCut
@@ -158,7 +168,13 @@ func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype 
 		if err != nil {
 			return nil, err
 		}
-		if child == "" {
+		var next *zoneCut
+		if child != "" {
+			next = &zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}
+		} else if next, err = w.hiddenCut(ctx, st, cut, qname); err != nil {
+			return nil, err
+		}
+		if next == nil {
 			return &walkResult{
 				qtype:  qtype,
 				name:   qname,
@@ -171,8 +187,36 @@ func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype 
 		if delegations == maxDelegations {
 			return nil, &limitError{limit: limitDelegations}
 		}
-		cut = zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}
+		cut = *next
 	}
+}
+
+// hiddenCut looks for a zone cut between cut.zone and qname that the servers
+// of cut answered across. It asks those servers for the NS records of each
+// name below cut.zone, from the highest down to qname: a referral is a cut,
+// and so is an authoritative answer holding the NS records of the name
+// itself, the apex of a zone the same servers serve. A name error ends the
+// search, as no name exists below it. It returns nil when there is no cut.
+func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, qname string) (*zoneCut, error) {
+	labels := dns.SplitDomainName(qname)
+	for n := dns.CountLabel(cut.zone) + 1; n <= len(labels); n++ {
+		name := dns.Fqdn(strings.Join(labels[len(labels)-n:], "."))
+		msg, child, err := w.queryZone(ctx, st, cut, name, dns.TypeNS)
+		if err != nil {
+			return nil, err
+		}
+		if child != "" {
+			return &zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}, nil
+		}
+		if msg.Rcode == dns.RcodeNameError {
+			return nil, nil
+		}
+		if apex := recordsAt(msg, name, dns.TypeNS); len(apex) > 0 {
+			servers := referralServers(&dns.Msg{Ns: apex, Extra: msg.Extra}, cut.zone, name)
+			return &zoneCut{zone: name, servers: servers}, nil
+		}
+	}
+	return nil, nil
 }
 
 // recordsAt returns the answer's records of qtype at name, class IN.
@@ -185,6 +229,13 @@ func recordsAt(msg *dns.Msg, name string, qtype uint16) []dns.RR {
 		}
 	}
 	return out
+}
+
+// isIN reports whether rr is of class IN, the only class a walk reads: a
+// record of any other class in a referral, a redirection or an address is
+// skipped.
+func isIN(rr dns.RR) bool {
+	return rr.Header().Class == dns.ClassINET
 }
 
 // ownerIs reports whether rr's owner name is name, ignoring case.
@@ -280,7 +331,7 @@ func classify(msg *dns.Msg, zone, qname string, qtype uint16) (string, error) {
 // sideways referral is never followed.
 func referralZone(msg *dns.Msg, zone, qname string) string {
 	for _, rr := range msg.Ns {
-		if _, ok := rr.(*dns.NS); !ok {
+		if _, ok := rr.(*dns.NS); !ok || !isIN(rr) {
 			continue
 		}
 		owner := dns.CanonicalName(rr.Header().Name)
@@ -300,7 +351,7 @@ func referralServers(msg *dns.Msg, zone, child string) []nameServer {
 	seen := map[string]bool{}
 	for _, rr := range msg.Ns {
 		ns, ok := rr.(*dns.NS)
-		if !ok || !ownerIs(rr, child) {
+		if !ok || !isIN(rr) || !ownerIs(rr, child) {
 			continue
 		}
 		name := dns.CanonicalName(ns.Ns)
@@ -322,7 +373,7 @@ func referralServers(msg *dns.Msg, zone, child string) []nameServer {
 func glueAddrs(msg *dns.Msg, name string) []netip.Addr {
 	var addrs []netip.Addr
 	for _, rr := range msg.Extra {
-		if !ownerIs(rr, name) {
+		if !isIN(rr) || !ownerIs(rr, name) {
 			continue
 		}
 		switch a := rr.(type) {

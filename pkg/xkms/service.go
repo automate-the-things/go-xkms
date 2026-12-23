@@ -145,8 +145,12 @@ type XKMSService struct {
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	cryptoPolicies  subsystem[*policystore.Store]
-	// cryptoPolicyFault is why the crypto policy store could not be built;
-	// nil while it was, or was never asked for.
+	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
+	cryptoPolicyCache cryptoPolicyCache
+	// cryptoPolicyFault is why a configured crypto-policy store could not
+	// be built (SetCryptoPolicyStoreFailed): the key verbs and the crypto
+	// policy calls then refuse rather than run unjudged. nil while it was
+	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
 	devices           subsystem[*devicereg.Registry]
 	peerEvidence      subsystem[*peergate.Collector]

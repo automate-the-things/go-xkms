@@ -102,7 +102,9 @@ release_id() {
 
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
-# release matrix in .github/workflows/reproducible.yml.
+# release matrix in .github/workflows/reproducible.yml and with the binaries
+# its "for binary in" loop renames (every matrix leg builds all three).
+# test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
