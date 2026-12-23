@@ -35,7 +35,7 @@ type TenantServicer interface {
 }
 
 // TenantRecords keeps the CA record each tenant carries beside its go-qrdb
-// identity — lifecycle status, CA hierarchy and issuance settings — and the
+// identity — its own state, CA hierarchy and issuance settings — and the
 // CA data hanging off it. The hosted ACME CA implements it; the tenant
 // lifecycle composes it so /api/v1/tenants has one owner.
 type TenantRecords interface {

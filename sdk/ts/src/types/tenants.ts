@@ -36,6 +36,8 @@ export interface TenantInfoResponse {
   isolation_type?: string;
   created_at?: string;
   updated_at?: string;
+  /** go-qrdb's tenant status: "active", "suspended" or "disabled". */
+  status?: string;
 }
 
 /** Mirrors pkg/api/rest/handlers_tenant.go wrappedTenantResponse. */

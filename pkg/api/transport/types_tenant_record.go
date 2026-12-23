@@ -15,7 +15,12 @@ package transport
 
 import "time"
 
-// Tenant record lifecycle states, as a TenantRecord reports them.
+// Tenant record states, as a TenantRecord reports them. They are the CA
+// record's own marker, not the tenant's status: that is go-qrdb's
+// (TenantStatus: active, suspended, disabled) on TenantDetail.Tenant.
+// A record is written active; suspended and deleted are read from records
+// kept by earlier releases and still stop the tenant, and nothing writes
+// them.
 const (
 	TenantStatusActive    = "active"
 	TenantStatusSuspended = "suspended"
@@ -23,9 +28,9 @@ const (
 )
 
 // TenantRecord is the certificate-authority record a tenant carries beside
-// its go-qrdb identity: lifecycle status, CA hierarchy and issuance
+// its go-qrdb identity: the record's own state, CA hierarchy and issuance
 // settings. The hosted ACME CA keeps it; the tenant lifecycle routes return
-// it with the tenant.
+// it with the tenant, with go-qrdb's tenant status in place of Status.
 type TenantRecord struct {
 	Status                  string              `json:"status"`
 	RootCA                  *TenantRootCAInfo   `json:"root_ca,omitempty"`
@@ -42,8 +47,8 @@ type TenantDetail struct {
 	Record *TenantRecord
 }
 
-// Status returns the tenant's lifecycle status: its record's, or active for
-// a tenant without one.
+// Status returns the state of the tenant's CA record, or active for a tenant
+// without one. The tenant's own status is go-qrdb's, d.Tenant.Status.
 func (d *TenantDetail) Status() string {
 	if d.Record == nil {
 		return TenantStatusActive
