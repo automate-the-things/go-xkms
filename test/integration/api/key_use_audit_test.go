@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,8 +29,10 @@ const defaultKeyUseAuditLog = "/var/run/xkms/key-use-audit.ndjson"
 // which go-qrdb binds to the admin user in the system tenant
 // (cmd/xkmsd/init_ceremony.go). go-qrdb names that caller in its audit
 // records by the identity's subject, the user's ID, which each init assigns
-// anew; the test reads it from go-qrdb's own authorization record of the same
-// request (authorizedActorBefore). Each test key is freshly generated, so
+// anew; the test reads it from the credential itself, as the daemon's
+// authentication resolves it (credentialSubject), and checks go-qrdb's own
+// authorization record of the same request names that caller too
+// (authorizedActorBefore). Each test key is freshly generated, so
 // every use selects its first version.
 const (
 	keyUseAuditTenant           = "system"
@@ -155,6 +158,39 @@ func authorizedActorBefore(t *testing.T, resource string, before time.Time) stri
 	return actor
 }
 
+// credentialSubject returns the subject the daemon binds to the suite's test
+// credential (KEYSTORE_TLS_CERT), read from /api/v1/auth/me with that
+// credential: the expected actor comes from the caller's own authentication,
+// never from an audit record the events under test could share a fault with.
+func credentialSubject(t *testing.T, cfg *TestConfig) string {
+	t.Helper()
+	if getEnv("KEYSTORE_TLS_CERT", "") == "" || getEnv("KEYSTORE_TLS_KEY", "") == "" {
+		t.Fatal("KEYSTORE_TLS_CERT and KEYSTORE_TLS_KEY name the suite's credential; both are required")
+	}
+	resp, err := NewRESTClient(cfg.RESTBaseURL).doRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	if err != nil {
+		t.Fatalf("GET /api/v1/auth/me with the test credential: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/auth/me with the test credential: status %d", resp.StatusCode)
+	}
+	var me struct {
+		Subject  string `json:"subject"`
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&me); err != nil {
+		t.Fatalf("decode /api/v1/auth/me: %v", err)
+	}
+	if me.Subject == "" || me.Subject == xkmsauth.LocalServiceSubject {
+		t.Fatalf("the test credential resolved to %q, not an authenticated caller", me.Subject)
+	}
+	if me.TenantID != "" && me.TenantID != keyUseAuditTenant {
+		t.Fatalf("the test credential is in tenant %q, want %q", me.TenantID, keyUseAuditTenant)
+	}
+	return me.Subject
+}
+
 func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, wantActor, keyID string, op keypolicy.Operation, outcome, reason string) {
 	t.Helper()
 	if wantActor == "" || wantActor == xkmsauth.LocalServiceSubject {
@@ -198,10 +234,10 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 	}
 
 	keyDir := t.TempDir()
-	// cliActor is the caller go-qrdb authorized on the CLI transports; MCP
+	// cliActor is the caller the suite's credential authenticates as; MCP
 	// authenticates with the same credential and has no per-operation
 	// authorization record of its own.
-	cliActor := ""
+	cliActor := credentialSubject(t, cfg)
 	// The CLI's key verbs run on the four CLI transports; MCP is not one of
 	// them (SDK transport / server protocol mismatch, commands.CLIProtocols),
 	// so the mcp subtest drives the daemon's MCP endpoint directly.
@@ -234,13 +270,10 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] allowed sign failed: %v\nstdout: %s\nstderr: %s", proto, err, stdout, stderr)
 			}
 			allowed := readKeyUseEvent(t, keyID, keypolicy.OpSign)
-			signActor := authorizedActorBefore(t, "keys:sign", allowed.Timestamp)
-			if cliActor == "" {
-				cliActor = signActor
-			} else if signActor != cliActor {
-				t.Errorf("[%s] go-qrdb authorized %q, want the suite's one caller %q", proto, signActor, cliActor)
+			if signActor := authorizedActorBefore(t, "keys:sign", allowed.Timestamp); signActor != cliActor {
+				t.Errorf("[%s] go-qrdb authorized %q, want the credential's caller %q", proto, signActor, cliActor)
 			}
-			assertKeyUseEvent(t, allowed, signActor, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
+			assertKeyUseEvent(t, allowed, cliActor, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
 
 			// The key was generated without --exportable, so its policy refuses export.
 			exportArgs := []string{
@@ -252,7 +285,10 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] export of a non-exportable key succeeded: %s", proto, stdout)
 			}
 			denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
-			assertKeyUseEvent(t, denied, authorizedActorBefore(t, "keys:export", denied.Timestamp), keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
+			if exportActor := authorizedActorBefore(t, "keys:export", denied.Timestamp); exportActor != cliActor {
+				t.Errorf("[%s] go-qrdb authorized %q, want the credential's caller %q", proto, exportActor, cliActor)
+			}
+			assertKeyUseEvent(t, denied, cliActor, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
 			if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
 				t.Errorf("[%s] denied event principal/tenant %q/%q differ from allowed %q/%q", proto, denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
 			}
@@ -266,7 +302,7 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 // not run over MCP), and reads both events back from the daemon's audit file.
 func keyUseAuditMCP(t *testing.T, cfg *TestConfig, cliActor string) {
 	if cliActor == "" {
-		t.Fatal("no CLI transport established the authenticated caller's audit actor")
+		t.Fatal("the suite's credential established no authenticated caller")
 	}
 	if !isMCPServerAvailable(t, cfg) {
 		t.Fatal("MCP server required for integration tests. Run: make integration-test (uses Docker)")
