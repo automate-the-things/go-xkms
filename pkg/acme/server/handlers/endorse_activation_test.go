@@ -124,7 +124,7 @@ func TestChallengeHandler_Endorse01_BeginReturnsTheCredentialChallenge(t *testin
 	assert.Equal(t, common.StatusPending, challenge.Status, "the begin step validates nothing")
 	var body struct {
 		Status       string                     `json:"status"`
-		EKActivation EndorseActivationChallenge `json:"ekActivation"`
+		EKActivation endorseActivationChallenge `json:"ekActivation"`
 	}
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
 	assert.Equal(t, common.StatusPending, body.Status)

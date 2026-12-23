@@ -71,10 +71,10 @@ type endorseActivationPayload struct {
 	Secret        string `json:"secret,omitempty"`
 }
 
-// EndorseActivationChallenge is the "ekActivation" member of the challenge
+// endorseActivationChallenge is the "ekActivation" member of the challenge
 // object the server answers the begin step with. Byte fields are base64url
 // without padding.
-type EndorseActivationChallenge struct {
+type endorseActivationChallenge struct {
 	ChallengeID     string `json:"challengeId"`
 	CredentialBlob  string `json:"credentialBlob"`
 	EncryptedSecret string `json:"encryptedSecret"`
@@ -165,13 +165,13 @@ func (s *RestService) beginEndorseActivation(
 		URL          string                     `json:"url"`
 		Status       string                     `json:"status"`
 		Token        string                     `json:"token"`
-		EKActivation EndorseActivationChallenge `json:"ekActivation"`
+		EKActivation endorseActivationChallenge `json:"ekActivation"`
 	}{
 		Type:   challenge.Type,
 		URL:    challenge.URL,
 		Status: challenge.Status,
 		Token:  challenge.Token,
-		EKActivation: EndorseActivationChallenge{
+		EKActivation: endorseActivationChallenge{
 			ChallengeID:     began.ChallengeID,
 			CredentialBlob:  base64.RawURLEncoding.EncodeToString(began.CredentialBlob),
 			EncryptedSecret: base64.RawURLEncoding.EncodeToString(began.EncryptedSecret),
