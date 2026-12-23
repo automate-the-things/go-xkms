@@ -100,6 +100,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -375,6 +376,15 @@ type CA struct {
 	// id from one ceremony never completes the other. The zero value is
 	// ready to use.
 	pendingAKActivations pendingEnrollmentStore
+
+	// EK credential challenges BeginEKActivation sent, and the activations
+	// CompleteEKActivation verified (each spent by one IssueEKCertificate),
+	// live in revocationStore, shared by every replica (#2875); a CA built
+	// without one keeps them in ekActivationMemory. newEKChallenge builds the challenge; tests replace it to learn
+	// the secret a TPM would recover. Nil means tpm2.NewCredentialChallenge.
+	ekActivationMemory     storage.Backend
+	ekActivationMemoryOnce sync.Once
+	newEKChallenge         func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
@@ -2592,7 +2602,16 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // #3013). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
 // lookup could answer differently once the alias is re-registered.
+//
+// The publisher profile is refused here too (ErrPublisherProfileRefused),
+// by its name, whatever the case, and by a registry key resolving to it:
+// a publisher certificate names a DNS name whose control only a validated
+// ACME dns-01 authorization proves, and no issuance path consumes one yet
+// (docs/SPEC.md publisher-identity).
 func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
+	if isPublisherProfileName(name) {
+		return nil, ErrPublisherProfileRefused
+	}
 	if isAKProfileName(name) {
 		return nil, ErrAKProfileRefused
 	}
@@ -2609,7 +2628,16 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	if isAKProfileName(provider.Name()) {
 		return nil, ErrAKProfileRefused
 	}
+	if isPublisherProfileName(provider.Name()) {
+		return nil, ErrPublisherProfileRefused
+	}
 	return provider, nil
+}
+
+// isPublisherProfileName reports whether name is the publisher profile name,
+// whatever the case or surrounding space.
+func isPublisherProfileName(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == ProfileNamePublisher
 }
 
 // ProfileExtKeyUsage returns the extended key usages of the profile a
