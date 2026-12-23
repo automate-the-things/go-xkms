@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/binary"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -199,7 +200,8 @@ type uefiAppraisal struct {
 // appraiseUEFI makes the PC and UEFI claims of a replayed log, and names
 // each event that fails the check. A log with a failure makes no claim. A
 // log that no separator and no unified kernel image marks as a PC or UEFI
-// one makes neither, apart from its malformed variable events. An event
+// one makes neither, apart from its malformed variable events, and the
+// hidden registers when one of them could have held the mark. An event
 // that stages already name, or that a stage table left unlisted, is not
 // reported a second time as unclassified.
 func appraiseUEFI(replay *bootReplay, stages ...StageList) (firmware, boot StageList, failures []string) {
@@ -216,7 +218,13 @@ func appraiseUEFI(replay *bootReplay, stages ...StageList) (firmware, boot Stage
 		failures: malformedVariables(replay),
 	}
 	if !u.uefiLog() {
-		return nil, nil, u.failures
+		if len(u.failures) > 0 || !hidesMarker(replay.hidden) {
+			return nil, nil, u.failures
+		}
+		// The registers that would mark the log are among the hidden ones:
+		// whether it is a PC's was not proven, so they are reported.
+		u.hiddenRegisters(replay.hidden, stages)
+		return u.lists()
 	}
 	for _, list := range stages {
 		for _, c := range list {
@@ -291,6 +299,14 @@ func (u *uefiAppraisal) uefiLog() bool {
 		}
 	}
 	return false
+}
+
+// hidesMarker reports whether a hidden register is one uefiLog reads: a
+// firmware register, or PCR 11.
+func hidesMarker(hidden []int) bool {
+	return slices.ContainsFunc(hidden, func(pcr int) bool {
+		return pcr <= pcrLastFirmware || pcr == pcrUnifiedImage
+	})
 }
 
 // isSeparator reports whether the event's digest is a separator's.
