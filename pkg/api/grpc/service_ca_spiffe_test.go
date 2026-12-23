@@ -108,3 +108,31 @@ func TestIssueCertificate_AKProfileRefusedIsPermissionDenied(t *testing.T) {
 		})
 	}
 }
+
+// TestCA_ProfileRefusalIsInvalidArgument proves a profile's refusal of the
+// request (a lifetime above the tls-peer maximum among them) reaches the wire
+// as InvalidArgument on both SignCSR and IssueCertificate, not Internal
+// (docs/certificate-authority/api.md, "CSR fails policy").
+func TestCA_ProfileRefusalIsInvalidArgument(t *testing.T) {
+	for _, sentinel := range []error{
+		ca.ErrValidityExceedsProfile, ca.ErrInvalidValidity, ca.ErrCARequestNotPermitted,
+		ca.ErrExtKeyUsageNotPermitted, ca.ErrKeyUsageNotPermitted,
+		ca.ErrSubjectNotCommonNameOnly, ca.ErrSubjectAltNameNotPermitted,
+	} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCASignCSR{err: &xkms.ErrCAOperation{Operation: "sign csr", Err: sentinel}})
+			_, err := svc.SignCSR(context.Background(), &pb.SignCSRRequest{CsrPem: []byte("csr"), Profile: "tls-peer", ValidityDays: 399})
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, st.Code(), "SignCSR")
+
+			svc = NewService(nil, nil, nil)
+			svc.SetCA(&mockCAIssue{err: &xkms.ErrCAOperation{Operation: "issue certificate", Err: sentinel}})
+			_, err = svc.IssueCertificate(context.Background(), &pb.IssueCertificateRequest{CommonName: "peer", Profile: "tls-peer", ValidityDays: 399})
+			st, ok = status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, st.Code(), "IssueCertificate")
+		})
+	}
+}
