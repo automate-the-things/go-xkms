@@ -37,8 +37,9 @@ var (
 	// ErrSignatureRequired indicates an empty signature was given to Verify
 	ErrSignatureRequired = errors.New("signing: signature is required")
 
-	// ErrUnsupportedKeyType indicates Verify was given a key that is not RSA
-	ErrUnsupportedKeyType = errors.New("signing: unsupported key type, RSA required")
+	// ErrUnsupportedKeyType indicates Verify was given a key that is
+	// neither RSA nor ML-DSA
+	ErrUnsupportedKeyType = errors.New("signing: unsupported key type, RSA or ML-DSA required")
 
 	// ErrVerificationFailed indicates the signature does not verify
 	ErrVerificationFailed = errors.New("signing: signature verification failed")
