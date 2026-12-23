@@ -125,6 +125,28 @@ func keyAlgorithm(number uint8, key []byte) (*sigAlgorithm, []byte, error) {
 	return nil, nil, fmt.Errorf("%w: number %d", errUncheckedAlgorithm, number)
 }
 
+// keyChecked reports whether the resolver checks signatures of key's
+// algorithm.
+func keyChecked(key *dns.DNSKEY) bool {
+	raw, err := keyBytes(key)
+	if err != nil {
+		return false
+	}
+	_, _, err = keyAlgorithm(key.Algorithm, raw)
+	return err == nil
+}
+
+// numberChecked reports whether the resolver checks an algorithm of this
+// DNSSEC number. Under number 254 the key says which one it is.
+func numberChecked(number uint8) bool {
+	for _, a := range sigAlgorithms {
+		if a.number == number && (a.fipsOnly || !strictFIPS()) {
+			return true
+		}
+	}
+	return false
+}
+
 // splitOID splits the object identifier prefix off a number-254 key or
 // signature: a length byte, then the identifier's DER encoding of that
 // length.

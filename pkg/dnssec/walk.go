@@ -104,7 +104,7 @@ func (w *walker) lookup(ctx context.Context, qname string, qtype uint16) (*walkR
 	qname = dns.CanonicalName(qname)
 	ctx, cancel := context.WithTimeoutCause(ctx, w.lookupTime, &limitError{limit: limitTime})
 	defer cancel()
-	res, err := w.resolve(ctx, &lookupState{}, qname, qtype)
+	res, err := w.resolve(ctx, &lookupState{}, qname, qtype, nil)
 	if err != nil {
 		return nil, &indeterminateError{
 			reason: fmt.Sprintf("lookup of %s %s", qname, dns.TypeToString[qtype]),
@@ -117,7 +117,9 @@ func (w *walker) lookup(ctx context.Context, qname string, qtype uint16) (*walkR
 // resolve walks to qname and follows each CNAME the answering zone gives, up
 // to maxRedirections in the whole lookup. Each CNAME target is walked from
 // the root again, so no record is taken from a zone that is not its own.
-func (w *walker) resolve(ctx context.Context, st *lookupState, qname string, qtype uint16) (*walkResult, error) {
+// check, when not nil, is given each walk and the CNAME record it is to
+// follow, nil for the last; its error ends the lookup.
+func (w *walker) resolve(ctx context.Context, st *lookupState, qname string, qtype uint16, check func(*walkResult, *dns.CNAME) error) (*walkResult, error) {
 	var chain []*dns.CNAME
 	name := qname
 	for {
@@ -126,6 +128,11 @@ func (w *walker) resolve(ctx context.Context, st *lookupState, qname string, qty
 			return nil, err
 		}
 		cname := cnameAt(res, name)
+		if check != nil {
+			if err := check(res, cname); err != nil {
+				return nil, err
+			}
+		}
 		if cname == nil {
 			res.qname = qname
 			res.redirections = chain
@@ -453,7 +460,7 @@ func (w *walker) serverAddrs(ctx context.Context, st *lookupState, name string) 
 	var addrs []netip.Addr
 	var errs []error
 	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
-		res, err := w.resolve(ctx, st, name, qtype)
+		res, err := w.resolve(ctx, st, name, qtype, nil)
 		if err != nil {
 			if stopsLookup(err) {
 				return nil, err

@@ -273,23 +273,26 @@ func (hs halfServing) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 type multiZone []*testZone
 
 func (mz multiZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
-	name := dns.CanonicalName(r.Question[0].Name)
-	if r.Question[0].Qtype == dns.TypeDS && name != "." {
-		if i, end := dns.NextLabel(name, 0); end {
-			name = "."
-		} else {
-			name = name[i:]
-		}
-	}
-	var best *testZone
-	for _, z := range mz {
-		if dns.IsSubDomain(z.origin, name) && (best == nil || dns.CountLabel(z.origin) > dns.CountLabel(best.origin)) {
-			best = z
-		}
-	}
-	if best == nil {
+	i := nearestZone(r.Question[0], len(mz), func(i int) string { return mz[i].origin })
+	if i < 0 {
 		rcodeOnly(dns.RcodeRefused).ServeDNS(w, r)
 		return
 	}
-	best.ServeDNS(w, r)
+	mz[i].ServeDNS(w, r)
+}
+
+// nearestZone returns which of n zones answers q: the one nearest above the
+// name asked, for DS the one nearest above its parent, or -1.
+func nearestZone(q dns.Question, n int, origin func(int) string) int {
+	name := dns.CanonicalName(q.Name)
+	if q.Qtype == dns.TypeDS {
+		name = parentName(name)
+	}
+	best := -1
+	for i := range n {
+		if dns.IsSubDomain(origin(i), name) && (best < 0 || dns.CountLabel(origin(i)) > dns.CountLabel(origin(best))) {
+			best = i
+		}
+	}
+	return best
 }
