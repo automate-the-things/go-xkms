@@ -85,13 +85,21 @@ esac
         for file, module in (("root", MODULE), ("sdk", MODULE + "/sdk/go")):
             (dist / f"{file}.modules.json").write_text(json.dumps({"Path": module, "Main": True}))
         self.execute("Generate module SBOMs from the build")
-        self.execute("Sign and upload module SBOMs")
         for image in ("server", "cli"):
             for arch in ("amd64", "arm64"):
                 (self.work / f"xkms-{image}-{VERSION}-linux-{arch}.cdx.json").write_text(
                     json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
                                 "version": 1, "components": []}))
-            self.execute(f"Sign and upload {image} image SBOMs")
+        # What the artifact steps carry to the signing job.
+        handed_over = self.work / "sboms"
+        handed_over.mkdir()
+        for file in list(self.work.glob("*.cdx.json")):
+            file.rename(handed_over / file.name)
+        self.execute("Sign the SBOMs")
+        # The stub refuses an upload that can still see the signing key.
+        private = self.env.pop("RELEASE_SIGNING_KEY")
+        self.execute("Upload the signed SBOMs")
+        self.env["RELEASE_SIGNING_KEY"] = private
         self.assertEqual(len(list(self.published.iterdir())), 12)
         del self.env["RELEASE_SIGNING_KEY"]
         self.execute("Verify the published SBOM signatures")
