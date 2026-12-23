@@ -99,6 +99,11 @@ func TestListKeys_SymmetricKeyTypeRoundTrips(t *testing.T) {
 		t.Errorf("ListKeys() KeyType = %v (%d), want %v (%d): key_type was silently dropped on round trip",
 			found.KeyType, found.KeyType, backend.KEY_TYPE_SECRET, backend.KEY_TYPE_SECRET)
 	}
+	// go-xkms#3266: the symmetric algorithm round-trips too, so the key
+	// reads as symmetric and a rotation creates a symmetric next version.
+	if found.SymmetricAlgorithm != types.SymmetricAES256GCM || !found.IsSymmetric() {
+		t.Errorf("ListKeys() SymmetricAlgorithm = %q, want %q", found.SymmetricAlgorithm, types.SymmetricAES256GCM)
+	}
 }
 
 // TestListKeys_AsymmetricKeyTypeRoundTrips is the CreateKey-path companion to
