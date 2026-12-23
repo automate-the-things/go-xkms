@@ -17,12 +17,16 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	xtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
@@ -38,7 +42,7 @@ func issueEKActivated(t *testing.T, c *CA, ctx context.Context, request *Certifi
 		if request != nil {
 			tenant = request.TenantID
 		}
-		token, err = c.ekActivations.mint(&ekActivation{ekDigest: digest, tenantID: tenant, expiresAt: time.Now().Add(time.Minute)}, time.Now())
+		token, err = c.putEKActivation(ctx, ekActivationTokenPrefix, &ekActivationRecord{EKDigest: digest[:], TenantID: tenant, ExpiresAt: time.Now().Add(time.Minute)}, time.Now())
 		require.NoError(t, err)
 	}
 	return c.IssueEKCertificate(ctx, request, ekPub, token)
@@ -99,6 +103,111 @@ func TestEKActivation_SuccessIssuesOnce_2875(t *testing.T) {
 	// The token is spent by the first issuance.
 	_, err = c.IssueEKCertificate(ctx, request, ek, token)
 	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
+}
+
+
+// TestEKActivation_SharedAcrossReplicas_3613 begins an activation on one CA,
+// completes it on a second and redeems it on a third, all sharing one store:
+// a load-balanced or restarted CA honours what another CA instance recorded.
+func TestEKActivation_SharedAcrossReplicas_3613(t *testing.T) {
+	shared := storage.NewMemory()
+	replicas := make([]*CA, 3)
+	for i := range replicas {
+		replicas[i] = setupTestCAWithEndorsement(t)
+		replicas[i].revocationStore = shared
+	}
+	secret := captureEKSecret(replicas[0])
+	ctx := context.Background()
+	ek := generateTestECDSAKey(t).Public()
+
+	ch, err := replicas[0].BeginEKActivation(ctx, testTenant, ek, testActivationKeyPublic(t))
+	require.NoError(t, err)
+	token, err := replicas[1].CompleteEKActivation(ctx, ch.ChallengeID, *secret, testTenant)
+	require.NoError(t, err)
+
+	request := withTestEKTPM(&CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: "ek"}})
+	cert, err := replicas[2].IssueEKCertificate(ctx, request, ek, token)
+	require.NoError(t, err)
+	require.NotNil(t, cert)
+
+	// Spent on one replica is spent on all.
+	_, err = replicas[0].IssueEKCertificate(ctx, request, ek, token)
+	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
+	_, err = replicas[0].CompleteEKActivation(ctx, ch.ChallengeID, *secret, testTenant)
+	require.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+}
+
+// TestEKActivation_ConcurrentCompletionsMintOneToken_3613 races completions
+// of one challenge, on replicas sharing a store: exactly one mints a token.
+func TestEKActivation_ConcurrentCompletionsMintOneToken_3613(t *testing.T) {
+	shared := storage.NewMemory()
+	first := setupTestCAWithEndorsement(t)
+	first.revocationStore = shared
+	second := setupTestCAWithEndorsement(t)
+	second.revocationStore = shared
+	secret := captureEKSecret(first)
+	ctx := context.Background()
+	ek := generateTestECDSAKey(t).Public()
+
+	ch, err := first.BeginEKActivation(ctx, testTenant, ek, testActivationKeyPublic(t))
+	require.NoError(t, err)
+
+	const racers = 16
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(c *CA) {
+			defer wg.Done()
+			_, err := c.CompleteEKActivation(ctx, ch.ChallengeID, *secret, testTenant)
+			if err == nil {
+				won.Add(1)
+				return
+			}
+			assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+		}([]*CA{first, second}[i%2])
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), won.Load())
+}
+
+// TestBeginEKActivation_TenantQuota_3613 fills one tenant's share of pending
+// activations: that tenant is refused while another still begins.
+func TestBeginEKActivation_TenantQuota_3613(t *testing.T) {
+	c := setupTestCAWithEndorsement(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i := 0; i < maxEKActivationsPerTenant; i++ {
+		_, err := c.putEKActivation(ctx, ekActivationPendingPrefix, &ekActivationRecord{TenantID: testTenant, ExpiresAt: now.Add(time.Minute)}, now)
+		require.NoError(t, err)
+	}
+	ek := generateTestECDSAKey(t).Public()
+
+	_, err := c.BeginEKActivation(ctx, testTenant, ek, testActivationKeyPublic(t))
+	require.ErrorIs(t, err, ErrTCGEnrollmentLimit)
+
+	ch, err := c.BeginEKActivation(ctx, "other-tenant", ek, testActivationKeyPublic(t))
+	require.NoError(t, err)
+	require.NotEmpty(t, ch.ChallengeID)
+}
+
+// nonAtomicStore hides its backend's CompareAndDelete.
+type nonAtomicStore struct{ storage.Backend }
+
+// TestEKActivation_RefusesAStoreWithoutAtomicDelete_3613: a store that cannot
+// delete conditionally could hand one activation to two replicas, so the CA
+// refuses to complete on it.
+func TestEKActivation_RefusesAStoreWithoutAtomicDelete_3613(t *testing.T) {
+	c := setupTestCAWithEndorsement(t)
+	c.revocationStore = nonAtomicStore{storage.NewMemory()}
+	secret := captureEKSecret(c)
+	ctx := context.Background()
+	ek := generateTestECDSAKey(t).Public()
+
+	ch, err := c.BeginEKActivation(ctx, testTenant, ek, testActivationKeyPublic(t))
+	require.NoError(t, err)
+	_, err = c.CompleteEKActivation(ctx, ch.ChallengeID, *secret, testTenant)
+	require.ErrorIs(t, err, ErrEKActivationStoreNotAtomic)
 }
 
 func TestEKActivation_WrongSecretRefused_2875(t *testing.T) {

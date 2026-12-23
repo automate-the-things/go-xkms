@@ -99,7 +99,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	if request != nil {
 		tenantID = request.TenantID
 	}
-	if err := ca.spendEKActivation(activation, ekPubKey, tenantID); err != nil {
+	if err := ca.spendEKActivation(ctx, activation, ekPubKey, tenantID); err != nil {
 		return nil, err
 	}
 
