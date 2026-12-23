@@ -175,9 +175,17 @@ func (z *signedZone) denials(name string) []dns.RR {
 	names := []string{name}
 	if ce, next := z.encloser(name); next != "" {
 		names = []string{ce, next, wildcard(ce)}
-	} else if z.optOut && z.cut(name) == name && len(z.find(name, dns.TypeDS)) == 0 {
-		// The delegation has no record of its own (RFC 5155, section 7.2.4).
-		names = []string{parentName(name), name}
+	} else if z.optOut {
+		// An unsigned delegation, or a name that exists only through one,
+		// has no record of its own (RFC 5155, sections 7.1 and 7.2.4).
+		owners := z.owners()
+		has := func(n string) bool { _, ok := owners[n]; return ok }
+		for ce = name; !has(ce); ce = parentName(ce) {
+			next = ce
+		}
+		if next != "" {
+			names = []string{ce, next}
+		}
 	}
 	var out []dns.RR
 	seen := map[string]bool{}
@@ -250,7 +258,8 @@ func (sz signedZones) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 // server.
 //
 //	signed.        NSEC: www, alias (CNAME www), *.wild, a.ent, moved
-//	               (DNAME signed.); delegates sub. (signed), plain. (not)
+//	               (DNAME signed.); delegates sub. (signed), plain. and
+//	               d.gap. (not)
 //	hashed.        the same with NSEC3
 //	optout.        the same with NSEC3 that opts out
 //	unsigned.      delegated with no DS record
@@ -293,6 +302,7 @@ func newSignedTree(t *testing.T, alg *sigAlgorithm) *signedTree {
 		z.hashed, z.optOut = o != "signed.", o == "optout."
 		add(z, "sub."+o, key("sub."+o), www("sub."+o))
 		add(z, "plain."+o, nil, www("plain."+o))
+		add(z, "d.gap."+o, nil, www("d.gap."+o))
 	}
 	add(tr.root, "unsigned.", nil, www("unsigned."))
 	glue, _ := dns.NewRR("ns.unsigned. 3600 IN A 127.0.0.3")
