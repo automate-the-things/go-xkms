@@ -200,8 +200,8 @@ joined under `deviceattest01.ErrDeviceNotAuthorized` and answered as
 | `ErrDeviceNotProvisioned` | The registry holds no record for the device's UEID. |
 | `ErrProvisioningRecordInvalid` | The record sets neither or both fields, or holds a key that is not P-256 or a certificate that does not parse, or a reference that is not 32 bytes. |
 | `ErrApplicationEvidenceMismatch` | The alias certificate's measurements claim does not carry the record's `ApplicationReference`, at the challenge or at finalization. |
-| `ErrAttestedKeyMismatch` | The alias certificate's key is not the provisioned DeviceID key, or the record was re-keyed before finalization. |
-| `ErrAliasSignatureInvalid` | The alias certificate does not verify under the provisioned DeviceID key. |
+| `ErrAttestedKeyMismatch` | The alias certificate's key is neither the provisioned DeviceID key nor an ECDSA P-256 key that DeviceID key signed the alias for, or the record was re-keyed before finalization. |
+| `ErrAliasSignatureInvalid` | The alias certificate does not verify under the provisioned DeviceID key (alone for an alias carrying that key; joined with `ErrAttestedKeyMismatch` for an alias carrying another). |
 | `ErrDeviceEndorsementInvalid` | The provisioned DeviceID certificate names another UEID, or does not chain the alias to `DICERoots`. |
 
 `sdk/go/acme` re-exports the four a registry implementer or caller branches
@@ -291,7 +291,9 @@ verifier, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAncho
 - Key the record by the device's UEID as 34 lowercase hex digits: `01`
   followed by its 16-byte DeviceID, e.g. `01a1b2c3d4e5f60718293a4b5c6d7e8f90`.
 - Set **one** field: `DeviceIDKey`, the DER SubjectPublicKeyInfo of the
-  device's P-256 DeviceID key, when the device signs its own alias certificate;
+  device's P-256 DeviceID key, when the DeviceID key signs the alias
+  certificate, whether the alias carries the DeviceID key itself or an alias
+  key of its own (the two-tier chain; nothing more goes in the record);
   or `DeviceIDCertificate`, the DER DeviceID certificate issued at provisioning,
   when that certificate signs the alias and chains to `DICERoots`.
 - Return an error wrapping `ErrDeviceNotProvisioned` for an unknown UEID, and

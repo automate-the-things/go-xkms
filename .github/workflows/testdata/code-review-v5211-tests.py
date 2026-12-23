@@ -317,13 +317,13 @@ echo "EVENT=$event"
         check(re.match(r"# v5\.(21\.([1-9]|[1-9][0-9])|(2[2-9]|[3-9][0-9])\.[0-9]+) ", body) is not None and len(e) == 2 and "\n# v5.21.0 " in e[1]
               and "code-review-v5211-tests.py" in e[1].split("\n# v5.21.0 ")[0],
               "W4 the changelog has the v5.21.1 entry, after any later ones, naming this suite, then v5.21.0")
+        # The template table and Docs Gate are the handbook's; a repository's copy (.github/workflows/testdata/) has neither.
+        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         rd = WORKFLOW.parent / "README.md"
-        if rd.is_file():
+        if handbook and rd.is_file():  # a repository README is not the template table
             check(re.search(r"\| `code-review\.yml` \| v5\.(21\.([1-9]|[1-9][0-9])|(2[2-9]|[3-9][0-9])\.[0-9]+) \\|", rd.read_text()) is not None
                   and "testdata/code-review-v5211-tests.py" in rd.read_text(),
                   "W5 the README row is v5.21.1 or later and names this suite")
-        # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
-        handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
         if docs is not None and docs.is_file():
             check("testdata/code-review-v5211-tests.py" in docs.read_text(), "W6 Docs Gate runs this suite")
