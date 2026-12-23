@@ -53,3 +53,33 @@ func TestDecryptBatch_FailedBatchWipesOpenedPlaintexts(t *testing.T) {
 	assertWiped(t, first[4:], "the first item's plaintext of a failed batch")
 	assertWiped(t, second[4:], "the second item's plaintext of a failed batch")
 }
+
+// TestDecryptBatch_VersionedItemsAreRecordedBeforeTheyRun covers finding 6:
+// an item naming its version is known before it runs, so its event is
+// written before any item reaches the backend. With a sink that fails on
+// its first write no item is decrypted: the test encrypter opens a
+// plaintext as a view of its ciphertext, and a failed batch wipes every
+// plaintext it opened, so an intact buffer shows the item never ran.
+func TestDecryptBatch_VersionedItemsAreRecordedBeforeTheyRun(t *testing.T) {
+	symStore, symKP := setupBoostSymService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	boostGenSymKey(t, symStore, symKP, &types.KeyAttributes{
+		CN:                 "batch-versioned",
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+		KeyType:            types.KeyTypeSecret,
+	})
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+
+	first := []byte("enc:first-plaintext")
+	second := []byte("enc:second-plaintext")
+	resp, err := svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{
+		Backend: "sym-backend",
+		KeyID:   "batch-versioned",
+		Items:   []transport.DecryptBatchItem{{Ciphertext: first, KeyVersion: 1}, {Ciphertext: second, KeyVersion: 1}},
+	})
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.Equal(t, "enc:first-plaintext", string(first), "the first versioned item never reached the backend")
+	require.Equal(t, "enc:second-plaintext", string(second), "the second versioned item never reached the backend")
+}

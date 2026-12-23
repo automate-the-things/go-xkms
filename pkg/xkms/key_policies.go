@@ -620,6 +620,11 @@ func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keyp
 // the use selected.
 type keyUseRun func() (version string, err error)
 
+// keyUseRunRecorded is the version a run reports when it wrote the event
+// of every use it ran itself (a batch whose items are uses of their own):
+// the gate writes none.
+const keyUseRunRecorded = "\x00recorded"
+
 // admitKeyRun is admitKeyUse for an operation whose version is known only once
 // it runs, such as a trial verification: run runs inside the gate, and the
 // audit event names the version it used.
@@ -700,12 +705,18 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 		// ranDenied is set when the run refused the use itself, having
 		// recorded every other item's denial.
 		ranDenied := false
+		// recorded is set when the run wrote every use's event itself.
+		recorded := false
 		if decision == nil && run != nil {
 			if known != nil && !known.inDecision {
 				after = run
 			} else {
 				var used string
-				if used, opErr = run(); used != "" {
+				switch used, opErr = run(); used {
+				case "":
+				case keyUseRunRecorded:
+					recorded = true
+				default:
 					version = used
 				}
 				// A run that could not record a use of its own fails
@@ -723,7 +734,9 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 			}
 		}
 		versions := []string{version}
-		if decision != nil && !ranDenied && items != nil {
+		if recorded {
+			versions = nil
+		} else if decision != nil && !ranDenied && items != nil {
 			// The gate refused the whole batch: every item is a denied use.
 			versions = items()
 		}
