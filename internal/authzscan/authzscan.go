@@ -196,8 +196,6 @@ func Constants() map[string]string {
 		"ResourceKeys":            auth.ResourceKeys,
 		"ResourceCerts":           auth.ResourceCerts,
 		"ResourceBackends":        auth.ResourceBackends,
-		"ResourceUsers":           auth.ResourceUsers,
-		"ResourceRoles":           auth.ResourceRoles,
 		"ResourceTenants":         auth.ResourceTenants,
 		"ResourceAudit":           auth.ResourceAudit,
 		"ResourceAdmin":           auth.ResourceAdmin,

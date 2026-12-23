@@ -33,7 +33,7 @@ Flags and examples are in [cli/user.md](cli/user.md).
 ## REST API
 
 Routes under `/api/v1/users` (`pkg/api/rest/routes.go:468-475`), each gated by
-an `auth.ResourceUsers` permission:
+a go-qrdb `qrdbsdk.PermissionUsers*` permission:
 
 | Endpoint | Method | Action |
 |----------|--------|--------|

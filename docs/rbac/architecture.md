@@ -258,7 +258,8 @@ Each was replaced by the model the operation already declared:
   [`../clustering/architecture.md`](../clustering/architecture.md).
 - **The ACME admin surface has its own, separate `roles:*` API** for
   per-tenant ACME role CRUD (`pkg/acme/admin`, `pkg/acme/api/server`). It
-  reuses the `auth.ResourceRoles`/`auth.ResourceUsers` constants but is a
+  gates on the same go-qrdb `qrdbsdk.PermissionRoles*`/`PermissionUsers*`
+  constants but is a
   distinct feature (documented under `acme-issuance`), not the xkms-core
   RBAC surface this folder documents, and not reachable through xkms's own
   `/api/v1/users` routes.
