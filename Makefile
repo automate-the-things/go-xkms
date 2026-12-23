@@ -5713,6 +5713,11 @@ integration-test-cluster: stage-gomodauth
 integration-test-threshold-ca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/threshold-ca/... -timeout 10m,integration-test-threshold-ca)
 
+.PHONY: integration-test-dispersal-key-provider
+## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: shred leaves an object unreadable, wraps use the configured suite, the manifest key never leaves the token (runs in devcontainer)
+integration-test-dispersal-key-provider:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration pkcs11 $(BUILD_TAGS))' ./test/integration/dispersal-key-provider/... -timeout 10m,integration-test-dispersal-key-provider)
+
 
 # ------------------------------------------------------------------
 # Developer backend server (xkms-server reachable from host)
