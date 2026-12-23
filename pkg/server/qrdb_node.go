@@ -65,9 +65,11 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 	// own multi-protocol server, which takes xkmsd's REST/gRPC/Unix/MCP
 	// ports and serves the xkms capability plane through the registered
 	// ServiceModule. HTTP/3 on the REST port (a UDP listener beside TCP,
-	// advertised via Alt-Svc) is decided by rest.http3 and handed to the
-	// node through qrdbnode.WithHTTP3 below; off, the REST port is TCP
-	// only. protocols.quic does not reach the node. Enabling protocols here means node construction runs the
+	// advertised via Alt-Svc) is decided by rest.http3, handed to the node
+	// twice: Protocols.HTTP3 below for the sealed window, and
+	// qrdbnode.WithHTTP3 (initEmbeddedQRDBNode) for the server built after
+	// unseal. Off, the REST port is TCP only. protocols.quic does not reach
+	// the node. Enabling protocols here means node construction runs the
 	// full qrdb server start pipeline — module surfaces answer
 	// Unavailable/503 until xkmsd finishes composing the XKMSService.
 	//
@@ -87,6 +89,10 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 		qcfg.Protocols.REST = s.config.Protocols.REST
 		qcfg.Protocols.GRPC = s.config.Protocols.GRPC
 		qcfg.Protocols.MCP = s.config.Protocols.MCP
+		// The sealed-window listener is built from this config alone, not
+		// from the node options: left nil, HTTP/3 would be on until unseal
+		// whatever rest.http3 says.
+		qcfg.Protocols.HTTP3 = qrdbsdk.BoolPtr(s.config.REST.HTTP3Enabled())
 		// The Unix socket is the node's TLS unix listener: the same auth
 		// chain as every other transport (client certificate or session
 		// JWT), so the CLI and the pkcs11 module present credentials over

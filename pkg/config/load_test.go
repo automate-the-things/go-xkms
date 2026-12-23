@@ -196,6 +196,18 @@ func TestLoad_RESTHTTP3DefaultAndPrecedence(t *testing.T) {
 		})
 	}
 
+	t.Run("empty env is off, over file true", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "")
+		for _, file := range []string{"", fileOn} {
+			cfg, err := Load(writeConfigBody(t, "", file))
+			if err != nil {
+				t.Fatalf("Load() with file %q error = %v", file, err)
+			}
+			if cfg.REST.HTTP3Enabled() {
+				t.Fatalf("REST.HTTP3Enabled() with file %q = true, want false for an empty variable", file)
+			}
+		}
+	})
 	t.Run("non-boolean env is refused", func(t *testing.T) {
 		t.Setenv("XKMS_REST_HTTP3", "sometimes")
 		cfg, err := Load(writeConfigBody(t, "", ""))

@@ -157,6 +157,30 @@ var http3Routes = []string{"/health", "/api/v1/algorithms", "/api/v1/backends"}
 
 func boolPtr(b bool) *bool { return &b }
 
+// TestBuildXKMSQRDBConfig_HTTP3FollowsSwitch: the node config carries
+// rest.http3. The sealed window is served from that config alone, so a value
+// passed only as a node option would not reach it.
+func TestBuildXKMSQRDBConfig_HTTP3FollowsSwitch(t *testing.T) {
+	cases := []struct {
+		name  string
+		http3 *bool
+		want  bool
+	}{
+		{name: "off", http3: boolPtr(false), want: false},
+		{name: "on", http3: boolPtr(true), want: true},
+		{name: "unset", http3: nil, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := createMinimalConfig(t)
+			cfg.Protocols.REST = true
+			cfg.REST.HTTP3 = tc.http3
+			s := testSealedWindowServer(t, cfg)
+			assert.Equal(t, tc.want, s.buildXKMSQRDBConfig().Protocols.HTTP3Enabled())
+		})
+	}
+}
+
 // TestServer_HTTP3OffOwnsNoUDPSocket: with rest.http3 false the REST port
 // answers over TCP and no UDP socket is bound on it. The "on" half first
 // proves the bind probe detects a listener.
