@@ -6,6 +6,7 @@ This directory contains example configuration files for different go-xkms server
 
 | File | Description | Protocols |
 |------|-------------|-----------|
+| config-default.yaml | Local use on 127.0.0.1 | Unix socket |
 | config-server.yaml | Unified server | REST, gRPC, QUIC, MCP |
 | config-rest.yaml | REST-only server | REST |
 | config-grpc.yaml | gRPC-only server | gRPC |
@@ -21,14 +22,19 @@ This directory contains example configuration files for different go-xkms server
    cp examples/config/config-server.yaml configs/config.yaml
    ```
 
-2. Update paths and credentials in the config file
+2. Update paths and credentials in the config file, and add the `barrier` and
+   `ca` sections: these files have neither, and `xkmsd` refuses to start
+   without them. See the
+   [Docker quick start](../../docs/deployment/user.md#2-create-a-minimal-config)
+   for both sections, provisioning and unseal
 
 3. Run the container:
    ```bash
    docker run -d \
-     -v $(PWD)/configs:/etc/xkms:ro \
-     -p 8443:8443 \
-     go-xkms/server:latest
+     -v "$PWD/configs:/etc/xkms:ro" \
+     -v xkms-data:/var/lib/xkms \
+     -p 127.0.0.1:8443:8443 \
+     go-xkms-server:latest
    ```
 
 ### With Docker Compose
@@ -57,7 +63,7 @@ server:
   host: 0.0.0.0  # Listen on all interfaces
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
+  quic_port: 8444  # Checked, but not used: HTTP/3 is served on rest_port
   mcp_port: 9444
 ```
 
@@ -83,8 +89,9 @@ tls:
   cert_file: /etc/xkms/server.crt
   key_file: /etc/xkms/server.key
   client_auth: require_and_verify  # Enforce mTLS
-  min_version: TLS1.2
 ```
+
+The API listener accepts TLS 1.3 only; `min_version` does not change that.
 
 ### Authentication
 
@@ -93,17 +100,16 @@ Configure authentication method:
 ```yaml
 auth:
   enabled: true
-  type: mtls  # Options: noop, mtls, jwt, adaptive, composite
+  type: mtls  # Options: mtls, jwt, composite
   mtls: true
 
   # Role-based authorization for every transport. Roles and permissions live in
-  # the qrdb identity plane, so this requires storage.backend "qrdb"; with any
-  # other backend the authorizer cannot be built and every transport would
+  # the qrdb identity plane, so this requires datastore.mode "standalone";
+  # otherwise the authorizer cannot be built and every transport would
   # authorize every request, which the daemon refuses to start with.
   enable_rbac: true
 
-  # JWT example. public_key_file is required for type jwt and for type
-  # adaptive; the daemon refuses to start without it.
+  # JWT example. public_key_file is required for type jwt; the daemon refuses to start without it.
   # type: jwt
   # jwt:
   #   public_key_file: /etc/xkms/jwt-public.pem
@@ -130,8 +136,8 @@ backends:
   pkcs11:
     enabled: true
     library: /usr/lib/softhsm/libsofthsm2.so
-    token_label: xkms-token
-    pin: "1234"
+    token: xkms-token
+    pin: credential://pkcs11-pin  # A reference, never the PIN itself
 
   awskms:
     enabled: true
@@ -152,15 +158,15 @@ backends:
 
 ## Environment Variables
 
-Use environment variables for sensitive data:
+`xkmsd` does not expand `${NAME}` in the file. Leave the AWS keys out and the
+backend uses the default AWS credential chain, which reads the standard
+variables:
 
 ```yaml
 backends:
   awskms:
     enabled: true
     region: us-east-1
-    access_key_id: ${AWS_ACCESS_KEY_ID}
-    secret_access_key: ${AWS_SECRET_ACCESS_KEY}
 ```
 
 Then set in Docker:
@@ -169,7 +175,7 @@ Then set in Docker:
 docker run -d \
   -e AWS_ACCESS_KEY_ID=xxx \
   -e AWS_SECRET_ACCESS_KEY=yyy \
-  go-xkms/server:latest
+  go-xkms-server:latest
 ```
 
 ## Security Recommendations
@@ -178,7 +184,6 @@ docker run -d \
    ```yaml
    tls:
      enabled: true
-     min_version: TLS1.2
    ```
 
 2. **Enable mTLS for client authentication**:
@@ -193,12 +198,8 @@ docker run -d \
    - Don't commit credentials to config files
    - Use Docker secrets, Kubernetes secrets, or env vars
 
-4. **Enable rate limiting**:
-   ```yaml
-   ratelimit:
-     enabled: true
-     requests_per_min: 1000
-   ```
+4. **Limit request rates in front of the server**: `xkmsd` limits login
+   attempts and ACME requests only. The `ratelimit` section has no effect.
 
 5. **Mount configs as read-only**:
    ```bash
@@ -209,12 +210,13 @@ docker run -d \
 
 ### Invalid config
 
-Check config syntax:
+Run the server in the foreground. It exits at once on an invalid config, and the
+error names the setting:
 ```bash
 docker run --rm \
-  -v $(PWD)/configs:/etc/xkms:ro \
-  go-xkms/server:latest \
-  --config /etc/xkms/config.yaml --validate
+  -v "$PWD/configs:/etc/xkms:ro" \
+  go-xkms-server:latest \
+  --config /etc/xkms/config.yaml
 ```
 
 ### Permission errors
@@ -234,6 +236,6 @@ ls -la configs/*.crt configs/*.key
 ## Additional Resources
 
 - [Main Documentation](../../README.md)
-- [Docker Guide](../../docs/deployment/docker.md)
+- [Docker Guide](../../docs/deployment/engineering.md)
 - [Server Configuration (TLS)](../../docs/xkmsd-configuration/user.md)
 - [Backend Configuration](../../docs/crypto-backends/user.md)

@@ -37,8 +37,8 @@ the rest join (`join: true`) after it is healthy.
 Node 1 (bootstrapper):
 
 ```yaml
-storage:
-  backend: qrdb
+datastore:
+  mode: standalone
   path: /var/lib/xkms/data
 
 cluster:
@@ -77,7 +77,7 @@ cluster:
   join: true
 ```
 
-`storage.path` must be a separate, node-local directory on every node —
+`datastore.path` must be a separate, node-local directory on every node —
 never shared or NFS-mounted.
 
 ### Via environment variables
@@ -107,7 +107,7 @@ xkmsd
 
 Nodes 2 and 3: identical, with their own `NODE_ID`, `RAFT_ADDRESS`,
 `LISTEN_ADDRESS`, and `XKMS_CLUSTER_JOIN=true`. The config file itself
-(`storage.backend: qrdb` is required) can be shared across all three nodes
+(`datastore.mode: standalone`, the default, is required) can be shared across all three nodes
 unchanged, with only the per-node identity supplied through environment
 variables — see `test/integration/cluster/config.node.yaml` and
 `docker-compose.yml` in this repository for a complete, working example
@@ -288,6 +288,6 @@ server-side: your identity is what reaches the leader, not the follower's.
 
 - [Datastore](../datastore/user.md) — the `qrdb` backend
   clustering requires
-- [RBAC](../rbac/user.md) — also requires `storage.backend: qrdb`
+- [RBAC](../rbac/user.md)
 - [Certificate authority](../certificate-authority/user.md) — the runtime
   CA that ACME-attested cluster enrollment builds on

@@ -458,13 +458,13 @@ Shows symmetric encryption with cloud KMS providers:
 **Run:**
 ```bash
 # AWS KMS
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=aws
+go run -tags awskms ./examples/symmetric-encryption/cloud/aws
 
 # GCP KMS
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=gcp
+go run -tags gcpkms ./examples/symmetric-encryption/cloud/gcp
 
 # Azure Key Vault
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=azure
+go run -tags azurekv ./examples/symmetric-encryption/cloud/azure
 ```
 
 **Key Concepts:**
@@ -825,7 +825,7 @@ tlsConfig := &tls.Config{
 
 ## Additional Resources
 
-- [Docker Quick Start Guide](../docs/deployment/docker-quickstart.md)
+- [Docker Quick Start Guide](../docs/deployment/user.md#docker-quick-start)
 - [Backend Documentation](../docs/crypto-backends/)
 - [Testing Guide](../docs/testing/)
 

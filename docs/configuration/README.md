@@ -7,6 +7,9 @@ This directory contains configuration guides for various aspects of go-xkms.
 
 ## Configuration Topics
 
+### Key Reference
+- [Server configuration keys](api.md) - Types, defaults, limits and environment variables, the security-relevant defaults, and the keys that have no effect
+
 ### Build Configuration
 - [Build toggles](../crypto-backends/engineering.md#build-toggles) - Build tags and the `WITH_*` Makefile toggles
 
@@ -19,12 +22,11 @@ This directory contains configuration guides for various aspects of go-xkms.
 ### Barrier and PIN Configuration
 
 The barrier encrypts the node's data plane at rest; the PIN manager governs
-the user PIN. Both are top-level sections of the `xkmsd` configuration
-(`pkg/config/config.go:56-57`).
+the user PIN. Both are top-level sections of the `xkmsd` configuration.
 
 #### Barrier Configuration
 
-Keys of `BarrierConfig` (`pkg/config/config.go:161`):
+Keys of `BarrierConfig`:
 
 ```yaml
 barrier:
@@ -50,14 +52,14 @@ barrier:
   # Let the pre-unseal listener bind a non-loopback server.host (default false).
   sealed_window_allow_remote: false
 
-  # How long the pre-unseal listener waits; empty = DefaultSealedWindowTimeout,
+  # How long the pre-unseal listener waits; empty = 15 minutes,
   # "0"/"none"/"disabled" = wait indefinitely, otherwise a Go duration.
   sealed_window_timeout: "10m"
 ```
 
 #### PIN Configuration
 
-Keys of `PINConfig` (`pkg/config/config.go:262`):
+Keys of `PINConfig`:
 
 ```yaml
 pin:
@@ -79,7 +81,7 @@ set when the PIN manager is enabled (`pkg/server/pin_manager.go:61-67`).
 
 ### Attested-Caller Gate
 
-`attestation.peer_gate` (`pkg/config/attestation.go:59`) installs go-qrdb's
+`attestation.peer_gate` installs go-qrdb's
 attested-caller gate on the embedded node:
 
 ```yaml
@@ -91,7 +93,7 @@ attestation:
 ```
 
 Any value but `off` requires `datastore.mode: standalone`, and an unknown value
-fails validation (`pkg/config/config.go:1801-1806`). The policy (anchors, PCR
+fails validation. The policy (anchors, PCR
 baseline, gated permissions, maximum evidence age) is not configuration: the
 embedder passes it with `server.WithAttestedCallerPolicy`. See
 [Attested Peer](../attested-peer/api.md#installing-the-gate).
@@ -113,6 +115,6 @@ in [xkey GUI](https://github.com/automate-the-things/go-xkey/blob/main/docs/gui/
 
 ## See Also
 
-- [Architecture Overview](../architecture/overview.md)
+- [Architecture Overview](../architecture/architecture.md)
 - [Backend Documentation](../crypto-backends/)
 - [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md)

@@ -145,7 +145,7 @@ client, _ := xkms.NewEmbedded(service)
 
 ```go
 // Use WithSPKIPin for trust-on-first-use without requiring a CA certificate.
-// Obtain the pin via: xkmsctl spki-pin --server <address>
+// Obtain the pin via: xkmsctl bootstrap spki show-pin --cert-file cert.pem
 client, _ := xkms.NewWithOptions(
     xkms.WithProtocol(xkms.ProtocolREST),
     xkms.WithAddress("https://localhost:8443"),
@@ -195,7 +195,8 @@ client, _ := xkms.New(&xkms.BackendConfig{
 
 ## API Coverage
 
-The SDK provides 100% coverage of the XKMSService API:
+The client covers the XKMSService API. These are its most used methods; the full
+catalogue is [docs/architecture/api.md](../../docs/architecture/api.md).
 
 ### Lifecycle
 - `Connect()` - Establish connection
@@ -261,10 +262,8 @@ The SDK provides 100% coverage of the XKMSService API:
 - `GeneratePIVCSR()` - Generate a CSR for a PIV slot key
 
 ### Barrier
-- `BarrierInitialize()` - Initialize and seal the root encryption key
-- `BarrierUnseal()` - Unseal the barrier for storage operations
-- `BarrierSeal()` - Seal the barrier and zero the DEK
-- `BarrierStatus()` - Get current barrier state
+The client has no barrier methods. The barrier belongs to the embedded go-qrdb
+node: see [docs/sealing-and-barrier/api.md](../../docs/sealing-and-barrier/api.md).
 
 ### PIN Management
 - `SetSOPIN()` - Set the Security Officer PIN
@@ -302,41 +301,23 @@ slots, err := client.ListPIVSlots(ctx, &xkms.ListPIVSlotsRequest{
 })
 ```
 
-### Barrier Operations
-
-```go
-// Initialize the barrier (first-time setup)
-err := client.BarrierInitialize(ctx, &xkms.BarrierInitializeRequest{
-    Secret: "my-secure-passphrase",
-})
-
-// Check barrier status
-status, err := client.BarrierStatus(ctx)
-fmt.Printf("Sealed: %v, Strategy: %s\n", status.Sealed, status.Strategy)
-
-// Unseal on restart
-err = client.BarrierUnseal(ctx, &xkms.BarrierUnsealRequest{
-    Secret: "my-secure-passphrase",
-})
-```
-
 ### PIN Management
 
 ```go
 // Set SO PIN (first-time setup, no current SO PIN)
 err := client.SetSOPIN(ctx, &xkms.SetSOPINRequest{
-    NewSoPin: "123456",
+    NewSOPIN: "123456",
 })
 
 // Set user PIN (requires SO PIN)
 err = client.SetUserPIN(ctx, &xkms.SetUserPINRequest{
-    SoPin:      "123456",
-    NewUserPin: "654321",
+    SOPIN:      "123456",
+    NewUserPIN: "654321",
 })
 
 // Verify user PIN
 err = client.VerifyUserPIN(ctx, &xkms.VerifyUserPINRequest{
-    UserPin: "654321",
+    UserPIN: "654321",
 })
 
 // Check lockout status
