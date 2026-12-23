@@ -141,6 +141,12 @@ type XKMSService struct {
 	// rotationJudged, when set by a test, runs after the scheduler has judged
 	// a key due and before the rotation takes the key's claim.
 	rotationJudged func(keyID string)
+	// deletionAskedHook, when set by a test, runs after a deletion has read the
+	// key's current version and before it waits for the version lock.
+	deletionAskedHook func(keyID string)
+	// deletionClaimedHook, when set by a test, runs once guardedDelete holds
+	// the key's claims and before the key material goes.
+	deletionClaimedHook func(keyID string)
 	// rotationPolicyHook, when set by a test, runs after SetKeyRotationPolicy
 	// has resolved the key and before it takes the key's version claim.
 	rotationPolicyHook func(keyID string)

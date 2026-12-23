@@ -407,7 +407,10 @@ func TestWithoutRotationSkips_KeepsOperationalFailures(t *testing.T) {
 	release := errors.New("release claim: store offline")
 	removal := &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: "k--v2", Err: errors.New("backend offline")}
 
-	for _, skip := range []error{errRotationNotDue, conflict, unavailable, fmt.Errorf("claim: %w", conflict)} {
+	for _, skip := range []error{
+		errRotationNotDue, conflict, unavailable, fmt.Errorf("claim: %w", conflict),
+		ErrKeyDeletionInProgress, errKeyGoneBeforeRotation,
+	} {
 		assert.NoError(t, withoutRotationSkips(skip), "%v", skip)
 		assert.NoError(t, withoutRotationSkips(errors.Join(skip, nil)), "%v", skip)
 	}
@@ -422,6 +425,9 @@ func TestWithoutRotationSkips_KeepsOperationalFailures(t *testing.T) {
 	require.ErrorAs(t, err, &op, "a failed removal is reported")
 	require.ErrorIs(t, err, release)
 	assert.NotErrorIs(t, err, keyversion.ErrVersionConflict)
+
+	missing := &KeyVersionMissingError{KeyID: "k", Version: 1}
+	assert.Equal(t, missing, withoutRotationSkips(missing), "a version deleted outside xkms is reported")
 
 	other := errors.New("generate failed")
 	assert.Equal(t, other, withoutRotationSkips(other))
@@ -634,10 +640,10 @@ func TestKeyRotationPolicy_RotationBeforeTheWriteKeepsTheDate(t *testing.T) {
 				_, err := rotator.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID})
 				require.NoError(t, err)
 			}
-			want := time.Now().Add(72 * time.Hour).Unix()
+			want := time.Now().Add(time.Hour).Unix()
 			_, err := here.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
 				Backend: "software", KeyID: "k",
-				Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: want},
+				Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 30 * 24 * 3600, NextRotation: want},
 			})
 			require.NoError(t, err)
 
@@ -647,6 +653,10 @@ func TestKeyRotationPolicy_RotationBeforeTheWriteKeepsTheDate(t *testing.T) {
 			got := rotationOf(t, here, "k")
 			assert.Equal(t, want, got.NextRotation, "the date asked for holds")
 			assert.Equal(t, uint32(2), got.ScheduledVersion)
+
+			rotated, err = here.RotateDueKeys(context.Background(), "", time.Unix(want, 0))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"k"}, rotated, "the key rotates on the date asked for")
 		})
 	}
 }

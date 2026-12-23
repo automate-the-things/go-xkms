@@ -1351,11 +1351,14 @@ func rotationSkip(err error) bool {
 
 // matchesRotationSkip reports whether err or any error it wraps or joins is
 // a skip: the key not due under its claim, a rotation elsewhere holding the
-// claim or recording first, or the key no longer enabled.
+// claim or recording first, the key no longer enabled, or a deletion that has
+// claimed or removed it. A version whose backend key is missing
+// (KeyVersionMissingError) is a failure.
 func matchesRotationSkip(err error) bool {
 	var conflict *keyversion.VersionConflictError
 	var unavailable *keypolicy.KeyUnavailableError
-	return errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable)
+	return errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) ||
+		errors.Is(err, ErrKeyDeletionInProgress) || errors.Is(err, errKeyGoneBeforeRotation)
 }
 
 func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadata {
