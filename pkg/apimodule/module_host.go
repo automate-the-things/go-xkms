@@ -202,6 +202,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		Logger:              slog.Default().With("module", ModuleName),
 	}
 	var client *qrdbsdk.Client
+	var storageErr error
 	if m.resolveQRDBClient != nil {
 		client = m.resolveQRDBClient()
 	}
@@ -248,6 +249,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		open, daos, err := m.hostStorage(client, compose.Databases(deps))
 		if err != nil {
 			deps.Logger.Warn("module host storage unavailable", "error", err)
+			storageErr = err
 		}
 		deps.Storage = open
 		deps.DAOs = daos
@@ -273,6 +275,12 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		st = &compose.Stores{Disabled: []error{err}}
 	}
 	st.Wire(x)
+	// A datastore the host configured but could not open is not a
+	// storeless embedding: the key verbs refuse instead of running
+	// outside the policies it holds.
+	if storageErr != nil && st.CryptoPolicies == nil {
+		x.SetCryptoPolicyStoreFailed(storageErr)
+	}
 	m.stores.Store(st)
 	return st
 }

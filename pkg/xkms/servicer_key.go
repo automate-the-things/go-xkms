@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -81,6 +82,9 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 
 	attrs, err := buildKeyAttributes(req, backendName, b.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := s.permitKeyCreation(ctx, b, attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
@@ -613,6 +617,12 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 	if err != nil {
 		return nil, err
 	}
+	// A rotation creates a new version of the key's algorithm: it is new
+	// use, refused as GenerateKey refuses a key the policies allow none of
+	// the names of.
+	if err := s.permitKeyRotation(ctx, b, backendName, req.KeyID); err != nil {
+		return nil, err
+	}
 
 	// A certificate stays on the version it certifies, so the caller is told
 	// to re-issue it. The certificates are read before the rotation, so a
@@ -643,6 +653,36 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 		resp.PublicKeyPEM = pemStr
 	}
 	return resp, nil
+}
+
+// permitKeyRotation refuses the rotation of a key the caller's policies
+// would refuse to create (permitKeyCreation), judged on its current
+// version, before any version is made. An asymmetric version is judged by
+// the algorithm parameters of its public key, the ones the next version is
+// made with (nextVersionAttributes), not by the listing, which on several
+// backends reports a default size or curve. With no policy store wired
+// there is nothing to judge and the key is not read.
+func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
+	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+		return nil
+	}
+	k, err := s.resolveKey(ctx, b, backendName, keyID)
+	if err != nil {
+		return err
+	}
+	cur, err := k.current()
+	if err != nil {
+		return err
+	}
+	judged := cur.attrs
+	if cur.attrs != nil && !cur.attrs.IsSymmetric() && checkRotatable(cur.attrs) == nil {
+		measured := *cur.attrs
+		if err := applyPublicKeyAlgorithm(ctx, b, cur.attrs, &measured); err != nil {
+			return err
+		}
+		judged = &measured
+	}
+	return s.permitKeyCreation(ctx, b, judged)
 }
 
 // GetImportParameters retrieves the parameters needed to import a key into a backend.
@@ -1061,6 +1101,18 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	if req == nil {
 		return nil, ErrNilConfig
 	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "wrap"); err != nil {
+		return nil, err
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
+	// The wrapping key of a by-value wrap is the caller's public key, never
+	// an AES key: a size-named AES wrap or AES_GCM names a key the call does
+	// not have, and is refused as the ByID verbs refuse a wrong-sized key.
+	if err := checkWrapKeySize(req.Algorithm, nil); err != nil {
+		return nil, err
+	}
 
 	backendName := req.Backend
 	if backendName == "" {
@@ -1081,6 +1133,11 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 	wrappingPubKey, err := x509.ParsePKIXPublicKey(req.WrappingPublicKey)
 	if err != nil {
 		return nil, &ErrKeyOperation{Operation: "parse wrapping public key", Err: err}
+	}
+	if rsaPub, isRSA := wrappingPubKey.(*rsa.PublicKey); isRSA {
+		if err := s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, rsaPub.N.BitLen()); err != nil {
+			return nil, err
+		}
 	}
 
 	// KeySpec comes back from GetImportParameters and names the kind of key
@@ -1121,6 +1178,17 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 
 	if req == nil {
 		return nil, ErrNilConfig
+	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "unwrap"); err != nil {
+		return nil, err
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
+	// The unwrapping key is the backend's import key pair, never an AES
+	// key: see WrapKey.
+	if err := checkWrapKeySize(req.Algorithm, nil); err != nil {
+		return nil, err
 	}
 
 	backendName := req.Backend
@@ -1221,6 +1289,18 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
 	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "wrap"); err != nil {
+		return nil, err
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
+	// The name the policy judged must be the mechanism the key runs: a
+	// size-named wrap is refused under a key of another size before the
+	// target is exported or a use counted.
+	if err := s.precheckWrapKeySize(ctx, req); err != nil {
+		return nil, err
+	}
 	// An RSA-OAEP wrapping key outside the RSA size range is refused before
 	// either key is charged a use or the target's plaintext is exported, so
 	// the refusal costs the caller nothing a corrected retry needs. The check
@@ -1270,8 +1350,12 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 			if err != nil {
 				return roleLookupError("wrapping key", req.WrappingKeyID, err)
 			}
-			if _, err := rsaOAEPWrappingPublicKey(ctx, wrappingBackend, v.attrs); err != nil {
+			pub, err := rsaOAEPWrappingPublicKey(ctx, wrappingBackend, v.attrs)
+			if err != nil {
 				return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
+			}
+			if err := s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, pub.N.BitLen()); err != nil {
+				return err
 			}
 			wrappingVersion, admitted = v, true
 			return nil
@@ -1284,6 +1368,9 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 		if wrappingVersion, err = wrappingKey.current(); err != nil {
 			return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
 		}
+	}
+	if err := checkWrapKeySize(req.Algorithm, wrappingVersion.attrs); err != nil {
+		return nil, err
 	}
 
 	wrapped, err := wrapKeyMaterial(ctx, wrappingBackend, wrappingVersion.attrs, req.Algorithm, wrapParams{
@@ -1305,7 +1392,8 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 
 // checkRSAOAEPWrappingKey refuses, before WrapKeyByID charges or exports
 // anything, an RSA-OAEP wrapping key its policy does not admit for wrapping
-// or whose modulus is outside the RSA size range. The policy is checked,
+// or whose modulus is outside the RSA size range or below the crypto
+// policy's minimum RSA modulus for key-service-wrap. The policy is checked,
 // without charging a use, before the wrapping key is read. A request that is
 // not an RSA-OAEP wrap passes; one naming an unknown algorithm is left to the
 // wrap, which reports it.
@@ -1329,10 +1417,11 @@ func (s *XKMSService) checkRSAOAEPWrappingKey(ctx context.Context, req *transpor
 	if err != nil {
 		return roleLookupError("wrapping key", req.WrappingKeyID, err)
 	}
-	if _, err := rsaOAEPWrappingPublicKey(ctx, b, version.attrs); err != nil {
+	pub, err := rsaOAEPWrappingPublicKey(ctx, b, version.attrs)
+	if err != nil {
 		return &ErrKeyOperation{Operation: "wrap key", KeyID: req.TargetKeyID, Err: err}
 	}
-	return nil
+	return s.permitRSAModulus(ctx, cryptoagility.UseKeyServiceWrap, pub.N.BitLen())
 }
 
 // wrapTargetKeyMaterial resolves the plaintext a WrapKeyByID request names.
@@ -1506,6 +1595,12 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if req.TargetKeyBackend == "" {
 		return nil, requiredField("target_key_backend")
 	}
+	if err := refuseNonCanonicalWrapName(req.Algorithm, "unwrap"); err != nil {
+		return nil, err
+	}
+	if err := s.permitVerifyAlgorithm(ctx, cryptoagility.UseKeyServiceWrap, cryptoagility.Name(req.Algorithm)); err != nil {
+		return nil, err
+	}
 
 	unwrappingBackend, err := s.resolveTenantBackend(req.UnwrappingKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
@@ -1541,6 +1636,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err != nil {
 		return nil, roleLookupError("unwrapping key", req.UnwrappingKeyID, err)
 	}
+	if err := checkWrapKeySize(req.Algorithm, unwrappingKey.representative()); err != nil {
+		return nil, err
+	}
 	if err := s.admitKey(ctx, unwrappingKey, keypolicy.OpUnwrapKey); err != nil {
 		return nil, err
 	}
@@ -1551,6 +1649,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
 	if err != nil {
 		return nil, err
+	}
+	for _, v := range versions {
+		if err := checkWrapKeySize(req.Algorithm, v.attrs); err != nil {
+			return nil, err
+		}
 	}
 
 	params := wrapParams{
