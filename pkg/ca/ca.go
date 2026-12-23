@@ -97,6 +97,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -356,6 +357,15 @@ type CA struct {
 	// id from one ceremony never completes the other. The zero value is
 	// ready to use.
 	pendingAKActivations pendingEnrollmentStore
+
+	// pendingEKActivations holds the EK credential challenges
+	// BeginEKActivation sent, and ekActivations the activations
+	// CompleteEKActivation verified, each spent by one IssueEKCertificate
+	// (#2875). newEKChallenge builds the challenge; tests replace it to learn
+	// the secret a TPM would recover. Nil means tpm2.NewCredentialChallenge.
+	pendingEKActivations pendingEnrollmentStore
+	ekActivations        ekActivationStore
+	newEKChallenge       func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
