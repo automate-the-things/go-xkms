@@ -93,15 +93,41 @@ V=9.9.9-alpha
 
 # --- expected: the matrix ---------------------------------------------------
 section "expected"
-eq "the matrix is 16 assets (2 arch x 2 binaries x 2 variants x file+sha256)" "16" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
+eq "the matrix is 24 assets (2 arch x 3 binaries x 2 variants x file+sha256)" "24" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
 true_ "a FIPS xkmsd for arm64 is expected" grep -qx "xkmsd-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
+eq "the Kubernetes KMS plugin is expected for every arch and variant, file+sha256" "xkms-kubernetes-kms-$V-linux-amd64
+xkms-kubernetes-kms-$V-linux-amd64-fips
+xkms-kubernetes-kms-$V-linux-amd64-fips.sha256
+xkms-kubernetes-kms-$V-linux-amd64.sha256
+xkms-kubernetes-kms-$V-linux-arm64
+xkms-kubernetes-kms-$V-linux-arm64-fips
+xkms-kubernetes-kms-$V-linux-arm64-fips.sha256
+xkms-kubernetes-kms-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep "^xkms-kubernetes-kms-" | LC_ALL=C sort)"
+# The binaries build-binaries in release.yml renames and uploads (its
+# "for binary in ..." loop) are the binaries the expected set names: a
+# binary added to one and not the other fails the release run at
+# verify-complete, so it fails here first.
+WF="$ROOT/.github/workflows/release.yml"
+WF_BINARIES=$(python3 - "$WF" <<'PY'
+import re, sys
+names = set()
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*for binary in ([A-Za-z0-9 _-]+); do\s*$", line)
+    if m:
+        names.update(m.group(1).split())
+print("\n".join(sorted(names)))
+PY
+)
+EXPECTED_BINARIES=$("$SCRIPT" expected "$V" | grep -v "\.sha256$" | python3 -c 'import sys; v = "-" + sys.argv[1] + "-linux-"; print("\n".join(sorted({l.split(v)[0] for l in sys.stdin.read().split()})))' "$V")
+true_ "release.yml names its uploaded binaries in a for-binary loop" test -n "$WF_BINARIES"
+eq "the expected set names exactly the binaries release.yml uploads" "$WF_BINARIES" "$EXPECTED_BINARIES"
 false_ "xkey is not a release asset here (it ships from go-xkey)" grep -q "^xkey-" <<<"$("$SCRIPT" expected "$V")"
 
 # --- verify: names what is missing, and only that ----------------------------
 section "verify"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
 eq "an empty release fails verify" "1" "$RC"
-eq "every expected asset is named missing" "16" "$(grep -c '^missing: ' <<<"$OUT")"
+eq "every expected asset is named missing" "24" "$(grep -c '^missing: ' <<<"$OUT")"
 while read -r n; do printf 'sha256 of %s\n' "$n" > "$ASSETS/$n"; done < <("$SCRIPT" expected "$V")
 rm -f "$ASSETS/xkmsd-$V-linux-arm64-fips" "$ASSETS/xkmsctl-$V-linux-arm64.sha256"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
@@ -111,10 +137,10 @@ missing: xkmsd-$V-linux-arm64-fips" "$(grep '^missing: ' <<<"$OUT" | sort)"
 printf 'x\n' > "$ASSETS/xkmsd-$V-linux-arm64-fips"; printf 'x\n' > "$ASSETS/xkmsctl-$V-linux-arm64.sha256"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
 eq "a complete release passes verify" "0" "$RC"
-eq "list sees all 16" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "list sees all 24" "24" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
 # --- verify-complete: the final-gate form, matrix + checksums.txt, no extras --
-# (go-xkms#1026). Picks up right where "verify" left off: all 16 matrix
+# (go-xkms#1026). Picks up right where "verify" left off: all 24 matrix
 # assets present, no checksums.txt yet -- exactly the state create-checksums
 # is in right before it decides whether to build checksums.txt.
 section "verify-complete"
@@ -124,19 +150,19 @@ eq "names exactly checksums.txt as missing" "missing: checksums.txt" "$(grep '^m
 printf 'master\n' > "$ASSETS/checksums.txt"
 OUT=$("$SCRIPT" verify-complete "$V" 2>&1); RC=$?
 eq "matrix + checksums.txt passes verify-complete" "0" "$RC"
-eq "states the exact count" "1" "$(grep -c '17 asset' <<<"$OUT")"
+eq "states the exact count" "1" "$(grep -c '25 asset' <<<"$OUT")"
 printf 'stray\n' > "$ASSETS/xkmsd-$V-linux-mips.sha256"
 OUT=$("$SCRIPT" verify-complete "$V" 2>&1); RC=$?
 eq "an asset outside the matrix fails verify-complete" "1" "$RC"
 eq "names it as unexpected, not missing" "unexpected: xkmsd-$V-linux-mips.sha256" "$(grep '^unexpected: ' <<<"$OUT")"
 rm -f "$ASSETS/xkmsd-$V-linux-mips.sha256" "$ASSETS/checksums.txt"
-eq "state restored to the 16-asset matrix for the sections below" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "state restored to the 24-asset matrix for the sections below" "24" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
 # --- download: honours the glob and the token ---------------------------------
 section "download"
 D="$STUB/dl"
 "$SCRIPT" download "$D" '*.sha256' >/dev/null
-eq "the glob selects the eight checksum files" "8" "$(ls "$D" | wc -l | tr -d ' ')"
+eq "the glob selects the twelve checksum files" "12" "$(ls "$D" | wc -l | tr -d ' ')"
 eq "a downloaded file is byte-identical to the asset" "$(cat "$ASSETS/xkmsctl-$V-linux-amd64.sha256")" "$(cat "$D/xkmsctl-$V-linux-amd64.sha256")"
 false_ "a wrong token is refused" env RELEASE_TOKEN=wrong "$SCRIPT" list
 
@@ -161,7 +187,7 @@ eq "identical asset: no request; differing: DELETE then POST; absent: POST" \
 	"DELETE $REPLACED_ID xkmsd-$V-linux-amd64
 POST xkmsd-$V-linux-amd64
 POST checksums.txt" "$(cat "$LOG")"
-eq "the release now carries 17 assets" "17" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "the release now carries 25 assets" "25" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 : > "$LOG"
 "$SCRIPT" upload "$W/checksums.txt" >/dev/null 2>&1
 # The stub stores every POST body as the bytes "uploaded", so the second
@@ -283,7 +309,7 @@ GH=(env PATH="$STUB/bin:$PATH" RELEASE_API="https://api.github.com")
 while read -r n; do printf 'sha256 of %s\n' "$n" > "$GH_ASSETS/$n"; done < <("$SCRIPT" expected "$V")
 
 section "github: list and verify"
-eq "list sees all 16 through the GitHub API root" "16" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
+eq "list sees all 24 through the GitHub API root" "24" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
 true_ "a complete release passes verify" "${GH[@]}" "$SCRIPT" verify "$V"
 
 section "only the contracted environment is read"
@@ -294,14 +320,14 @@ STRAY_FORGE=RELEASE_"FORGE"; STRAY_UPLOAD=RELEASE_"UPLOAD_API"
 true_ "an unknown forge override is ignored, not refused" "${GH[@]}" "${STRAY_FORGE}=bitbucket" "$SCRIPT" list
 OD="$STUB/override-dl"; : > "$CURL_LOG"
 env PATH="$STUB/bin:$PATH" "${STRAY_FORGE}=github" "${STRAY_UPLOAD}=http://127.0.0.1:1/nowhere" "$SCRIPT" download "$OD" '*.sha256' >/dev/null 2>&1
-eq "a Gitea root with a github forge override still downloads all eight checksum files" "8" "$(ls "$OD" 2>/dev/null | wc -l | tr -d ' ')"
+eq "a Gitea root with a github forge override still downloads all twelve checksum files" "12" "$(ls "$OD" 2>/dev/null | wc -l | tr -d ' ')"
 eq "every Gitea call stays under RELEASE_API or its browser URLs" "" "$(grep -v "^http://127.0.0.1:${PORT}/" "$CURL_LOG")"
 true_ "a Gitea download reads the browser URL" grep -q "^http://127.0.0.1:${PORT}/dl/" "$CURL_LOG"
 
 section "github: download by asset id"
 GD="$STUB/gh-dl"; : > "$GH_LOG"
 "${GH[@]}" "$SCRIPT" download "$GD" '*.sha256' >/dev/null 2>&1
-eq "the glob selects the eight checksum files" "8" "$(ls "$GD" 2>/dev/null | wc -l | tr -d ' ')"
+eq "the glob selects the twelve checksum files" "12" "$(ls "$GD" 2>/dev/null | wc -l | tr -d ' ')"
 eq "a downloaded file is byte-identical to the asset" "$(cat "$GH_ASSETS/xkmsctl-$V-linux-amd64.sha256")" "$(cat "$GD/xkmsctl-$V-linux-amd64.sha256" 2>/dev/null)"
 eq "no download went to the browser URL" "" "$(cat "$GH_LOG")"
 
@@ -327,7 +353,7 @@ POST xkmsd-$V-linux-amd64
 POST checksums.txt" "$(cat "$GH_LOG")"
 eq "the upload body is the raw file, not a multipart form" "master" "$(cat "$GH_ASSETS/checksums.txt" 2>/dev/null)"
 eq "the replaced asset carries the rebuilt bytes" "rebuilt" "$(cat "$GH_ASSETS/xkmsd-$V-linux-amd64" 2>/dev/null)"
-eq "the release now carries 17 assets" "17" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
+eq "the release now carries 25 assets" "25" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
 : > "$GH_LOG"
 OUT=$("${GH[@]}" "$SCRIPT" upload "$GW/checksums.txt" 2>&1); RC=$?
 eq "a re-run of an uploaded asset succeeds" "0" "$RC"

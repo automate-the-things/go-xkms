@@ -113,8 +113,10 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	if s.trustRoots == nil {
 		return nil, errNoTrustRootStore
 	}
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer,
-		appraisal.WithPlatformRoots(s.trustRoots))
+	// The appraiser consults the platform trust-root store svc serves,
+	// resolved on each appraisal, so a store wired in place of another is
+	// the one a withdrawal is read from (docs/SPEC.md trust-root-list-sync).
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}
