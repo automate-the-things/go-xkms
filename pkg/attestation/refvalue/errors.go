@@ -69,13 +69,4 @@ var (
 	// ErrComponentOrdinal is returned when a component's class index is too
 	// large to name an event.
 	ErrComponentOrdinal = errors.New("refvalue: component class index is out of range")
-
-	// ErrComponentKey is returned when a component measurement's key is
-	// neither a register (uint) nor absent: a component names a boot event
-	// by its register, or a stage only the hardware root vouches for by none.
-	ErrComponentKey = errors.New("refvalue: component measurement key is neither a register nor absent")
-
-	// ErrComponentDuplicate is returned when two components name the same
-	// event: the same register and the same position.
-	ErrComponentDuplicate = errors.New("refvalue: two components name the same event")
 )

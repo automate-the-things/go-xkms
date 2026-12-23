@@ -1116,6 +1116,9 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 
 	eventLogCheck, replay := appraiseEventLog(req.EventLog, quote, proven, launchPCRs)
+	if replay != nil {
+		replay.hidden = undeclaredLaunchRegisters(replay.log, proven, launchPCRs, a.launchRegisters)
+	}
 	result.Checks = append(result.Checks, eventLogCheck)
 
 	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), replay, result)
@@ -1609,6 +1612,9 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 // judgeComponents compares a stage table's components in bank with the
 // events of replay. A table the bank cannot yield is absent.
 func judgeComponents(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootReplay) AppraisalCheck {
+	if err := stageTableFault(manifest); err != nil {
+		return absentCheck(AppraisalCheckBaseline, err.Error())
+	}
 	components, err := manifest.ComponentDigests(bank)
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error())
@@ -1646,12 +1652,17 @@ func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, prove
 	// (its from-reset value, or the register after the launches logged up
 	// to it): log consistency alone does not authorize a launch, and a
 	// multi-workload host lists every co-resident launch.
+	// A launch register missing from the quote leaves the baseline absent,
+	// but only after every register the quote does prove is compared: a
+	// missing register never hides a proven mismatch.
+	var unquoted []int
 	for idx := range exclude {
 		if host == nil {
 			continue
 		}
 		if _, quoted := proven[idx]; !quoted {
-			return absentCheck(AppraisalCheckBaseline, fmt.Sprintf("launch PCR %d is not in the quote", idx)), nil
+			unquoted = append(unquoted, idx)
+			continue
 		}
 		unlisted := fmt.Sprintf("PCR %d launch measurement is not in the signed reference values", idx)
 		listed, named := reference[idx]
@@ -1685,12 +1696,18 @@ func compareFinalValues(manifest *refvalue.Manifest, bankHash crypto.Hash, prove
 				quoted[idx] = value
 			}
 		}
-		if len(boot) == 0 && len(quoted) == 0 {
-			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
-		}
 		proven, reference = quoted, boot
 	}
-	return comparePCRBaseline(proven, reference)
+	check := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
+	var divergences []pcrDivergence
+	if len(exclude) == 0 || len(proven) > 0 || len(reference) > 0 {
+		check, divergences = comparePCRBaseline(proven, reference)
+	}
+	if len(unquoted) > 0 && check.Outcome != AppraisalForged {
+		slices.Sort(unquoted)
+		return absentCheck(AppraisalCheckBaseline, fmt.Sprintf("launch PCR %d is not in the quote", unquoted[0])), nil
+	}
+	return check, divergences
 }
 
 // LaunchNotApprovedError refuses a launch measurement the named signed
@@ -1968,21 +1985,28 @@ func comparePCRBaseline(proven map[int][]byte, reference map[int][][]byte) (Appr
 		return absentCheck(AppraisalCheckBaseline, "the reference values hold no digests in the quote's bank"), nil
 	}
 	provenIdx, referenceIdx := sortedPCRKeys(proven), sortedPCRKeys(reference)
-	if !equalInts(provenIdx, referenceIdx) {
-		return absentCheck(AppraisalCheckBaseline, "quoted PCR set "+evidence.FormatIndices(provenIdx)+
-			" does not equal the reference set "+evidence.FormatIndices(referenceIdx)), uncoveredPCRs(proven, reference)
-	}
+	// Every register both sides hold is compared before the sets are: a
+	// register one side lacks leaves the baseline absent, but never hides a
+	// value the quote proves wrong.
 	var diverged []int
 	var divergences []pcrDivergence
 	for _, idx := range referenceIdx {
-		if !admits(reference[idx], proven[idx]) {
+		quoted, ok := proven[idx]
+		if !ok {
+			continue
+		}
+		if !admits(reference[idx], quoted) {
 			diverged = append(diverged, idx)
-			divergences = append(divergences, pcrDivergence{Index: idx, Expected: reference[idx], Quoted: proven[idx]})
+			divergences = append(divergences, pcrDivergence{Index: idx, Expected: reference[idx], Quoted: quoted})
 		}
 	}
 	if len(diverged) > 0 {
 		return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
 			Reason: "PCR " + evidence.FormatIndices(diverged) + " diverges from the signed reference values"}, divergences
+	}
+	if !equalInts(provenIdx, referenceIdx) {
+		return absentCheck(AppraisalCheckBaseline, "quoted PCR set "+evidence.FormatIndices(provenIdx)+
+			" does not equal the reference set "+evidence.FormatIndices(referenceIdx)), uncoveredPCRs(proven, reference)
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
 }
