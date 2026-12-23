@@ -380,8 +380,12 @@ func TestQuote_NotProvisioned_Rejected(t *testing.T) {
 	iakAttrs := h.TPM.iakAttrs
 	require.NotNil(t, iakAttrs)
 
+	// No IAK cached and none configured: nothing to resolve.
+	savedIAK := h.TPM.config.IAK
 	h.TPM.iakAttrs = nil
+	h.TPM.config.IAK = nil
 	quote, err := h.TPM.Quote([]uint{0}, []byte("nonce"))
+	h.TPM.config.IAK = savedIAK
 	assert.Equal(t, Quote{}, quote)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 
