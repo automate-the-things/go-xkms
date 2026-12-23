@@ -152,6 +152,21 @@ var (
 	// for a re-approval of a policy with a pcr condition: its PCR values
 	// change only through a signed reference-value update of that branch.
 	ErrPCRConditionNeedsReference = errors.New("tpmpolicy: the branch has a pcr condition, which only a signed reference-value update re-approves")
+
+	// ErrUncoveredPCRUnauthenticated is returned (in a ReferenceValuesError)
+	// for a signed update whose CoRIM does not cover every PCR of the branch
+	// when the branch holds no approval the policy authority signed at the
+	// scope's epoch over its stored values (it was revoked, or its record no
+	// longer matches the approval): an uncovered PCR keeps only a value the
+	// authority approved, so without that baseline the CoRIM must cover
+	// every PCR of the branch.
+	ErrUncoveredPCRUnauthenticated = errors.New("tpmpolicy: the CoRIM does not cover the PCR and no approval the policy authority signed authenticates the branch's value for it")
+
+	// ErrPCRBankNotReferenced is returned (in a ReferenceValuesError) for a
+	// signed update whose CoRIM states no digests in the PCR bank the update
+	// reads (refvalue selects SHA-256, SHA-384 and SHA-512 only, so a CoRIM
+	// never states the SHA-1 values a sha1 branch needs).
+	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
 )
 
 // InvalidTenantError reports a tenant ID that cannot name a scope.

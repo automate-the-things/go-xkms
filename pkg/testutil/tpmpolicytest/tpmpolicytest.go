@@ -17,6 +17,9 @@ package tpmpolicytest
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"testing"
@@ -24,12 +27,28 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// Option adjusts the configuration NewOffline builds its service from.
+type Option func(*tpmpolicy.Config)
+
+// WithReferenceSigner configures a reference-value signer (a fresh P-256
+// key), so a signed branch update passes the service's signer check and
+// reaches the tenant's scope, as it does on a server configured with one.
+func WithReferenceSigner(t *testing.T) Option {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return func(c *tpmpolicy.Config) {
+		c.ReferenceSigner = &refvalue.VerifyOptions{PublicKey: &key.PublicKey}
+	}
+}
 
 // NewOffline returns a real tpmpolicy.Service over in-memory stores and an
 // unopened TPM, and its registry. Every operation that reads or writes only
@@ -38,13 +57,14 @@ import (
 // must not be called. It exercises the transports, tenant binding and error
 // mapping above the service without a TPM; the service's TPM behaviour is
 // tested over the simulator. The service is closed when the test ends.
-func NewOffline(t *testing.T) (*tpmpolicy.Service, *tpmpolicy.Registry) {
+// Each opt adjusts the service's configuration before it is built.
+func NewOffline(t *testing.T, opts ...Option) (*tpmpolicy.Service, *tpmpolicy.Registry) {
 	t.Helper()
 	registry, err := tpmpolicy.NewRegistry(testutil.NewMemoryDAOFactory(), 0)
 	require.NoError(t, err)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tpm := &pkgtpm2.TPM2{}
-	svc, err := tpmpolicy.NewService(tpmpolicy.Config{
+	cfg := tpmpolicy.Config{
 		Registry:    registry,
 		TPM:         tpm,
 		PlatformSRK: &types.KeyAttributes{TPMAttributes: &types.TPMAttributes{}},
@@ -52,7 +72,11 @@ func NewOffline(t *testing.T) (*tpmpolicy.Service, *tpmpolicy.Registry) {
 		TenantKeys:  tpmblobtest.New(t),
 		Sealer:      tpm,
 		Logger:      logger,
-	})
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	svc, err := tpmpolicy.NewService(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	return svc, registry

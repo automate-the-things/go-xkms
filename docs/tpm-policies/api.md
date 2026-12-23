@@ -25,7 +25,7 @@ every transport calls.
 | Create a policy of branches (captures live PCRs) | `POST /api/v1/tpm/policies` | `TPMPolicyCreate` | `tpm.policy.create` | `tpm_policy:create` |
 | List policies | `GET /api/v1/tpm/policies[?tenant_id=]` | `TPMPolicyList` | `tpm.policy.list` | `tpm_policy:list` |
 | Get a policy | `GET /api/v1/tpm/policies/{name}[?tenant_id=]` | `TPMPolicyGet` | `tpm.policy.get` | `tpm_policy:get` |
-| Update (re-capture, re-approve) | `POST /api/v1/tpm/policies/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm_policy:update` |
+| Update (signed branch update, re-approve) | `POST /api/v1/tpm/policies/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm_policy:update` |
 | Revoke the approval | `POST /api/v1/tpm/policies/{name}/revoke` | `TPMPolicyRevoke` | `tpm.policy.revoke` | `tpm_policy:revoke` |
 | Verify against live PCRs | `POST /api/v1/tpm/policies/{name}/verify` | `TPMPolicyVerify` | `tpm.policy.verify` | `tpm_policy:verify` |
 | Delete (refused while assigned) | `DELETE /api/v1/tpm/policies/{name}` | `TPMPolicyDelete` | `tpm.policy.delete` | `tpm_policy:delete` |

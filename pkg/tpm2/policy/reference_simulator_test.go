@@ -616,6 +616,66 @@ func TestService_UpdateBranchKeepsUncoveredPCRs(t *testing.T) {
 	assert.Equal(t, approved, values[driftPCR], "the uncovered PCR keeps its approved value")
 }
 
+// TestService_UpdateBranchRefusesAnUnauthenticatedUncoveredValue proves a
+// signed update carries an uncovered PCR's stored value forward only when an
+// approval the policy authority signed covers it: a registry record whose
+// value for the uncovered PCR was changed, with or without its digest, is
+// refused, and the branch keeps its approval and values.
+func TestService_UpdateBranchRefusesAnUnauthenticatedUncoveredValue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		digest bool
+	}{
+		{"value changed", false},
+		{"value and digest changed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signer := newSigner(t)
+			f := referenceFixture(t, signer)
+			f.createComposite("acme", "boot", PCRBranch("sha256", driftPCR, testPCR))
+			key := f.createKey("acme", "signer", "boot", nil)
+
+			stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			c := &stored.Branches[0].Conditions[0]
+			c.PCRValues[driftPCR] = unknownImage[:]
+			if tc.digest {
+				c.PCRDigest = pcrDigest(c.PCRs, c.PCRValues)
+			}
+			require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+
+			var refErr *ReferenceValuesError
+			_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+			require.ErrorAs(t, err, &refErr)
+			require.ErrorIs(t, err, ErrUncoveredPCRUnauthenticated)
+
+			p, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			assert.Nil(t, p.Branches[0].Reference, "a refused update records no reference")
+			assert.Equal(t, unknownImage[:], p.Branches[0].Conditions[0].PCRValues[driftPCR], "a refused update signs nothing")
+			if !tc.digest {
+				require.NoError(t, f.sign("acme", key), "the approval over the untouched digest still authorizes the key")
+			}
+		})
+	}
+}
+
+// TestService_UpdateBranchOfARevokedBranchNeedsFullCoverage proves a revoked
+// branch, which holds no approval to authenticate its stored values, is
+// restored only from a CoRIM that covers every one of its PCRs.
+func TestService_UpdateBranchOfARevokedBranchNeedsFullCoverage(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", PCRBranch("sha256", driftPCR, testPCR))
+	key := f.createKey("acme", "signer", "boot", nil)
+	_, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, bootedImage[:]))
+	require.ErrorIs(t, err, ErrUncoveredPCRUnauthenticated)
+	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked, "the branch stays revoked")
+}
+
 // TestService_UpdateBranchLegacyUnnamedRecord proves a policy stored before
 // branches were named keeps its update path: the registry reads its branch
 // as branch-1, and a signed update of branch-1 restores the key bound to it.
@@ -684,6 +744,7 @@ func TestService_UpdateBranchSHA1BankNeedsSHA1Values(t *testing.T) {
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, bootedImage[:]))
 	require.ErrorAs(t, err, &refErr, "the CoRIM states no SHA-1 values")
 	assert.Contains(t, err.Error(), "the CoRIM does not authenticate the sha1 bank")
+	require.ErrorIs(t, err, ErrPCRBankNotReferenced, "the refusal names the bank the CoRIM states no digests in")
 	require.ErrorIs(t, f.sign("acme", key), ErrPolicyRevoked)
 
 	p, err := f.svc.Policy(f.ctx, "acme", "legacy")
