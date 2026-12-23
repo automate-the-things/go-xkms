@@ -130,6 +130,24 @@ func newInviteFixture(t *testing.T) *inviteFixture {
 			return qrdbUser, nil
 		},
 	}
+	// The conditional activations refuse a non-pending account as qrdb
+	// does, with the typed lifecycle refusal.
+	activate := func(userID uint64) (*qrdbtransport.User, error) {
+		if userID != qrdbUser.ID {
+			return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+		}
+		if qrdbUser.Lifecycle != string(qrdbsdk.LifecyclePending) {
+			return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: qrdbUser.Lifecycle}
+		}
+		qrdbUser.Lifecycle = string(qrdbsdk.LifecycleActive)
+		return qrdbUser, nil
+	}
+	users.activateWithCertBinding = func(_ context.Context, userID uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+		return activate(userID)
+	}
+	users.activatePending = func(_ context.Context, userID uint64) (*qrdbtransport.User, error) {
+		return activate(userID)
+	}
 	svc.SetUserClients(users, &mockRoleClient{})
 
 	// webauthn side: the SAME qrdb account, by its qrdb-id-derived handle.

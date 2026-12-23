@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -3171,5 +3171,9 @@ func (*mockTransportClient) DeleteAttestationReferenceValues(context.Context, *t
 	return nil
 }
 func (*mockTransportClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
+	return nil, nil
+}
+
+func (*mockTransportClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

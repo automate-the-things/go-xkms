@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -50,4 +51,30 @@ func TestHandleCreateUser_InviteDeniedIsForbidden(t *testing.T) {
 	var opErr *KeyOpError
 	require.True(t, errors.As(err, &opErr), "want a KeyOpError, got %v", err)
 	assert.Equal(t, ErrCodeForbidden, opErr.Code)
+}
+
+// go-qrdb holds every caller, the system tenant included, to its own
+// tenant's users: a create naming another tenant is the caller's refusal
+// (Forbidden), as REST answers it 403, never an internal error.
+func TestHandleCreateUser_CrossTenantDeniedIsForbidden(t *testing.T) {
+	server := newUserTestServer(t, &mcpMockUserClient{
+		createUser: func(_ context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+			return nil, fmt.Errorf("keystore: failed to create user: %w", &qrdbsdk.CrossTenantDeniedError{
+				IdentityTenantID:  qrdbsdk.SystemTenantID,
+				RequestedTenantID: req.TenantID,
+				Op:                "create user",
+			})
+		},
+	})
+
+	ctx := auth.WithIdentity(context.Background(),
+		&auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID})
+	req := rpcRequest("user.create", &transport.CreateUserRequest{
+		Username: "device-b", WithoutEmailLoginKey: true, TenantID: "tenant-b"})
+	_, err := server.handleCreateUser(ctx, req)
+
+	var opErr *KeyOpError
+	require.True(t, errors.As(err, &opErr), "want a KeyOpError, got %v", err)
+	assert.Equal(t, ErrCodeForbidden, opErr.Code)
+	assert.NotContains(t, opErr.Error(), "tenant-b", "the qrdb detail stays out of the response")
 }

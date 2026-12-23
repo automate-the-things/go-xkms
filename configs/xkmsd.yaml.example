@@ -73,6 +73,9 @@ auth:
   #     permissions: ["read", "write"]
 
   # JWT authentication
+  # public_key_file verifies tokens from an external issuer: such tokens
+  # authenticate the subject only and grant no roles from their
+  # "roles"/"role" claims (roles come from the go-qrdb role store).
   # jwt:
   #   secret: ""
   #   public_key_file: ""

@@ -176,7 +176,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	// not the Makefile's shard targets. Every suite a group names must be a
 	// Makefile target, and every suite of integration-test must be run by
 	// some group, directly or through all of its own integration-test-*
-	// suites (integration-test-api-all split over two groups).
+	// suites (an aggregate target split over groups).
 	inGroup := map[string]bool{}
 	var groups []string
 	for _, g := range job.Strategy.Matrix.Include {

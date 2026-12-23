@@ -1,1 +1,0 @@
-- **User gates name go-qrdb permissions (#2610)** — the REST `/api/v1/users` routes and the gRPC user RPCs gate on go-qrdb's own `users:*` permission constants; the permissions they require are unchanged.
