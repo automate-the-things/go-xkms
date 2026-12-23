@@ -94,7 +94,7 @@ A `SealParentSSRK` token is **not** unsealed through this package —
 `UnsealPassphrase` on an SSRK-configured sealer always returns
 `ErrTPMSSRKUnsealUnsupported`. That token is meant for
 `systemd-cryptenroll`/crypttab to unseal at boot, outside go-xkms entirely;
-see [`architecture.md`](architecture.md#tpmsealerunsealpassphrase-refuses-an-ssrk-token)
+see [`architecture.md`](architecture.md#configurable-storage-parent-sealparent)
 for why.
 
 ## Choosing a `SealParent`

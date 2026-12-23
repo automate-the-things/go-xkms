@@ -24,6 +24,17 @@ xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform
 xkmsctl seal "secret payload" --backend software --key-id vault-key
 ```
 
+| Flag | Verbs | Purpose |
+|---|---|---|
+| `--key-id` | both | the sealing key; on `tpm2` it names the sealed object, and `unseal` requires the `key_id` the seal printed |
+| `--aad` | both | additional authenticated data |
+| `--password` | both | authorization value of a TPM sealed object |
+| `--data-file` | `seal` | read the data from a file instead of the argument |
+| `--tpm-policy` | `seal` | TPM policy the object is bound to: `platform` or a named policy |
+| `--ciphertext`, `--ciphertext-file` | `unseal` | the ciphertext in base64, or a file that holds it, instead of the argument |
+| `--nonce`, `--tag` | `unseal` | nonce and authentication tag in base64, where the backend returned them |
+| `--tpm-public`, `--tpm-private` | `unseal` | the TPM sealed object's two areas in base64, as the seal printed them |
+
 On `tpm2` a seal must name `--tpm-policy`, `--password` or both; a seal with
 neither is refused (`ErrSealUnprotected`), because nothing would protect the
 object. With a policy, the password counts only inside it. See
@@ -36,7 +47,7 @@ bytes of data seal with `--aad`.
 
 ```
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform --aad volume=root
-xkmsctl unseal "$SEALED" --backend tpm2 --aad volume=root
+xkmsctl unseal "$SEALED" --backend tpm2 --key-id "$KEY_ID" --aad volume=root
 ```
 
 An unseal that fails because the backend established that the sealed value
@@ -56,7 +67,7 @@ own default sealing key is used. A tenant account is refused on `tpm2`
 Binary: `xkmsd`. Two node seals need a secret before the node's barrier, or
 anything behind it, is open: `pkcs11` logs in to its token with the user PIN,
 and `vault` authenticates to Transit with a token. Each verb seals its secret
-into the pre-barrier store, so that `xkmsd run` with the matching
+into the pre-barrier store, so that `xkmsd` with the matching
 `barrier.strategy` unseals the node with no operator present. Run it once,
 and again whenever the secret or the platform PCRs change.
 
@@ -67,7 +78,7 @@ and again whenever the secret or the platform PCRs change.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--config string` | none (required) | The configuration `xkmsd run` loads; the TPM (`backends.tpm2`) and the store directory (`<datastore.path>/preseal`) come from it |
+| `--config string` | none (required) | The configuration `xkmsd` loads; the TPM (`backends.tpm2`) and the store directory (`<datastore.path>/preseal`) come from it |
 
 The secret is read from standard input, with its trailing newline removed.
 There is no flag form. The TPM must have the Platform SRK enrolled.

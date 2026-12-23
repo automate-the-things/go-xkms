@@ -251,7 +251,7 @@ Every image and workflow in this repository that runs PKCS#11 tests or ships
 SoftHSM — `Dockerfile.ci`, the devcontainer (and its `Dockerfile.virt-piv`),
 the integration-test image `Dockerfile`, the SoftHSM sidecar
 (`test/docker/softhsm`), the `test/integration/{pkcs11,pkcs11/module,
-acmeadmin,storage}` images, xkey's e2e image, the published runtime images
+acmeadmin,storage}` images, the published runtime images
 (`Dockerfile.{server,rest,grpc,mcp,quic,cli}` and the one `release.yml`
 generates), and the `ci.yml` jobs that initialize a token — builds SoftHSM
 **2.7.0** with `scripts/build-softhsm.sh` instead of installing the
@@ -306,7 +306,6 @@ mismatch with a code `ciphertextRejections` lists.
 |---|---|
 | `make integration-test-pkcs11-backend` (alias `integration-test-pkcs11`) | This backend, against SoftHSM2 in Docker (`test/integration/pkcs11`) |
 | `make integration-test-pkcs11-module-all` | The provider module — a different layer, see architecture.md |
-| `make integration-test-xkey-pkcs11` | xkey's FIDO2/PIV consumer tests |
 | `make coverage-pkcs11` | `./test/integration/pkcs11/...` + `./pkg/backend/pkcs11/...`, requires SoftHSM |
 | `make test-quantum-pkcs11` | ML-DSA/ML-KEM capability detection and key generation |
 | `make test-pkcs11-tagged` | The `pkcs11`-tag-gated unit suites against SoftHSM2 |

@@ -57,7 +57,7 @@ func (r *AutodetectResult) Close() error
 ### Cloud KMS strategy composition (`cloud_provision.go`, go-xkms#757)
 
 The ONE function `xkmsd` (`pkg/embeddednode/node_seal_cloud.go`, for the
-node seal) and `xkey` (`go-xkms/xkey`, which has no backend/provider
+node seal) and `xkey` (the go-xkey repository, which has no backend/provider
 registry of its own) both call to turn an already-constructed cloud KMS
 backend into a `CloudKMSStrategy`:
 
@@ -630,7 +630,7 @@ Tests:
 **TPM2 key directory.** The node-barrier flip's `tpm2` strategy
 (`pkg/server/node_seal.go`'s `resolveNodeSeal`) and the platform store's
 `tpm2` credential strategy (`pkg/server/platform_store.go`) persist their key
-blobs under `<Storage.Path>/tpm2-keys`, resolved by
+blobs under `<datastore.path>/tpm2-keys`, resolved by
 `embeddednode.ResolveTPM2KeyDir` (`Server.resolveTPM2KeyDir` delegates to
 it): those keys must exist before the datastore they
 unseal. The general TPM2 backend (`pkg/server/backend_tpm2.go`), when it opens
@@ -639,8 +639,8 @@ its own TPM, keeps its key blobs as `TPMBlob` entities in the datastore's
 directory is never resolved relative
 to the process's working directory: a caller that constructs `*config.Config`
 programmatically — an embedded/library use of `pkg/server` that never runs
-`config.Config.Validate` — gets a typed `*ErrConfigRequired{Field:
-"storage.path", Backend: "tpm2"}` (wrapped in `*NodeSealError` from
+`config.Config.Validate` — gets a typed `*ErrDatastorePathRequired{Reason:
+"the TPM2 seal key directory"}` (wrapped in `*NodeSealError` from
 `resolveNodeSeal`) instead of a
 cwd-relative `tpm2-keys` directory (go-xkms#609).
 
@@ -662,7 +662,7 @@ used). Before go-xkms#795,
 `NewBackendWithTPM` failed closed with a typed `*ErrInvalidConfig` ("KeyBackend
 is nil") wrapped in `*ErrBackendCreate`, and a deployment enabling both
 settings could never start; that error is now reachable only from a genuinely
-missing or invalid key-storage configuration (e.g. `storage.path` unset),
+missing or invalid key-storage configuration (e.g. `datastore.path` unset),
 checked by `resolveTPM2KeyDir` before either code path touches the shared
 backend.
 

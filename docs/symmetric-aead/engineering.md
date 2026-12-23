@@ -353,7 +353,7 @@ recognizes exactly one configuration key, `"key_dir"` (string): empty or
   SP800-56A) is shared, general-purpose infrastructure imported well beyond
   this feature (`pkg/encoding/pkcs8.go`, `pkg/staticpw/`, the PKCS#11,
   software and TPM2 backends, `pkg/xkms/servicer_kdf.go`), so it is
-  documented once in [`../crypto/kdf.md`](../crypto/kdf.md); this folder
+  documented once in [`../crypto/engineering.md`](../crypto/engineering.md#key-derivation-functions); this folder
   does not duplicate that coverage.
 
 ## Tests

@@ -226,7 +226,7 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
   `ErrVerificationFailed` wrapping `types.ErrRawPKCS1v15Enforced`. A PKCS#11
   or TPM signer is not governed by it: it builds its own `DigestInfo` and
   never reaches `crypto/rsa`. Under `fips140=on` the raw form works and is
-  left alone (#486; see [FIPS: hash selection](../fips/README.md#hash-selection)).
+  left alone (#486; see [FIPS: hash selection](../fips/engineering.md#hash-selection)).
 
 ## Import validates material against its declared type
 
@@ -603,7 +603,7 @@ The raw shared secret is not a key. Derive keys from it with a KDF:
 - `pkg/crypto/ecdh` — `DeriveSharedSecret(*ecdsa.PrivateKey, *ecdsa.PublicKey)`
   (`pkg/crypto/ecdh/ecdh.go:56`) for NIST-curve keys held in process.
 - The KDF a backend applies is selected by `types.KDFParams`; see
-  [Key Derivation Functions](../crypto/kdf.md).
+  [Key Derivation Functions](../crypto/engineering.md#key-derivation-functions).
 
 A runnable X25519 example — generation, agreement, HKDF derivation — is in
 `examples/advanced/x25519-ecdh/main.go`.
@@ -616,7 +616,7 @@ transport reaches it through the three `transport.Client` methods
 `CreateOTAImageKey`, `RotateOTAImageKey` and `SignOTAImage`
 (`pkg/api/transport/client.go:71`, `:75`, `:79`). The calls on each
 transport are in [api.md](api.md#per-board-ota-image-keys), and the xkmsctl
-verbs are in [cli.md](cli.md#key-ota-image-create--rotate--sign).
+verbs are in [cli.md](cli.md#key-ota-image-create--rotate--export--sign).
 
 **Board id and key ID.** `OTAImageKeyID(boardID)` returns the board's key
 ID, `ota-image-<board-id>` (`ota_image_keys.go:32`, `:44-49`). A board id

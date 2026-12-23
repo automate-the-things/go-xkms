@@ -341,17 +341,17 @@ pre-release, so old layouts are not carried forward).
   PRF over a fake authenticator, typed errors, the same vectors), and the
   console's Playwright `e2e/password-vault-passkey.spec.ts` (Chrome's
   WebAuthn stack with a CDP virtual authenticator with PRF).
-- **Browser bridge** — xkey `pkg/gui/services/staticpw_vault_bridge*_test.go`
+- **Browser bridge** — `go-xkey/pkg/gui/services/staticpw_vault_bridge*_test.go`
   (origin rules, approval, denial, timeout, user mismatch, and the whole
   chain extension -> encrypted native host -> IPC -> service -> vault),
-  `pkg/ipc/server_vault_test.go`, the extension's `npm test`
+  `go-xkey/pkg/ipc/server_vault_test.go`, the extension's `npm test`
   (`src/vaultBridge.test.ts`: browser-attributed origin, top frame only,
   validated fingerprints), `sdk/ts/src/vaultBridge.test.ts`, and the
   console's `e2e/password-vault-xkey.spec.ts`.
 - **Transport** — `pkg/api/rest/password_handlers_test.go`;
   `pkg/api/mcp/handlers_password_test.go`, `handlers_password_unlock_test.go`;
   `pkg/xkms/servicer_password_test.go`.
-- **Cross-module** — xkey's autofill and extension suites exercise the same
+- **Cross-repository** — go-xkey's autofill and extension suites exercise the same
   store through IPC.
 - **Integration** — `go-xkey/test/integration/password` (devcontainer, as
   root for `/dev/uhid`; this repository's Makefile has no target for it) is
@@ -384,6 +384,28 @@ store, and a read of an entry outside the caller's scope. Both must fail, and
 the second must fail as not-found
 (`TestPasswordGet_LockedSessionReturnsErrStoreLocked`,
 `pkg/xkms/servicer_password_test.go:1421`).
+
+## pairingproto-usb-export (planned)
+
+The requirement in full behind the `pairingproto-usb-export` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- `sdk/go/pairingproto` re-exports the raw USB accessory transport that
+  `pkg/pairingproto` already has: `USBTransport`, `USBTransportConfig`,
+  `DefaultUSBTransportConfig`, `NewUSBTransport` and the accessory identity
+  constants, behind the build tag `usb`.
+- Without the tag the same names exist and `NewUSBTransport` returns a typed
+  "built without USB support" error.
+- Nothing in the transport changes.
+
+Tests:
+
+- The SDK compiles with and without the tag, and the stub returns the typed
+  error.
+
+Parent: `password-vault-usb`.
+
+Consumer: go-xkey `e2eprobe-usb`, since only the Noise-wrapped
+`sdk/go/transport/usb` is public today.
 
 ## Observability
 

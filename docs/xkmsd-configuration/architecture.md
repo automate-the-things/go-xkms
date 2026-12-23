@@ -85,6 +85,5 @@ contest to resolve.
 - **`BindPFlag`.** A bound flag's zero value is indistinguishable from unset,
   so `--host ""` could not be expressed. `Changed()` semantics can.
 - **Defaulting the host to `0.0.0.0`.** See above.
-- **Converting all 66 legacy environment names in this slice.** Out of the
-  cluster's scope and would exceed the reviewable diff budget; the table
-  exists so each cluster converts its own.
+- **Keeping the legacy environment names as aliases.** A key resolves under
+  one name only, `XKMS_<SECTION>_<KEY>`.

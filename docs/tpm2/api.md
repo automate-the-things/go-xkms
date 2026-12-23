@@ -107,7 +107,7 @@ because they are the trust chain:
 
 1. **`POST /api/v1/attest`** (`AttestKey`, `xkms.attestKey`) — evidence that a
    key was generated inside this TPM.
-2. **`POST /api/v1/ca/tcg/{ek,ak,sign-csr,enroll}`** — the CA verifying a TCG
+2. **`POST /api/v1/ca/tcg/{ek,sign-csr,enroll}`** — the CA verifying a TCG
    CSR carrying an IDevID and issuing against it. `VerifyTCG_CSR_IDevIDBytes`
    returns `(blob, secret, plain)`; the blob is a `TPM2_MakeCredential` payload
    only the real TPM can activate.
@@ -140,6 +140,14 @@ own policy, it renders a per-check verdict with a typed cryptographic/absence
 failure class, binding the quote to the TLS channel through the qualifying
 data. It is what a transport gate calls to admit only a currently attested
 caller — see [`docs/attested-peer/`](../attested-peer/architecture.md).
+
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/tpm2` | Opens a TPM or a simulator | `NewTPM2`, `Params`, `DefaultConfig`, `TrustedPlatformModule`, `Quote`, `OpenSimulator`, `ProvisionFresh`, `UnpackIDevIDCSR`, `UnmarshalIDevIDCSR` |
+| `sdk/go/tpm2/store` | Certificate and blob storage for a TPM | `NewMemoryCertStore`, `NewStorageFactory` |
+| `sdk/go/tpmdev` | Opens the host's TPM device node | `Open` |
 
 ## Status and error mapping
 

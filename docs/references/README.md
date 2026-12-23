@@ -127,7 +127,7 @@ implementation work does not depend on the publisher's site staying up.
   from https://www.rfc-editor.org/rfc/rfc6455.txt. The browser SSH console
   of `pkg/ssh/console` is served over it; §4.2.2's SHA-1
   `Sec-WebSocket-Accept` is why `upgradeWS` refuses the handshake under
-  `GODEBUG=fips140=only` (see [../fips/README.md](../fips/README.md)).
+  `GODEBUG=fips140=only` (see [../fips/engineering.md](../fips/engineering.md)).
 - `rfc-9052.txt` — IETF RFC 9052, "CBOR Object Signing and Encryption (COSE):
   Structures and Process", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9052.txt. The OP-TEE TA sealed blob is a

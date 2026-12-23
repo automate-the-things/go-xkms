@@ -275,7 +275,7 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   `VolumeOperator` interface and fails closed (`ErrVolumeLocked`) until a
   volume is unlocked. It does **not** import `pkg/luks` — its
   `VolumeOperator` interface exists specifically to prevent an import cycle
-  between the root module and `xkey`, whose `luks.Volume` satisfies this
+  between this repository and go-xkey, whose `luks.Volume` satisfies this
   contract. This is the fail-closed storage gate described in detail in
   [`go-xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md)
   §"The gate: `pkg/storage/luks.Backend`" — read that document for its
@@ -296,8 +296,7 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
 `sdk/go/luks/luks.go` is the only importer of `pkg/luks` in this repository,
 by design — its own package comment states the intent: downstream consumers
 reach LUKS + TPM sealing through this package instead of importing
-`go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` is the first
-in-tree consumer of that re-export (previously `pkg/luks` had no in-tree
-caller at all). Consumers outside this repository (go-quicbaas SDK shims,
+`go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` consumes that
+re-export from its own repository; nothing in this one calls it. Consumers outside this repository (go-quicbaas SDK shims,
 go-trusted-platform's LUKS backend) are out of scope here under the
 cross-project boundary.

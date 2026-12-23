@@ -185,6 +185,10 @@ fails rather than silently doing nothing.
 | Flag | Type | Default |
 |---|---|---|
 | `--length` | int | `0` — server default |
+| `--upper` | bool | `true` |
+| `--lower` | bool | `true` |
+| `--digits` | bool | `true` |
+| `--symbols` | bool | `true` |
 
 ```
 xkmsctl password generate --length 32

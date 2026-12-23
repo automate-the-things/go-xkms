@@ -105,6 +105,9 @@ DataLoss answer the JSON-RPC internal-error code with the message).
   `auth.json` for an `OIDCAccessToken`; `ParseCodexAuth` reads one for import;
   `BuildOIDCCredentialService` and `OIDCCredentialService` serve an
   embedding host.
+- **Go, embedded** (`sdk/go/oidc/credential`): `New` builds the credential
+  service in process; `RegistryBarriers` supplies the tenant barriers.
+
 - **TypeScript** (`sdk/ts`): `client.oidcCredentials.{list, create, get,
   delete, importTokens, refresh, getAccessToken, startDeviceLogin,
   pollDeviceLogin, waitForDeviceLogin}`.

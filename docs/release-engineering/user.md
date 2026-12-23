@@ -16,7 +16,7 @@ Analysis` and `Preflight` (its architecture gates) jobs run checks no local defa
 does — `make fmt-check`, `make secure-analyzer` (go-qrdb's secure-memory
 analyzer over every module and tag set), `make secure-analyzer-selftest`,
 `make vet-integration`, `make check-public-literals`, and the sdk/go-only
-import gates for `xkmsctl` and `xkey` — and a dependency bump can turn any of
+import gate for `xkmsctl` — and a dependency bump can turn any of
 them red with no change to this repository's own code. Every change,
 release commits included, reaches `main` through a pull request whose CI run
 is fully green, `CI Gate` included. Never push straight to `main` to save a

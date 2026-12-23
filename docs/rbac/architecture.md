@@ -49,27 +49,25 @@ request → authenticator → auth.WithIdentity(ctx, id)
 | Resource / action identifiers | `pkg/auth/permissions.go` — "the ONLY authorization vocabulary in the xkms process" (doc comment) | go-xkms (mirrors qrdb's canonical strings; registers no parallel vocabulary) |
 | Role definitions, grants, permission registry, scope declarations | go-qrdb's identity plane (`pkg/permission`, `pkg/role` in go-qrdb) | **go-qrdb** |
 | The 5 self-scoped permission exceptions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
-| Deriving and registering xkms's permission set + granting it to Admin/Owner | `pkg/apimodule/module_grants.go` | go-xkms |
+| Deriving and registering xkms's permission set + granting each built-in role its own set (Admin: all of it) | `pkg/apimodule/module_grants.go` | go-xkms |
 | Wiring (`auth.enable_rbac` → `auth.NewAuthorizer`) | `Server.initializeAuthorization`, `pkg/server/server.go` | go-xkms |
 | Per-transport enforcement | `pkg/api/rest/rbac_middleware.go`, `pkg/api/grpc/service.go`, `pkg/api/mcp/authz.go` | go-xkms |
 
-## Requires the qrdb storage backend
+## Backed by the qrdb identity plane
 
-RBAC is backed **exclusively** by the qrdb identity plane, which only exists
-when `storage.backend: "qrdb"`. `Config.ComplianceGaps`
-(`pkg/config/config.go`) reports `auth.enable_rbac: true` on any other
-backend as a compliance gap, and `cmd/xkmsd` refuses to start or reload on
-any reported gap — there is no override flag, environment variable, or
-build tag. With any other backend, `initializeAuthorization` leaves the
-authorizer `nil` and every transport authorizes every request: an access
-control the operator explicitly asked for that would otherwise silently do
-nothing.
+RBAC is backed **exclusively** by the qrdb identity plane, which every
+`datastore.mode` provides, so `Config.ComplianceGaps` has no RBAC check. The
+unified API server authorizes each xkms route and RPC against the permission it
+declares and does not read `auth.enable_rbac` (`pkg/apimodule`). With that
+key off, its default, `initializeAuthorization` leaves the authorizer of the
+xkms service `nil`, and the checks the service makes below the route allow the
+caller.
 
 ## Data flow
 
 ```
 CreateUser(role="operator")
-  → roleNameToID: qrdb ListRoles, match by name → role ID
+  → roleNameToID: built-in name → qrdb SystemRoleID; other → GetRoleByName
     (unknown name → ErrUnknownRole, refused)
   → qrdb CreateUser with RoleIDs=[id]
 
@@ -222,8 +220,12 @@ The ACME admin plane's bearer tokens (`AuthMiddleware`,
 user the token's user ID names, never from its roles claim; a token naming no
 active user of its tenant is refused, and with no go-qrdb client the token
 grants no roles. The desktop loopback token (`pkg/server/loopback`) carries
-no claims at all: its identity is fixed in code with go-qrdb's system Admin
-role ID.
+no roles: it names the system tenant's `admin` user, and
+`StaticTokenAuthenticator` (`pkg/auth/statictoken.go`) reads that user's tenant
+and role IDs from go-qrdb on each request. Without a go-qrdb user client it
+authenticates nobody. ACME `TokenClaims` (`pkg/acme/auth/interface.go`) has no
+permission list, and the REST middleware puts no role on the request context:
+every decision comes from the authorizer.
 
 So no authorization decision compares `Roles` against a role name. Three
 places once did (go-xkms#1074), each with a different effect:
@@ -240,12 +242,12 @@ Each was replaced by the model the operation already declared:
   transport before dispatch (`pkg/api/rest/routes.go:237`,
   `pkg/api/mcp/server.go:337`, `pkg/api/grpc/service_ca.go:135`). The
   servicer no longer makes a second decision (`pkg/xkms/servicer_ca.go:139`).
-- **The shared-password override** is genuinely role membership: Admin and
-  Operator hold the same `passwords:*` grants, so no permission separates
-  the vault administrator from any other writer. It resolves membership with
-  go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
-  against the identity's own tenant (`pkg/xkms/servicer_password.go:117`,
-  `:133`).
+- **The shared-password override** is a permission,
+  `passwords:administer_shared`, which Admin and the Security Officer hold.
+  `checkSharedPasswordOwnership` (`pkg/xkms/servicer_password.go:124`) asks
+  the authorizer for it in the caller's tenant. A caller who has it only
+  through Owner is refused with `ErrOwnerSharedOverride`, and with
+  authorization disabled there is no override.
 - **The tenant gate** has no role exemption. It only selects the tenant
   barrier a request runs under; a nil or system-tenant identity passes with
   none (`pkg/api/tenantgate/tenantgate.go:116`), and passing grants no reach

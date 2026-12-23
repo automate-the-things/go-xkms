@@ -59,6 +59,18 @@ For completeness, the places FIDO2 does reach the network:
 The SDK also exposes `sdk/go/fido2` and `sdk/go/fido2_hid.go` for callers that
 want the local-device surface through the SDK rather than the package.
 
+These packages are the other side: a software authenticator.
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/fido2/authenticator` | The authenticator, its CTAPHID handlers and its storage | `NewAuthenticator`, `Config`, `NewAuthenticatorState`, `NewCTAPHIDHandler`, `NewHIDDispatcher`, `NewInteractiveHandler`, `NewAutoGrantHandler`, `NewMemoryStorage`, `NewBackendStorage`, `NewMemoryRPPolicyStore`, `NewBackendRPPolicyStore` |
+| `sdk/go/fido2/keybackend` | Where the authenticator's keys live | `FIDO2KeyBackend`, `NewBackendAdapter`, `NewCompositeBackend`, `NewTPM2AttestingBackend`, `ValidateAttestationCertificate` |
+| `sdk/go/fido2/uhid` | A virtual HID device on Linux | `Open`, `Device`, `CreateConfig`, `DefaultCreateConfig` |
+| `sdk/go/fido2/virtualdevice` | An in-process device for the handler | `NewNativeVirtualDevice`, `NewNativeVirtualDeviceEnumerator`, `NewBackendStorage` |
+
+`NewAutoGrantHandler` approves every request with no user; use it only where
+that is intended, such as tests.
+
 ## Error mapping
 
 CTAP2 status codes surface as typed Go errors; there is no HTTP mapping because
