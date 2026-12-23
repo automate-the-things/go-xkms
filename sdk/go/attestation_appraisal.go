@@ -395,11 +395,15 @@ type (
 )
 
 // The result format this code writes, the platform class of a TPM quote
-// appraisal and the policy exception of an allow-unsigned launch.
+// appraisal, the policy exception of an allow-unsigned launch and the
+// launch coverage of a result.
 const (
 	AttestationResultFormatVersion          = appraisal.ResultFormatVersion
 	AttestationPlatformClassTPM             = appraisal.PlatformClassTPM
 	AttestationPolicyExceptionAllowUnsigned = appraisal.PolicyExceptionAllowUnsigned
+	AttestationLaunchCoverageUnproven       = appraisal.LaunchCoverageUnproven
+	AttestationLaunchCoverageSinceReset     = appraisal.LaunchCoverageSinceReset
+	AttestationLaunchCoverageSinceBoot      = appraisal.LaunchCoverageSinceBoot
 )
 
 // Attestation results constructors and the appraiser option recording them.
