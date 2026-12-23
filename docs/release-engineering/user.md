@@ -3,6 +3,31 @@
 > **Status: NORMATIVE** · Last verified: 2026-10-13
 > Conflicts with this document are defects. Fix them here first.
 
+## Signed software bills of materials
+
+GitHub releases carry CycloneDX JSON inventories for the root Go module,
+the Go SDK module and the linux/amd64 and linux/arm64 manifests of the
+server and CLI images. The module lists are captured inside the standard
+amd64 release build container. The image inventories are scanned by the
+immutable platform digests of the OCI index produced by the push step.
+
+Each `.cdx.json` asset has a detached OpenSSH `.cdx.json.sig` signature.
+Provision the release's Ed25519 private key as the GitHub Actions secret
+`RELEASE_SIGNING_KEY` and the corresponding independently configured public
+key as the repository variable `RELEASE_SIGNING_PUBLIC_KEY`. Use a key
+approved for release signing. The signing steps fail if either value is
+missing or the signature does not verify under the configured public key.
+The final release gate requires all six inventory/signature pairs and
+verifies the downloaded bytes under the public key.
+
+Consumers can verify a downloaded inventory with the trusted release public
+key (one OpenSSH public key line) using the `verify` command:
+
+```sh
+RELEASE_SIGNING_PUBLIC_KEY="$(cat release.pub)" \
+  python3 scripts/release-sbom-sign.py verify go-xkms-0.99.1-alpha.cdx.json
+```
+
 ## Cutting a release, in two steps (go-xkms#419, go-xkms#211)
 
 Step one PREPARES a pull request and stops. Step two, run only after that pull
