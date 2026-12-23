@@ -73,10 +73,20 @@ var errNotGranted = errors.New("tenancy test: permission not granted")
 // AuthorizeCaller implements PermissionChecker.
 func (g grants) AuthorizeCaller(ctx context.Context, resource, action string) error {
 	id := auth.GetIdentity(ctx)
-	if id != nil && resource == auth.ResourceSSH && action == auth.ActionService && g[id.TenantID+"/"+id.Subject] {
+	if id != nil && resource+":"+action == "ssh:service" && g[id.TenantID+"/"+id.Subject] {
 		return nil
 	}
 	return errNotGranted
+}
+
+// TestPermissionService_IsTheXKMSOwnedWholePermission pins ssh:service as a
+// whole permission this package declares: go-qrdb's registry has no such
+// name, so xkms owns it and pkg/auth declares no ssh resource for it.
+func TestPermissionService_IsTheXKMSOwnedWholePermission(t *testing.T) {
+	assert.Equal(t, qrdbsdk.Permission("ssh:service"), PermissionService)
+	for _, p := range []qrdbsdk.Permission{qrdbsdk.PermissionSSHRead, qrdbsdk.PermissionSSHWrite, qrdbsdk.PermissionSSHDelete} {
+		assert.NotEqual(t, p, PermissionService, "ssh:service must not shadow a go-qrdb permission")
+	}
 }
 
 // serviceGrants holds ssh:service for alice of tenant A and tenant B's admin.
