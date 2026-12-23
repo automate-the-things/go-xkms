@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -618,10 +619,11 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	return out
 }
 
-// A release condition decodes as any struct does: the condition has no
-// decode of its own, so a stored record whose condition carries a member a
-// later version adds still loads, and an omitted, null or repeated member
-// is decoded as the decoder decodes it for a struct without methods.
+// A release condition decodes as any struct does: a stored record whose
+// condition carries a member a later version adds still loads, and an
+// omitted, null or repeated member is decoded as the decoder decodes it for
+// a struct without methods. The later member is kept, and the condition
+// releases nothing.
 func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	type plain ReleaseCondition
 	populated := func() *ReleaseCondition {
@@ -651,6 +653,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 			want := plain(*fromBody())
 			require.NoError(t, json.Unmarshal([]byte(body), &want))
 			require.NoError(t, json.Unmarshal([]byte(body), got))
+			if strings.Contains(body, "a_later_field") {
+				want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+				requireInvalidCondition(t, got)
+			}
 			assert.Equal(t, ReleaseCondition(want), *got)
 		})
 	}
@@ -679,7 +685,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	got, found, err := s.Load(context.Background(), "acme", "software", "k")
 	require.NoError(t, err, "a record a later version wrote still loads")
 	require.True(t, found)
-	assert.True(t, validCondition().equal(got.Policy.Release), "the condition loaded is the one stored: %+v", got.Policy.Release)
+	want := validCondition()
+	want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+	assert.True(t, want.equal(got.Policy.Release), "the condition loaded is the one stored: %+v", got.Policy.Release)
+	requireInvalidCondition(t, got.Policy.Release)
 }
 
 // legacyEntity writes a key-policy record as the store wrote it before

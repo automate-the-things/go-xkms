@@ -34,12 +34,15 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -593,20 +596,29 @@ func TestJudge_NoExceptionEvidenceIsRefused(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A stored condition, even one naming "allow_exceptions", refuses a log
-// holding an exception.
+// A stored condition refuses a log holding an exception. One naming
+// "allow_exceptions", a field no build has, releases nothing, with or
+// without an exception.
 func TestJudge_StoredConditionWithoutExceptionsFieldRefuses(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
-	var cond keypolicy.ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
-		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300,"allow_exceptions":true}`), &cond))
+	stored := `{"platform_classes":["` + classCVM + `"],"reference_values":["` + refValues +
+		`"],"launch_measurements":[` + string(digest) + `],"max_evidence_age_seconds":300`
+	var cond, named keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(stored+`}`), &cond))
+	require.NoError(t, json.Unmarshal([]byte(stored+`,"allow_exceptions":true}`), &named))
 
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 		rec.Policy.Release = &cond
 		a.exceptions = []string{"secure-boot-disabled"}
 	}, ErrPolicyExceptionPresent)
 	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &cond }, nil)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &named
+		a.exceptions = []string{"secure-boot-disabled"}
+	}, ErrNoReleasePolicy)
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &named }, ErrNoReleasePolicy)
 }
 
 // assertRefused runs a passing request changed by change and checks that
@@ -879,6 +891,64 @@ func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
 	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
 		req.Record.Policy.Release.PlatformClasses = nil
 	})
+}
+
+// A key whose stored condition has a field this build does not know, as a
+// newer build may write, is not released to evidence that meets every field
+// it does know: the restriction nobody checked is not ignored.
+func TestReleaseKey_UnknownStoredConditionFieldReleasesNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	daos := testutil.NewMemoryDAOFactory()
+	store, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	raw, err := dao.New(daos, keypolicy.DatabaseName, "key_policies", func() *keypolicy.Entity { return &keypolicy.Entity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	r, err := NewReleaser(testRegistry(t), f.nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	release := func(member string) (*Release, *keypolicy.Record, error) {
+		t.Helper()
+		req, _ := f.request(t)
+		rec := req.Record
+		condition, err := json.Marshal(rec.Policy.Release)
+		require.NoError(t, err)
+		condition = append(condition[:len(condition)-1], member+"}"...)
+		rec.Policy.Release = nil
+		doc, err := json.Marshal(&keypolicy.Entity{Name: testTenant + "/" + rec.Backend + "/" + rec.KeyID, Record: *rec})
+		require.NoError(t, err)
+		var fields, policy map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(doc, &fields))
+		require.NoError(t, json.Unmarshal(fields["policy"], &policy))
+		policy["release"] = condition
+		fields["policy"], err = json.Marshal(policy)
+		require.NoError(t, err)
+		doc, err = json.Marshal(fields)
+		require.NoError(t, err)
+		var e keypolicy.Entity
+		require.NoError(t, json.Unmarshal(doc, &e))
+		require.NoError(t, raw.Save(ctx, &e))
+
+		loaded, found, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		req.Record = loaded
+		rel, rerr := r.ReleaseKey(ctx, req)
+		after, _, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		return rel, after, rerr
+	}
+
+	rel, after, err := release(`,"min_firmware":"7"`)
+	require.ErrorIs(t, err, ErrNoReleasePolicy)
+	assert.Nil(t, rel)
+	assert.Zero(t, after.Usage.Uses, "a refused release is not a use")
+
+	rel, after, err = release("")
+	require.NoError(t, err, "the evidence meets every known field")
+	assert.NotNil(t, rel)
+	assert.Equal(t, uint64(1), after.Usage.Uses)
 }
 
 func TestReleaseKey_ErrReleaseNonceInvalid(t *testing.T) {
