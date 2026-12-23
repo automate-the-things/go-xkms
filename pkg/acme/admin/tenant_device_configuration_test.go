@@ -18,6 +18,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -257,6 +258,18 @@ func (s *recordingDeviceConfigurations) Delete(_ context.Context, _ string, id u
 	}
 	s.deletes = append(s.deletes, id)
 	return nil
+}
+
+func (s *recordingDeviceConfigurations) Lookup(_ context.Context, tenantID string, ekPub crypto.PublicKey, mac net.HardwareAddr) (*deviceconfig.DeviceConfiguration, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	for _, cfg := range s.puts {
+		if cfg.TenantID == tenantID && cfg.Matches(ekPub, mac) {
+			return cfg, nil
+		}
+	}
+	return nil, deviceconfig.ErrNoConfiguration
 }
 
 // TestTenantDeviceConfiguration_StoreErrors proves a store that fails is a
