@@ -17,8 +17,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -34,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/ekactivationtest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 )
@@ -163,11 +162,11 @@ func TestBuild_AppraiserClassesTheCAsEKPlatformRooted(t *testing.T) {
 func issueTestEK(t *testing.T, trusted ca.TrustedCA, tenant string) *x509.Certificate {
 	t.Helper()
 	issuer, ok := trusted.(interface {
+		ekactivationtest.Activator
 		IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error)
 	})
-	require.True(t, ok, "the composed CA issues EK certificates")
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	require.True(t, ok, "the composed CA runs EK credential activation and issues EK certificates")
+	ekPub, activation := ekactivationtest.Activate(t, issuer, tenant)
 	ek, err := issuer.IssueEKCertificate(context.Background(), &ca.CertificateRequest{
 		TenantID:           tenant,
 		Subject:            ca.Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
@@ -178,12 +177,7 @@ func issueTestEK(t *testing.T, trusted ca.TrustedCA, tenant string) *x509.Certif
 		TPMModel:           "SW   TPM",
 		TPMFirmwareVersion: "8217.4131",
 		TPMSpecification:   &ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138},
-	}, &key.PublicKey, "")
-	if errors.Is(err, ca.ErrTCGEKActivationRequired) {
-		// #2875: EK issuance now needs a credential-activation token. This
-		// fixture moves to Begin/CompleteEKActivation in the next slice.
-		t.Skip("EK issuance requires credential activation (#2875)")
-	}
+	}, ekPub, activation)
 	require.NoError(t, err)
 	return ek
 }
