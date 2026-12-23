@@ -23,8 +23,8 @@ The Go SDK's `xkms.GeneratePIN(length, policy)` generates a PIN locally using
 `PINPolicyLowercase`, `PINPolicyDigits` and `PINPolicySymbols` to require each
 selected ASCII character class and allow only characters from those classes.
 The symbol class is `!@#$%^&*()-_=+?.`. The length must be at least the number
-of selected classes. Unknown policy bits, empty policies and infeasible
-lengths return an error.
+of selected classes and at most 128 characters. Unknown policy bits, empty
+policies and lengths outside this range return an error.
 
 For setup wizards, use `xkms.GeneratePIN(16, xkms.PINPolicyAll)` for an SO PIN
 and `xkms.GeneratePIN(12, xkms.PINPolicyAll)` for a User PIN.

@@ -17740,7 +17740,10 @@ type PIVSlotStatus struct {
 	// not_after is the certificate expiry date (RFC 3339).
 	NotAfter string `protobuf:"bytes,8,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
 	// fingerprint is the certificate SHA-256 fingerprint.
-	Fingerprint   string `protobuf:"bytes,9,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Fingerprint string `protobuf:"bytes,9,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// has_key indicates whether the slot holds a key, with or without a
+	// certificate.
+	HasKey        bool `protobuf:"varint,10,opt,name=has_key,json=hasKey,proto3" json:"has_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -17836,6 +17839,13 @@ func (x *PIVSlotStatus) GetFingerprint() string {
 		return x.Fingerprint
 	}
 	return ""
+}
+
+func (x *PIVSlotStatus) GetHasKey() bool {
+	if x != nil {
+		return x.HasKey
+	}
+	return false
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
@@ -32440,7 +32450,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\rlockout_until\x18\x04 \x01(\tR\flockoutUntil\x12)\n" +
 	"\x10recovery_seconds\x18\x05 \x01(\x05R\x0frecoverySeconds\",\n" +
 	"\x13ResetLockoutRequest\x12\x15\n" +
-	"\x06so_pin\x18\x01 \x01(\tR\x05soPin\"\x86\x02\n" +
+	"\x06so_pin\x18\x01 \x01(\tR\x05soPin\"\x9f\x02\n" +
 	"\rPIVSlotStatus\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -32450,7 +32460,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\talgorithm\x18\x06 \x01(\tR\talgorithm\x12\x19\n" +
 	"\bkey_size\x18\a \x01(\x05R\akeySize\x12\x1b\n" +
 	"\tnot_after\x18\b \x01(\tR\bnotAfter\x12 \n" +
-	"\vfingerprint\x18\t \x01(\tR\vfingerprint\"/\n" +
+	"\vfingerprint\x18\t \x01(\tR\vfingerprint\x12\x17\n" +
+	"\ahas_key\x18\n" +
+	" \x01(\bR\x06hasKey\"/\n" +
 	"\x13ListPIVSlotsRequest\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\"D\n" +
 	"\x14ListPIVSlotsResponse\x12,\n" +
