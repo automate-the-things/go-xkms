@@ -887,6 +887,48 @@ func TestStageTableFault_OneMeasurementPerEntry(t *testing.T) {
 	}
 }
 
+
+// One stage of one layer is either vouched for by the hardware root or
+// measured in the log, never both: a table naming it both ways is refused
+// at upload and when a stored table is appraised.
+func TestStageTableFault_OneSourcePerStage(t *testing.T) {
+	digest := stageDigest(crypto.SHA256, 0x01)
+	zero, one := uint64(0), uint64(1)
+	vouched := refvalue.ReferenceValue{
+		Environment:  refvalue.Environment{Model: "loader", Layer: &zero, Index: &zero},
+		Measurements: []refvalue.Measurement{{Digests: []refvalue.Digest{{Algorithm: 1, Value: digest}}}},
+	}
+	measured := stageEntry("loader", 0, 0, digest)
+	for _, rvs := range [][]refvalue.ReferenceValue{{vouched, measured}, {measured, vouched}} {
+		if err := stageTableFault(&refvalue.Manifest{ReferenceValues: rvs}); !errors.Is(err, errStageSource) {
+			t.Fatalf("stageTableFault of a stage both vouched for and measured = %v, want %v", err, errStageSource)
+		}
+		if check := judgeComponents(&refvalue.Manifest{ReferenceValues: rvs}, crypto.SHA256, nil); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, errStageSource.Error()) {
+			t.Fatalf("judgeComponents of a stored table naming one stage both ways = %+v, want absent", check)
+		}
+	}
+	otherLayer := measured
+	otherLayer.Environment.Layer = &one
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{vouched, otherLayer}}); err != nil {
+		t.Fatalf("stageTableFault of one name in two layers = %v, want nil", err)
+	}
+
+	w := newHostWorld(t)
+	rom := appraisaltest.StageEntry{Stage: genuineBoot[0].name, Layer: 0, Digests: map[crypto.Hash][]byte{crypto.SHA256: stageDigest(crypto.SHA256, 0xB0)}}
+	_, pcrs := bootLog(crypto.SHA256, genuineBoot)
+	var finals []appraisaltest.PCRDigest
+	for idx, value := range pcrs {
+		finals = append(finals, appraisaltest.PCRDigest{Index: idx, Hash: crypto.SHA256, Value: value})
+	}
+	corim, err := appraisaltest.SignCoRIMStages(finals, append([]appraisaltest.StageEntry{rom}, stageEntries(sha256Only, genuineBoot)...), w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "stages", SignedCoRIM: corim}); !errors.Is(err, errStageSource) {
+		t.Fatalf("PutReferenceValues of a stage both vouched for and measured = %v, want %v", err, errStageSource)
+	}
+}
+
 func TestStages_ResultSizeIsBounded(t *testing.T) {
 	var rvs []refvalue.ReferenceValue
 	for i := 0; i <= maxStageEntries; i++ {
