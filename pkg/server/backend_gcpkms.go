@@ -39,6 +39,7 @@ func (s *Server) initGCPKMSBackend() error {
 		KeyRingID:       s.config.Backends.GCPKMS.KeyRing,
 		CredentialsFile: s.config.Backends.GCPKMS.Credentials,
 		KeyStorage:      storage,
+		CertStorage:     storage,
 	})
 	if err != nil {
 		return &ErrBackendCreate{Backend: "GCP KMS", Err: err}
