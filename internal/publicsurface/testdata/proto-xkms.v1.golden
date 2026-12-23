@@ -1313,6 +1313,7 @@ field xkms.v1.SignRequest 8 key_store json=keyStore singular string
 field xkms.v1.SignRequest 9 key_version json=keyVersion singular uint32
 field xkms.v1.SignResponse 1 signature json=signature singular bytes
 field xkms.v1.SignResponse 2 key_version json=keyVersion singular uint32
+field xkms.v1.SignResponse 3 hash json=hash singular string
 field xkms.v1.SignTCGCSRRequest 1 common_name json=commonName singular string
 field xkms.v1.SignTCGCSRRequest 2 organization json=organization singular string
 field xkms.v1.SignTCGCSRRequest 3 tcg_csr json=tcgCsr singular bytes
