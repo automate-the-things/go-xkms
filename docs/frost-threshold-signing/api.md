@@ -120,7 +120,7 @@ and a `verify` bool (verify the result before returning it). Response is
 `{"key_id", "message" (hex), "signature" (hex)}` → `{"valid": bool,
 "message": string}`.
 
-## gRPC (`pkg/api/grpc/service_frost.go`, `proto/xkmsv1/xkms.proto`)
+## gRPC (`pkg/api/grpc/service_frost.go`, `pkg/api/grpc/proto/xkmsv1/xkms.proto`)
 
 Nine RPCs on `KeystoreService`: `FrostGenerateKey`, `FrostImportKey`,
 `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`,
