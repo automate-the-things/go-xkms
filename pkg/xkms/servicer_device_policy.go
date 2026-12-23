@@ -183,6 +183,9 @@ func (s *XKMSService) deviceSharePolicySigner(ctx context.Context, reg *devicere
 // It fails closed with devicereg.ErrPolicyKeyMismatch when that key is gone
 // or its public key is not the one recorded; no other key is used.
 func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *devicereg.PolicyKey) (crypto.Signer, error) {
+	if !isDeviceSharePolicyKeyName(rec.KeyID) {
+		return nil, fmt.Errorf("%w: the recorded key %q is not the reserved policy key", devicereg.ErrPolicyKeyMismatch, rec.KeyID)
+	}
 	b, _, err := s.resolveTenantBackendWithName(rec.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
@@ -258,7 +261,7 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 	if !isCreatedKey(created, signer.Public()) {
 		return nil, fmt.Errorf("%w: key %q of backend %q is not the key just created", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
 	}
-	if err := reg.RecordPolicyKey(ctx, tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
+	if err := reg.RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
 		if delErr := b.DeleteKey(ctx, stored); delErr != nil {
 			return nil, errors.Join(err, &ErrKeyOperation{Operation: "delete unrecorded device-share policy key", KeyID: deviceSharePolicyKeyID, Err: delErr})
 		}
@@ -269,8 +272,11 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 
 // deviceSharePolicySignerOf returns the signer of the policy key attrs names
 // in b and its public key, PKIX DER. A key that is not an Ed25519 key is
-// refused.
+// refused, and so is an exportable key: the policy key is never exported.
 func deviceSharePolicySignerOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.Signer, []byte, error) {
+	if attrs.Exportable {
+		return nil, nil, fmt.Errorf("%w: key %q is exportable", devicereg.ErrPolicyKeyMismatch, attrs.CN)
+	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
 		return nil, nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: deviceSharePolicyKeyID, Err: err}
