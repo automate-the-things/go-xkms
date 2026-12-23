@@ -9,19 +9,22 @@ capability are documented in its feature folder's `api.md`.
 
 ## REST API
 
-The route table is `pkg/api/rest/routes.go`. Each route has one of three
-auth modes:
+The route table is `Routes` in `pkg/api/rest/routes.go:152`. Each route has
+one of four auth modes (`RouteAuth`, `routes.go:28-42`):
 
 - **Public** — no credentials needed.
 - **Permission** — an authenticated caller who holds the route's
   resource/action permission.
 - **Session** — any authenticated session.
+- **Tenant** — an authenticated caller who holds the route's permission within
+  its own tenant, or the cross-tenant permission beyond it, checked by the
+  tenant gate.
 
 Some routes are registered only when their subsystem is configured, such as
 the CA, invites, WebAuthn or SSH.
 
 Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
-(`ErrorResponse`, `pkg/api/rest/types.go:149-153`).
+(`ErrorResponse`, `pkg/api/rest/types.go:157`).
 
 ### Public routes
 
@@ -32,11 +35,11 @@ Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
 | GET | `/api/v1/algorithms`, `/api/v1/capabilities` |
 | GET | `/v1/ca/bootstrap` |
 
-(`routes.go:124-131`)
+(`routes.go:155-162`)
 
 ### `/api/v1` — keys and backends
 
-Prefix: `routes.go:136`.
+The route helpers prepend `/api/v1` (`routes.go:167`).
 
 | Method | Path |
 |---|---|
@@ -52,6 +55,24 @@ Prefix: `routes.go:136`.
 | POST | `/keys/rotate-all`, `/keys/import-params`, `/keys/import`, `/keys/copy` |
 | POST | `/keys/wrap`, `/keys/unwrap`, `/keys/wrap-by-id`, `/keys/unwrap-by-id` |
 | POST | `/keys/derive-ecdh`, `/attest` |
+| GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
+| PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
+| DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
+| POST | `/keys/{id}/status`, `/keys/{id}/deletion` |
+| POST | `/keys/rewrap`, `/keys/{id}/encrypt-batch`, `/keys/{id}/decrypt-batch`, `/keys/{id}/data-key`, `/keys/{id}/wrapped-data-key`, `/keys/{id}/hmac` |
+| POST | `/random`, `/hash` |
+| GET | `/safety/check`, `/safety/report` |
+| GET | `/backend/algorithms`, `/backend/status` |
+| POST | `/backend/test` |
+
+### `/api/v1` — OTA image keys, paired devices
+
+| Method | Path |
+|---|---|
+| POST | `/ota-image-keys/{board}`, `/ota-image-keys/{board}/rotate`, `/ota-image-keys/{board}/sign` |
+| GET | `/ota-image-keys/{board}/public-key` |
+| POST, GET | `/devices` |
+| POST | `/devices/{id}/revoke`, `/devices/{id}/share`, `/devices/{id}/unshare` |
 
 ### `/api/v1` — certificates, sealing, FROST
 
@@ -74,10 +95,13 @@ Prefix: `routes.go:136`.
 |---|---|
 | GET | `/ca/bundle`, `/ca/certificate`, `/ca/crl`, `/ca/revoked/{serial}` |
 | POST | `/ca/sign-csr`, `/ca/issue`, `/ca/revoke`, `/ca/crl` |
-| POST | `/ca/tcg/ek`, `/ca/tcg/ak`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
+| GET | `/ca/offline/requests` |
+| POST | `/ca/offline/import` |
+| POST | `/ca/tcg/ek`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-Without a configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:272`, `:285`).
+The standalone AK certificate route is disabled (`routes.go:375`). Without a
+configured CA, `/ca/bundle` falls back to the generic bundle handler
+(`routes.go:363`, `:380`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -128,9 +152,30 @@ Without a configured CA, `/ca/bundle` falls back to the generic bundle handler
 | GET, DELETE | `/oidc/credentials/{scope}/{name}` |
 | POST | `/oidc/credentials/{scope}/{name}/import`, `/refresh`, `/token`, `/device`, `/device/poll` |
 
+### `/api/v1` — trust roots, crypto policy, attestation
+
+| Method | Path |
+|---|---|
+| GET, POST | `/trust-roots` |
+| GET, DELETE | `/trust-roots/{fingerprint}` |
+| POST | `/trust-roots/{fingerprint}/quarantine` |
+| GET, PUT | `/crypto-policy` |
+| PUT, GET | `/attestation/signing-keys` |
+| GET, DELETE | `/attestation/signing-keys/binding` |
+| GET | `/attestation/signing-keys/resolve` |
+| POST | `/attestation/signing-keys/sign` |
+| PUT, GET, DELETE | `/attestation/endorsements` |
+| PUT, GET | `/attestation/reference-values` |
+| GET, DELETE | `/attestation/reference-values/entry` |
+| POST | `/attestation/appraise` |
+| POST | `/peer-attestation/challenge`, `/peer-attestation/evidence` |
+
+The peer-attestation routes answer only over mutual TLS, and only when the
+attested-caller gate is configured (`routes.go:559-567`).
+
 ### `/api/v1/auth`
 
-Registered when a token issuer is configured (`routes.go:423-427`).
+Registered when a token issuer is configured (`routes.go:589-593`).
 
 | Method | Path | Auth |
 |---|---|---|
@@ -140,8 +185,8 @@ Registered when a token issuer is configured (`routes.go:423-427`).
 
 ### `/api/v1/webauthn`
 
-Prefix: `routes.go:437`. The ceremony routes are public; adding a credential
-to an existing account (`POST /credentials/begin`, `routes.go:447`) needs a
+Prefix: `routes.go:603`. The ceremony routes are public; adding a credential
+to an existing account (`POST /credentials/begin`, `routes.go:613`) needs a
 session.
 
 | Method | Path |
@@ -152,7 +197,7 @@ session.
 
 ### `/api/v1/invites` (public)
 
-Prefix: `routes.go:456`.
+Prefix: `routes.go:622`.
 
 | Method | Path |
 |---|---|
@@ -161,7 +206,7 @@ Prefix: `routes.go:456`.
 
 ### `/api/v1/users`
 
-Prefix: `routes.go:466`.
+Prefix: `routes.go:634`.
 
 | Method | Path |
 |---|---|
@@ -172,7 +217,7 @@ Prefix: `routes.go:466`.
 
 ### `/xkms/v1/ssh`
 
-Prefix: `routes.go:488`.
+Prefix: `routes.go:656`.
 
 | Method | Path |
 |---|---|
@@ -192,31 +237,41 @@ Prefix: `routes.go:488`.
 
 ### HTTP/3
 
-QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:2433-2434`),
+QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3252`),
 so every REST route above is also reachable over HTTP/3.
 
 ## gRPC API
 
 ### `xkms.v1.KeystoreService`
 
-Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the TCP
-listener (`pkg/api/grpc/server.go:166`) and on the Unix socket
-(`pkg/api/unix/grpc_server.go:338`). Regenerate the stubs with `make proto`.
+Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the
+embedded qrdb node's gRPC server, behind the tenant gate, by
+`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:546`).
+Regenerate the stubs with `make proto`.
 
 | Area | RPCs |
 |---|---|
-| Health, discovery | `Health`, `ListBackends`, `GetBackendInfo`, `Algorithms` |
+| Health, discovery | `Health`, `ListBackends`, `GetBackendInfo`, `Algorithms`, `GetSupportedAlgorithms`, `BackendStatus`, `BackendTest` |
 | Keys | `GenerateKey`, `ListKeys`, `GetKey`, `DeleteKey`, `RotateKey`, `RotateScopeKeys`, `CopyKey`, `AttestKey` |
 | Key versions | `ListKeyVersions`, `EnableKeyVersion`, `DisableKeyVersion`, `EnableAllKeyVersions`, `DisableAllKeyVersions`, `RetireKeyVersion` |
-| Crypto | `Sign`, `Verify`, `Encrypt`, `Decrypt`, `EncryptAsym` |
+| Key lifecycle | `GetPublicKey`, `GetKeyMetadata`, `UpdateKeyMetadata`, `UpdateKeyStatus`, `RevokeKey`, `ScheduleKeyDeletion`, `CancelKeyDeletion`, `GetKeyPolicy`, `SetKeyPolicy`, `DeleteKeyPolicy`, `GetKeyRotationPolicy`, `SetKeyRotationPolicy`, `DeleteKeyRotationPolicy` |
+| Key safety | `SetKeySafety`, `ClearKeySafety`, `SafetyCheck`, `SafetyReport` |
+| Crypto | `Sign`, `Verify`, `Encrypt`, `Decrypt`, `EncryptAsym`, `EncryptBatch`, `DecryptBatch`, `Rewrap`, `GenerateDataKey`, `GenerateWrappedDataKey`, `GenerateHMAC`, `VerifyHMAC`, `GenerateRandom`, `Hash` |
+| Crypto policy | `CryptoPolicyGet`, `CryptoPolicySet` |
+| OTA image keys | `CreateOTAImageKey`, `RotateOTAImageKey`, `ExportOTAImagePublicKey`, `SignOTAImage` |
+| Paired devices | `PairDevice`, `RevokeDevice`, `ShareDevice`, `UnshareDevice`, `SyncDevices` |
+| Trust roots | `TrustRootList`, `TrustRootGet`, `TrustRootImport`, `TrustRootRemove`, `TrustRootQuarantine` |
+| Attestation | `SetSigningKeyBinding`, `GetSigningKeyBinding`, `ListSigningKeyBindings`, `DeleteSigningKeyBinding`, `ResolveSigningKey`, `SignReleaseCoRIM`, `PutAttestationEndorsement`, `ListAttestationEndorsements`, `DeleteAttestationEndorsement`, `PutAttestationReferenceValues`, `GetAttestationReferenceValues`, `ListAttestationReferenceValues`, `DeleteAttestationReferenceValues`, `AppraiseAttestationQuote` |
+| Peer attestation | `PeerAttestationChallenge`, `SubmitPeerAttestation` |
 | Derivation | `DeriveKey`, `DeriveKeyECDH`, `DeriveKeyECDHSecure`, `UseResidentKey`, `DestroyResidentKey`, `GenerateEphemeralECDH` |
 | Import, export | `GetImportParameters`, `WrapKey`, `UnwrapKey`, `WrapKeyByID`, `UnwrapKeyByID`, `ImportKey`, `ExportKey`, `ExportKeyMaterial` |
 | Certificates | `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts`, `CertExists`, `SaveCertChain`, `GetCertChain`, `GetTLSCertificate` |
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
-| CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked` |
-| TCG CA | `IssueEKCertificate`, `IssueAKCertificate`, `SignTCGCSR`, `EnrollDevice`, `IssueLAKCertificate` |
+| CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked`, `OfflineSigningRequests`, `ImportIssuedCA` |
+| TCG CA | `IssueEKCertificate`, `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
+| Credentials | `GetCredentialStrategy` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |
 | PIV | `ListPIVSlots`, `GetPIVCertificate`, `StorePIVCertificate`, `DeletePIVCertificate`, `GeneratePIVKey`, `ImportPIVCertificate`, `ExportPIVCertificate`, `GeneratePIVCSR` |
 | Tenants | `CreateTenant`, `GetTenant`, `ListTenants`, `DeleteTenant`, `UpdateTenantEntitlements`, `UpdateTenantQuotas` |
@@ -233,8 +288,8 @@ listener (`pkg/api/grpc/server.go:166`) and on the Unix socket
 
 ### `trustedca.admin.v1.AdminService`
 
-Defined in `api/proto/admin.proto:24` and served by the ACME server
-(`pkg/acme/api/server/server.go:815`, `:860`). See
+Defined in `api/proto/admin.proto:29` and served by the ACME server
+(`pkg/acme/api/server/server.go:867`, `:912`). See
 [acme-issuance](../acme-issuance/api.md).
 
 | Area | RPCs |
@@ -250,23 +305,37 @@ Defined in `api/proto/admin.proto:24` and served by the ACME server
 ## MCP
 
 MCP is served by the embedded qrdb node on `server.mcp_port`
-(`pkg/server/qrdb_node.go:85-86`). Each xkms method is one MCP tool. The
-tool is named `xkms_<method>`, with dots turned into underscores, and takes
-one optional `params_json` string argument (`pkg/mcptool/client.go:82-89`,
-`:405-422`). Methods dispatch through `rpcMethods`
-(`pkg/api/mcp/server.go:247`), which also declares each method's permission:
+(`pkg/server/qrdb_node.go:96`). The node derives one MCP tool per
+`KeystoreService` RPC, named after the full method with every `.` and `/`
+turned into `_`, for example `xkms_v1_KeystoreService_GetKey`
+(`pkg/api/transport/mcp/toolconn.go:29-33`).
+
+The xkms MCP server (`pkg/api/mcp`) names each xkms method as a tool
+`xkms_<method>`, with dots turned into underscores, taking one optional
+`params_json` string argument (`pkg/mcptool/client.go:85-90`, `:391-408`).
+Methods dispatch through `rpcMethods` (`pkg/api/mcp/server.go:250`), which
+also declares each method's permission:
 
 | Area | Methods |
 |---|---|
-| Health, discovery | `health`, `xkms.algorithms`, `xkms.listBackends`, `xkms.getBackend` |
+| Health, discovery | `health`, `xkms.algorithms`, `xkms.getSupportedAlgorithms`, `xkms.listBackends`, `xkms.getBackend`, `xkms.backendStatus`, `xkms.backendTest` |
 | Keys | `xkms.generateKey`, `xkms.getKey`, `xkms.deleteKey`, `xkms.listKeys`, `xkms.rotateKey`, `xkms.copyKey`, `xkms.attestKey` |
 | Key versions | `xkms.listKeyVersions`, `xkms.enableKeyVersion`, `xkms.disableKeyVersion`, `xkms.retireKeyVersion`, `xkms.enableAllKeyVersions`, `xkms.disableAllKeyVersions`, `xkms.rotateScopeKeys` |
-| Crypto | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt`, `xkms.asymmetricEncrypt`, `xkms.asymmetricDecrypt`, `xkms.deriveKey`, `xkms.deriveKeyECDH` |
+| Key lifecycle | `xkms.getPublicKey`, `xkms.getKeyMetadata`, `xkms.updateKeyMetadata`, `xkms.updateKeyStatus`, `xkms.revokeKey`, `xkms.scheduleKeyDeletion`, `xkms.cancelKeyDeletion`, `xkms.getKeyPolicy`, `xkms.setKeyPolicy`, `xkms.deleteKeyPolicy`, `xkms.getKeyRotationPolicy`, `xkms.setKeyRotationPolicy`, `xkms.deleteKeyRotationPolicy` |
+| Key safety | `xkms.setKeySafety`, `xkms.clearKeySafety`, `xkms.safetyCheck`, `xkms.safetyReport` |
+| Crypto | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt`, `xkms.asymmetricEncrypt`, `xkms.asymmetricDecrypt`, `xkms.deriveKey`, `xkms.deriveKeyECDH`, `xkms.encryptBatch`, `xkms.decryptBatch`, `xkms.rewrap`, `xkms.generateDataKey`, `xkms.generateWrappedDataKey`, `xkms.generateHMAC`, `xkms.verifyHMAC`, `xkms.generateRandom`, `xkms.hash` |
+| Crypto policy | `crypto.policy.get`, `crypto.policy.set` |
+| OTA image keys | `xkms.createOTAImageKey`, `xkms.rotateOTAImageKey`, `xkms.exportOTAImagePublicKey`, `xkms.signOTAImage` |
+| Paired devices | `device.pair`, `device.revoke`, `device.share`, `device.unshare`, `device.sync` |
+| FROST | `frost.generateKey`, `frost.importKey`, `frost.listKeys`, `frost.getKey`, `frost.deleteKey`, `frost.generateNonces`, `frost.signRound`, `frost.aggregate`, `frost.verify` |
+| Trust roots | `trust.root.list`, `trust.root.get`, `trust.root.import`, `trust.root.remove`, `trust.root.quarantine` |
+| Attestation | `attestation.signing_key.set`, `attestation.signing_key.get`, `attestation.signing_key.list`, `attestation.signing_key.delete`, `attestation.signing_key.resolve`, `attestation.signing_key.sign`, `attestation.endorsement.put`, `attestation.endorsement.list`, `attestation.endorsement.delete`, `attestation.reference_values.put`, `attestation.reference_values.get`, `attestation.reference_values.list`, `attestation.reference_values.delete`, `attestation.appraise` |
+| Peer attestation | `peer.attestation.challenge`, `peer.attestation.submit` |
 | Import, export | `xkms.getImportParameters`, `xkms.wrapKey`, `xkms.unwrapKey`, `xkms.wrapKeyByID`, `xkms.unwrapKeyByID`, `xkms.importKey`, `xkms.exportKey`, `xkms.exportKeyMaterial` |
 | Certificates | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain`, `xkms.getTLSCertificate` |
 | Sealing | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` |
 | PIV | `xkms.listPIVSlots`, `xkms.getPIVCertificate`, `xkms.storePIVCertificate`, `xkms.deletePIVCertificate`, `xkms.generatePIVKey`, `xkms.importPIVCertificate`, `xkms.exportPIVCertificate`, `xkms.generatePIVCSR` |
-| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.tcg.issue-ek`, `xkms.ca.tcg.issue-ak`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.issue-lak` |
+| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.offline-requests`, `xkms.ca.offline-import`, `xkms.ca.tcg.issue-ek`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.enroll-complete`, `xkms.ca.tcg.issue-lak` |
 | Bootstrap | `bootstrap.showKeys` |
 | PIN | `xkms.setSOPIN`, `xkms.setUserPIN`, `xkms.changeSOPIN`, `xkms.changeUserPIN`, `xkms.verifySOPIN`, `xkms.verifyUserPIN`, `xkms.getLockoutStatus`, `xkms.resetLockout` |
 | Tenants | `xkms.createTenant`, `xkms.getTenant`, `xkms.listTenants`, `xkms.deleteTenant`, `xkms.updateTenantEntitlements`, `xkms.updateTenantQuotas`, `xkms.getTenantTPMMode`, `xkms.setTenantTPMMode`, `xkms.tenantVTPMStatus`, `xkms.tenantVTPMStart`, `xkms.tenantVTPMStop` |
@@ -280,10 +349,11 @@ one optional `params_json` string argument (`pkg/mcptool/client.go:82-89`,
 | SSH | `ssh.keys.generate`, `ssh.keys.import`, `ssh.keys.list`, `ssh.keys.get`, `ssh.keys.delete`, `ssh.keys.export`, `ssh.keys.sign`, `ssh.knownHosts.add`, `ssh.knownHosts.list`, `ssh.knownHosts.remove`, `ssh.knownHosts.verify`, `ssh.authorizedKeys.add`, `ssh.authorizedKeys.get`, `ssh.authorizedKeys.list`, `ssh.authorizedKeys.remove`, `ssh.authorizedKeys.emit`, `ssh.authorizedKeys.verify` |
 
 WebAuthn registration and authentication, and the invite FIDO2 ceremony, are
-not exposed over MCP (`pkg/api/mcp/server.go:393-396`).
+not exposed over MCP (`pkg/api/mcp/server.go:241-249`). The standalone AK
+certificate method is disabled (`server.go:402-403`).
 
 ## CLI
 
 `xkmsctl` reaches the same surface. Its global flags are in
-`cmd/xkmsctl/root.go:116-153`; see [quick-reference.md](./quick-reference.md#binaries)
+`cmd/xkmsctl/root.go:116-153`; see [engineering.md](./engineering.md#binaries)
 and each feature folder's `cli.md`.
