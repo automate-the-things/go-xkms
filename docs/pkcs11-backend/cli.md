@@ -16,7 +16,7 @@ xkmsctl --backend pkcs11 key generate my-hsm-key \
   --key-type signing --key-algorithm ecdsa --curve P-256
 xkmsctl --backend pkcs11 key list
 xkmsctl --backend pkcs11 key get my-hsm-key
-xkmsctl --backend pkcs11 key sign my-hsm-key --data-file payload.bin
+xkmsctl --backend pkcs11 key sign my-hsm-key "$(base64 -w0 payload.bin)"
 xkmsctl --backend pkcs11 key delete my-hsm-key
 ```
 
