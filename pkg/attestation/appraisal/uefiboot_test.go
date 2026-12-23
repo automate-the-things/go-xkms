@@ -631,6 +631,9 @@ func TestUEFI_ClaimsAreBounded(t *testing.T) {
 		if len(failures) > 0 || len(firmware) != maxUEFIClaims+1 || firmware.Affirms() {
 			t.Fatalf("%d claims, failures %v; want %d and one for the rest", len(firmware), failures, maxUEFIClaims)
 		}
+		if rest := firmware[maxUEFIClaims]; rest.Class != StageUnclassified || rest.Register == nil || *rest.Register != 7 || rest.Position != nil {
+			t.Fatalf("the claim for the rest = %+v, want PCR 7 unclassified by register alone", rest)
+		}
 	})
 	t.Run("Contents", func(t *testing.T) {
 		firmware, _, _ := appraiseUEFI(replay(3, make([]byte, maxUEFIContents/2)))

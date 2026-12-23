@@ -661,9 +661,10 @@ func unlistedStages(events map[int][][]byte, named map[[2]int]bool, algorithm st
 	return out
 }
 
-// collapseUnlisted reports unlisted events by register and layer alone: one
-// claim, with no position or digest, for the unlisted events of each
-// register in each layer, placed where the first of them stands.
+// collapseUnlisted reports unlisted events, or a PC log's unclassified ones,
+// by register and layer alone: one claim of their class, with no position or
+// digest, for the events of each register in each layer, placed where the
+// first of them stands. The events given are all of one class.
 func collapseUnlisted(unlisted []placedStage) []placedStage {
 	type group struct {
 		pcr      int
@@ -681,7 +682,7 @@ func collapseUnlisted(unlisted []placedStage) []placedStage {
 		}
 		first[g] = len(out)
 		out = append(out, placedStage{
-			claim:    StageClaim{Class: StageUnlisted, Register: p.claim.Register},
+			claim:    StageClaim{Class: p.claim.Class, Register: p.claim.Register},
 			firmware: p.firmware, pcr: p.pcr, pos: p.pos,
 		})
 	}
