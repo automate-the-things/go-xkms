@@ -596,6 +596,14 @@ jobs:
 
           # Set permissions
           chmod +x /src/dist/*
+
+          # Preserve both resolved Go module lists from the successful build
+          # container. Module selection is architecture independent, so one
+          # standard matrix leg owns the two module SBOMs.
+          if [ "$SBOM_MODULES" = true ]; then
+            GOWORK=off go list -mod=readonly -m -json all > /src/dist/root.modules.json
+            (cd /src/sdk/go && GOWORK=off go list -mod=readonly -m -json all) > /src/dist/sdk.modules.json
+          fi
           EOF
 
           chmod +x build.sh
@@ -662,6 +670,7 @@ jobs:
                  -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
                  -e GOARCH="${{ matrix.arch }}" \
                  -e WITH_FIPS="${{ matrix.fips }}" \
+                 -e SBOM_MODULES="${{ github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard' }}" \
                  -e GOPRIVATE="${GOPRIVATE:-}" \
                  -e GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}" \
                  -e GIT_CONFIG_KEY_0="${GIT_CONFIG_KEY_0:-}" \
@@ -761,6 +770,32 @@ jobs:
             "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}.sha256"
           )
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
+
+      - name: Generate module SBOMs from the build
+        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms "v$V" \
+            < dist/root.modules.json > "go-xkms-$V.cdx.json"
+          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms/sdk/go "v$V" \
+            < dist/sdk.modules.json > "go-xkms-sdk-go-$V.cdx.json"
+
+      - name: Sign and upload module SBOMs
+        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
+        env:
+          RELEASE_API: ${{ github.api_url }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          files=("go-xkms-$V.cdx.json" "go-xkms-sdk-go-$V.cdx.json")
+          python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
+          unset RELEASE_SIGNING_KEY
+          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
 
   build-docker:
     name: Build Docker Server Image
@@ -1043,6 +1078,7 @@ jobs:
       # No credentials to push with on Gitea (see the login step above) --
       # skip the push there rather than fail after a successful scan.
       - name: Build and push Docker image
+        id: push
         if: github.server_url == 'https://github.com'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -1060,6 +1096,32 @@ jobs:
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
           cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+
+      - name: Generate server image SBOMs from the published digests
+        if: github.server_url == 'https://github.com'
+        env:
+          INDEX_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          python3 .release-tools/scripts/release-image-sbom.py \
+            "${REGISTRY}/${IMAGE_NAME_SERVER}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-server-$V"
+
+      - name: Sign and upload server image SBOMs
+        if: github.server_url == 'https://github.com'
+        env:
+          RELEASE_API: ${{ github.api_url }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          files=("xkms-server-$V-linux-amd64.cdx.json" "xkms-server-$V-linux-arm64.cdx.json")
+          python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
+          unset RELEASE_SIGNING_KEY
+          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
 
   build-docker-cli:
     name: Build Docker CLI Image
@@ -1194,6 +1256,7 @@ jobs:
 
       # No credentials to push with on Gitea (see the login step above).
       - name: Build and push CLI Docker image
+        id: push
         if: github.server_url == 'https://github.com'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -1213,6 +1276,32 @@ jobs:
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
           cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+
+      - name: Generate cli image SBOMs from the published digests
+        if: github.server_url == 'https://github.com'
+        env:
+          INDEX_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          python3 .release-tools/scripts/release-image-sbom.py \
+            "${REGISTRY}/${IMAGE_NAME_CLI}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-cli-$V"
+
+      - name: Sign and upload cli image SBOMs
+        if: github.server_url == 'https://github.com'
+        env:
+          RELEASE_API: ${{ github.api_url }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          files=("xkms-cli-$V-linux-amd64.cdx.json" "xkms-cli-$V-linux-arm64.cdx.json")
+          python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
+          unset RELEASE_SIGNING_KEY
+          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
 
   # Runs whenever the release exists, not only when every matrix leg went
   # green in THIS run (#447): it checks the release for the complete asset
@@ -1381,8 +1470,13 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
-          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}"
+          names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          if [ "${{ github.server_url }}" = https://github.com ]; then
+            module_sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" modules)
+            names="$names"$'\n'"$module_sboms"
+          fi
+          mapfile -t expected <<<"$names"
+          .release-tools/scripts/release-assets.sh verify "$V" "${expected[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1547,8 +1641,32 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
-          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}"
+          names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          if [ "${{ github.server_url }}" = https://github.com ]; then
+            sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
+            names="$names"$'\n'"$sboms"
+          fi
+          mapfile -t expected <<<"$names"
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${expected[@]}"
+
+      - name: Verify the published SBOM signatures
+        if: github.server_url == 'https://github.com'
+        env:
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          names=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
+          sbom_dir=$(mktemp -d)
+          trap 'rm -rf "$sbom_dir"' EXIT
+          .release-tools/scripts/release-assets.sh download "$sbom_dir" '*.cdx.json*'
+          files=()
+          while IFS= read -r name; do
+            if [[ "$name" == *.cdx.json ]]; then
+              files+=("$sbom_dir/$name")
+            fi
+          done <<<"$names"
+          python3 .release-tools/scripts/release-sbom-sign.py verify "${files[@]}"
 
       # What the console project pins by SHA-256 (handbook gui-projects.md
       # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each
