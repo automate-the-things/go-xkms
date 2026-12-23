@@ -254,6 +254,9 @@ func openInMemoryDatastore(t *testing.T, s *Server) {
 	})
 	s.datastore.Store(ds)
 	s.setSharedStorage(qrdbstorage.NewBackend(ds.Client().KV()))
+	// A server without a go-qrdb node has no verifiable log; its CA logs
+	// to memory so initializeCA reaches the code under test (#2661).
+	s.caIssuanceLogOverride = &memoryIssuanceLog{}
 }
 
 // ============================================================================
