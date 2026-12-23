@@ -4192,6 +4192,9 @@ func (s *Server) buildTLSConfig() (*tls.Config, error) {
 			attrs.CN = s.config.TLS.ServerCN
 			attrs.StoreType = keystoreType
 			attrs.KeyType = types.KeyTypeTLS
+			// The handle is where the CA's own key is kept: a lookup that
+			// carried it would sign the handshake with the CA key.
+			attrs.TPMAttributes = nil
 			var err error
 			cert, err = s.ca.TLSCertificate(s.ctx, attrs)
 			if err != nil {
