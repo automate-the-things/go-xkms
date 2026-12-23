@@ -124,8 +124,7 @@ type UpdateTenantRequest struct {
 }
 
 // UpdateTenantStatusRequest contains parameters for updating a tenant's status.
-// The admin client refuses the set with ErrTenantStatusUnsupported until
-// go-qrdb carries a tenant status.
+// Status is a go-qrdb tenant status: active, suspended or disabled.
 type UpdateTenantStatusRequest struct {
 	Status string `json:"status"`
 }
@@ -156,8 +155,8 @@ type UpdateIntermediateCAStatusRequest struct {
 type ListTenantsRequest struct {
 	Page    int `json:"page,omitempty"`
 	PerPage int `json:"per_page,omitempty"`
-	// Status filters by tenant status; a non-empty value is refused with
-	// ErrTenantStatusUnsupported until go-qrdb carries a tenant status.
+	// Status filters on the go-qrdb tenant status (active, suspended or
+	// disabled); the server refuses an unknown value as invalid input.
 	Status string `json:"status,omitempty"`
 }
 
