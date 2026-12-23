@@ -63,8 +63,8 @@ pass the RBAC gate included -- before the PIN backend is touched
 (`pkg/xkms/servicer_pin.go:43,54,65,76,87,98,109,136`, go-xkms#1227). A
 refused attempt does not reach the backend, so it does not count toward the
 lockout. The answer is the one a missing tenant gets: REST `404`
-(`pkg/api/rest/handlers_pin.go:564`), gRPC `NotFound` and MCP
-`JSONRPCCodeNotFound` (`pkg/api/apierrors/tables.go:96`).
+(`pkg/api/rest/handlers_pin.go:353`), gRPC `NotFound` and MCP
+`JSONRPCCodeNotFound` (`pkg/api/apierrors/tables.go:189`).
 
 ## Backend-dependent behaviour
 

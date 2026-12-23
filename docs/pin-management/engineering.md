@@ -291,8 +291,8 @@ subsystem, not a view of this one — see the note in
   `pkg/pintpm2/backend_budget_test.go`, which re-executes the test under a
   one-page process allocator (`pkg/testing/enclavetest`) to pin the
   `ErrFIDO2HashCacheFailed` paths and the stale-hash discard.
-- **Transport** — `pkg/api/rest/handlers_barrier_pin_test.go`,
-  `pkg/api/grpc/service_barrier_pin_test.go`.
+- **Transport** — `pkg/api/rest/handlers_pin_test.go`,
+  `pkg/api/grpc/service_pin_test.go`, `pkg/api/mcp/handlers_pin_test.go`.
 - **CLI** — `cmd/xkmsctl/pin.go` paths.
 - **Integration** — `test/integration/tpm2`, `test/integration/pkcs11`.
 - **Fault injection** — the TPM simulator suites cover auth failure and lockout;
