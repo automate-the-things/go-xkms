@@ -16,16 +16,29 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/jeremyhahn/go-enclave"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/rand"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/grpc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/quic"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport/unix"
 )
 
 // Shamir secret sharing types and functions re-exported via go-qrdb/sdk/go.
@@ -48,6 +61,25 @@ type (
 	// SignerOpts extends crypto.SignerOpts with additional options for
 	// flexible signing operations including blob-based signing and RSA-PSS.
 	SignerOpts = signing.SignerOpts
+
+	// KeyVersionLister is the ListKeyVersions verb a key set reads through;
+	// every transport client serves it.
+	KeyVersionLister = signing.KeyVersionLister
+
+	// PublicKeySet is the public-key set of a named key: every enabled
+	// version, oldest first.
+	PublicKeySet = signing.PublicKeySet
+
+	// PublishedKey is one enabled version of a key: its "<key>/<version>"
+	// identifier, public key and JOSE algorithm.
+	PublishedKey = signing.PublishedKey
+
+	// JWKS is a JSON Web Key Set (RFC 7517 Section 5).
+	JWKS = signing.JWKS
+
+	// KeyVersionError names the key version whose public key could not be
+	// published.
+	KeyVersionError = signing.KeyVersionError
 )
 
 // Signing constructor functions.
@@ -59,6 +91,41 @@ var (
 	// SHA-384 or SHA-512 digest. Any other key type or hash is refused with
 	// a typed error. The check runs through types.SimpleVerifier.
 	VerifySignature = signing.Verify
+
+	// KeySet returns the public-key set of a named key in a named backend:
+	// every enabled version with its identifier ("<key>/<version>"), public
+	// key and JOSE algorithm. A disabled version leaves the set, and a key
+	// that is not enabled (revoked, for one) publishes none; an enabled
+	// version without a readable public key is an error.
+	KeySet = signing.KeySet
+)
+
+// Key set errors re-exported from pkg/signing.
+var (
+	// ErrKeySetListerRequired is returned when KeySet is given no lister.
+	ErrKeySetListerRequired = signing.ErrKeyVersionListerRequired
+
+	// ErrKeySetKeyIDRequired is returned when KeySet is given no key name.
+	ErrKeySetKeyIDRequired = signing.ErrKeyIDRequired
+
+	// ErrKeySetBackendRequired is returned when KeySet is given no backend.
+	ErrKeySetBackendRequired = signing.ErrBackendRequired
+
+	// ErrKeySetKeyStatusMissing is returned for a version listing that does
+	// not report the key's own status.
+	ErrKeySetKeyStatusMissing = signing.ErrKeyStatusMissing
+
+	// ErrKeySetPublicKeyMissing is returned for an enabled version that has
+	// no public key.
+	ErrKeySetPublicKeyMissing = signing.ErrPublicKeyMissing
+
+	// ErrKeySetPublicKeyUnreadable is returned for an enabled version whose
+	// public key does not parse.
+	ErrKeySetPublicKeyUnreadable = signing.ErrPublicKeyUnreadable
+
+	// ErrKeySetAlgorithmUnsupported is returned for a key whose public key
+	// maps to no JOSE signature algorithm.
+	ErrKeySetAlgorithmUnsupported = signing.ErrKeyAlgorithmUnsupported
 )
 
 // Signature verification errors re-exported from pkg/signing.
@@ -177,6 +244,9 @@ type XKMSSigner struct {
 	backend   string
 	keyID     string
 	publicKey crypto.PublicKey
+	// keyStore is the store type the server reports for the backend that
+	// holds the key (GetBackend), or StoreUnknown when it could not be read.
+	keyStore types.StoreType
 }
 
 // Compile-time assertion that XKMSSigner implements crypto.Signer.
@@ -195,7 +265,19 @@ func NewXKMSSigner(client Client, backend, keyID string) (*XKMSSigner, error) {
 		backend:   backend,
 		keyID:     keyID,
 		publicKey: pub,
+		keyStore:  fetchKeyStore(client, backend),
 	}, nil
+}
+
+// fetchKeyStore returns the store type the server reports for backend, or
+// StoreUnknown when the server does not report it: the signer still signs,
+// but KeyStore then names no KMS, so an ImageSigner refuses it.
+func fetchKeyStore(client Client, backend string) types.StoreType {
+	info, err := client.GetBackend(context.Background(), backend)
+	if err != nil || info == nil || info.Type == "" {
+		return types.StoreUnknown
+	}
+	return types.StoreType(info.Type)
 }
 
 // Public returns the public key associated with the XKMS-managed private key.
@@ -203,30 +285,105 @@ func (s *XKMSSigner) Public() crypto.PublicKey {
 	return s.publicKey
 }
 
+// KeyStore returns the store type the server reports for the backend that
+// holds the key, so an ImageSigner (ImageKMSSigner) signs with an XKMS key
+// held by a TPM, PKCS#11 or cloud KMS backend and refuses one held by the
+// software backend.
+func (s *XKMSSigner) KeyStore() types.StoreType {
+	return s.keyStore
+}
+
+// KMSKey returns the proof of the store that holds the key, with this
+// signer as the one that signs (image.KMSSigner). The store is the server's
+// statement only when the client is one of the SDK's own network
+// transports, which reach an xkms server that refuses a Sign whose KeyStore
+// no longer matches the backend, or the embedded transport over go-xkms's
+// own service. Any other client (a caller-written Client, a wrapper around a
+// transport, or the embedded transport over a caller-supplied servicer) could report any store while signing with an
+// in-memory key, so its key names StoreUnknown and an image signer refuses
+// it.
+func (s *XKMSSigner) KMSKey() kmsprovenance.Key {
+	store := types.StoreUnknown
+	if serverTransport(s.client) {
+		store = s.keyStore
+	}
+	return kmsprovenance.New(store, s)
+}
+
+// serverTransport reports whether client is exactly one of the SDK's
+// network transports to an xkms server, or the embedded transport over
+// go-xkms's own service. The match is on the concrete type, so a caller type
+// that embeds a transport and overrides GetBackend or Sign does not match,
+// and neither does the embedded transport over a caller-supplied servicer.
+// A test in this package may replace it.
+var serverTransport = func(client Client) bool {
+	switch c := client.(type) {
+	case *grpc.Transport, *rest.Transport, *unix.Transport, *quic.Transport, *mcp.Transport:
+		return true
+	case *embedded.Transport:
+		_, ok := c.Service().(*pkgxkms.XKMSService)
+		return ok
+	}
+	return false
+}
+
 // Sign signs the digest with the XKMS-managed key. The rand parameter is
 // ignored because the randomness is managed server-side by the XKMS backend.
 // The opts parameter is used to determine the hash algorithm to communicate
 // to the server.
 func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	hashStr := ""
-	if opts != nil {
-		if h, ok := hashToString[opts.HashFunc()]; ok {
-			hashStr = h
-		}
+	req, err := newSignRequest(s.backend, s.keyID, s.publicKey, digest, opts)
+	if err != nil {
+		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
 	}
-
-	resp, err := s.client.Sign(context.Background(), &transport.SignRequest{
-		Backend: s.backend,
-		KeyID:   s.keyID,
-		Data:    digest,
-		Hash:    hashStr,
-	})
+	if s.keyStore != types.StoreUnknown {
+		req.KeyStore = string(s.keyStore)
+	}
+	resp, err := s.client.Sign(context.Background(), req)
 	if err != nil {
 		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
 	}
 
 	return resp.Signature, nil
 }
+
+// newSignRequest is the sign request for a crypto.Signer call. An RSA or
+// ECDSA caller passes the digest opts.HashFunc() produced (crypto.Signer's
+// contract), so the request sets DataIsDigest and the service signs it as
+// is instead of hashing it a second time. A pure Ed25519 caller passes the
+// message with a zero hash, which the service signs unchanged. A digest
+// whose length is not opts.HashFunc().Size() is refused before it is sent,
+// so it is never signed as a digest it is not.
+func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*transport.SignRequest, error) {
+	hashStr := ""
+	if opts != nil {
+		if h, ok := hashToString[opts.HashFunc()]; ok {
+			hashStr = h
+		}
+	}
+	dataIsDigest := false
+	switch pub.(type) {
+	case *rsa.PublicKey, *ecdsa.PublicKey:
+		dataIsDigest = hashStr != ""
+	}
+	if dataIsDigest && len(digest) != opts.HashFunc().Size() {
+		return nil, fmt.Errorf("%w: digest is %d bytes, %s needs %d", errDigestLength, len(digest), hashStr, opts.HashFunc().Size())
+	}
+	return &transport.SignRequest{
+		Backend:      backend,
+		KeyID:        keyID,
+		Data:         digest,
+		Hash:         hashStr,
+		DataIsDigest: dataIsDigest,
+	}, nil
+}
+
+// XKMSSigner signs images when its KMSKey names a KMS store.
+var _ ImageKMSSigner = (*XKMSSigner)(nil)
+
+// errDigestLength is wrapped in the ErrSignerSign XKMSSigner.Sign returns when an RSA or ECDSA
+// caller passes a digest whose length does not match opts.HashFunc().
+var errDigestLength = errors.New("xkms signer: digest length does not match the hash")
 
 // XKMSDecrypter wraps an XKMS SDK client key into the crypto.Decrypter interface.
 // This allows XKMS-managed keys to be used with standard Go TLS for RSA key

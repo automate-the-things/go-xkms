@@ -1596,7 +1596,7 @@ func TestGRPC_ListTenants(t *testing.T) {
 		server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 		grpcServer := server.(*adminServiceServer)
 
-		resp, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{
+		resp, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{
 			Page:    1,
 			PerPage: 20,
 		})
@@ -2407,9 +2407,10 @@ func TestGRPC_ListTenants_Error(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{})
+	_, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{})
 
 	assert.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
 // TestGRPC_ListTenants_StatusUnsupported proves the gRPC list path answers
@@ -2421,7 +2422,7 @@ func TestGRPC_ListTenants_StatusInvalid(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.ListTenants(context.Background(), &adminv1.ListTenantsRequest{Status: "suspended"})
+	_, err := grpcServer.ListTenants(listTenantsIdentity("tenant-1"), &adminv1.ListTenantsRequest{Status: "suspended"})
 
 	st, ok := status.FromError(err)
 	if !ok {
@@ -2439,7 +2440,7 @@ func TestGRPC_UpdateTenantStatus_Sent(t *testing.T) {
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
 
-	_, err := grpcServer.UpdateTenantStatus(context.Background(), &adminv1.UpdateTenantStatusRequest{
+	_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
 		TenantId: "tenant-1",
 		Status:   "suspended",
 	})
@@ -2467,7 +2468,7 @@ func TestGRPC_UpdateTenantStatus_Refusals(t *testing.T) {
 			server := NewAdminServiceServer(&mockAdminService{}, &mockTenantService{updateStatusErr: tt.err}, newTestLogger())
 			grpcServer := server.(*adminServiceServer)
 
-			_, err := grpcServer.UpdateTenantStatus(context.Background(), &adminv1.UpdateTenantStatusRequest{
+			_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
 				TenantId: "tenant-1",
 				Status:   "suspended",
 			})

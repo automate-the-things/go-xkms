@@ -70,22 +70,24 @@ func forwardingCalls(ctx context.Context, tr *Transport) map[string]func() error
 		"FinishInviteRegistration": func() error {
 			return errOf(tr.FinishInviteRegistration(ctx, &transport.FinishInviteRegistrationRequest{}))
 		},
-		"ActivateInvitePIV":     func() error { return errOf(tr.ActivateInvitePIV(ctx, &transport.ActivateInvitePIVRequest{})) },
-		"ExportKeyMaterial":     func() error { return errOf(tr.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{})) },
-		"WrapKeyByID":           func() error { return errOf(tr.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{})) },
-		"UnwrapKeyByID":         func() error { return errOf(tr.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{})) },
-		"DeriveKeyECDH":         func() error { return errOf(tr.DeriveKeyECDH(ctx, &transport.DeriveKeyECDHRequest{})) },
-		"GetCABundle":           func() error { return errOf(tr.GetCABundle(ctx, &transport.GetCABundleRequest{})) },
-		"GetCACertificate":      func() error { return errOf(tr.GetCACertificate(ctx, &transport.GetCACertificateRequest{})) },
-		"SignCSR":               func() error { return errOf(tr.SignCSR(ctx, &transport.SignCSRRequest{})) },
-		"IssueCertificate":      func() error { return errOf(tr.IssueCertificate(ctx, &transport.IssueCertificateRequest{})) },
-		"RevokeCertificate":     func() error { return errOf(tr.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{})) },
-		"GenerateCRL":           func() error { return errOf(tr.GenerateCRL(ctx, &transport.GenerateCRLRequest{})) },
-		"IsRevoked":             func() error { return errOf(tr.IsRevoked(ctx, &transport.IsRevokedRequest{})) },
-		"IssueEKCertificate":    func() error { return errOf(tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})) },
-		"IssueAKCertificate":    func() error { return errOf(tr.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{})) },
-		"SignTCGCSR":            func() error { return errOf(tr.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{})) },
-		"EnrollDevice":          func() error { return errOf(tr.EnrollDevice(ctx, &transport.EnrollDeviceRequest{})) },
+		"ActivateInvitePIV":  func() error { return errOf(tr.ActivateInvitePIV(ctx, &transport.ActivateInvitePIVRequest{})) },
+		"ExportKeyMaterial":  func() error { return errOf(tr.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{})) },
+		"WrapKeyByID":        func() error { return errOf(tr.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{})) },
+		"UnwrapKeyByID":      func() error { return errOf(tr.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{})) },
+		"DeriveKeyECDH":      func() error { return errOf(tr.DeriveKeyECDH(ctx, &transport.DeriveKeyECDHRequest{})) },
+		"GetCABundle":        func() error { return errOf(tr.GetCABundle(ctx, &transport.GetCABundleRequest{})) },
+		"GetCACertificate":   func() error { return errOf(tr.GetCACertificate(ctx, &transport.GetCACertificateRequest{})) },
+		"SignCSR":            func() error { return errOf(tr.SignCSR(ctx, &transport.SignCSRRequest{})) },
+		"IssueCertificate":   func() error { return errOf(tr.IssueCertificate(ctx, &transport.IssueCertificateRequest{})) },
+		"RevokeCertificate":  func() error { return errOf(tr.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{})) },
+		"GenerateCRL":        func() error { return errOf(tr.GenerateCRL(ctx, &transport.GenerateCRLRequest{})) },
+		"IsRevoked":          func() error { return errOf(tr.IsRevoked(ctx, &transport.IsRevokedRequest{})) },
+		"IssueEKCertificate": func() error { return errOf(tr.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{})) },
+		"SignTCGCSR":         func() error { return errOf(tr.SignTCGCSR(ctx, &transport.SignTCGCSRRequest{})) },
+		"EnrollDevice":       func() error { return errOf(tr.EnrollDevice(ctx, &transport.EnrollDeviceRequest{})) },
+		"CompleteDeviceEnrollment": func() error {
+			return errOf(tr.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{}))
+		},
 		"IssueLAKCertificate":   func() error { return errOf(tr.IssueLAKCertificate(ctx, &transport.IssueLAKCertificateRequest{})) },
 		"ListPIVSlots":          func() error { return errOf(tr.ListPIVSlots(ctx, &transport.ListPIVSlotsRequest{})) },
 		"GetPIVCertificate":     func() error { return errOf(tr.GetPIVCertificate(ctx, &transport.GetPIVCertificateRequest{})) },
@@ -203,4 +205,67 @@ func TestForwarding_AfterClose(t *testing.T) {
 			assert.ErrorIs(t, call(), ErrNotConnected)
 		})
 	}
+}
+
+// akIssuingService is a servicer whose IssueAKCertificate would succeed and
+// records whether it was reached.
+type akIssuingService struct {
+	mockService
+	called bool
+}
+
+func (s *akIssuingService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	s.called = true
+	return &transport.IssueAKCertificateResponse{CertificatePEM: []byte("pem"), SerialNumber: "1"}, nil
+}
+
+// TestIssueAKCertificate_RefusedAtBoundary pins owner ruling 2026 (#3013,
+// #3140): the embedded transport answers ErrMethodNotFound for the disabled
+// standalone AK command without calling the servicer, even one that would
+// issue a certificate.
+func TestIssueAKCertificate_RefusedAtBoundary(t *testing.T) {
+	svc := &akIssuingService{}
+	tr, err := New(svc)
+	require.NoError(t, err)
+
+	resp, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		CommonName: "ak", PublicKey: []byte("key"),
+	})
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+	assert.Nil(t, resp)
+	assert.False(t, svc.called, "the disabled command reached the servicer")
+
+	// The servicer itself would have issued: the refusal is the boundary's.
+	direct, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, direct)
+}
+
+// TestIssueAKCertificate_RefusedWhenNotConnectedOrClosed pins the same
+// answer through the transport's lifecycle: before a service is attached and
+// after Close the disabled command is still ErrMethodNotFound, not
+// ErrNotConnected, so callers see one response for the absent method.
+func TestIssueAKCertificate_RefusedWhenNotConnectedOrClosed(t *testing.T) {
+	req := &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("key")}
+
+	t.Run("not connected", func(t *testing.T) {
+		tr, err := NewWithConfig(nil)
+		require.NoError(t, err)
+		resp, err := tr.IssueAKCertificate(context.Background(), req)
+		assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+		assert.NotErrorIs(t, err, ErrNotConnected)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		svc := &akIssuingService{}
+		tr, err := New(svc)
+		require.NoError(t, err)
+		require.NoError(t, tr.Close())
+		resp, err := tr.IssueAKCertificate(context.Background(), req)
+		assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+		assert.NotErrorIs(t, err, ErrNotConnected)
+		assert.Nil(t, resp)
+		assert.False(t, svc.called, "the disabled command reached the servicer")
+	})
 }

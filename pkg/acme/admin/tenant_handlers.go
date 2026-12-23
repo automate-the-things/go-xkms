@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -31,6 +32,13 @@ import (
 type TenantHandlers struct {
 	service TenantService
 	logger  *slog.Logger
+	// endorsements keeps the device endorsement approvals admins record
+	// (#2616); nil when the host has no approval store.
+	endorsements EndorsementApprovalStore
+	// deviceConfigurations keeps the device configurations admins define
+	// for enroll-01 (#2615); nil when the host has no configuration store.
+	deviceConfigurations DeviceConfigurationStore
+	now                  func() time.Time
 }
 
 // NewTenantHandlers creates a new tenant handlers instance
@@ -38,6 +46,7 @@ func NewTenantHandlers(service TenantService, logger *slog.Logger) *TenantHandle
 	return &TenantHandlers{
 		service: service,
 		logger:  logger,
+		now:     time.Now,
 	}
 }
 

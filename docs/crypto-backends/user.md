@@ -70,7 +70,11 @@ of the PKCS#11 provider module.
 If you configure a backend the binary does not have:
 
 - **`xkmsd`** logs `… backend enabled in config but not compiled in` and
-  starts without it; a configured `frost` backend stops the server instead.
+  starts without it. A configured `pkcs11` or `frost` backend, or an RNG
+  whose `rng.mode` or `rng.fallback_mode` is `pkcs11`, stops the server
+  instead with `server: backend not compiled in: … (use -tags …)`: a restart
+  with that configuration leaves the daemon down until you rebuild or change
+  the configuration.
 - **An application using the SDK** (`xkms.AutoInitialize`) refuses to start
   with an error such as
   `xkms: backend "vault" is not compiled into this binary; build with WITH_VAULT=1 (build tag "vault")`.

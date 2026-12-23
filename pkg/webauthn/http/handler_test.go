@@ -360,14 +360,31 @@ func TestHandler_BeginLogin_ServiceErrors(t *testing.T) {
 func TestHandler_BeginLogin_InvalidJSON(t *testing.T) {
 	h := newTestHandler(t)
 
-	// Test with invalid JSON that will trigger json decode error but not fail (line 136-138)
-	req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader("invalid json"))
-	req.Header.Set("Content-Type", "application/json")
+	// A malformed body is refused, never read as a discoverable login: a
+	// garbled tenant_id or user_id must not fall through to another login.
+	for name, body := range map[string]string{
+		"garbage":   "invalid json",
+		"truncated": `{"tenant_id":"acme"`,
+		"bad type":  `{"tenant_id":7}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			h.BeginLogin(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var errResp ErrorResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
+			assert.Equal(t, ErrorCodeInvalidRequest, errResp.Error)
+		})
+	}
+
+	// Only an empty body means a discoverable login.
+	req := httptest.NewRequest(http.MethodPost, "/login/begin", strings.NewReader(""))
 	rec := httptest.NewRecorder()
-
 	h.BeginLogin(rec, req)
-
-	// Should succeed with discoverable credentials flow
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 

@@ -1,0 +1,49 @@
+# Registry layer cache for `make integration-images` (#2690), read side of the
+# devcontainer project's builds. The Makefile adds this file only when
+# IT_CACHE_REPO names the cache repository (the integration-images CI job)
+# and IT_CACHE_WRITE is empty (any run but a push to main, which reads no
+# cache: devcontainer.cache-to.yml); local builds never load it. One cache tag per Dockerfile: every image built
+# from the root Dockerfile reads the `server` tag.
+# #3189: each image also reads the queue-<tag> image of the handoff repository
+# (IT_CACHE_HANDOFF), the image the merge group run that built main's tree
+# handed to its shards, which only a push to main points the tag at
+# (scripts/ci-registry.sh queue-cache): after a change to an image input,
+# main's cache holds the old layers until the push to main saves the new
+# ones, and that run's images hold them already. Both are read only. cache_to type=inline writes nothing to a registry: it records
+# the layer cache in each image's own config, so the image a queue run hands
+# over can serve a later run as a cache source once main's push points a tag
+# at it. The devcontainer image has
+# no tag in main's cache (main saves it by its content, dev-<hash>-main), so
+# it reads the queue image alone.
+services:
+  devcontainer:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-dev
+      cache_to:
+        - type=inline
+  softhsm:
+    build:
+      args:
+        CACHE_EPOCH: ${IT_CACHE_EPOCH:-}
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:softhsm
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-softhsm
+      cache_to:
+        - type=inline
+  swtpm:
+    build:
+      args:
+        CACHE_EPOCH: ${IT_CACHE_EPOCH:-}
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:swtpm
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-swtpm
+      cache_to:
+        - type=inline
+  xkms-server:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:server
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-server
+      cache_to:
+        - type=inline

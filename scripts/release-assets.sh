@@ -5,8 +5,11 @@
 # Usage:
 #	scripts/release-assets.sh list
 #	scripts/release-assets.sh expected        VERSION
-#	scripts/release-assets.sh verify          VERSION
-#	scripts/release-assets.sh verify-complete VERSION
+#	scripts/release-assets.sh sdk             VERSION
+#	scripts/release-assets.sh hashed          VERSION
+#	scripts/release-assets.sh verify          VERSION [NAME...]
+#	scripts/release-assets.sh verify-complete VERSION [NAME...]
+#	scripts/release-assets.sh verify-hashes   VERSION
 #	scripts/release-assets.sh download        DIR [GLOB]
 #	scripts/release-assets.sh upload          FILE...
 #
@@ -36,7 +39,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,22p' "$0" >&2; exit 2; }
+usage() { sed -n '3,25p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
@@ -99,19 +102,42 @@ release_id() {
 
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
-# `include:` list of build-binaries in .github/workflows/release.yml.
+# `include:` list of build-binaries in .github/workflows/release.yml and with
+# the binaries its "for binary in" loop renames and uploads (every matrix leg
+# builds all three). test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"
 			done
 		done
-		echo "xkey-${version}-linux-${arch}"
-		echo "xkey-${version}-linux-${arch}.sha256"
 	done
+}
+
+# sdk_tarball VERSION — the name `npm pack` gives sdk/ts (@go-xkms/sdk) at
+# VERSION: the scope without its @, a dash, the package name.
+sdk_tarball() { echo "go-xkms-sdk-$1.tgz"; }
+
+# sdk VERSION — the assets release.yml's pack-sdk job uploads: the TypeScript
+# SDK tarball and its .sha256 (handbook gui-projects.md §4). They are not part
+# of the build matrix: the workflow passes them to verify and verify-complete
+# as extra expected names.
+cmd_sdk() {
+	sdk_tarball "$1"
+	echo "$(sdk_tarball "$1").sha256"
+}
+
+# hashed VERSION — the assets a consumer pins by SHA-256 (handbook
+# gui-projects.md §3/§4): the console's e2e job downloads the server binary
+# and the SDK tarball and checks each against its .sha256.
+cmd_hashed() {
+	local version="$1"
+	sdk_tarball "$version"
+	echo "xkmsd-${version}-linux-amd64"
+	echo "xkmsctl-${version}-linux-amd64"
 }
 
 cmd_list() {
@@ -119,10 +145,11 @@ cmd_list() {
 	release_assets
 }
 
-# verify VERSION — exit 1 naming every expected asset the release lacks.
+# verify VERSION [NAME...] — exit 1 naming every expected asset the release
+# lacks; each NAME is expected on top of the build matrix.
 cmd_verify() {
 	need_env
-	local version="$1" missing=0 name
+	local missing=0 name
 	local present
 	present="$(release_assets | cut -f2)"
 	while read -r name; do
@@ -130,12 +157,19 @@ cmd_verify() {
 			echo "missing: $name"
 			missing=$((missing + 1))
 		fi
-	done < <(cmd_expected "$version")
+	done < <(expected_with "$@")
 	if [ "$missing" -gt 0 ]; then
 		echo "release ${RELEASE_TAG} is missing ${missing} asset(s)" >&2
 		return 1
 	fi
-	echo "release ${RELEASE_TAG}: all $(cmd_expected "$version" | wc -l) expected assets present"
+	echo "release ${RELEASE_TAG}: all $(expected_with "$@" | wc -l) expected assets present"
+}
+
+# expected_with VERSION [NAME...] — the build matrix plus each NAME.
+expected_with() {
+	cmd_expected "$1"
+	shift
+	[ $# -eq 0 ] || printf '%s\n' "$@"
 }
 
 # verify-complete VERSION — the final-gate form of `verify` (go-xkms#1026): a
@@ -145,13 +179,14 @@ cmd_verify() {
 # itself cannot require checksums.txt: create-checksums calls `verify` BEFORE
 # checksums.txt exists, to decide whether it is safe to create it at all, so
 # baking that requirement into `cmd_expected` would make that call fail
-# every single run. This is deliberately the one caller that adds it.
+# every single run. This is deliberately the one caller that adds it. Each
+# NAME after VERSION is expected too (release.yml passes the `sdk` pair).
 cmd_verify_complete() {
 	need_env
-	local version="$1" name rc=0
+	local name rc=0
 	local present expected
 	present="$(release_assets | cut -f2 | sort)"
-	expected="$( { cmd_expected "$version"; echo "checksums.txt"; } | sort)"
+	expected="$( { expected_with "$@"; echo "checksums.txt"; } | sort)"
 	while IFS= read -r name; do
 		[ -n "$name" ] || continue
 		if ! grep -qx -- "$name" <<<"$present"; then
@@ -181,6 +216,46 @@ cmd_verify_complete() {
 		return 1
 	fi
 	echo "release ${RELEASE_TAG}: complete -- exactly the expected ${want} asset(s) (matrix + checksums.txt), no extras"
+}
+
+# verify-hashes VERSION — download each pinned asset (cmd_hashed) and its
+# .sha256 from the release as it is, and check the asset against it with
+# `sha256sum -c`. Exit 1 naming every asset that is missing, whose .sha256 is
+# missing or not in sha256sum format, or whose content does not match.
+cmd_verify_hashes() {
+	need_env
+	local version="$1" name rc=0 dir id aname size url
+	local line
+	dir="$(mktemp -d)"
+	local -A ids=() urls=()
+	while IFS=$'\t' read -r id aname size url; do
+		ids[$aname]=$id
+		urls[$aname]=$url
+	done < <(release_assets)
+	while IFS= read -r name; do
+		if [ -z "${ids[$name]:-}" ]; then
+			echo "missing: $name"; rc=1; continue
+		fi
+		if [ -z "${ids[$name.sha256]:-}" ]; then
+			echo "missing: $name.sha256"; rc=1; continue
+		fi
+		download_asset "${ids[$name]}" "${urls[$name]}" "${dir}/${name}"
+		download_asset "${ids[$name.sha256]}" "${urls[$name.sha256]}" "${dir}/${name}.sha256"
+		line="$(cat "${dir}/${name}.sha256")"
+		if [[ $line == *$'\n'* ]] || ! [[ $line =~ ^[0-9a-f]{64}\ [\ *](.+)$ ]] || [ "${BASH_REMATCH[1]}" != "$name" ]; then
+			echo "malformed: $name.sha256 is not one sha256sum line for $name"; rc=1; continue
+		fi
+		if ! (cd "$dir" && sha256sum --quiet -c "${name}.sha256"); then
+			echo "mismatch: $name does not match $name.sha256"; rc=1; continue
+		fi
+		echo "ok: $name"
+	done < <(cmd_hashed "$version")
+	rm -rf "$dir"
+	if [ "$rc" -ne 0 ]; then
+		echo "release ${RELEASE_TAG}: a pinned asset is missing or does not match its .sha256 (listed above)" >&2
+		return 1
+	fi
+	echo "release ${RELEASE_TAG}: every pinned asset matches its .sha256"
 }
 
 download_asset() {
@@ -289,8 +364,11 @@ cmd="$1"; shift
 case "$cmd" in
 list)            cmd_list "$@" ;;
 expected)        [ $# -eq 1 ] || usage; cmd_expected "$@" ;;
-verify)          [ $# -eq 1 ] || usage; cmd_verify "$@" ;;
-verify-complete) [ $# -eq 1 ] || usage; cmd_verify_complete "$@" ;;
+sdk)             [ $# -eq 1 ] || usage; cmd_sdk "$@" ;;
+verify)          [ $# -ge 1 ] || usage; cmd_verify "$@" ;;
+verify-complete) [ $# -ge 1 ] || usage; cmd_verify_complete "$@" ;;
+verify-hashes)   [ $# -eq 1 ] || usage; cmd_verify_hashes "$@" ;;
+hashed)          [ $# -eq 1 ] || usage; cmd_hashed "$@" ;;
 download)        [ $# -ge 1 ] || usage; cmd_download "$@" ;;
 upload)          [ $# -ge 1 ] || usage; cmd_upload "$@" ;;
 *) usage ;;

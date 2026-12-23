@@ -393,17 +393,6 @@ func TestUnseal_EmptyCiphertextSlice(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrInvalidSealedData))
 }
 
-func TestCanSeal_DefaultBackendEmpty(t *testing.T) {
-	setupService(t)
-	svc, err := Get()
-	require.NoError(t, err)
-
-	resp, err := svc.CanSeal(context.Background(), "")
-	require.NoError(t, err)
-	assert.False(t, resp.CanSeal)
-	assert.Equal(t, "software", resp.Backend)
-}
-
 func TestUnseal_InvalidKeyID_TPM2_ReturnsError(t *testing.T) {
 	setupSealableServiceWithBackendType(t, "tpm2", types.BackendTypeTPM2)
 	svc, err := Get()

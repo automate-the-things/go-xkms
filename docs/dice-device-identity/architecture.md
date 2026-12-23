@@ -18,6 +18,9 @@ certificate profile for them.
 DICE is the **fourth** attestation format in this repository, beside TPM 2.0,
 Android Key and YubiKey PIV. It is the only one for a device with no clock.
 
+The EAT profile trusted-firmware's devices declare, with its OID, measured
+layers, hardware models and crypto tiers, is [eat-profile.md](eat-profile.md).
+
 ## Language
 
 This feature provides **DICE-based device identity with a hardware root of
@@ -102,8 +105,10 @@ when the device was provisioned, outside any field host. ACME
 the enrolling platform injects, and accepts the alias only along the path the
 record selects:
 
-- **raw key** — the record holds the DeviceID public key; the alias carries
-  exactly that key and its signature verifies under it.
+- **raw key** — the record holds the DeviceID public key; the alias's
+  signature verifies under it, and the alias carries that key or the alias
+  key it certified (the two-tier chain; the attested key is then the alias
+  key).
 - **endorsement** — the record holds a DeviceID certificate; it names the same
   UEID, and `[alias, DeviceID certificate]` anchors in `dice_roots`.
 

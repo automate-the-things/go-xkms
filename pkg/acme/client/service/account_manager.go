@@ -147,6 +147,12 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 	if cached, ok := am.clients.Load(name); ok {
 		return cached.(*client.Client), nil
 	}
+	// An account loaded from a configuration file never passed Add, so the
+	// key store is checked here too, before any key exists or any request
+	// is sent (the first order builds its client through this method).
+	if err := checkAccountKeyStore(name, cfg.Key); err != nil {
+		return nil, err
+	}
 	signer, err := generateSigner(cfg.Key)
 	if err != nil {
 		return nil, err
@@ -164,7 +170,12 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 		return nil, ErrClientCreation{Account: name, Err: err}
 	}
 	// OrderStorage is populated lazily after account registration provides an ID.
+	// An account that pins trusted roots authenticates its server, so its
+	// client refuses plain HTTP for the directory, the nonce probe, every
+	// later request and every redirect: an http:// URL would bypass the
+	// roots and send the enrolment unauthenticated.
 	clientCfg := &client.Config{
+		RequireHTTPS:        len(cfg.TrustedRoots) > 0,
 		DirectoryURL:        cfg.DirectoryURL,
 		Timeout:             30 * time.Second,
 		SystemCertPool:      false,
@@ -310,6 +321,12 @@ func generateSigner(keyCfg *KeyConfig) (crypto.Signer, error) {
 // code path, and direct go-objstore usage is gone — it is reached only through
 // the go-qrdb storage engine.
 func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
+	return xkmsstorage.OpenEngine(stateEngineConfig(cfg))
+}
+
+// stateEngineConfig maps the client's storage configuration onto the
+// object-store engine configuration, credential file paths included.
+func stateEngineConfig(cfg StorageConfig) xkmsstorage.EngineConfig {
 	provider := cfg.Backend
 	if provider == "" || provider == "filesystem" {
 		provider = "local"
@@ -318,11 +335,15 @@ func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
 	for k, v := range cfg.Options {
 		options[k] = fmt.Sprintf("%v", v)
 	}
-	return xkmsstorage.OpenEngine(xkmsstorage.EngineConfig{
+	return xkmsstorage.EngineConfig{
 		Kind:     xkmsstorage.EngineObjstore,
 		Provider: provider,
 		Options:  options,
-	})
+		CredentialFiles: xkmsstorage.ObjstoreCredentialFiles{
+			KeyFile:    cfg.CredentialFiles.KeyFile,
+			SecretFile: cfg.CredentialFiles.SecretFile,
+		},
+	}
 }
 
 // validateAccountConfig checks that the account configuration has all required fields.
@@ -344,6 +365,24 @@ func validateAccountConfig(name string, cfg *AccountConfig) error {
 	}
 	if cfg.Key.Store == "" {
 		return ErrInvalidAccountConfig{Name: name, Reason: "key store is required"}
+	}
+	return checkAccountKeyStore(name, cfg.Key)
+}
+
+// softwareAccountKeyStores are the key stores whose account key the client
+// generates in process memory. It keeps no account key on disk.
+var softwareAccountKeyStores = map[string]bool{"software": true, "file": true}
+
+// checkAccountKeyStore refuses an account key store the client cannot sign
+// through. There is no TPM or PKCS#11 backend for account keys here, and a
+// software key must never stand in for a hardware one: the account key is a
+// certificate-issuing capability (docs/acme-issuance/cli.md).
+func checkAccountKeyStore(name string, keyCfg *KeyConfig) error {
+	if keyCfg == nil {
+		return ErrMissingKeyConfig{Context: "account " + name}
+	}
+	if !softwareAccountKeyStores[strings.ToLower(keyCfg.Store)] {
+		return ErrUnsupportedAccountKeyStore{Account: name, Store: keyCfg.Store}
 	}
 	return nil
 }

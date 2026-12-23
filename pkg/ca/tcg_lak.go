@@ -124,7 +124,7 @@ func (ca *CA) IssueLAKCertificate(
 		return nil, err
 	}
 
-	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request)
+	signer, signingCert, _, err := ca.resolveTCGSigner(ctx, request, tcgPurposeAttestation)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +156,10 @@ func (ca *CA) IssueLAKCertificate(
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
@@ -181,11 +185,11 @@ func (ca *CA) IssueLAKCertificate(
 		DirectoryNames:     directoryNames,
 	})
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("lak: %v", err)}
+		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Detail: "lak", Cause: err}
 	}
 
 	if ca.certStore != nil {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 			return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 		}
 	}
@@ -202,8 +206,8 @@ func (ca *CA) IssueLAKCertificate(
 // mode.
 //
 // Revocation is deliberately not checked here, matching every other TCG
-// issuance path in this file (IssueEKCertificate, IssueAKCertificate,
-// SignTCGCSRIDevID): none treats a credential's own revocation status as a
+// issuance path in this package (IssueEKCertificate, the AK activation in
+// CompleteAKActivation, SignTCGCSRIDevID): none treats a credential's own revocation status as a
 // precondition of issuing a *different* credential from it, and a relying
 // party verifying the issued LAK certificate later still checks revocation of
 // the LAK itself through the ordinary certstore/Verify path.
