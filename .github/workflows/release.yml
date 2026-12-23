@@ -1475,12 +1475,13 @@ jobs:
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          mapfile -t sdk <<<"$names"
+          sboms=()
           if [ "${{ github.server_url }}" = https://github.com ]; then
-            module_sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" modules)
-            names="$names"$'\n'"$module_sboms"
+            names=$(.release-tools/scripts/release-assets.sh sboms "$V" modules)
+            mapfile -t sboms <<<"$names"
           fi
-          mapfile -t expected <<<"$names"
-          .release-tools/scripts/release-assets.sh verify "$V" "${expected[@]}"
+          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}" "${sboms[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1646,12 +1647,13 @@ jobs:
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          mapfile -t sdk <<<"$names"
+          sboms=()
           if [ "${{ github.server_url }}" = https://github.com ]; then
-            sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
-            names="$names"$'\n'"$sboms"
+            names=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
+            mapfile -t sboms <<<"$names"
           fi
-          mapfile -t expected <<<"$names"
-          .release-tools/scripts/release-assets.sh verify-complete "$V" "${expected[@]}"
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}" "${sboms[@]}"
 
       - name: Verify the published SBOM signatures
         if: github.server_url == 'https://github.com'
