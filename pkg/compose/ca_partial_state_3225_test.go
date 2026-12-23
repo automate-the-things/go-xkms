@@ -47,6 +47,8 @@ func TestBuildCA_RootWithoutIntermediate_FailsAndKeepsRoot(t *testing.T) {
 		DAOs:            testutil.NewMemoryDAOFactory(),
 		Storage:         memoryStorage(t),
 		BackendForStore: backendForStore(hostdeps.NewService(t)),
+
+		UnloggedIssuance: true,
 	}
 	ctx := context.Background()
 

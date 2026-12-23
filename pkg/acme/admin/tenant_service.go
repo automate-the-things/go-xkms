@@ -32,6 +32,7 @@ import (
 	"math/big"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,11 +40,13 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -77,6 +80,9 @@ type tenantCAEntry struct {
 	rootSigner      crypto.Signer
 	intermediateCAs map[string]*tenantIntermediateCAEntry
 	defaultIntCA    string
+	// missingCAs names the CAs the tenant record holds whose key or
+	// certificate is not in the key service; see loadTenantCAs.
+	missingCAs map[string]struct{}
 }
 
 // tenantIntermediateCAEntry represents a cached tenant intermediate CA.
@@ -105,6 +111,9 @@ type TenantAwareAdminService struct {
 	logger      *slog.Logger
 	tenantCAs   map[string]*tenantCAEntry
 	mu          sync.RWMutex
+	// caCreateMu serializes tenant CA creation, so that no creation
+	// removes what another one has just made.
+	caCreateMu sync.Mutex
 
 	// tenantSvc is go-qrdb's canonical TenantServicer (qrdbsdk.ServiceTenantServicer),
 	// wired via SetTenantService by the composing binary (cmd/xkmsd, through
@@ -123,9 +132,52 @@ type TenantAwareAdminService struct {
 	// tenant authority, so there is no local-only path left to fall back to.
 	tenantSvc qrdbsdk.ServiceTenantServicer
 
+	// kmsService holds the tenant CA keys and certificates, read by tenant
+	// and key purpose, as ACME finalization reads them
+	// (handlers.RestService's kmsService). Nil, as in a server whose ACME
+	// listener has none, leaves a tenant with its own CA without a
+	// resolvable issuer (TenantIssuerCertificate), as finalization refuses
+	// its orders.
+	kmsService kms.KMSService
+
 	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
 	// and tenant CA creation refuse it as a tenant ID. Empty skips the check.
 	clusterTrustDomain string
+
+	// caKeys holds tenant CA keys and certificates in a key backend
+	// (SetTenantCAKeys). Without it no tenant CA is made.
+	caKeys kms.TenantCAKeys
+
+	// firstAdminBinder returns the go-qrdb binder that creates a new tenant's
+	// first admin; wired by SetFirstAdminBinder. Unset, CreateTenant names no
+	// binder and go-qrdb refuses the create.
+	firstAdminBinder FirstAdminBinderFactory
+}
+
+// FirstAdminBinderFactory returns the go-qrdb binder that creates a new
+// tenant's first admin from its username and key fingerprint.
+type FirstAdminBinderFactory func(username, keyFingerprint string) qrdbsdk.FirstAdminBinder
+
+// SetFirstAdminBinder wires the binder CreateTenant passes to go-qrdb.
+func (s *TenantAwareAdminService) SetFirstAdminBinder(f FirstAdminBinderFactory) {
+	s.firstAdminBinder = f
+}
+
+// FirstAdminRequiredError refuses a tenant create that names no first admin
+// (Field admin_username) or no key fingerprint for it (admin_key_fingerprint).
+// It reads as malformed input.
+type FirstAdminRequiredError struct {
+	TenantID string
+	Field    string
+}
+
+func (e *FirstAdminRequiredError) Error() string {
+	return fmt.Sprintf("admin: creating tenant %q requires its first admin (%s)", e.TenantID, e.Field)
+}
+
+// Unwrap returns the malformed-input error the transports map to a 400.
+func (e *FirstAdminRequiredError) Unwrap() error {
+	return wrapInputError(e.Field, "the tenant's first admin is required")
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -189,12 +241,17 @@ func (e *TenantDAOInitError) Unwrap() error {
 // support and could not deliver it, which is a real, actionable failure.
 // Construction is refused with a *TenantDAOInitError wrapping the cause,
 // rather than logging and continuing in the degraded mode above.
+//
+// kmsService is the KMS that holds the tenant CA keys and certificates,
+// the one ACME finalization signs with (client.WithKMSService); nil leaves
+// a tenant with its own CA without a resolvable issuer.
 func NewTenantAwareAdminService(
 	certificateAuthority ca.TCGCA,
 	storageFactory storage.Factory,
 	qrdbService QRDBClient,
 	logger *slog.Logger,
 	version string,
+	kmsService kms.KMSService,
 ) (*TenantAwareAdminService, error) {
 	// Get TenantDAO from the storage factory if it supports tenant-aware operations
 	var tenantDAO qrdbsdk.GenericDAO[*entities.Tenant]
@@ -212,6 +269,7 @@ func NewTenantAwareAdminService(
 		tenantDAO:    tenantDAO,
 		logger:       logger,
 		tenantCAs:    make(map[string]*tenantCAEntry),
+		kmsService:   kmsService,
 	}, nil
 }
 
@@ -239,6 +297,12 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	if req.Name == "" {
 		return nil, wrapInputError("name", "tenant name is required")
 	}
+	if strings.TrimSpace(req.AdminUsername) == "" {
+		return nil, &FirstAdminRequiredError{TenantID: req.ID, Field: "admin_username"}
+	}
+	if strings.TrimSpace(req.AdminKeyFingerprint) == "" {
+		return nil, &FirstAdminRequiredError{TenantID: req.ID, Field: "admin_key_fingerprint"}
+	}
 	if s.tenantSvc == nil {
 		return nil, ErrTenantServiceUnavailable
 	}
@@ -259,7 +323,18 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 		return nil, caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
 	}
 
-	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "")
+	// A tenant deleted earlier under this ID may have left ACME accounts,
+	// orders or bindings behind: the new tenant is not created until they
+	// are gone, so it never inherits them.
+	if err := s.purgeTenantACME(ctx, req.ID); err != nil {
+		return nil, caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", req.ID, err)
+	}
+
+	var opts []qrdbsdk.CreateTenantOption
+	if s.firstAdminBinder != nil {
+		opts = append(opts, qrdbsdk.WithFirstAdmin(s.firstAdminBinder(req.AdminUsername, req.AdminKeyFingerprint)))
+	}
+	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "", opts...)
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantExists) {
 			return nil, ErrTenantAlreadyExists
@@ -309,10 +384,17 @@ func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *
 
 // CreateTenantRecord saves the CA record of a tenant the core tenant service
 // has just created in go-qrdb: active, with the given issuance settings.
-// With CreateTenantRecord, TenantRecord, ReleaseTenant and DeleteTenantRecord
+// With CreateTenantRecord, TenantRecord, PrepareTenantRelease and DeleteTenantRecord
 // the service is the xkms.TenantRecords the core /api/v1/tenants routes
 // compose.
 func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, name string, settings *TenantSettingsInfo) error {
+	// The core tenant route makes the tenant here as createTenantQRDB does,
+	// so it removes what a tenant deleted earlier under the ID left behind
+	// the same way: the record is not saved, and the core route deletes the
+	// tenant again, until no account, order or binding under the ID remains.
+	if err := s.purgeTenantACME(ctx, id); err != nil {
+		return caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", id, err)
+	}
 	return s.saveTenantEntity(ctx, newTenantEntity(id, name, settings))
 }
 
@@ -341,37 +423,94 @@ func (s *TenantAwareAdminService) TenantRecord(ctx context.Context, tenantID str
 	}, nil
 }
 
-// ReleaseTenant removes what the CA keeps for tenantID outside its record,
-// ahead of the tenant's deletion: the tenant's non-system RBAC roles, its
-// cached CAs and the CA data in KV storage. Each removal is best-effort and
-// logged when it fails, so one stuck key does not keep the tenant alive.
-func (s *TenantAwareAdminService) ReleaseTenant(ctx context.Context, tenantID string) {
-	// Clean up RBAC roles for the tenant, within the tenant: qrdb resolves a
+// PrepareTenantRelease reads, ahead of tenantID's deletion, the inventory of
+// what the CA keeps for the tenant outside its record: its non-system RBAC
+// roles and the CAs whose keys the backend holds. It removes nothing. The
+// returned release removes them, with the cached CAs and the CA data in KV
+// storage, and is called only once the tenant's deletion has committed, so a
+// deletion that fails leaves a live tenant its roles and CA keys. Each
+// removal is best-effort and logged when it fails, so one stuck key does not
+// keep the tenant alive.
+func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context)) {
+	// List RBAC roles for the tenant, within the tenant: qrdb resolves a
 	// role within the context's tenant.
+	var roleIDs []string
 	if s.qrdbService != nil && s.qrdbService.Roles() != nil {
 		tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 		roles, err := s.qrdbService.Roles().ListRoles(tenantCtx, &db.ListRolesRequest{TenantID: tenantID})
 		if err == nil && roles != nil {
 			for _, role := range roles.Roles {
 				if !role.System {
-					if err := s.qrdbService.Roles().DeleteRole(tenantCtx, role.ID); err != nil {
-						s.logger.Warn("failed to delete tenant RBAC role",
-							slog.String("tenant_id", tenantID),
-							slog.String("role_id", role.ID),
-							slog.String("error", err.Error()))
-					}
+					roleIDs = append(roleIDs, role.ID)
 				}
 			}
 		}
 	}
+	caIDs := s.tenantCAKeyInventory(ctx, tenantID)
+	return func(ctx context.Context) {
+		// The ID is reusable: a tenant made again under it once the
+		// deletion committed holds what is kept under the ID now, and the
+		// deleted tenant's release would purge it.
+		if s.tenantLiveAgain(ctx, tenantID) {
+			s.logger.Warn("tenant made again under a deleted tenant's ID: release skipped",
+				slog.String("tenant_id", tenantID))
+			return
+		}
+		s.releaseTenant(ctx, tenantID, roleIDs, caIDs)
+	}
+}
 
-	// Clean up tenant CAs from cache
+// tenantLiveAgain reports whether go-qrdb holds a tenant under tenantID
+// after a deletion of it committed, that is a tenant made again under the
+// ID. An answer that cannot be read counts as live, so nothing is removed on
+// doubt; what a deleted tenant leaves is removed before a tenant is made
+// again under the ID (purgeTenantACME, and the leftover CA key sweep).
+func (s *TenantAwareAdminService) tenantLiveAgain(ctx context.Context, tenantID string) bool {
+	if s.tenantSvc == nil {
+		return false
+	}
+	_, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if err == nil {
+		return true
+	}
+	return !errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)
+}
+
+// releaseTenant removes the roles and CA keys of the inventory
+// PrepareTenantRelease read, then the cached CAs and the CA data in KV
+// storage, of a tenant whose deletion has committed.
+func (s *TenantAwareAdminService) releaseTenant(ctx context.Context, tenantID string, roleIDs, caIDs []string) {
+	if len(roleIDs) > 0 && s.qrdbService != nil && s.qrdbService.Roles() != nil {
+		tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+		for _, id := range roleIDs {
+			if err := s.qrdbService.Roles().DeleteRole(tenantCtx, id); err != nil {
+				s.logger.Warn("failed to delete tenant RBAC role",
+					slog.String("tenant_id", tenantID),
+					slog.String("role_id", id),
+					slog.String("error", err.Error()))
+			}
+		}
+	}
+
+	// A tenant made again under the same ID must not inherit the deleted
+	// tenant's ACME accounts or its external account binding records.
+	// Each removal first checks the ID was not taken again meanwhile.
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return
+	}
+	s.releaseTenantACME(ctx, tenantID)
+
+	// Remove the tenant's CA keys from the backend, then the cache.
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return
+	}
+	s.releaseTenantCAKeys(ctx, tenantID, caIDs)
 	s.mu.Lock()
 	delete(s.tenantCAs, tenantID)
 	s.mu.Unlock()
 
 	// Clean up tenant CA data from KV storage
-	if s.qrdbService != nil && s.qrdbService.KV() != nil {
+	if s.qrdbService != nil && s.qrdbService.KV() != nil && !s.tenantLiveAgain(ctx, tenantID) {
 		// Delete CA metadata stored in KV
 		caPrefix := fmt.Sprintf("tenants/%s/cas/", tenantID)
 		keys, err := s.qrdbService.KV().List(ctx, caPrefix)
@@ -396,8 +535,109 @@ func (s *TenantAwareAdminService) ReleaseTenant(ctx context.Context, tenantID st
 	}
 }
 
+// releaseTenantACME removes the ACME accounts, their orders and the external
+// account binding records of a tenant whose deletion has committed. A
+// failure is logged; whatever is left is removed by purgeTenantACME before
+// a tenant is created again under the ID.
+func (s *TenantAwareAdminService) releaseTenantACME(ctx context.Context, tenantID string) {
+	if err := s.purgeTenantACME(ctx, tenantID); err != nil {
+		s.logger.Error("failed to remove a deleted tenant's ACME data",
+			slog.String("tenant_id", tenantID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// purgeTenantACME removes the ACME accounts, their orders and the external
+// account binding records held under a tenant ID: those in the tenant's own
+// store, and the accounts of the shared store bound to the tenant by ID. A
+// tenant ID is reusable, so without this a tenant made again under the ID
+// would inherit them. It returns every failure joined.
+func (s *TenantAwareAdminService) purgeTenantACME(ctx context.Context, tenantID string) error {
+	if s.AdminService == nil || s.storageFactory == nil {
+		return nil
+	}
+	var errs []error
+	errs = append(errs, deleteAccountsWithOrders(ctx, s.storageFactory, func(a *entities.ACMEAccount) bool {
+		return a != nil && a.TenantID == tenantID
+	}))
+	tenantAware, ok := s.storageFactory.(storage.TenantAwareFactory)
+	if !ok {
+		return errors.Join(errs...)
+	}
+	scoped, err := tenantAware.ForTenant(tenantID)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("tenant store: %w", err))...)
+	}
+	errs = append(errs, deleteAccountsWithOrders(ctx, scoped, func(a *entities.ACMEAccount) bool { return a != nil }))
+	if bindings, err := scoped.ExternalAccountBindingDAO(); err != nil {
+		errs = append(errs, fmt.Errorf("external account bindings: %w", err))
+	} else if err := deleteEach(ctx, bindings, func(b *entities.ExternalAccountBinding) bool { return b != nil }); err != nil {
+		errs = append(errs, fmt.Errorf("external account bindings: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// deleteAccountsWithOrders deletes the accounts of f that match selects,
+// each after its orders: an order outliving its account could still be
+// finalized by an account registered again under the same key.
+func deleteAccountsWithOrders(ctx context.Context, f storage.Factory, match func(*entities.ACMEAccount) bool) error {
+	accounts, err := f.AccountDAO()
+	if err != nil {
+		return fmt.Errorf("accounts: %w", err)
+	}
+	var errs []error
+	err = deleteEach(ctx, accounts, func(a *entities.ACMEAccount) bool {
+		if !match(a) {
+			return false
+		}
+		orders, err := f.OrderDAO(a.ID)
+		if err == nil {
+			err = deleteEach(ctx, orders, func(o *entities.ACMEOrder) bool { return o != nil })
+		}
+		if err != nil {
+			// An account whose orders are not all removed is kept, so
+			// the next purge finds them again through it.
+			errs = append(errs, fmt.Errorf("orders of account %d: %w", a.ID, err))
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("accounts: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// deleteEach deletes every entity of d that match selects. It lists first and
+// deletes after, so no page is read while it is being changed; it goes on
+// past a failed delete and returns the failures joined.
+func deleteEach[T qrdbsdk.Entity](ctx context.Context, d qrdbsdk.GenericDAO[T], match func(T) bool) error {
+	var doomed []T
+	if err := d.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[T]) error {
+		for _, e := range page.Entities {
+			if match(e) {
+				doomed = append(doomed, e)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range doomed {
+		if err := d.Delete(ctx, e); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // DeleteTenantRecord removes the CA record of a tenant already deleted from
-// go-qrdb. A tenant without a record has nothing to remove.
+// go-qrdb. A tenant without a record has nothing to remove. The record a
+// tenant made again under the ID has saved is its own and is kept: the
+// record is read first and then go-qrdb is asked whether a tenant holds the
+// ID (a record is saved only after its tenant is made), and the delete is
+// conditional on the record read, so a record saved in between is kept too.
 func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenantID string) error {
 	if s.tenantDAO == nil {
 		return nil
@@ -409,7 +649,10 @@ func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenant
 		}
 		return caerrors.StorageFailureError("admin: failed to load tenant record for deletion: %s", err)
 	}
-	if err := s.tenantDAO.Delete(ctx, tenant); err != nil {
+	if s.tenantLiveAgain(ctx, tenantID) {
+		return nil
+	}
+	if _, err := s.tenantDAO.DeleteIfMatch(ctx, tenant); err != nil {
 		return caerrors.StorageFailureError("admin: failed to delete tenant record: %s", err)
 	}
 	return nil
@@ -465,7 +708,17 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
+	setTenantStatus(info, qt.Status)
 	return info, nil
+}
+
+// setTenantStatus reports go-qrdb's tenant status on info. The status is
+// qrdb's: UpdateTenantStatus moves it there, never on the linkage row, whose
+// status only marks a local soft delete.
+func setTenantStatus(info *TenantInfo, status qrdbsdk.TenantStatus) {
+	if status != "" {
+		info.Status = string(status)
+	}
 }
 
 // UpdateTenant updates tenant configuration, applying the name patch to qrdb
@@ -503,30 +756,33 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 		UpdatedAt: qt.UpdatedAt,
 	}
 	if s.tenantDAO != nil {
-		local, lerr := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if lerr != nil {
-			if !isNotFoundError(lerr) {
-				return nil, caerrors.StorageFailureError("admin: failed to load tenant linkage record: %s", lerr)
+		// The record is changed only as stored now, so a CA another
+		// replica linked meanwhile is kept.
+		local, err := s.updateTenantRecord(ctx, tenantID, func() *entities.Tenant {
+			return &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
+		}, func(local *entities.Tenant) error {
+			if local.Status == entities.TenantStatusDeleted {
+				return ErrTenantDeleted
 			}
-			local = &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
-		}
-		if local.Status == entities.TenantStatusDeleted {
+			local.Name = qt.Name
+			if req.Settings != nil {
+				local.Settings = tenantSettingsInfoToEntity(req.Settings)
+			}
+			local.UpdatedAt = time.Now()
+			return nil
+		})
+		switch {
+		case errors.Is(err, ErrTenantDeleted):
 			return nil, ErrTenantDeleted
-		}
-		local.Name = qt.Name
-		if req.Settings != nil {
-			local.Settings = tenantSettingsInfoToEntity(req.Settings)
-		}
-		local.UpdatedAt = time.Now()
-		if err := s.tenantDAO.Save(ctx, local); err != nil {
-			s.logger.Warn("failed to update tenant linkage record",
-				slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
-		} else {
+		case err != nil:
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant linkage record: %s", err)
+		default:
 			info = tenantEntityToInfo(local)
 			info.CreatedAt = qt.CreatedAt
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
+	setTenantStatus(info, qt.Status)
 
 	s.logger.Info("tenant updated", slog.String("id", tenantID))
 	return info, nil
@@ -604,15 +860,23 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 		return caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
 	}
 
-	s.ReleaseTenant(ctx, tenantID)
+	// Read what the tenant holds first, while its record exists; release it
+	// only once go-qrdb has committed the deletion, so a failed delete
+	// leaves a live tenant its CA keys.
+	release := s.PrepareTenantRelease(ctx, tenantID)
 
 	// Canonical deletion: hard delete of the tenant's identity record in qrdb.
-	if err := s.tenantSvc.DeleteTenant(ctx, tenantID); err != nil {
-		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+	deleteErr := s.tenantSvc.DeleteTenant(ctx, tenantID)
+	if deleteErr != nil && !tenantDeleteCommitted(ctx, s.tenantSvc, tenantID) {
+		if errors.Is(deleteErr, qrdbsdk.ErrTenantMissing) {
 			return ErrTenantNotFound
 		}
-		return caerrors.StorageFailureError("admin: failed to delete tenant: %s", err)
+		return caerrors.StorageFailureError("admin: failed to delete tenant: %s", deleteErr)
 	}
+	// A deletion that committed is released even when go-qrdb reported an
+	// error from cleanup after the commit (its login keys, say): a tenant
+	// made again under the ID inherits nothing.
+	release(ctx)
 
 	// Remove the local linkage row (best-effort: the tenant is already gone
 	// from qrdb at this point regardless of whether this succeeds).
@@ -621,9 +885,22 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 			slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
 	}
 
+	if deleteErr != nil {
+		return caerrors.StorageFailureError("admin: tenant deleted, but its cleanup failed: %s", deleteErr)
+	}
 	s.logger.Info("tenant deleted", slog.String("id", tenantID))
 
 	return nil
+}
+
+// tenantDeleteCommitted reports whether a tenant whose DeleteTenant returned
+// an error is gone all the same: the error then came from cleanup after the
+// deletion committed. A tenant that still reads, or that cannot be read, is
+// taken as not deleted. The core deletion path (XKMSService.DeleteTenant)
+// draws the same line.
+func tenantDeleteCommitted(ctx context.Context, svc qrdbsdk.ServiceTenantServicer, tenantID string) bool {
+	_, err := svc.GetTenant(ctx, tenantID)
+	return err != nil && (errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err))
 }
 
 // ListTenants lists, with pagination, the tenants the caller may see: every
@@ -693,6 +970,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 				info.UpdatedAt = qt.UpdatedAt
 			}
 		}
+		setTenantStatus(info, qt.Status)
 		infos = append(infos, info)
 	}
 
@@ -781,6 +1059,114 @@ func (s *TenantAwareAdminService) parentIdentity(parentType string) *ca.Identity
 }
 
 // CreateTenantRootCA creates a root CA for a tenant.
+// caInventoryRecord returns the tenant record a new tenant CA is linked in.
+// It is read before any key is generated: a CA whose key exists but whose
+// record cannot be written is not found after a restart, and its key
+// blocks the next creation. With no record store no tenant CA is made. A
+// tenant go-qrdb holds whose ACME record was never written (one created
+// before the ACME rows were) gets its record here; a read error other than
+// absence is returned.
+func (s *TenantAwareAdminService) caInventoryRecord(ctx context.Context, tenantID string) (*entities.Tenant, error) {
+	if s.tenantDAO == nil {
+		return nil, fmt.Errorf("%w: no tenant record store holds the tenant CA inventory", ErrTenantCAKeysNotConfigured)
+	}
+	tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	if err == nil && tenant != nil {
+		return tenant, nil
+	}
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to read the tenant record: %s", err)
+	}
+	// Without go-qrdb's tenant service the record store is the tenant
+	// inventory itself, and the record is made here as before the ACME
+	// rows were required. With it, the tenant must exist there.
+	name := tenantID
+	if s.tenantSvc != nil {
+		qt, err := s.tenantSvc.GetTenant(ctx, tenantID)
+		if err != nil {
+			if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+				return nil, ErrTenantNotFound
+			}
+			return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to get tenant: %s", err)
+		}
+		name = qt.Name
+	}
+	record := newTenantEntity(tenantID, name, nil)
+	stored, err := s.tenantDAO.SaveIfAbsent(ctx, record)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to write the tenant record: %s", err)
+	}
+	if !stored {
+		// Another writer made the record first: it is the one kept.
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil || tenant == nil {
+			return nil, caerrors.StorageFailureError("admin: failed to read the tenant record: %v", err)
+		}
+		return tenant, nil
+	}
+	return record, nil
+}
+
+// tenantRecordUpdateAttempts bounds the rounds of a tenant record update that
+// keeps losing to concurrent writers.
+const tenantRecordUpdateAttempts = 16
+
+// errTenantRecordContended is returned when a tenant record update lost
+// every round to concurrent writers.
+var errTenantRecordContended = errors.New("admin: the tenant record kept changing under concurrent updates")
+
+// updateTenantRecord applies change to the stored record of tenantID and
+// writes it only while the store still holds the record change was applied
+// to (CompareAndSwap), so an update made meanwhile by another replica --
+// an intermediate CA it added, say -- is never overwritten: change runs
+// again on the record as it now is. A change error is returned as it is
+// and nothing is written. When there is no record, create (if not nil)
+// makes the one change is applied to, written only if still absent; a nil
+// create returns the store's not-found error.
+func (s *TenantAwareAdminService) updateTenantRecord(ctx context.Context, tenantID string, create func() *entities.Tenant, change func(*entities.Tenant) error) (*entities.Tenant, error) {
+	id := entities.StringToEntityID(tenantID)
+	for range tenantRecordUpdateAttempts {
+		expected, err := s.tenantDAO.Get(ctx, id)
+		if err != nil && (!isNotFoundError(err) || create == nil) {
+			return nil, err
+		}
+		if err != nil || expected == nil {
+			if create == nil {
+				return nil, fmt.Errorf("%w: tenant %s has no record", ErrTenantNotFound, tenantID)
+			}
+			next := create()
+			if err := change(next); err != nil {
+				return nil, err
+			}
+			stored, err := s.tenantDAO.SaveIfAbsent(ctx, next)
+			if err != nil {
+				return nil, err
+			}
+			if stored {
+				return next, nil
+			}
+			continue
+		}
+		// A second read is the copy change edits; expected stays as
+		// stored for the compare.
+		next, err := s.tenantDAO.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := change(next); err != nil {
+			return nil, err
+		}
+		swapped, err := s.tenantDAO.CompareAndSwap(ctx, expected, next)
+		if err != nil {
+			return nil, err
+		}
+		if swapped {
+			return next, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: tenant %s", errTenantRecordContended, tenantID)
+}
+
 func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenantID string, req CreateTenantRootCARequest) (*TenantRootCAInfo, error) {
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
@@ -798,13 +1184,48 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		req.ValidityYears = 10 // Default 10 years for root CA
 	}
 
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
+
 	// Check if tenant already has a root CA
 	s.mu.RLock()
-	if entry, exists := s.tenantCAs[tenantID]; exists && entry.rootCA != nil {
+	entry, exists := s.tenantCAs[tenantID]
+	if exists && entry.rootCA != nil {
 		s.mu.RUnlock()
 		return nil, ErrTenantRootCAExists
 	}
+	replacesMissing := exists && entry.isMissing(kms.TenantRootCAID)
 	s.mu.RUnlock()
+	if replacesMissing {
+		// The record names a root whose key is not in the key service: what
+		// is left of it there (a key without its certificate, or the
+		// reverse) is removed so the root is created again in its place.
+		if keys := s.tenantCAKeys(); keys != nil {
+			// The missing mark may be stale: another service can have
+			// made the root since. A root whose key and certificate are
+			// both there now is kept.
+			cert, signer, err := loadCA(ctx, keys, tenantID, kms.TenantRootCAID, true)
+			switch {
+			case err == nil:
+				s.mu.Lock()
+				if e, ok := s.tenantCAs[tenantID]; ok && e.rootCA == nil {
+					e.rootCA, e.rootSigner = cert, signer
+					delete(e.missingCAs, kms.TenantRootCAID)
+				}
+				s.mu.Unlock()
+				return nil, ErrTenantRootCAExists
+			case !isMissingCAKey(err):
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+			}
+			if err := keys.DeleteCA(ctx, tenantID, kms.TenantRootCAID); err != nil {
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to remove the remains of the missing root CA: %s", err)
+			}
+		}
+	}
 
 	// Parse key algorithm
 	keyAlgo, err := parseKeyAlgorithm(req.KeyAlgorithm)
@@ -812,23 +1233,43 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, wrapInputError("key_algorithm", err.Error())
 	}
 
-	// Generate key pair
-	privateKey, publicKey, err := s.generateKeyPair(keyAlgo)
+	record, err := s.caInventoryRecord(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if record.RootCA == nil && !replacesMissing {
+		// The record names no root, so a root key under the tenant is what
+		// a creation that stopped before linking it left (a process exit,
+		// or a cancelled request whose cleanup did not run). It is removed,
+		// or it would refuse every later creation.
+		if keys := s.tenantCAKeys(); keys != nil {
+			if err := keys.DeleteCA(ctx, tenantID, kms.TenantRootCAID); err != nil {
+				return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to remove an unlinked root CA key: %s", err)
+			}
+		}
+	}
+
+	// Generate the key in the key backend: no tenant CA key lives in memory.
+	signer, err := s.createCAKey(ctx, tenantID, kms.TenantRootCAID, keyAlgo)
+	if err != nil {
+		if errors.Is(err, ErrTenantCAKeysNotConfigured) {
+			return nil, err
+		}
 		return nil, caerrors.KeyGenerationFailureError("admin: failed to generate key pair: %s", err)
 	}
+	publicKey := signer.Public()
+	created := false
+	defer func() {
+		if !created {
+			s.discardCAKey(ctx, tenantID, kms.TenantRootCAID)
+		}
+	}()
 
 	// Create self-signed root CA certificate
 	now := time.Now()
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, caerrors.InternalServerError("admin: failed to generate serial number: %s", err)
-	}
-
-	// Get signer
-	signer, ok := privateKey.(crypto.Signer)
-	if !ok {
-		return nil, caerrors.InternalServerError("admin: private key does not implement crypto.Signer")
 	}
 
 	// Create the self-signed root through pkg/ca, which is the single
@@ -868,12 +1309,36 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		return nil, caerrors.SigningFailureError("admin: failed to create root CA certificate: %s", err)
 	}
 
-	// Store in keystore if available
-	if err := s.storeKeyAndCert(ctx, tenantID, "root", privateKey, cert); err != nil {
+	// Store the certificate beside the key, then the CA metadata.
+	if err := s.tenantCAKeys().StoreCACertificate(ctx, tenantID, kms.TenantRootCAID, cert); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store root CA: %s", err)
+	}
+	if err := s.storeKeyAndCert(ctx, tenantID, kms.TenantRootCAID, signer, cert); err != nil {
 		return nil, caerrors.StorageFailureError("admin: failed to store root CA: %s", err)
 	}
 
-	// Cache the tenant CA entry
+	// Link the root in the tenant record, then cache it: a root the record
+	// does not name is not loaded after a restart, so it is not created.
+	if s.tenantDAO != nil {
+		rootCA := &entities.TenantRootCA{
+			CommonName:     cert.Subject.CommonName,
+			SerialNumber:   serialNumber.String(),
+			KeyAlgorithm:   req.KeyAlgorithm,
+			NotBefore:      cert.NotBefore,
+			NotAfter:       cert.NotAfter,
+			Status:         entities.CAStatusActive,
+			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
+			CreatedAt:      now,
+		}
+		if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			tenant.RootCA = rootCA
+			tenant.UpdatedAt = now
+			return nil
+		}); err != nil {
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant with root CA info: %s", err)
+		}
+	}
+
 	s.mu.Lock()
 	if s.tenantCAs[tenantID] == nil {
 		s.tenantCAs[tenantID] = &tenantCAEntry{
@@ -882,30 +1347,9 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	}
 	s.tenantCAs[tenantID].rootCA = cert
 	s.tenantCAs[tenantID].rootSigner = signer
+	delete(s.tenantCAs[tenantID].missingCAs, kms.TenantRootCAID)
 	s.mu.Unlock()
-
-	// Update tenant entity with root CA info
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			tenant.RootCA = &entities.TenantRootCA{
-				CommonName:     cert.Subject.CommonName,
-				SerialNumber:   serialNumber.String(),
-				KeyAlgorithm:   req.KeyAlgorithm,
-				NotBefore:      cert.NotBefore,
-				NotAfter:       cert.NotAfter,
-				Status:         entities.CAStatusActive,
-				CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-				CreatedAt:      now,
-			}
-			tenant.UpdatedAt = now
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant with root CA info",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
-		}
-	}
+	created = true
 
 	s.logger.Info("tenant root CA created",
 		slog.String("tenant_id", tenantID),
@@ -941,6 +1385,15 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		req.ValidityYears = 5 // Default 5 years for intermediate CA
 	}
 
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
+	// The purpose becomes part of the CA ID, and so of the backend key name:
+	// it admits no separator a key reference splits on.
+	if req.Purpose != "" && !isValidCAPurpose(req.Purpose) {
+		return nil, wrapInputError("purpose", "purpose must be 1 to 64 letters, digits, '-' or '_'")
+	}
+
 	// Generate a unique ID for this intermediate CA
 	caID := fmt.Sprintf("int-%d", time.Now().UnixNano())
 	if req.Purpose != "" {
@@ -951,6 +1404,11 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	var parentSigner crypto.Signer
 	var parentCert *x509.Certificate
 
+	// The tenant's CAs are loaded whatever the parent: the new CA joins
+	// them, and an entry made without them would hide them.
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	if req.ParentType == "tenant" {
 		// Use tenant's root CA as parent
 		s.mu.RLock()
@@ -988,11 +1446,25 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, wrapInputError("key_algorithm", err.Error())
 	}
 
-	// Generate key pair for intermediate CA
-	privateKey, publicKey, err := s.generateKeyPair(keyAlgo)
+	if _, err := s.caInventoryRecord(ctx, tenantID); err != nil {
+		return nil, err
+	}
+
+	// Generate the intermediate's own key in the key backend.
+	signer, err := s.createCAKey(ctx, tenantID, caID, keyAlgo)
 	if err != nil {
+		if errors.Is(err, ErrTenantCAKeysNotConfigured) {
+			return nil, err
+		}
 		return nil, caerrors.KeyGenerationFailureError("admin: failed to generate key pair: %s", err)
 	}
+	publicKey := signer.Public()
+	created := false
+	defer func() {
+		if !created {
+			s.discardCAKey(ctx, tenantID, caID)
+		}
+	}()
 
 	// Create intermediate CA certificate
 	now := time.Now()
@@ -1042,18 +1514,65 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		return nil, caerrors.SigningFailureError("admin: failed to create intermediate CA certificate: %s", err)
 	}
 
-	// Get signer for caching
-	signer, ok := privateKey.(crypto.Signer)
-	if !ok {
-		return nil, caerrors.InternalServerError("admin: private key does not implement crypto.Signer")
+	// Store the certificate beside the key, then the CA metadata.
+	if err := s.tenantCAKeys().StoreCACertificate(ctx, tenantID, caID, cert); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store intermediate CA: %s", err)
 	}
-
-	// Store in keystore and KV
-	if err := s.storeKeyAndCert(ctx, tenantID, caID, privateKey, cert); err != nil {
+	if err := s.storeKeyAndCert(ctx, tenantID, caID, signer, cert); err != nil {
 		return nil, caerrors.StorageFailureError("admin: failed to store intermediate CA: %s", err)
 	}
 
-	// Cache the intermediate CA entry
+	// Link the intermediate in the tenant record, then cache it: an
+	// intermediate the record does not name is not loaded after a restart,
+	// so it is not created.
+	if s.tenantDAO != nil {
+		intCA := &entities.TenantIntermediateCA{
+			ID:             caID,
+			CommonName:     cert.Subject.CommonName,
+			SerialNumber:   serialNumber.String(),
+			ParentType:     req.ParentType,
+			Purpose:        req.Purpose,
+			KeyAlgorithm:   req.KeyAlgorithm,
+			NotBefore:      cert.NotBefore,
+			NotAfter:       cert.NotAfter,
+			Status:         entities.CAStatusActive,
+			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
+			CreatedAt:      now,
+		}
+		// The record is updated only as stored now: an intermediate another
+		// replica added meanwhile is kept.
+		_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			// A CA of the same purpose whose key is missing is replaced by
+			// this one: it is revoked so that no selection picks it, and if it
+			// was the default the new CA takes its place.
+			defaultMissing := false
+			s.mu.RLock()
+			if entry := s.tenantCAs[tenantID]; entry != nil {
+				for _, ica := range tenant.IntermediateCAs {
+					if ica == nil || !entry.isMissing(ica.ID) {
+						continue
+					}
+					if ica.ID == tenant.DefaultIntermediateCAID {
+						defaultMissing = true
+					}
+					if ica.Purpose == req.Purpose && ica.Status == entities.CAStatusActive {
+						ica.Status = entities.CAStatusRevoked
+					}
+				}
+			}
+			s.mu.RUnlock()
+			tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
+			if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" || defaultMissing {
+				tenant.DefaultIntermediateCAID = caID
+			}
+			tenant.UpdatedAt = now
+			return nil
+		})
+		if err != nil {
+			return nil, caerrors.StorageFailureError("admin: failed to update tenant with intermediate CA info: %s", err)
+		}
+	}
+
 	s.mu.Lock()
 	if s.tenantCAs[tenantID] == nil {
 		s.tenantCAs[tenantID] = &tenantCAEntry{
@@ -1068,36 +1587,7 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		s.tenantCAs[tenantID].defaultIntCA = caID
 	}
 	s.mu.Unlock()
-
-	// Update tenant entity with intermediate CA info
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			intCA := &entities.TenantIntermediateCA{
-				ID:             caID,
-				CommonName:     cert.Subject.CommonName,
-				SerialNumber:   serialNumber.String(),
-				ParentType:     req.ParentType,
-				Purpose:        req.Purpose,
-				KeyAlgorithm:   req.KeyAlgorithm,
-				NotBefore:      cert.NotBefore,
-				NotAfter:       cert.NotAfter,
-				Status:         entities.CAStatusActive,
-				CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-				CreatedAt:      now,
-			}
-			tenant.IntermediateCAs = append(tenant.IntermediateCAs, intCA)
-			if req.SetAsDefault || tenant.DefaultIntermediateCAID == "" {
-				tenant.DefaultIntermediateCAID = caID
-			}
-			tenant.UpdatedAt = now
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant with intermediate CA info",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
-		}
-	}
+	created = true
 
 	s.logger.Info("tenant intermediate CA created",
 		slog.String("tenant_id", tenantID),
@@ -1131,6 +1621,9 @@ func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, t
 		return nil, wrapInputError("ca_id", "CA ID is required")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()
@@ -1170,6 +1663,9 @@ func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context,
 		return nil, err
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
 	s.mu.RUnlock()
@@ -1220,6 +1716,9 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		return wrapInputError("status", "invalid status: must be active, suspended, or revoked")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1233,15 +1732,43 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		return ErrTenantIntCANotFound
 	}
 
-	// If suspending/revoking, remove from active signers
-	if status != "active" {
-		intCA.signer = nil
-		if entry.defaultIntCA == caID {
-			entry.defaultIntCA = ""
+	// The tenant record is written first, and its read and save errors are
+	// returned: the cache below, which decides what signs, changes only
+	// once the new status is committed, so a failed save neither reports
+	// success nor leaves a signer state the store does not hold.
+	if s.tenantDAO != nil {
+		now := time.Now()
+		_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			found := false
+			for _, ca := range tenant.IntermediateCAs {
+				if ca.ID == caID {
+					ca.Status = status
+					ca.UpdatedAt = now
+					found = true
+					break
+				}
+			}
+			if !found {
+				return ErrTenantIntCANotFound
+			}
+			if status != "active" && tenant.DefaultIntermediateCAID == caID {
+				tenant.DefaultIntermediateCAID = ""
+			}
+			tenant.UpdatedAt = now
+			return nil
+		})
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrTenantNotFound), isNotFoundError(err):
+			return ErrTenantNotFound
+		case errors.Is(err, ErrTenantIntCANotFound):
+			return ErrTenantIntCANotFound
+		default:
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: save tenant %s CA status: %s", tenantID, err)
 		}
 	}
 
-	// Update status in KV storage
+	// The KV status key mirrors the record.
 	if s.qrdbService != nil && s.qrdbService.KV() != nil {
 		kvKey := fmt.Sprintf("tenants/%s/cas/%s/status", tenantID, caID)
 		if err := s.qrdbService.KV().Put(ctx, kvKey, []byte(status)); err != nil {
@@ -1250,26 +1777,11 @@ func (s *TenantAwareAdminService) UpdateTenantIntermediateCAStatus(ctx context.C
 		}
 	}
 
-	// Update tenant entity
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
-			for _, ca := range tenant.IntermediateCAs {
-				if ca.ID == caID {
-					ca.Status = status
-					ca.UpdatedAt = time.Now()
-					break
-				}
-			}
-			if status != "active" && tenant.DefaultIntermediateCAID == caID {
-				tenant.DefaultIntermediateCAID = ""
-			}
-			tenant.UpdatedAt = time.Now()
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant CA status",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
+	// If suspending/revoking, remove from active signers
+	if status != "active" {
+		intCA.signer = nil
+		if entry.defaultIntCA == caID {
+			entry.defaultIntCA = ""
 		}
 	}
 
@@ -1293,6 +1805,9 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 		return wrapInputError("ca_id", "CA ID is required")
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1318,15 +1833,14 @@ func (s *TenantAwareAdminService) SetTenantDefaultIntermediateCA(ctx context.Con
 
 	// Update tenant entity
 	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err == nil {
+		if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 			tenant.DefaultIntermediateCAID = caID
 			tenant.UpdatedAt = time.Now()
-			if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-				s.logger.Warn("failed to update tenant default CA",
-					slog.String("tenant_id", tenantID),
-					slog.String("error", err.Error()))
-			}
+			return nil
+		}); err != nil && !isNotFoundError(err) && !errors.Is(err, ErrTenantNotFound) {
+			s.logger.Warn("failed to update tenant default CA",
+				slog.String("tenant_id", tenantID),
+				slog.String("error", err.Error()))
 		}
 	}
 
@@ -1346,8 +1860,12 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 		return nil, err
 	}
 
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
+	missingCAs := exists && len(entry.missingCAs) > 0
 	s.mu.RUnlock()
 
 	result := &TenantCAStatusInfo{
@@ -1412,9 +1930,10 @@ func (s *TenantAwareAdminService) GetTenantCAStatus(ctx context.Context, tenantI
 
 	result.DefaultIntermediateCAID = entry.defaultIntCA
 
-	// Can issue certs if any CA is active or global CA is available
+	// Can issue certs if any CA is active or global CA is available; a
+	// tenant whose CAs have no key never issues under the global CA.
 	result.CanIssueCerts = result.ActiveCACount > 0
-	if !result.CanIssueCerts && s.AdminService != nil && s.ca != nil {
+	if !result.CanIssueCerts && !missingCAs && s.AdminService != nil && s.ca != nil {
 		root, err := s.ca.TrustedRoot()
 		if err == nil && root != nil {
 			result.CanIssueCerts = true
@@ -1448,11 +1967,14 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 		return nil, caerrors.StorageFailureError("failed to get EAB storage: %s", err)
 	}
 
-	// Generate unique key identifier (kid)
-	kid, err := generateEABKeyID()
+	// Generate unique key identifier (kid). A tenant's key identifier is
+	// "<tenant>:<random>": the ACME server reads the binding from this
+	// tenant's store only, because the key ID is all it knows at new-account.
+	random, err := generateEABKeyID()
 	if err != nil {
 		return nil, caerrors.KeyGenerationFailureError("failed to generate key ID: %s", err)
 	}
+	kid := entities.TenantBindingKeyID(tenantID, random)
 
 	// Generate MAC key (256 bits for HS256)
 	macKey, err := generateMACKey(32)
@@ -1940,8 +2462,7 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 
 			// Save cert to keystore
 			if err := ks.SaveCert(ctx, keyID, cert); err != nil {
-				s.logger.Warn("failed to save cert to keystore, continuing with KV storage",
-					slog.String("error", err.Error()))
+				return caerrors.StorageFailureError("failed to save CA certificate to keystore: %s", err)
 			}
 		}
 	}
@@ -1963,9 +2484,13 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 		return caerrors.SerializationFailureError("failed to marshal CA data: %s", err)
 	}
 
+	// The KV entry is a copy for operators: nothing reads it back. The CA is
+	// loaded from the tenant record and the tenant CA key service, whose
+	// saves fail the call, so a refused copy is logged and not fatal.
 	if s.qrdbService != nil && s.qrdbService.KV() != nil {
 		if err := s.qrdbService.KV().Put(ctx, kvKey, data); err != nil {
-			s.logger.Warn("failed to store CA in KV, using memory only",
+			s.logger.Warn("failed to copy CA metadata to KV",
+				slog.String("tenant_id", tenantID),
 				slog.String("error", err.Error()))
 		}
 	}
@@ -1979,29 +2504,22 @@ func (s *TenantAwareAdminService) storeKeyAndCert(ctx context.Context, tenantID,
 // 2. Tenant's root CA (if exists)
 // 3. Global default intermediate CA
 func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenantID string) (crypto.Signer, *x509.Certificate, error) {
+	if err := s.loadTenantCAs(ctx, tenantID); err != nil {
+		return nil, nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: %s", err)
+	}
 	s.mu.RLock()
 	entry, exists := s.tenantCAs[tenantID]
+	missingCAs := exists && len(entry.missingCAs) > 0
 	s.mu.RUnlock()
 
-	if exists {
-		// Priority 1: Tenant's default intermediate CA
-		if entry.defaultIntCA != "" {
-			if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
+	if signer, cert := s.tenantCASigner(tenantID); signer != nil {
+		return signer, cert, nil
+	}
 
-		// Priority 2: First available intermediate CA
-		for _, intCA := range entry.intermediateCAs {
-			if intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
-
-		// Priority 3: Tenant's root CA (sign directly)
-		if entry.rootSigner != nil && entry.rootCA != nil {
-			return entry.rootSigner, entry.rootCA, nil
-		}
+	// A tenant whose CAs have no key in the key service has CAs of its
+	// own: it never signs under the global CA in their place.
+	if missingCAs {
+		return nil, nil, ErrTenantCAKeyMissing
 	}
 
 	// Priority 4: Global default intermediate CA
@@ -2029,6 +2547,140 @@ func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenant
 	return signer, intermediate, nil
 }
 
+// tenantCASigner selects the tenant's own signing CA from the in-memory
+// cache (default intermediate, another intermediate, else its root), or
+// nil when it has none. The selection reads entry fields that admin
+// operations write under the write lock, so it runs under the read lock.
+func (s *TenantAwareAdminService) tenantCASigner(tenantID string) (crypto.Signer, *x509.Certificate) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry, exists := s.tenantCAs[tenantID]
+	if !exists {
+		return nil, nil
+	}
+	// Priority 1: Tenant's default intermediate CA
+	if entry.defaultIntCA != "" {
+		if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 2: First available intermediate CA
+	for _, intCA := range entry.intermediateCAs {
+		if intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 3: Tenant's root CA (sign directly)
+	if entry.rootSigner != nil && entry.rootCA != nil {
+		return entry.rootSigner, entry.rootCA
+	}
+	return nil, nil
+}
+
+// TenantIssuerCertificate returns the certificate of the CA that signs the
+// tenant's certificates, resolved as ACME finalization resolves it
+// (handlers resolveTenantSigningCA, getTenantCASigner,
+// tenantIssuerCertificate): a tenant with no record, or an inactive one,
+// has no issuer (an error wrapping ErrNoSigningCAAvailable), as
+// finalization refuses its orders; an active record selects the CA with
+// the general purpose (entities.Tenant.GetSigningCA), whose certificate
+// is read from KMS by tenant and key purpose and must match the KMS
+// signer; only a record that selects the global default, or no tenant,
+// takes the global CA's intermediate or root. Only an issuer positively
+// absent (no record, an inactive record, or no global CA) is also an
+// xkms.ErrCertNotFound; a storage or KMS failure is not, so the crypto
+// policy lockout check refuses on it rather than skipping the tenant.
+// With no tenant records (ACME disabled, or a storage factory that keeps
+// none, as xkmsd's objstore), and for the system tenant with no record,
+// no record selects an issuer: the error wraps xkms.ErrNotConfigured, and
+// the caller's service-wide CA signs core issuance; ACME finalization
+// refuses a named tenant's orders over such storage on its own.
+// Algorithm discovery reads
+// the issuer's key from it, so neither the in-memory CA cache nor a
+// record's stale certificate decides the issuer.
+func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error) {
+	if s == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	if tenantID != "" {
+		if s.tenantDAO == nil {
+			// No tenant records: ACME is disabled, or its storage factory
+			// keeps none (objstore, which xkmsd uses), or the system tenant.
+			// No record selects a tenant issuer, so core issuance
+			// (SignCSR, IssueCertificate) keeps the caller's service-wide CA
+			// (xkms.ErrNotConfigured). ACME finalization refuses a named
+			// tenant's orders over such storage on its own
+			// (handlers ErrTenantStorageUnsupported); that refusal is no
+			// reason to refuse core issuance.
+			return nil, fmt.Errorf("%w: %w: no tenant records", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+		}
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		switch {
+		case err != nil && !isNotFoundError(err):
+			return nil, caerrors.StorageFailureError("admin: failed to load tenant record: %s", err)
+		case (err != nil || tenant == nil) && tenantID == qrdbsdk.SystemTenantID:
+			// The system tenant has no record of its own CA: the
+			// service-wide CA signs its certificates.
+			return nil, fmt.Errorf("%w: %w: the system tenant has no record", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+		case err != nil || tenant == nil:
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantNotFound, xkms.ErrCertNotFound, tenantID)
+		case !tenant.IsActive():
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantSuspended, xkms.ErrCertNotFound, tenantID)
+		}
+		info := tenant.GetSigningCA(entities.CAPurposeGeneral)
+		if !info.UseGlobalDefault {
+			return s.tenantKMSIssuerCertificate(ctx, info)
+		}
+	}
+	if s.AdminService == nil || s.ca == nil {
+		return nil, fmt.Errorf("%w: %w: no global CA", ErrNoSigningCAAvailable, xkms.ErrCertNotFound)
+	}
+	if intermediate, err := s.ca.TrustedIntermediate(); err == nil && intermediate != nil {
+		return intermediate, nil
+	}
+	root, err := s.ca.TrustedRoot()
+	if err != nil || root == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	return root, nil
+}
+
+// tenantKMSIssuerCertificate reads the certificate of the tenant CA info
+// selects from KMS by tenant and key purpose, and checks it against the
+// KMS signer of the same purpose, as ACME finalization pairs them; any
+// failure is an error wrapping ErrNoSigningCAAvailable.
+func (s *TenantAwareAdminService) tenantKMSIssuerCertificate(ctx context.Context, info *entities.SigningCAInfo) (*x509.Certificate, error) {
+	var purpose kms.KeyPurpose
+	switch info.Type {
+	case entities.SigningCATypeIntermediate:
+		purpose = kms.KeyPurposeTenantIntermediateCA
+	case entities.SigningCATypeRoot:
+		purpose = kms.KeyPurposeTenantRootCA
+	default:
+		return nil, fmt.Errorf("%w: tenant %q signing CA type %q", ErrNoSigningCAAvailable, info.TenantID, info.Type)
+	}
+	if s.kmsService == nil {
+		return nil, fmt.Errorf("%w: tenant %q: no KMS service holds the tenant CA", ErrNoSigningCAAvailable, info.TenantID)
+	}
+	signer, err := s.kmsService.GetSigningKey(ctx, info.TenantID, purpose)
+	if err != nil || signer == nil {
+		return nil, fmt.Errorf("%w: tenant %q CA signer: %v", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	der, err := s.kmsService.GetCertificate(ctx, info.TenantID, purpose)
+	if err != nil || len(der) == 0 {
+		return nil, fmt.Errorf("%w: tenant %q CA certificate: %v", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("%w: tenant %q CA certificate: %w", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return nil, fmt.Errorf("%w: tenant %q CA signer does not match its certificate", ErrNoSigningCAAvailable, info.TenantID)
+	}
+	return cert, nil
+}
+
 // getTenantEABDAO returns a tenant-scoped EAB DAO.
 func (s *TenantAwareAdminService) getTenantEABDAO(tenantID string) (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
 	if s.AdminService == nil || s.storageFactory == nil {
@@ -2036,17 +2688,18 @@ func (s *TenantAwareAdminService) getTenantEABDAO(tenantID string) (qrdbsdk.Gene
 	}
 
 	// Check if storage factory supports tenant-aware operations
+	// The ACME server reads a "<tenant>:" key ID from the tenant's store
+	// only, so a binding written to a shared store is never usable for
+	// new-account: a factory that is not tenant-aware is refused.
 	tenantAwareFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
-	if ok {
-		scopedFactory, err := tenantAwareFactory.ForTenant(tenantID)
-		if err != nil {
-			return nil, err
-		}
-		return scopedFactory.ExternalAccountBindingDAO()
+	if !ok {
+		return nil, caerrors.StorageFailureError("storage factory is not tenant-aware: tenant EAB bindings need a per-tenant store")
 	}
-
-	// Fall back to global EAB DAO
-	return s.storageFactory.ExternalAccountBindingDAO()
+	scopedFactory, err := tenantAwareFactory.ForTenant(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return scopedFactory.ExternalAccountBindingDAO()
 }
 
 // generateEABKeyID generates a unique key identifier for an EAB.
@@ -2079,6 +2732,27 @@ func isValidEABPurpose(purpose string) bool {
 	default:
 		return false
 	}
+}
+
+// maxCAPurposeLen bounds an intermediate CA purpose, which names its key.
+const maxCAPurposeLen = 64
+
+// isValidCAPurpose reports whether purpose may name an intermediate CA: 1 to
+// maxCAPurposeLen ASCII letters, digits, '-' or '_'. It holds no '/', ':' or
+// '.', so the key name it becomes part of has no component a key reference
+// could split off from the reserved tenant CA key prefix.
+func isValidCAPurpose(purpose string) bool {
+	if purpose == "" || len(purpose) > maxCAPurposeLen {
+		return false
+	}
+	for _, c := range purpose {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // eabEntityToInfo converts an EAB entity to an EABInfo DTO.

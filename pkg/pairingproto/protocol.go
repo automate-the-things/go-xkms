@@ -15,7 +15,10 @@ package pairingproto
 
 import (
 	"encoding/json"
+	"strings"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
 // JSON-RPC 2.0 constants.
@@ -504,15 +507,50 @@ var rpcErrorMap = map[int]error{
 	ErrorCodePINLocked:                 ErrPINLocked,
 }
 
-// MapRPCError maps JSON-RPC error codes to package errors.
+// MapRPCError maps JSON-RPC error codes to package errors. An
+// ErrorCodeOperationDenied refusal keeps the phone's message (see
+// operationDeniedError); every other code maps to its bare sentinel.
 func MapRPCError(rpcErr *RPCError) error {
 	if rpcErr == nil {
 		return nil
+	}
+	if rpcErr.Code == ErrorCodeOperationDenied {
+		return operationDeniedError(rpcErr.Message)
 	}
 	if err, ok := rpcErrorMap[rpcErr.Code]; ok {
 		return err
 	}
 	return ErrProtocolError
+}
+
+// maxPeerMessageLen caps the peer text operationDeniedError keeps, in bytes.
+const maxPeerMessageLen = 256
+
+// operationDeniedError maps an ErrorCodeOperationDenied refusal. The phone
+// answers this code for more than a sharing-policy denial: a locked phone
+// app refuses with "phone app is locked" (#2568), and only the phone's
+// message tells the user to unlock the app. A non-empty message is therefore
+// kept after the sentinel, which errors.Is still matches; an empty one maps
+// to the bare ErrOperationDenied. The message is peer-controlled text, so
+// control characters are dropped and it is cut to maxPeerMessageLen bytes.
+func operationDeniedError(message string) error {
+	message = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, message))
+	if len(message) > maxPeerMessageLen {
+		cut := maxPeerMessageLen
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
+	}
+	if message == "" {
+		return ErrOperationDenied
+	}
+	return &DetailError{Err: ErrOperationDenied, Detail: ": phone: " + message}
 }
 
 // Server-side protocol helpers (for handling incoming requests).
