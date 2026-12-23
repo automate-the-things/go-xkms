@@ -8,6 +8,10 @@
 # under `balanced` so does a cap or share that is unset, 0 or not a whole
 # number (no default of 150, no silent hosted run). Only `Balanced runner
 # pool (ruling 1137)` changes. testdata/runner-select-tests.py T, V, C, W.
+# go-xkms: a merge_group run on its queue ref with CI_QUEUE_RUNNER_LABEL set
+# and valid always takes the queue runners, whatever CI_RUNNER_POOL is, and
+# makes no count; with the label unset it follows CI_RUNNER_POOL as above.
+# testdata/runner-select-tests.py parts Q and T.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -1844,8 +1848,8 @@ jobs:
       # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
       # Every other event is unchanged. Tests: runner-select-tests.py part F.
       # v1.66 (owner item 393 a, DS-11028): a merge_group run on
-      # refs/heads/gh-readonly-queue/* is balanced like a same-repository
-      # pull request; any other non-PR event stays hosted.
+      # refs/heads/gh-readonly-queue/* with no queue label is balanced like
+      # a same-repository pull request; any other non-PR event stays hosted.
       # Tests: runner-select-tests.py part V (V6, V8, V9).
       # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
       # `balanced`. go-xkms tests it after the fork and refused-event cases, so
@@ -1855,6 +1859,9 @@ jobs:
       # bigdisk-docker); a push to main never takes it. Tests: part Q.
       # v1.82 (Tenant Agent order 2026-12-09 03:34Z): it is appended to each
       # self-hosted list instead, beside the pool label. Tests: part Q.
+      # go-xkms: with that label set and valid, a merge_group run on its
+      # queue ref always takes the queue runners, whatever CI_RUNNER_POOL is:
+      # no count, the caps unread. Tests: parts Q and T.
       # v1.86.1 (owner order 12-11, ruling 1959; handbook ci-template
       # v1.86.1): CI_RUNNER_POOL is `hosted` (every movable job hosted, no
       # count), `self-hosted` (every movable job on bigdisk / bigdisk-docker,
@@ -1903,9 +1910,10 @@ jobs:
           # the pool); v1.67 appended QL to the main-only lists, which no
           # runner matched. Unset or empty: unchanged, as in v1.66 (a label no
           # runner has yet would leave the jobs waiting for ever). An invalid
-          # value: unchanged, with a ::warning. A pull request and a hosted
-          # selection never take it. v1.82: appended beside the pool label,
-          # not in its place; see queued() below.
+          # value: unchanged, with a ::warning. A pull request never takes
+          # it. v1.82: appended beside the pool label, not in its place; see
+          # queued() below. go-xkms: a run on its queue ref with the label
+          # set is never balanced or sent hosted; see below the event case.
           QEXTRA=
           case "$EVENT" in
             merge_group)
@@ -1976,9 +1984,10 @@ jobs:
               fi ;;
           esac
           # The self-hosted runners take a push to main, a pull request and
-          # (v1.66, owner item 393 a) a merge_group run on its queue ref,
-          # balanced below like a same-repository pull request: a queue ref
-          # is this repository's, never a fork head. Every other event stays
+          # (v1.66, owner item 393 a) a merge_group run on its queue ref: a
+          # queue ref is this repository's, never a fork head. With the queue
+          # label it takes the queue runners; without it, it is balanced below
+          # like a same-repository pull request. Every other event stays
           # hosted.
           case "$EVENT:$REF" in
             push:refs/heads/main | pull_request:* | merge_group:refs/heads/gh-readonly-queue/*) ;;
@@ -1987,6 +1996,15 @@ jobs:
               emit "$HOSTED" "$HOSTED" "$HOSTED"
               exit 0 ;;
           esac
+          # go-xkms: QEXTRA is set on a merge_group run only. The queue
+          # runners do not serve the backlog that the balance compares, so
+          # that backlog must not send a queue run hosted. Unset
+          # CI_QUEUE_RUNNER_LABEL to go back to the balance.
+          if [ -n "$QEXTRA" ]; then
+            echo "::notice::runner selection: a merge_group run with CI_QUEUE_RUNNER_LABEL set always takes the queue runners, whatever CI_RUNNER_POOL is; no count is made"
+            emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
+            exit 0
+          fi
           # v1.86.1: hosted, every job of the run but Integration on the
           # GitHub-hosted default; no count. go-xkms tests it after the fork
           # and refused-event cases, so Integration keeps bigdisk-docker

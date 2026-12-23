@@ -578,8 +578,9 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 // TestCIRunnerSelectionV164Pool pins ci-template v1.86.1's CI_RUNNER_POOL
 // (hosted, self-hosted or balanced; any other value fails; v1.64 made it
 // hosted), the v1.63 main-only labels, the two-way overflow (v1.79, v1.86.1)
-// and the v1.82 queue label. Integration keeps bigdisk-docker under every
-// value (Tenant order 2026-11-27 17:18Z).
+// and the v1.82 queue label, with which a merge_group run always takes the
+// queue runners, whatever the pool. Integration keeps bigdisk-docker under
+// every value (Tenant order 2026-11-27 17:18Z).
 func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -620,6 +621,7 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		allQ     = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
 		hostNote = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
 		selfNote = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		mqNote   = "::notice::runner selection: a merge_group run with CI_QUEUE_RUNNER_LABEL set always takes the queue runners"
 	)
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
@@ -648,13 +650,15 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"self-hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", nil,
 			[]string{"POOL=self-hosted"}, hosted, "a fork", false},
 		{"self-hosted, merge_group, queue label", "false", "merge_group", queue, nil,
-			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, selfNote, false},
+			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, mqNote, false},
+		{"balanced, merge_group, queue label, hosted below its share", "false", "merge_group", queue, []string{hostedJob},
+			[]string{"QL=merge-queue"}, allQ, mqNote, false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
 		{"hosted, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
+			[]string{"POOL=hosted", "QL=merge-queue"}, allQ, mqNote, false},
 		{"hosted, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
 		{"hosted, merge_group, invalid queue label", "false", "merge_group", queue, twelve,

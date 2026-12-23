@@ -50,8 +50,9 @@ also fails a case whose curl command line carries the token.
      ::error:: naming it, no output and no call, on every event;
      `balanced` is the selection below (every case above sets it).
      ci-template v1.66 (owner item 393 a): under `balanced`, a merge_group
-     run on refs/heads/gh-readonly-queue/* is balanced like a
-     same-repository pull request (V6, V8), never takes the main-only label
+     run on refs/heads/gh-readonly-queue/* with no queue label is balanced
+     like a same-repository pull request (V6, V8; with the label set, part
+     Q), never takes the main-only label
      (V9); merge_group off a queue ref and other non-PR events stay hosted
      (V10, V11).
   O. A queued self-hosted job (the v1.62 WAIT_LIMIT overflow is gone in
@@ -73,21 +74,26 @@ also fails a case whose curl command line carries the token.
      reached keep the earlier choice (W2-W7, O3-O5).
   T. ci-template v1.86.1: CI_RUNNER_POOL=hosted runs every job hosted and
      =self-hosted every job on the pools, with no count and no cap read; a
-     fork and a refused event stay hosted; the main-only and queue labels
-     apply under self-hosted only.
+     fork and a refused event stay hosted; the main-only labels apply under
+     self-hosted and balanced only, the queue label under all three (T7, T10).
   Q. ci-template v1.67, changed by v1.68 (dept-software 772): on a
-     merge_group run CI_QUEUE_RUNNER_LABEL replaces the pool label in every
-     self-hosted list ([..., label] and [..., label-docker] for the
-     host-Docker list); a push to main never takes it and keeps its main-only
-     or pool lists; unset, empty or invalid changes nothing; a pull request,
-     a fork and a hosted selection never take it.
+     merge_group run CI_QUEUE_RUNNER_LABEL replaced the pool label in every
+     self-hosted list; v1.82 appends it beside the pool label instead. A push
+     to main never takes it and keeps its main-only or pool lists; a pull
+     request and a fork never take it. go-xkms: a merge_group run on its
+     queue ref with the label set and valid always takes the queue runners,
+     under hosted, self-hosted and balanced, with no count made and no cap
+     read (Q1, Q9, Q16-Q18); with it unset, empty or invalid the run follows
+     CI_RUNNER_POOL (Q2, Q3, Q12, Q16b).
 
   H. go-xkms (Tenant order 2026-11-27 17:18Z, #2434): the third output
      runner_integration is bigdisk-docker on a push to main, a
      same-repository pull request and a merge_group run on its queue ref,
      under hosted, self-hosted and balanced, whatever the pick or whether a
      count was read; a fork, a refused event and off github.com keep the
-     hosted default; an invalid value fails with no output at all.
+     hosted default; an invalid value fails with no output at all. Since the
+     hosted move Integration follows the pick, so a merge_group run with the
+     queue label set has it on the queue runners.
 
 The cases above are the handbook's ci-template v1.86.1 suite; part H is this
 repository's.
@@ -540,7 +546,8 @@ case("V4b a fork's pull request with CI_RUNNER_POOL invalid: preflight fails too
 case("V5 CI_RUNNER_POOL unset, main labels set: preflight fails, the main labels unread",
      pool(h=9), None, None, ["::error::", POOL_ERR], ["main-only"], calls=0, rc_want=1, pool=None, ml="m1", mld="m1-docker")
 # v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group run on
-# its queue ref is balanced like a same-repository pull request.
+# its queue ref with no queue label is balanced like a same-repository pull
+# request (with the label: part Q).
 QREF = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
 case("V6 CI_RUNNER_POOL=balanced, merge_group, hosted at its share: self-hosted (v1.66)",
      pool(h=10, s1=0), SELF, SELF_D, ["run on the Dells"], [V64, "not a push to main"], pool="balanced",
@@ -563,10 +570,12 @@ case("V7 CI_RUNNER_POOL=balanced, push to main, hosted at its share: self-hosted
 # T. v1.86.1 (owner order 12-11, ruling 1959): the toggle. `hosted`: every
 # job hosted, no count, nothing else read. `self-hosted`: every job on the
 # pools that can take it, no count, the caps unread; a fork's pull request
-# and a refused event stay hosted; the main-only and queue labels still
-# apply. `balanced` is every case above.
+# and a refused event stay hosted; the main-only labels still apply. The
+# queue label decides a merge_group run before the toggle does (T7, T10).
+# `balanced` is every case above.
 HOSTED_NOTE = "CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
 SELF_NOTE = "CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+QUEUE_NOTE = "a merge_group run with CI_QUEUE_RUNNER_LABEL set always takes the queue runners"
 QR = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
 for label, kw in (("push to main", {}),
                   ("same-repository pull request", dict(event="pull_request", head="o/r", ref="refs/pull/1/merge")),
@@ -584,17 +593,19 @@ case("T5 self-hosted, a fork's pull request: hosted, no call",
      pool(h=1), HOSTED, HOSTED, ["a fork"], [SELF_NOTE], calls=0, pool="self-hosted", event="pull_request", head="fork/r")
 case("T6 self-hosted, a schedule run: hosted, the event the self-hosted runners refuse",
      pool(h=1), HOSTED, HOSTED, ["which the self-hosted runners refuse"], [SELF_NOTE], calls=0, pool="self-hosted", event="schedule")
-case("T7 self-hosted, merge_group with the queue label: the pool lists with the queue label appended",
+case("T7 self-hosted, merge_group with the queue label: the queue lists, by the label and not by the toggle",
      pool(h=1), '["self-hosted","linux","x64","bigdisk","merge-queue"]', '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]',
-     [SELF_NOTE, "queue runner label merge-queue"], calls=0, pool="self-hosted", event="merge_group", ref=QR, ql="merge-queue")
+     [QUEUE_NOTE, "queue runner label merge-queue"], [SELF_NOTE], calls=0, pool="self-hosted", event="merge_group", ref=QR,
+     ql="merge-queue", integ='["self-hosted","linux","x64","bigdisk-docker","merge-queue"]')
 case("T8 self-hosted, push to main with the main-only labels: the main-only lists",
      pool(h=1), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
      ["main-only runners"], [SELF_NOTE], calls=0, pool="self-hosted", ml="m1", mld="m1-docker")
 case("T9 hosted, push to main with the main-only labels: hosted, the main labels unread",
      pool(h=1), HOSTED, HOSTED, [HOSTED_NOTE], ["main-only"], calls=0, pool="hosted", ml="m1", mld="m1-docker")
-case("T10 hosted, merge_group with the queue label: hosted, no queue label, Integration hosted too (hosted move)",
-     pool(h=1), HOSTED, HOSTED, [HOSTED_NOTE], ['"ubuntu-latest","merge-queue"', '"bigdisk-docker","merge-queue"'], calls=0, pool="hosted", event="merge_group", ref=QR,
-     ql="merge-queue", integ=HOSTED)
+case("T10 hosted, merge_group with the queue label: the queue lists all the same, Integration too",
+     pool(h=1), '["self-hosted","linux","x64","bigdisk","merge-queue"]', '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]',
+     [QUEUE_NOTE, "queue runner label merge-queue"], [HOSTED_NOTE], calls=0, pool="hosted", event="merge_group", ref=QR,
+     ql="merge-queue", integ='["self-hosted","linux","x64","bigdisk-docker","merge-queue"]')
 case("T11 self-hosted off github.com: no selection",
      [], HOSTED, HOSTED, ["not github.com"], [SELF_NOTE], calls=0, pool="self-hosted", server="https://forge.example")
 case("T12 balanced reads the API (the count is made)",
@@ -607,19 +618,21 @@ case("T12 balanced reads the API (the count is made)",
 # it; unset or empty changes nothing; a pull request never takes it.
 # v1.82 (Tenant Agent order 2026-12-09 03:34Z): the label is APPENDED to
 # each self-hosted list, beside the pool label, never in its place.
+# go-xkms: with the label set and valid, a merge_group run on its queue ref
+# always takes the queue runners, whatever CI_RUNNER_POOL is; no count.
 V68 = "ci-template v1.68"
 V82 = "ci-template v1.82"
 QSELF = '["self-hosted","linux","x64","bigdisk","merge-queue"]'
 QSELF_D = '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]'
 case("Q1 merge_group, CI_QUEUE_RUNNER_LABEL set: runner is exactly [self-hosted, linux, x64, bigdisk, merge-queue], with a notice (v1.82)",
-     pool(h=10, s1=0), QSELF, QSELF_D, ["queue runner label merge-queue", V82],
-     ["ci-template v1.67", V68, "merge-queue-docker"], event="merge_group", ref=QREF, ql="merge-queue")
+     pool(h=10, s1=0), QSELF, QSELF_D, [QUEUE_NOTE, "queue runner label merge-queue", V82],
+     ["ci-template v1.67", V68, "merge-queue-docker"], calls=0, event="merge_group", ref=QREF, ql="merge-queue")
 case("Q1b merge_group, label set: the host-Docker list (runner_docker, Integration's) is exactly [..., bigdisk-docker, merge-queue], no -docker queue label",
      pool(h=10, s1=0), QSELF, '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]', [], ["merge-queue-docker"],
-     event="merge_group", ref=QREF, ql="merge-queue")
+     calls=0, event="merge_group", ref=QREF, ql="merge-queue")
 case("Q1c merge_group, another label: appended as given, beside each pool label",
      pool(h=10, s1=0), '["self-hosted","linux","x64","bigdisk","q2"]', '["self-hosted","linux","x64","bigdisk-docker","q2"]',
-     ["queue runner label q2"], ["q2-docker"], event="merge_group", ref=QREF, ql="q2")
+     ["queue runner label q2"], ["q2-docker"], calls=0, event="merge_group", ref=QREF, ql="q2")
 case("Q2 merge_group, CI_QUEUE_RUNNER_LABEL unset: unchanged",
      pool(h=10, s1=0), SELF, SELF_D, [], [V68], event="merge_group", ref=QREF)
 case("Q3 merge_group, CI_QUEUE_RUNNER_LABEL empty: unchanged",
@@ -635,8 +648,8 @@ case("Q7 pull request, CI_QUEUE_RUNNER_LABEL set: never taken",
      ref="refs/pull/1/merge", ql="merge-queue")
 case("Q8 pull request, CI_QUEUE_RUNNER_LABEL unset: unchanged",
      pool(h=10, s1=0), SELF, SELF_D, [], [V68], event="pull_request", head="o/r", ref="refs/pull/1/merge")
-case("Q9 merge_group, label set, hosted below its share: hosted, no label, no notice",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], [V68], event="merge_group", ref=QREF, ql="merge-queue")
+case("Q9 merge_group, label set, hosted below its share: the queue lists, not hosted first",
+     pool(h=2, s1=5), QSELF, QSELF_D, [QUEUE_NOTE], [V68, HF], calls=0, event="merge_group", ref=QREF, ql="merge-queue")
 case("Q10 merge_group, label set, CI_RUNNER_POOL unset: preflight fails, no label (v1.86.1)",
      pool(h=9), None, None, ["::error::"], [V68, "merge-queue\""], calls=0, rc_want=1, pool=None, event="merge_group", ref=QREF,
      ql="merge-queue")
@@ -655,8 +668,20 @@ case("Q13 a fork's pull request, label set: hosted, no label",
 case("Q14 off github.com, label set: no selection, no label",
      pool(h=9), HOSTED, HOSTED, [], [V68], calls=0, server="https://forge.example", event="merge_group", ref=QREF, ql="merge-queue")
 case("Q15 merge_group with the main labels and the queue label: queue lists only, never the main-only label",
-     pool(h=10, s1=0), QSELF, QSELF_D, ["queue runner label merge-queue"], ['"m1'], event="merge_group", ref=QREF,
+     pool(h=10, s1=0), QSELF, QSELF_D, [QUEUE_NOTE, "queue runner label merge-queue"], ['"m1'], calls=0, event="merge_group", ref=QREF,
      ml="m1", mld="m1-docker", ql="merge-queue")
+FULL = pool(h=10, hq=42, s1=5, s1q=26, s2=5, s2q=25)
+case("Q16 merge_group, label set, both pools full, 51 self-hosted against 42 hosted queued: the queue lists, no count",
+     FULL, QSELF, QSELF_D, [QUEUE_NOTE], ["both pools full"], calls=0, integ=QSELF_D, event="merge_group", ref=QREF, ql="merge-queue")
+case("Q16b the same load, label unset: the balance decides, hosted",
+     FULL, HOSTED, HOSTED, ["both pools full: hosted 42 queued, self-hosted 51 queued"], [QUEUE_NOTE], calls=3, integ=HOSTED,
+     event="merge_group", ref=QREF)
+case("Q17 merge_group, label set, the count API answers 403: the queue lists, no warning, no call",
+     [["runs?status=queued", 403, '{"message":"no"}']], QSELF, QSELF_D, [QUEUE_NOTE], ["::warning::"], calls=0, integ=QSELF_D,
+     event="merge_group", ref=QREF, ql="merge-queue")
+case("Q18 merge_group, label set, balanced with the caps and the share unset: the queue lists, the caps are not read",
+     pool(h=1), QSELF, QSELF_D, [QUEUE_NOTE], ["::error::", "::warning::"], calls=0, integ=QSELF_D, c1="", c2="", hs="",
+     event="merge_group", ref=QREF, ql="merge-queue")
 
 # H. go-xkms: Integration keeps bigdisk-docker (Tenant order 2026-11-27
 # 17:18Z, #2434): a hosted runner's disk is too small for its integration
@@ -683,8 +708,8 @@ for who, ekw in (("a push to main", {}), ("a same-repository pull request", PR),
          pool(h=10), None, None, ["::error::", "CI_SELF_HOSTED_BIGDISK"], calls=0, rc_want=1, c1="", **ekw)
     case(f"H {who}, CI_RUNNER_POOL unset: preflight fails, no runner_integration",
          pool(h=10), None, None, ["::error::", "is not hosted, self-hosted or balanced"], calls=0, rc_want=1, pool=None, **ekw)
-case("H a merge_group run hosted by the balance: Integration hosted too, no queue label (hosted move)",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], ['"merge-queue"'], integ=HOSTED,
+case("H a merge_group run with the queue label, a load the balance would send hosted: Integration on the queue runners too",
+     pool(h=2, s1=5), QSELF, QSELF_D, [QUEUE_NOTE], calls=0, integ=QSELF_D,
      ql="merge-queue", **MQ)
 case("H a push to main with the main-only labels: Integration on the docker main-only list",
      pool(h=1), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]', ["ci-template v1.63"], calls=0,
