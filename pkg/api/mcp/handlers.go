@@ -457,16 +457,18 @@ func (s *Server) handleSign(ctx context.Context, req *JSONRPCRequest) (interface
 	// s.keystore, the default backend -- so a request naming a second backend
 	// was answered by the wrong key whenever both held the same key ID.
 	resp, err := s.xkmsService.Sign(ctx, &transport.SignRequest{
-		Backend:      params.Backend,
-		KeyID:        params.KeyID,
-		Data:         params.Data,
-		Hash:         params.Hash,
-		DataIsDigest: params.DataIsDigest,
-		Padding:      params.Padding,
-		SaltLength:   params.SaltLength,
-		PreHash:      params.PreHash,
-		Context:      params.Context,
-		KeyStore:     params.KeyStore,
+		Backend:            params.Backend,
+		KeyID:              params.KeyID,
+		Data:               params.Data,
+		Hash:               params.Hash,
+		DataIsDigest:       params.DataIsDigest,
+		Padding:            params.Padding,
+		SaltLength:         params.SaltLength,
+		PreHash:            params.PreHash,
+		Context:            params.Context,
+		KeyStore:           params.KeyStore,
+		KeyVersion:         params.KeyVersion,
+		SignatureAlgorithm: params.SignatureAlgorithm,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -476,6 +478,7 @@ func (s *Server) handleSign(ctx context.Context, req *JSONRPCRequest) (interface
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
