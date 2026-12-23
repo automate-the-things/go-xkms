@@ -878,7 +878,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			if err != nil {
 				return "", err
 			}
-			*k = *fresh
+			k.rebind(fresh)
 		}
 		counted := rec.Usage.Version
 		if !rec.Material(k.record.Current) {
@@ -890,7 +890,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			if err != nil {
 				return "", err
 			}
-			*k = *fresh
+			k.rebind(fresh)
 			if !rec.Material(k.record.Current) {
 				return "", &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}

@@ -144,6 +144,43 @@ type versionedKey struct {
 	// named: only backend keys it selects are versions of this key, and a
 	// re-resolution (see admitKeyDecision) keeps it.
 	selector *types.KeyAttributes
+
+	// literal, when set, is the version a literal versioned storage ID
+	// named (see bindLiteralShare); a re-resolution binds it again.
+	literal uint32
+}
+
+// bindLiteralShare binds the admission of a use named by a literal
+// versioned storage ID (such as a FROST share stored as "group--v2") to
+// the backend key that ID names: a key with no managed version record has
+// an implicit record listing version 1 only, so a version the listing holds
+// is added to it as an enabled version. A managed record is left as it is:
+// a version it does not list, or lists disabled, is refused.
+func (k *versionedKey) bindLiteralShare(n uint32) {
+	if n == 0 {
+		return
+	}
+	k.literal = n
+	if k.stored || k.record == nil {
+		return
+	}
+	if _, ok := k.present[n]; !ok {
+		return
+	}
+	if _, err := k.record.Version(n); err == nil {
+		return
+	}
+	rec := *k.record
+	rec.Versions = append(slices.Clone(rec.Versions), keyversion.Version{Number: n, State: keyversion.StateEnabled})
+	k.record = &rec
+}
+
+// rebind replaces k with fresh, a re-resolution of the same key, keeping
+// the literal version k was bound to.
+func (k *versionedKey) rebind(fresh *versionedKey) {
+	n := k.literal
+	*k = *fresh
+	k.bindLiteralShare(n)
 }
 
 // recordTenant normalizes a key's tenant ID for its version record: the

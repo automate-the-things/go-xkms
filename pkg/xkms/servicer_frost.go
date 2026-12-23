@@ -631,6 +631,7 @@ func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundReq
 	if err != nil {
 		return err
 	}
+	k.bindLiteralShare(requested)
 	// With no policy store the round is an implicit allow, audited the
 	// same way: a missing or failing sink refuses it.
 	return s.admitKeyRun(ctx, k, keypolicy.OpSign, keyUse{requested: requested}, func() (string, error) {
