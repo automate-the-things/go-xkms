@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-09
 
 The contract is the SPEC row `hsm-device-protocol` ([SPEC.md](../SPEC.md)),
-issue #1573, owner ruling 1243. The build plan is
+issue #1573. The build plan is
 [plans/1573.md](../plans/1573.md).
 
 ## The model: an HSM device is a go-xkms node

@@ -839,3 +839,9 @@ go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`).
 Backend selection and resolution are logged with the correlation ID.
 `pkg/backend/aead_tracker.go` tracks AEAD invocation counts, which is what
 enforces nonce-reuse limits on symmetric backends. Metrics: `pkg/metrics`.
+
+## backend-registry
+
+The detail behind the `backend-registry` row of [SPEC.md](../SPEC.md).
+
+go-quicbaas composes trusted-firmware's xkms adapter by blank import, and go-trusted-platform reaches it only through go-quicbaas.

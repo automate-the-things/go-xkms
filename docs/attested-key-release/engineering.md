@@ -178,3 +178,11 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 - It does not make a per-tenant barrier protect a tenant from the node's operator: a barrier isolates tenants from each other. The operator is excluded only by a confidential node plus a release condition on the key.
 - It does not seal locally. A key sealed to a TPM policy or to the SEV-SNP derived key opens only on the machine that sealed it and is a cache, never the only copy.
 - It releases no Kubernetes cluster key: the cluster CA, token-signing and secrets-encryption keys are used in place.
+
+## attested-key-release
+
+The detail behind the `attested-key-release` row of [SPEC.md](../SPEC.md).
+
+- Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: the key-encapsulation suite X25519 with ML-KEM-768 (HKDF-SHA-256, AES-256-GCM) (P-256 with ML-KEM-768 (HKDF-SHA-256, AES-256-GCM) in a FIPS build; `pq-kem-wrap`) and the binding hash `SHA-512`.
+- The hardware classes are a registry of evidence formats, not a fixed list.
+- A release condition may name a manifest policy (`manifest-policy`) that the caller's node layers must satisfy.

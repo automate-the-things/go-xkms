@@ -455,7 +455,7 @@ their AEAD with `cipher.NewGCMWithRandomNonce` instead:
 `go-xkey/pkg/nativemsg/crypto.go` (the browser-extension session cipher) is
 deliberately NOT converted. Its handshake is X25519, which `fips140=only`
 refuses before any AES-GCM call, so the channel cannot run in FIPS mode until
-the X25519 question at the end of this document is ruled on. Its GCM nonce is also the replay
+the X25519 question at the end of this document is decided. Its GCM nonce is also the replay
 counter, authenticated by the tag, and its TypeScript peer
 (`go-xkey/extension/src/crypto.ts`) builds the same nonce. Converting it means
 changing both sides together, with the counter carried as additional
@@ -480,7 +480,7 @@ under `fips140=only` therefore uses the message-based API.
 
 `pkg/pkcs11/module/mechanism.go`'s per-mechanism `FIPSApproved` table was
 evaluated for removal in favour of relying on `crypto/fips140.Enabled`
-outright, per this file's "Algorithm enforcement" ruling, and kept: it is not
+outright, per this file's "Algorithm enforcement" section, and kept: it is not
 a duplicate of stdlib enforcement, because the stdlib gives no signal for
 most of what it decides. `CKM_SHA1_RSA_PKCS`, for example, is
 `FIPSApproved: false` under SP 800-131A Rev. 2's bar on SHA-1 signature

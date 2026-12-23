@@ -425,8 +425,8 @@ Overlay-profile invariants:
 ### Fleet agent claim
 
 The fleet agent claim marks a certificate as issued to a fleet agent. Only the
-issuing call stamps it; it is never copied from a CSR (go-xkms#1686, CA m1077
-(1)). go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
+issuing call stamps it; it is never copied from a CSR (go-xkms#1686).
+go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
 `sdk/go`.
 
 The claim is `tp-fleetAgent`, OID 1.3.6.1.4.1.29377.101.25. It is a private
@@ -444,7 +444,7 @@ A standard form was considered first. None fits:
 |---|---|
 | SPIFFE ID URI SAN | An X.509-SVID carries exactly one URI SAN (X.509-SVID §2), already used for the workload's identity. The SPIFFE kind is chosen by the caller and CSR URIs are copied, so it cannot be issuer-only. |
 | Extended key usage (RFC 5280 §4.2.1.12) | An EKU states what the key may be used for, and the issuance profile owns the EKU extension. Being a fleet agent is a role of the subject, not a purpose of the key. |
-| Subject OU | OU[0] is the tenant (ruling 62(a)), and the other OUs come from the CSR. |
+| Subject OU | OU[0] is the tenant, and the other OUs come from the CSR. |
 | subjectDirectoryAttributes (RFC 5280 §4.2.1.8) | RFC 5280 says it is not recommended as an essential part of the profile, so relying parties need not process it. |
 
 | Symbol | Purpose |
@@ -1219,3 +1219,10 @@ Issuance and revocation emit audit records through `pkg/audit`
 (see [`../audit-log/`](../audit-log/engineering.md)); every request carries a
 correlation ID. Certificate lifetimes and CRL generation are exposed through
 `pkg/metrics`.
+
+## ca-ek-anchors
+
+The detail behind the `ca-ek-anchors` row of [SPEC.md](../SPEC.md).
+
+- The PEM paths of `TCGConfig` seed the store at start and are no separate pool.
+- A CA built with no persisted store builds the in-memory store from the same configuration.

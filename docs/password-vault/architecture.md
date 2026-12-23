@@ -302,7 +302,7 @@ Rejected alternatives:
 
 ## Design decisions (#15): the vault over USB
 
-SPEC row `password-vault-usb` (planned; owner item 148 (a), ruling 130). It
+SPEC row `password-vault-usb` (planned). It
 answers the seven questions of xkey-android #15, which closed at the unlock
 body; xkey-android #55 builds the phone side. The wire table is in
 [api.md](api.md#usb-transport-vault-verbs-planned). The rule throughout is
@@ -323,8 +323,8 @@ one.
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported. USB vault traffic stays out of
-   the product until the go-trusted-platform needs are met (owner item
-   148 (a), ruling 130): nothing here is dev-complete before
+   the product until the go-trusted-platform needs are met:
+   nothing here is dev-complete before
    go-trusted-platform, and this decision is the design that ships after
    that.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
@@ -346,7 +346,7 @@ one.
    static key, in the phone's system tenant. So two desktops paired with
    one phone hold two vaults. A user ID inside the params is rejected
    because the caller asserts it and nothing authenticates it. This
-   follows the transports ruling of 2026-10-18: local mode verifies
+   follows from the transports design: local mode verifies
    pairing devices.
 5. **Neither side verifies PRF as a separate check.** As on a server, the
    32-byte hmac-secret output is key material. It is checked by the KEK's

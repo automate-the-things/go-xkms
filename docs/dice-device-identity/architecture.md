@@ -201,8 +201,8 @@ id-tp-diceRootOfTrust (`pkg/attestation/dice/roottype.go:70-82`):
 | hardware | DER OID `1.3.6.1.4.1.29377.101.24.1` | clear |
 | software | DER OID `1.3.6.1.4.1.29377.101.24.2` | set |
 
-A software root anywhere in the ancestry makes the identity software-rooted
-(CA m452). A layer whose `notSecure` flag is set is a software root whatever
+A software root anywhere in the ancestry makes the identity software-rooted.
+A layer whose `notSecure` flag is set is a software root whatever
 its `vendorInfo` says, and so is a layer whose `vendorInfo` names software;
 the chain is hardware only when some layer names hardware and none is a
 software root (`roottype.go:126-197`). A chain that declares nothing, or whose
@@ -212,8 +212,8 @@ verifier that does not permit `NotSecure` refuses it with
 `ErrOperationalStateNotPermitted` even when only an embedded CA said so
 (`verify.go:512`).
 
-The root type is read only from a chain that verified to a trusted root
-(CA m452): an unauthenticated chain carries no DiceTcbInfo a verifier may
+The root type is read only from a chain that verified to a trusted root:
+an unauthenticated chain carries no DiceTcbInfo a verifier may
 believe. It comes from the certificates on the paths `x509.Verify`
 authenticated to a configured root and nothing else (`RootTypeFromPaths`,
 `roottype.go:157`); a certificate appended beside those paths is signed by no
@@ -232,7 +232,7 @@ carries it: `attestation.Result.RootType`, device-attest-01's
 it), and `sdk/go`'s `DICERootType`.
 
 Rejected: a claim inside measurements (273). The possession set
-{10, 256, 273} and the ruled 273 shape belong to the application's evidence,
+{10, 256, 273} and the required 273 shape belong to the application's evidence,
 and RFC 9711 has no root-type claim to borrow. DiceTcbInfo is the TCG's place
 for what the device's layer says about itself, and a verifier that does not
 know the go-xkms values still reads `notSecure` correctly.

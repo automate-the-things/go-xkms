@@ -333,3 +333,36 @@ share `akChainPEM`, so it covers both.
   `DefaultVerifyOptions`/`InsecureVerifyOptions` and the full `Verify` call
   shape; not itself a production consumer (see
   [`architecture.md`](architecture.md)).
+
+## attestation-results
+
+The detail behind the `attestation-results` row of [SPEC.md](../SPEC.md).
+
+attested-key-release and the later attestation slices build on these results. verifier-consolidation, claim-registry and crypto-agility come first, all in this repository.
+
+## attestation-verifier
+
+The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
+
+- `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
+- Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:252`, `store.go:74`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
+
+## boot-evidence
+
+The detail behind the `boot-evidence` row of [SPEC.md](../SPEC.md).
+
+The firmware layer holds the secure monitor, the secure OS and a firmware TPM's trusted application; the boot layer holds the boot loader, the kernel, its command line and initrd.
+
+From a TCG crypto-agile event log replayed to quoted PCR values, the claims also include the first measurement, the firmware and option-ROM digests, the Secure Boot state with the PK, KEK, db and dbx contents and the authorities used (PCR 7), the unified kernel image and its sections (PCR 4 and 11) with the signer of its signed PCR policy, and the kernel, command line and initrd (PCR 9 and 12).
+
+## ima-evidence (planned)
+
+The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
+
+- The parser takes the templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf`, and replays the list in the bank the quote names.
+- The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
+- Acceptance: a recorded list and quote replay and yield os claims.
+
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads `ima-ng` and `ima-sig` and reports any other template as unsupported. Still to build: the `ima-modsig` and `ima-buf` templates, the policy-digest claim and the kernel-module claims.
