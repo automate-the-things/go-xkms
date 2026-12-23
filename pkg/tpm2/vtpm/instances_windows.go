@@ -26,6 +26,9 @@ func (m *Manager) checkRunAs(*instance) error {
 	return ErrRunAsUnsupported
 }
 
+// unreserve has nothing to undo: checkRunAs reserves nothing here.
+func (m *Manager) unreserve(*instance) error { return nil }
+
 // prepareRunAs refuses a named instance: this platform cannot run a process
 // as another user.
 func (m *Manager) prepareRunAs(*instance) error {
