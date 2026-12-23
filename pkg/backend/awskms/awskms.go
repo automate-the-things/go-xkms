@@ -638,11 +638,39 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
 	}); err != nil {
+		// A key in external custody is found again by its alias after its
+		// record is lost (AdoptKey); without the alias it could never be,
+		// so the create fails and the unnamed key is scheduled for deletion.
+		if attrs.Custody.IsExternal() {
+			b.scheduleOrphanDeletion(ctx, keyID)
+			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
+		}
 		// Log warning but continue - alias is optional for key functionality
 		// Alias might already exist or there may be permission issues
 		fmt.Printf("warning: failed to create alias %s for key %s: %v\n", aliasName, keyID, err)
 	}
 
+	if err := b.writeKeyRecord(ctx, ref, attrs, keyID, aliasName, keySpec, keyUsage); err != nil {
+		return keyID, err
+	}
+	return keyID, nil
+}
+
+// scheduleOrphanDeletion schedules the deletion of a key CreateKey made but
+// could not name. It is best effort: the create has already failed, and a
+// failure here leaves a key no record or alias points to.
+func (b *Backend) scheduleOrphanDeletion(ctx context.Context, keyID string) {
+	if _, err := b.client.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{
+		KeyId:               aws.String(keyID),
+		PendingWindowInDays: aws.Int32(7),
+	}); err != nil {
+		fmt.Printf("warning: failed to schedule deletion of unnamed key %s: %v\n", keyID, err)
+	}
+}
+
+// writeKeyRecord stores the metadata record of an asymmetric key, the one
+// CreateKey writes and AdoptKey writes back.
+func (b *Backend) writeKeyRecord(ctx context.Context, ref keyRef, attrs *types.KeyAttributes, keyID, aliasName string, keySpec awstypes.KeySpec, keyUsage awstypes.KeyUsageType) error {
 	// Store metadata. key_type is serialized through its String() form (not
 	// the raw uint8) so ListKeys can read it back with types.ParseKeyType,
 	// the same convention GenerateSymmetricKey uses (go-xkms#705).
@@ -662,14 +690,74 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
-		return keyID, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
 	if err := storage.SaveKey(ctx, b.config.KeyStorage, ref.id(), metadataBytes); err != nil {
-		return keyID, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+	}
+	return nil
+}
+
+var _ types.KeyAdopter = (*Backend)(nil)
+
+// AdoptKey takes back the KMS key of attrs after its metadata record is
+// lost (row ca-continuity, #3061). The key is found by its fixed alias, the
+// name CreateKey gave it; it must be enabled and have the spec and usage
+// attrs ask for, else ErrAdoptedKeyMismatch and no record is written. With
+// no key under the alias it returns ErrKeyNotFound. A key whose record is
+// still present needs no adoption. AdoptKey never creates a KMS key.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return backend.ErrInvalidAttributes
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return err
+	}
+	lease, err := b.lockLifecycle(ctx, ref.id())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Unlock(ctx) }()
+	if _, _, _, found, err := b.readRecord(ctx, ref); err != nil || found {
+		return err
 	}
 
-	return keyID, nil
+	wantSpec, err := b.getKeySpec(attrs)
+	if err != nil {
+		return err
+	}
+	wantUsage := b.getKeyUsage(attrs.KeyType)
+
+	aliasName := ref.alias()
+	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(aliasName)})
+	if err != nil {
+		var notFound *awstypes.NotFoundException
+		if errors.As(err, &notFound) {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: aliasName}
+		}
+		return &errs.Wrapped{Msg: "failed to describe KMS key " + aliasName, Err: err}
+	}
+	if described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil {
+		return &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key metadata"}
+	}
+	md := described.KeyMetadata
+	switch {
+	case md.KeyState != awstypes.KeyStateEnabled:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s is %s, not enabled", aliasName, md.KeyState)}
+	case md.KeySpec != wantSpec:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has spec %s, want %s", aliasName, md.KeySpec, wantSpec)}
+	case md.KeyUsage != wantUsage:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has usage %s, want %s", aliasName, md.KeyUsage, wantUsage)}
+	}
+	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
 
 // Sign signs a digest using the KMS key.
@@ -733,11 +821,18 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 		SigningAlgorithm: signingAlgorithm,
 	})
 	if err != nil {
+		// AWS KMS answers a signature that does not verify with
+		// KMSInvalidSignatureException rather than SignatureValid=false:
+		// that is a completed check, every other error a fault.
+		var invalid *awstypes.KMSInvalidSignatureException
+		if errors.As(err, &invalid) {
+			return backend.RejectSignature(ErrSignatureFailed)
+		}
 		return &errs.Wrapped{Msg: "KMS verify operation failed", Err: err}
 	}
 
 	if !output.SignatureValid {
-		return ErrSignatureFailed
+		return backend.RejectSignature(ErrSignatureFailed)
 	}
 
 	return nil

@@ -156,6 +156,10 @@ func (ca *CA) IssueLAKCertificate(
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
@@ -181,11 +185,11 @@ func (ca *CA) IssueLAKCertificate(
 		DirectoryNames:     directoryNames,
 	})
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("lak: %v", err)}
+		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Detail: "lak", Cause: err}
 	}
 
 	if ca.certStore != nil {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 			return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 		}
 	}

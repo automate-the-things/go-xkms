@@ -87,6 +87,12 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A suspended or disabled tenant's account orders nothing.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		writeError(w, tenantSigningCAProblem(err))
+		return
+	}
+
 	isSVID := req.Profile == ca.ProfileNameX509SVID
 	if isSVID {
 		if err := s.authorizeSVIDOrder(ctx, account, req.Identifiers); err != nil {

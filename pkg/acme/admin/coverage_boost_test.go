@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"testing"
@@ -385,6 +386,39 @@ func TestCoverageBoost_GetTenantSigningCA_FallbackFirstAvailableIntCA(t *testing
 	assert.Equal(t, cert, retCert)
 }
 
+// GetTenantSigningCA selects the tenant's CA under the read lock, so a
+// concurrent CA update under the write lock does not race with it
+// (finding 1 of #3319 round 11; caught by -race, and by the runtime's
+// concurrent map check without it).
+func TestGetTenantSigningCA_SelectsUnderReadLock(t *testing.T) {
+	service := mustTenantAwareAdminService(t, nil, nil, newTestQRDB(t), slog.Default(), "1.0.0")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert := makeTestCert(t, "Race Int CA")
+	entry := &tenantCAEntry{intermediateCAs: map[string]*tenantIntermediateCAEntry{"a": {cert: cert, signer: key}}}
+	service.mu.Lock()
+	service.tenantCAs["tenant-race"] = entry
+	service.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 2000; i++ {
+			service.mu.Lock()
+			entry.intermediateCAs[fmt.Sprintf("n%d", i)] = &tenantIntermediateCAEntry{cert: cert, signer: key}
+			entry.defaultIntCA = fmt.Sprintf("n%d", i)
+			service.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		signer, got, err := service.GetTenantSigningCA(context.Background(), "tenant-race")
+		require.NoError(t, err)
+		require.NotNil(t, signer)
+		require.NotNil(t, got)
+	}
+	<-done
+}
+
 func TestCoverageBoost_GetTenantSigningCA_NoAvailableSigners(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
@@ -414,7 +448,7 @@ func TestCoverageBoost_GetTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete the tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-deleted",
 		Name: "Deleted Tenant",
 	})
@@ -543,6 +577,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Revoke(t *testing.T) {
 		defaultIntCA: "int-1",
 	}
 	service.mu.Unlock()
+	saveTenantRecordWithIntermediates(t, service, "tenant-revoke", "int-1")
 
 	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-revoke", "int-1", "revoked")
 	require.NoError(t, err)
@@ -655,7 +690,7 @@ func TestCoverageBoost_UpdateTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{
+	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-to-delete",
 		Name: "Delete Me",
 	})

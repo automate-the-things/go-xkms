@@ -60,11 +60,14 @@ var grpcSeams = []authzscan.Seam{
 // restSeams mirrors pkg/api/rest/authz_golden_test.go's authzSeams exactly.
 var restSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBBulk", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBIf", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
-	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
+	{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "ssh", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
 
@@ -118,6 +121,8 @@ var canonicalCapabilities = map[string]capability{
 	"ca.crl":                {GRPC: "GenerateCRL", MCP: "xkms.ca.crl", REST: "POST /api/v1/ca/crl"},
 	"ca.isRevoked":          {GRPC: "IsRevoked", MCP: "xkms.ca.is-revoked", REST: "GET /api/v1/ca/revoked/{serial}"},
 	"ca.issue":              {GRPC: "IssueCertificate", MCP: "xkms.ca.issue", REST: "POST /api/v1/ca/issue"},
+	"ca.offline.import":     {GRPC: "ImportIssuedCA", MCP: "xkms.ca.offline-import", REST: "POST /api/v1/ca/offline/import"},
+	"ca.offline.requests":   {GRPC: "OfflineSigningRequests", MCP: "xkms.ca.offline-requests", REST: "GET /api/v1/ca/offline/requests"},
 	"ca.revoke":             {GRPC: "RevokeCertificate", MCP: "xkms.ca.revoke", REST: "POST /api/v1/ca/revoke"},
 	"ca.signCSR":            {GRPC: "SignCSR", MCP: "xkms.ca.sign-csr", REST: "POST /api/v1/ca/sign-csr"},
 	"ca.tcg.enroll":         {GRPC: "EnrollDevice", MCP: "xkms.ca.tcg.enroll", REST: "POST /api/v1/ca/tcg/enroll"},
