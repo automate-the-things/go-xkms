@@ -101,6 +101,26 @@ esac
         (self.published / f"go-xkms-{VERSION}.cdx.json.sig").unlink()
         self.execute("Verify the published SBOM signatures", success=False)
 
+    def test_signing_settings_are_checked_before_the_release(self):
+        self.assertIn("  create-release:\n    name: Create Release\n"
+                      "    needs: [validate, check-signing-key]\n", WORKFLOW)
+        check = "Sign and verify a constant SBOM"
+        self.execute(check)
+        other = self.work / "other"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)],
+                       check=True)
+        good = dict(self.env)
+        for setting, value in (("RELEASE_SIGNING_KEY", ""),
+                               ("RELEASE_SIGNING_KEY", "not a key"),
+                               ("RELEASE_SIGNING_KEY", other.read_text()),
+                               ("RELEASE_SIGNING_PUBLIC_KEY", ""),
+                               ("RELEASE_SIGNING_PUBLIC_KEY", "ssh-ed25519 not-a-key"),
+                               ("RELEASE_SIGNING_PUBLIC_KEY",
+                                other.with_suffix(".pub").read_text())):
+            with self.subTest(setting=setting, value=value[:12]):
+                self.env = dict(good, **{setting: value})
+                self.execute(check, success=False)
+
     def test_missing_build_graph_stops_generation(self):
         (self.work / "dist").mkdir()
         self.execute("Generate module SBOMs from the build", success=False)
