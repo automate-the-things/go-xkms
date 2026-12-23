@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -430,6 +431,38 @@ func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
 	var unenforceable *UnenforceablePolicyError
 	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, RetainVersions: 3})
 	require.ErrorAs(t, err, &unenforceable)
+}
+
+// A service with a key-policy store and no key-version store, as
+// NewEmbeddedService allows, refuses auto_rotate rather than storing a
+// schedule every tick of which would fail; a policy without it is still
+// stored (#3266).
+func TestKeyRotationPolicy_AutoRotateNeedsVersionStore(t *testing.T) {
+	svc, _ := policyKVService(t)
+	svc.SetKeyVersionStore(nil)
+	set := func(auto bool) error {
+		_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+			Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: auto}})
+		return err
+	}
+	require.ErrorIs(t, set(true), ErrKeyVersionsNotConfigured)
+	got, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Nil(t, got.Policy, "nothing was stored")
+	require.NoError(t, set(false))
+}
+
+// A key pinned by exact name, as the barrier's seal wrapping key, is refused
+// auto_rotate with the reason RotateScopeKeys gives: a new version would
+// leave the material in use unchanged (#3266).
+func TestKeyRotationPolicy_AutoRotateRefusesPinnedKeys(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", seal.SealKeyCN, "aes-256-gcm", 0)
+	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: seal.SealKeyCN,
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true}})
+	var unsupported *KeyRotationUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, SkipReasonBarrierSealKey, unsupported.Reason)
 }
 
 // A key type that cannot be rotated is refused when an automatic rotation

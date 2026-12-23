@@ -524,8 +524,17 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 		return nil, err
 	}
 	// A key the scheduler could never rotate is refused now, not at every
-	// tick.
+	// tick: a service without a version store records no rotation.
 	if req.Policy.AutoRotate {
+		if _, err := s.requireVersionStore(); err != nil {
+			return nil, err
+		}
+		// A key its consumers resolve by exact backend name -- the
+		// barrier's seal wrapping key, a TPM2 PIV slot key -- would gain
+		// versions they never use, as RotateScopeKeys reports it.
+		if reason, pinned := pinnedKeyReason(k.backend, k.keyID); pinned {
+			return nil, &KeyRotationUnsupportedError{KeyID: k.keyID, Reason: reason}
+		}
 		if err := checkRotatable(k.representative()); err != nil {
 			return nil, err
 		}
