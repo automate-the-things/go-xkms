@@ -70,9 +70,9 @@ See [docs/certificate-authority/](docs/certificate-authority/).
 
 ### Cryptographic Operations
 
-- **Signing**: All asymmetric key types with multiple hash algorithms
+- **Signing**: All asymmetric key types with multiple hash algorithms. RSA keys sign with PKCS#1 v1.5 by default, or with RSA-PSS on request. RSA-PSS uses the signing hash for both the digest and MGF1. The salt length defaults to the largest salt that fits the key (`rsa.PSSSaltLengthAuto`).
 - **Verification**: Multi-algorithm signature verification
-- **Asymmetric Encryption**: RSA encryption with PKCS1v15, PSS and OAEP padding
+- **Asymmetric Encryption**: RSA encryption with PKCS#1 v1.5 or OAEP padding
 - **Symmetric Encryption**: AES-GCM authenticated encryption with additional data (AEAD)
 - **TLS Integration**: Easy TLS certificate configuration
 - **Standard Interfaces**: Implements `crypto.Signer` and `crypto.Decrypter`
@@ -577,7 +577,7 @@ func main() {
     }
     defer xkms.Close()
 
-    // 3. Use global functions - keys are referenced as "backend:keyid" or just "keyid" for default
+    // 3. Use global functions - keys are referenced as "backend:::keyid" or just "keyid" for default
     attrs := &types.KeyAttributes{
         CN:            "server-key",
         KeyType:       types.KeyTypeSigning,
@@ -686,7 +686,7 @@ xkms.GetBackend("software") // Get specific backend
 xkms.DefaultBackend()       // Get default backend
 xkms.Backends()             // List all backend names
 
-// Key Operations (key references like "my-key" or "backend:my-key")
+// Key Operations (key references like "my-key" or "backend:::my-key")
 xkms.GenerateKey(ctx, attrs)                        // Generate key on default backend
 xkms.GenerateKeyWithBackend(ctx, "tpm2", attrs)     // Generate on specific backend
 xkms.KeyByID(ctx, "my-key")                         // Get key by ID
@@ -732,14 +732,14 @@ xkms.WrapKey(ctx, backendName, keyMaterial, params)
 xkms.UnwrapKey(ctx, backendName, wrapped, params)
 xkms.ImportKey(ctx, backendName, attrs, wrapped)
 xkms.ExportKey(ctx, "my-key", algorithm)
-xkms.CopyKey(ctx, "source:my-key", "dest-backend", attrs)
+xkms.CopyKey(ctx, "software:::my-key", "dest-backend", attrs)
 ```
 
 ### Key Reference Format
 
 Keys can be referenced in two formats:
 - `"my-key"` - Uses the default backend
-- `"backend:my-key"` - Uses a specific backend (e.g., `"tpm2:signing-key"`)
+- `"backend:type:algo:my-key"` - Uses a specific backend. The ID has exactly four parts. Type and algo may be empty (e.g., `"tpm2:::signing-key"`). The backend part is a backend type such as `software`, `pkcs11` or `tpm2`, so the backend must be registered under that name.
 
 ### Complete Example: Key Generation and Signing
 
