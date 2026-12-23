@@ -159,9 +159,6 @@ func TestReleasePacksTheSDK(t *testing.T) {
 	}
 }
 
-// TestReleaseAlphaPublishes: nothing holds an alpha release back. No job
-// waits on an environment (a manual approval), the release is created as a
-// published pre-release, never a draft, and no xkey leg is left.
 // TestReproducibleJobsTakeTheDockerRunner: the reproducible jobs build in
 // containers, so ci.yml must hand them the preflight's Docker runner list.
 // Its plain runner list may name machines that have no Docker daemon.
@@ -181,6 +178,44 @@ func TestReproducibleJobsTakeTheDockerRunner(t *testing.T) {
 	}
 }
 
+// TestReproducibleArtifactJobsLeaveTheCallersRunner: ci.yml may hand
+// reproducible.yml a self-hosted pool, which TestCIPoolStepsKeepTheLANProxy
+// cannot see behind the input. A job that downloads artifacts must therefore
+// name its own runner, and one that is hosted on github.com.
+func TestReproducibleArtifactJobsLeaveTheCallersRunner(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot, reproducibleWorkflow))
+	if err != nil {
+		t.Fatalf("read %s: %v", reproducibleWorkflow, err)
+	}
+	var wf poolWorkflow
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse %s: %v", reproducibleWorkflow, err)
+	}
+	labels := poolLabels(t)
+	downloads := 0
+	for name, job := range wf.Jobs {
+		if !slices.ContainsFunc(job.Steps, func(s poolStep) bool {
+			return strings.HasPrefix(s.Uses, "actions/download-artifact@")
+		}) {
+			continue
+		}
+		downloads++
+		// An expression over inputs is opaque here: only a scalar is accepted.
+		if job.RunsOn.Kind != yaml.ScalarNode || strings.Contains(job.RunsOn.Value, "inputs") {
+			t.Errorf("%s job %s downloads artifacts on the caller's runner (%q)", reproducibleWorkflow, name, job.RunsOn.Value)
+		}
+		if poolMayRun(job.RunsOn, labels) {
+			t.Errorf("%s job %s downloads artifacts on a self-hosted pool (%q)", reproducibleWorkflow, name, job.RunsOn.Value)
+		}
+	}
+	if downloads == 0 {
+		t.Errorf("%s has no job that downloads artifacts: nothing compares the legs", reproducibleWorkflow)
+	}
+}
+
+// TestReleaseAlphaPublishes: nothing holds an alpha release back. No job
+// waits on an environment (a manual approval), the release is created as a
+// published pre-release, never a draft, and no xkey leg is left.
 func TestReleaseAlphaPublishes(t *testing.T) {
 	text, jobs := readReleaseSDKWorkflow(t)
 	for name, j := range jobs {
