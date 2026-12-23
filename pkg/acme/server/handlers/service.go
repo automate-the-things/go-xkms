@@ -356,6 +356,13 @@ type Params struct {
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
 
+	// IssuerSignaturePolicy, when set, rates the certificate of the CA
+	// that is about to sign an order's precertificate and certificate
+	// (the tenant's own CA, or the CA's issuing certificate) under the
+	// crypto policies of the order's tenant, as the XKMS issuance verbs
+	// do. An error refuses the order before either signature is produced.
+	IssuerSignaturePolicy IssuerSignaturePolicy
+
 	// DeviceConfigurations holds the configurations tenants defined for
 	// their devices. An enroll-01 device downloads its own from its order
 	// (OrderDeviceConfigurationHandler). When nil no device has a
@@ -581,12 +588,14 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks   *OrderFinalizeHookRegistry
-	orderCommitHooks     *OrderFinalizeCommitHookRegistry
-	params               *Params
-	preIssuanceHooks     *PreIssuanceHookRegistry
-	preSignHooks         *OrderPreSignHookRegistry
-	deviceConfigurations *deviceconfig.Store
+	orderFinalizeHooks *OrderFinalizeHookRegistry
+	orderCommitHooks   *OrderFinalizeCommitHookRegistry
+	params             *Params
+	preIssuanceHooks   *PreIssuanceHookRegistry
+	preSignHooks       *OrderPreSignHookRegistry
+	// issuerSignaturePolicy is Params.IssuerSignaturePolicy (nil: none).
+	issuerSignaturePolicy IssuerSignaturePolicy
+	deviceConfigurations  *deviceconfig.Store
 	// orderWrites serializes an order's state changes against the device
 	// configuration probe's conditional record (orderWriteLocks).
 	orderWrites orderWriteLocks
@@ -960,6 +969,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		issuerSignaturePolicy:   params.IssuerSignaturePolicy,
 		deviceConfigurations:    params.DeviceConfigurations,
 		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,

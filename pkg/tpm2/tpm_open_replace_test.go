@@ -1,0 +1,347 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build !windows
+
+package tpm2
+
+import (
+	"crypto/rsa"
+	"errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/go-tpm/tpm2/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// acceptAll accepts and holds every connection on ln until the test ends.
+func acceptAll(t *testing.T, ln net.Listener) {
+	t.Helper()
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+}
+
+// TestOpen_TCPConfigOpensTheTCPTransport: Open picks the transport as
+// NewTPM2 does, so a TPM configured for a TCP TPM reopens on that address
+// and not on the device its Config also names (#3216).
+func TestOpen_TCPConfigOpensTheTCPTransport(t *testing.T) {
+	cmd, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	acceptAll(t, cmd)
+	plat, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	acceptAll(t, plat)
+	device, err := os.CreateTemp(t.TempDir(), "tpmrm0")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	_ = device.Close()
+
+	tpm := &TPM2{
+		config: &Config{
+			CommandAddress:  cmd.Addr().String(),
+			PlatformAddress: plat.Addr().String(),
+			Device:          device.Name(),
+		},
+		logger: slog.Default(),
+	}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if tpm.conn != nil {
+			_ = tpm.conn.Close()
+		}
+		if tpm.device != nil {
+			_ = tpm.device.Close()
+		}
+	})
+	if tpm.device != nil {
+		t.Fatal("Open on a TCP config opened the device")
+	}
+	if tpm.conn == nil {
+		t.Fatal("Open on a TCP config did not open the TCP transport")
+	}
+}
+
+// fakeSimulator stands in for the process-wide simulator.
+type fakeSimulator struct {
+	closed bool
+	closes int
+}
+
+func (f *fakeSimulator) Close() error              { f.closed = true; f.closes++; return nil }
+func (f *fakeSimulator) Transport() transport.TPM  { return nil }
+func (f *fakeSimulator) ReadWriter() io.ReadWriter { return nil }
+func (f *fakeSimulator) IsClosed() bool            { return f.closed }
+
+// TestOpen_KeepsTheLiveSimulator: the simulator is process-wide and a
+// second one cannot open while it lives, so Open on a TPM whose simulator
+// is still open keeps it instead of opening another (#3216).
+func TestOpen_KeepsTheLiveSimulator(t *testing.T) {
+	original := simulatorOpener
+	t.Cleanup(func() { simulatorOpener = original })
+	opens := 0
+	simulatorOpener = func() (SimulatorInterface, error) {
+		opens++
+		return nil, errors.New("a second simulator cannot open while the first is live")
+	}
+
+	live := &fakeSimulator{}
+	tpm := &TPM2{config: &Config{UseSimulator: true}, logger: slog.Default(), simulator: live}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open with a live simulator: %v", err)
+	}
+	if opens != 0 || tpm.simulator != live || live.closed {
+		t.Fatalf("Open replaced the live simulator: opens=%d closed=%v", opens, live.closed)
+	}
+}
+
+// TestOpen_ReopensAClosedSimulator: a closed simulator is replaced by a
+// new one and not closed again.
+func TestOpen_ReopensAClosedSimulator(t *testing.T) {
+	original := simulatorOpener
+	t.Cleanup(func() { simulatorOpener = original })
+	fresh := &fakeSimulator{}
+	simulatorOpener = func() (SimulatorInterface, error) { return fresh, nil }
+
+	old := &fakeSimulator{closed: true, closes: 1}
+	tpm := &TPM2{config: &Config{UseSimulator: true}, logger: slog.Default(), simulator: old}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open with a closed simulator: %v", err)
+	}
+	if tpm.simulator != fresh {
+		t.Fatal("Open kept the closed simulator")
+	}
+	if old.closes != 1 {
+		t.Fatalf("closed simulator closed %d times, want 1", old.closes)
+	}
+}
+
+// TestOpen_DropsTheReplacedTransportsCaches: what was read from the TPM
+// on the replaced transport (its EK, its capabilities) is not reported for
+// the TPM on the new one (#3216).
+func TestOpen_DropsTheReplacedTransportsCaches(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "tpm.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", sock, err)
+	}
+	acceptAll(t, ln)
+
+	tpm := &TPM2{config: &Config{Device: sock}, logger: slog.Default()}
+	tpm.ekRSAPubKey = &rsa.PublicKey{N: big.NewInt(7), E: 3}
+	tpm.ekAttrs = &types.KeyAttributes{CN: "ek"}
+	tpm.deviceCaps.Store(&cachedCaps{caps: &DeviceCapabilities{}})
+	tpm.rsaKeyBits.Store(&cachedRSAKeyBits{bits: []int{2048}})
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open on %s: %v", sock, err)
+	}
+	t.Cleanup(func() { _ = tpm.conn.Close() })
+
+	if tpm.ekRSAPubKey != nil || tpm.ekAttrs != nil {
+		t.Fatal("Open kept the replaced TPM's EK")
+	}
+	if tpm.deviceCaps.Load() != nil || tpm.rsaKeyBits.Load() != nil {
+		t.Fatal("Open kept the replaced TPM's capabilities")
+	}
+}
+
+// TestOpen_ReplacesTheDeviceWithTheTransport: a TPM reopened on a Unix
+// socket keeps nothing of the device transport it replaces, so nothing
+// classifies the socket's commands by the old device, and the device file
+// is closed (#3216).
+func TestOpen_ReplacesTheDeviceWithTheTransport(t *testing.T) {
+	dir, err := os.MkdirTemp("", "tpmsock")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "tpm.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", sock, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+
+	device, err := os.CreateTemp(dir, "tpmrm0")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	tpm := &TPM2{
+		config: &Config{Device: sock},
+		logger: slog.Default(),
+		device: device,
+	}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open on %s: %v", sock, err)
+	}
+	t.Cleanup(func() { _ = tpm.conn.Close() })
+
+	if tpm.device != nil {
+		t.Fatal("Open on a socket kept the replaced device")
+	}
+	if tpm.conn == nil || tpm.transport == nil {
+		t.Fatal("Open on a socket did not record the socket transport")
+	}
+	if _, err := device.Write([]byte{0}); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("write to the replaced device = %v, want os.ErrClosed", err)
+	}
+}
+
+// TestPlatformAddressFor_IPv6: the control endpoint of a TCP TPM is the
+// command endpoint's host on the next port, and a bracketed IPv6 host is
+// split at its last colon and kept in brackets, not split at its first.
+func TestPlatformAddressFor_IPv6(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"127.0.0.1:2321":       "127.0.0.1:2322",
+		"tpm:2321":             "tpm:2322",
+		"[::1]:2321":           "[::1]:2322",
+		"[fe80::1%eth0]:2421":  "[fe80::1%eth0]:2422",
+		"not-a-host-port-pair": "not-a-host-port-pair",
+	} {
+		if got := platformAddressFor(cmd); got != want {
+			t.Errorf("platformAddressFor(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+// TestOpen_TCPIPv6DerivesTheControlPort: Open on a bracketed IPv6 command
+// address with no PlatformAddress dials the control channel on the next
+// port, not on the command port.
+func TestOpen_TCPIPv6DerivesTheControlPort(t *testing.T) {
+	var cmd, plat net.Listener
+	for range 20 {
+		c, err := net.Listen("tcp", "[::1]:0")
+		if err != nil {
+			t.Skipf("no IPv6 loopback: %v", err)
+		}
+		port := c.Addr().(*net.TCPAddr).Port
+		p, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(port+1)))
+		if err != nil {
+			_ = c.Close()
+			continue
+		}
+		cmd, plat = c, p
+		break
+	}
+	if cmd == nil {
+		t.Skip("no two consecutive free IPv6 loopback ports")
+	}
+	acceptAll(t, cmd)
+	platConns := make(chan struct{}, 4)
+	t.Cleanup(func() { _ = plat.Close() })
+	go func() {
+		for {
+			c, err := plat.Accept()
+			if err != nil {
+				return
+			}
+			platConns <- struct{}{}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+
+	tpm := &TPM2{config: &Config{CommandAddress: cmd.Addr().String()}, logger: slog.Default()}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open on %s: %v", cmd.Addr(), err)
+	}
+	t.Cleanup(func() { _ = tpm.conn.Close() })
+	select {
+	case <-platConns:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open did not dial the control channel on the next port")
+	}
+}
+
+// TestOpen_KeepsTheCallersTransport: a TPM built on a caller-supplied
+// transport (a tenant vTPM's, whose Config copies the system TPM's) is
+// not reopened on the system endpoint its Config names; Open refuses and
+// leaves the tenant transport in place (#3348).
+func TestOpen_KeepsTheCallersTransport(t *testing.T) {
+	system, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	dialled := make(chan struct{}, 4)
+	t.Cleanup(func() { _ = system.Close() })
+	go func() {
+		for {
+			c, err := system.Accept()
+			if err != nil {
+				return
+			}
+			dialled <- struct{}{}
+			_ = c.Close()
+		}
+	}()
+	tenant, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	acceptAll(t, tenant)
+	tenantTransport, err := OpenTCPTransport(tenant.Addr().String(), tenant.Addr().String())
+	if err != nil {
+		t.Fatalf("open tenant transport: %v", err)
+	}
+	t.Cleanup(func() { _ = tenantTransport.(io.Closer).Close() })
+
+	// The tenant TPM's Config is a copy of the system TPM's.
+	tpm := &TPM2{
+		config:          &Config{CommandAddress: system.Addr().String(), PlatformAddress: system.Addr().String()},
+		logger:          slog.Default(),
+		transport:       tenantTransport,
+		callerTransport: true,
+	}
+	if err := tpm.Open(); !errors.Is(err, errCallerSuppliedTransport) {
+		t.Fatalf("Open on a caller-supplied transport = %v, want errCallerSuppliedTransport", err)
+	}
+	if tpm.transport != tenantTransport || tpm.conn != nil {
+		t.Fatal("Open replaced the caller's tenant transport")
+	}
+	select {
+	case <-dialled:
+		t.Fatal("Open dialled the system TPM endpoint for a tenant TPM")
+	case <-time.After(100 * time.Millisecond):
+	}
+}

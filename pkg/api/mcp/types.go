@@ -198,6 +198,9 @@ type SignResult struct {
 	// KeyVersion is the key version that produced the output: always the
 	// current one.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers, the
+	// one Verify needs (transport.SignResponse.Hash).
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyParams represents parameters for verification. Its parameters mirror
