@@ -345,7 +345,7 @@ func stagedAppraisal() *appraisal.AttestationResult {
 	ar := tpmAppraisal()
 	ar.Checks[2].Outcome = appraisal.AppraisalPass // the event log replayed
 	ar.FirmwareStages = appraisal.StageList{
-		{Stage: "boot-rom", Class: appraisal.StageEndorsed, Report: appraisal.AppraisalCheckAKCertificate},
+		{Stage: "boot-rom", Class: appraisal.StageEndorsed, Report: "hardware-report"},
 		stageAt("trusted-firmware", appraisal.StageMeasured, 0, 0),
 	}
 	ar.BootStages = appraisal.StageList{stageAt("kernel", appraisal.StageMeasured, 4, 0)}
@@ -415,6 +415,36 @@ func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
 		}
 		if rs[1].TrustVector.Executables != ValueWarning {
 			t.Fatalf("firmware = %+v, want its executables warning", rs[1].TrustVector)
+		}
+	})
+	t.Run("ForgedLaunchLogStaysInBoot", func(t *testing.T) {
+		// A forged container launch log judges what ran after the
+		// firmware: the firmware result, whose quote, replay, baseline and
+		// stages all passed, still affirms; the boot result does not.
+		ar := stagedAppraisal()
+		ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckLaunchLog, appraisal.AppraisalForged))
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil || len(tokens) != 3 {
+			t.Fatalf("IssueResults = %d tokens, %v; want three", len(tokens), err)
+		}
+		firmware, err := Verify(tokens[1], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, err := Verify(tokens[2], key.Public(), es256, fixedAt.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if firmware.Layer != LayerFirmware || firmware.Status != TierAffirming || firmware.TrustVector.Executables != ValueAffirming {
+			t.Fatalf("signed firmware = %+v (%s), want affirming", firmware.TrustVector, firmware.Status)
+		}
+		for _, c := range firmware.Basis.Checks {
+			if c.Name == appraisal.AppraisalCheckLaunchLog {
+				t.Fatalf("firmware basis holds the launch-log check: %+v", firmware.Basis.Checks)
+			}
+		}
+		if boot.Layer != LayerBoot || boot.TrustVector.Executables != ValueContraindicated || boot.Status == TierAffirming {
+			t.Fatalf("signed boot = %+v (%s), want its executables contraindicated", boot.TrustVector, boot.Status)
 		}
 	})
 	t.Run("BootStagesOnly", func(t *testing.T) {
