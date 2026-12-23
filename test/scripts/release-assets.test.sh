@@ -111,6 +111,12 @@ xkms-kubernetes-signer-$V-linux-arm64
 xkms-kubernetes-signer-$V-linux-arm64-fips
 xkms-kubernetes-signer-$V-linux-arm64-fips.sha256
 xkms-kubernetes-signer-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep "^xkms-kubernetes-signer-" | LC_ALL=C sort)"
+# A repair of a tag cut before the signer existed expects none; a tag that
+# has its directory, or a RELEASE_SOURCE that is no source tree, expects it.
+mkdir -p "$STUB/old/cmd/xkmsd" "$STUB/new/cmd/xkms-kubernetes-signer" "$STUB/nosource"
+eq "a tag without the signer's directory expects the other binaries only" "$("$SCRIPT" expected "$V" | grep -v "^xkms-kubernetes-signer-")" "$(RELEASE_SOURCE="$STUB/old" "$SCRIPT" expected "$V")"
+eq "a tag with the signer's directory expects all 32" "32" "$(RELEASE_SOURCE="$STUB/new" "$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
+eq "a RELEASE_SOURCE without cmd/ excuses nothing" "32" "$(RELEASE_SOURCE="$STUB/nosource" "$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
 # release.yml's build-binaries names the binaries twice: the "for binary
 # in ..." loop of "Prepare release assets" renames them, and the files
 # array of "Upload release assets" is what it uploads. Each list is
@@ -167,6 +173,13 @@ section "verify"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
 eq "an empty release fails verify" "1" "$RC"
 eq "every expected asset is named missing" "32" "$(grep -c '^missing: ' <<<"$OUT")"
+while read -r n; do printf 'sha256 of %s\n' "$n" > "$ASSETS/$n"; done < <(RELEASE_SOURCE="$STUB/old" "$SCRIPT" expected "$V")
+OUT=$(RELEASE_SOURCE="$STUB/old" "$SCRIPT" verify "$V" 2>&1); RC=$?
+eq "an older tag's release passes verify without the signer" "0" "$RC"
+eq "verify says the signer is left out" "1" "$(grep -c '^not expecting xkms-kubernetes-signer: ' <<<"$OUT")"
+OUT=$(RELEASE_SOURCE="$STUB/new" "$SCRIPT" verify "$V" 2>&1); RC=$?
+eq "a tag with the signer's directory fails verify without the signer" "1" "$RC"
+eq "all 8 signer assets are named missing" "8" "$(grep -c '^missing: xkms-kubernetes-signer-' <<<"$OUT")"
 while read -r n; do printf 'sha256 of %s\n' "$n" > "$ASSETS/$n"; done < <("$SCRIPT" expected "$V")
 rm -f "$ASSETS/xkmsd-$V-linux-arm64-fips" "$ASSETS/xkmsctl-$V-linux-arm64.sha256"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?

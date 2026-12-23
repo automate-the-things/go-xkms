@@ -82,9 +82,10 @@ type Config struct {
 	// hold one cryptographic agility policy in its JSON form: the
 	// operator's and the key's tenant's. A token is signed only under an
 	// algorithm both allow for the service-account-token use. An absent
-	// key limits nothing.
-	OperatorPolicy string `yaml:"operator_policy,omitempty"`
-	TenantPolicy   string `yaml:"tenant_policy,omitempty"`
+	// key limits nothing. They are kept as YAML nodes so that a key present
+	// with a null value is told from an absent one (policyPath).
+	OperatorPolicy yaml.Node `yaml:"operator_policy,omitempty"`
+	TenantPolicy   yaml.Node `yaml:"tenant_policy,omitempty"`
 }
 
 // TLSConfig names the files of the mutual TLS client.
@@ -124,11 +125,19 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("config: max_token_lifetime %q: %w", cfg.MaxTokenLifetime, err)
 	}
-	operator, err := loadPolicy("operator_policy", cfg.OperatorPolicy)
+	operatorPath, err := policyPath("operator_policy", &cfg.OperatorPolicy)
+	if err != nil {
+		return fmt.Errorf("config %s: %w", *path, err)
+	}
+	tenantPath, err := policyPath("tenant_policy", &cfg.TenantPolicy)
+	if err != nil {
+		return fmt.Errorf("config %s: %w", *path, err)
+	}
+	operator, err := loadPolicy("operator_policy", operatorPath)
 	if err != nil {
 		return err
 	}
-	tenant, err := loadPolicy("tenant_policy", cfg.TenantPolicy)
+	tenant, err := loadPolicy("tenant_policy", tenantPath)
 	if err != nil {
 		return err
 	}
@@ -175,7 +184,7 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	go func() { served <- srv.Serve(l) }()
 	logger.Info("serving the ExternalJWTSigner socket", "socket", cfg.Socket, "server", cfg.Server,
 		"key", cfg.Key, "max_token_lifetime", lifetime,
-		"operator_policy", policyState(cfg.OperatorPolicy), "tenant_policy", policyState(cfg.TenantPolicy))
+		"operator_policy", policyState(operatorPath), "tenant_policy", policyState(tenantPath))
 
 	select {
 	case err := <-served:
@@ -206,11 +215,28 @@ func policyState(path string) string {
 	return path
 }
 
+// policyPath returns the path the configuration key key holds, or "" when
+// the key is absent. A key that is present but empty or null is refused: it
+// states a policy and names none, and must not start an unlimited signer.
+func policyPath(key string, node *yaml.Node) (string, error) {
+	if node.IsZero() {
+		return "", nil
+	}
+	var path string
+	if err := node.Decode(&path); err != nil {
+		return "", fmt.Errorf("%s: %w", key, err)
+	}
+	if path == "" {
+		return "", fmt.Errorf("%s is present but names no file", key)
+	}
+	return path, nil
+}
+
 // loadPolicy reads the cryptographic agility policy in the file path names
 // for the configuration key key. An empty path is an absent key: no policy,
 // which limits nothing. The file holds exactly one policy in its JSON form;
-// an unknown field, anything after the value or a policy Validate refuses
-// is an error naming the key and the path.
+// null, an unknown field, anything after the value or a policy Validate
+// refuses is an error naming the key and the path.
 func loadPolicy(key, path string) (*cryptoagility.Policy, error) {
 	if path == "" {
 		return nil, nil
@@ -221,17 +247,20 @@ func loadPolicy(key, path string) (*cryptoagility.Policy, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	var p cryptoagility.Policy
+	var p *cryptoagility.Policy
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("config: %s %s: %w", key, path, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config: %s %s: data after the policy", key, path)
 	}
+	if p == nil {
+		return nil, fmt.Errorf("config: %s %s: the file holds null, not a policy", key, path)
+	}
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("config: %s %s: %w", key, path, err)
 	}
-	return &p, nil
+	return p, nil
 }
 
 // loadConfig reads and checks the configuration file; unknown keys are
