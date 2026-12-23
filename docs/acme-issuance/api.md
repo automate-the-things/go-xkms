@@ -29,6 +29,7 @@ clients only ever hard-code the directory URL.
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
 | Certificate | `POST /acme/cert/{id}` | JWS, account key |
+| Renewal information (RFC 9773) | `GET /acme/renewal-info/{certID}` | public |
 | Revoke certificate | `POST /acme/revoke-cert` | JWS, account or certificate key |
 | CA bundle | `GET /acme/ca-bundle` | public |
 | Health | `GET /acme/health` | public |
@@ -227,6 +228,18 @@ never copied onto the certificate (`order_finalize.go:851`). The request's key m
 registry vouched for at the challenge, and finalize asks the registry again, so
 a device withdrawn or re-keyed since its challenge is `unauthorized`.
 
+A device or its host assembles that request through `sdk/go/acme`:
+`BuildPossessionCRI(pub, claims, nonce)` returns the bytes to sign, the device
+signs SHA-256 of them as a DER ECDSA signature, and
+`AssemblePossessionCSR(cri, signature)` returns the DER CSR to finalize with.
+`SignPossessionCSR(signer, claims, nonce)` does all three for a device
+reachable as a `crypto.Signer`, and `DICENonce(keyAuthorization)` is the
+nonce. Each is the `deviceattest01` value itself, as are `ParsePossessionCSR`,
+`PossessionRequest` and the `ErrPossession*` sentinels, so `errors.Is` matches
+across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
+`BuildPossessionCRI`, `:35` `SignPossessionCSR`, `:38` `DICENonce`, `:41`
+`PossessionRequest`, `:44` `ParsePossessionCSR`, `:47-56` the sentinels).
+
 The challenge itself also refuses to validate unless the device identity the
 evidence carries — the RFC 4043 `permanentIdentifier` otherName on the AIK
 certificate for `tpm`, the hex-encoded TCG DICE `tcg-dice-Ueid` extension for
@@ -254,9 +267,9 @@ The transports below carry the **admin** plane only.
 | Transport | Admin plane in xkmsd | Admin plane in `MultiProtocolServer` | Client adapter |
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
-| **grpc** | not served | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
+| **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
 | **quic** | not served | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
-| **mcp** | not served | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp` |
+| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
 | **unix** | not served | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 

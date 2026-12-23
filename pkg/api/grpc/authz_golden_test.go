@@ -25,8 +25,10 @@ import (
 // authzSeams are the authorization gates this package exposes.
 //
 //   - (*Service).authorize(ctx, resource, action, resourceID)
+//   - (*Service).authorizePermission(ctx, qrdbsdk.Permission*, resourceID)
 var authzSeams = []authzscan.Seam{
 	{Method: "authorize", Args: 4, ResourceArg: 1, ActionArg: 2},
+	{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 }
 
 // goldenRPCPermissions is the complete, literal resource:action pair every
@@ -337,4 +339,31 @@ func TestRPCPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every gate must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
+}
+
+// TestRPCPermissions_UserGatesNameQRDBPermissions pins that every user RPC
+// gates on a go-qrdb permission constant (qrdbsdk.PermissionUsers*) through
+// authorizePermission, not a local pkg/auth resource:action pair, with the
+// wire pairs of the contract unchanged.
+func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the user RPCs for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for _, rpc := range []string{
+		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
+		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
+	} {
+		pair, ok := goldenRPCPermissions[rpc]
+		require.True(t, ok, "wire contract has no entry for %s", rpc)
+		want[rpc] = pair
+	}
+	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
 }
