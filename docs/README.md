@@ -128,7 +128,7 @@ folder wins.
 | [password-vault](password-vault/) | `staticpw/README.md`, `staticpw/teams.md` — **absorbed and deleted** (go-xkms#1433): key layout, entry IDs, `ScopedStore` routing, the generator, `ExpiryChecker` and the team store's member semantics moved to [`password-vault/engineering.md`](password-vault/engineering.md). Its tenant-level unlock API, `TeamScopedStore`, per-tenant DAO factory, `/v1/teams` routes and team RBAC no longer exist, and its "ID is the lowercase path" claim was wrong; all were dropped |
 | [platform-secrets](platform-secrets/) | `platform-store/README.md` — **absorbed and deleted** (go-xkms#1433): the `platform-store/` key prefix, well-known secret names, lock granularity and constructor/name errors moved to [`platform-secrets/engineering.md`](platform-secrets/engineering.md); its example and links to pages that do not exist were dropped |
 | [post-quantum](post-quantum/) | `architecture/post-quantum-cryptography.md` — **absorbed and deleted** (go-xkms#1433): every true claim was already in the folder; its performance figures, nonce-tracking flow, "ML-KEM-512 unsupported" and hybrid-signature claims were false or unverified and were dropped; `backends/quantum.md` — **absorbed and deleted** (go-xkms#1433): ML-DSA/ML-KEM, the AEAD tracker and the configuration it described were already in the feature folder; its key and signature size tables and performance figures are not in the code and were dropped |
-| [symmetric-aead](symmetric-aead/) | `architecture/symmetric-encryption.md`, `configuration/aead-auto-selection.md`, `configuration/symmetric-encryption.md`, `configuration/aead-bytes-tracking.md` — absorbed and deleted (go-xkms#1433); `crypto/kdf.md` stays as the cross-cutting KDF reference |
+| [symmetric-aead](symmetric-aead/) | `architecture/symmetric-encryption.md`, `configuration/aead-auto-selection.md`, `configuration/symmetric-encryption.md`, `configuration/aead-bytes-tracking.md` — absorbed and deleted (go-xkms#1433); `crypto/engineering.md` holds the cross-cutting KDF reference |
 | [audit-log](audit-log/) | `acme/audit/README.md` — **absorbed and deleted** (go-xkms#1433): the `acme.audit` config and `GET /admin/audit` are in [`audit-log/engineering.md`](audit-log/engineering.md#acme-audit-trail) and [`audit-log/api.md`](audit-log/api.md#acme-audit-trail) |
 | [luks](luks/) | — |
 | [signing](signing/) | `verification/` — **absorbed and deleted** (its `ChecksumProvider` was never wired to a live verifier; superseded by `types.ChecksumProvider`) |
@@ -218,7 +218,7 @@ Several of these need a note rather than a row:
   `pkg/backend/pkcs11`, behind the real interface `types.AttestingKeyProvider`
   (`pkg/types/types.go:1805`), already documented in
   [`key-management/`](key-management/).
-- **`crypto/kdf.md` is not superseded** by `key-management/`, which
+- **`crypto/engineering.md` (formerly `crypto/kdf.md`) is not superseded** by `key-management/`, which
   mentions the KDF algorithm names as CLI flag values and error types but
   not the approved-hash-per-algorithm table, the SP 800-108 fixed-input and
   counter-placement construction, parameter-applicability enforcement, the
@@ -247,8 +247,12 @@ module) by the time they were re-verified for this pass.
 | Web console | [`web-console/`](web-console/) |
 | Clustering | [`clustering/`](clustering/) |
 | RBAC | [`rbac/`](rbac/) |
-| Browser trust injection | [`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection) — converted, but in the xkey module; see the note below |
+| Browser trust injection | [`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection) — converted, in the go-xkey repository; see the note below |
 | LUKS | [`luks/`](luks/) |
+| Attested caller gate | [`attested-caller-gate/`](attested-caller-gate/engineering.md) |
+| Core profile | [`core-profile/`](core-profile/engineering.md) |
+| Trust-root list sync | [`trust-root-list-sync/`](trust-root-list-sync/engineering.md) |
+| vTPM EK issuance | [`vtpm-ek-issuance/`](vtpm-ek-issuance/engineering.md) |
 | Datastore | [`datastore/`](datastore/) |
 | Backend credentials (found missing by the 2026-10-11 audit, go-xkms#1450) | [`backend-credentials/`](backend-credentials/) |
 
@@ -263,8 +267,8 @@ module) by the time they were re-verified for this pass.
   three, every subpackage of `pkg/ssh` has a NORMATIVE home, so the legacy
   `ssh/README.md` was absorbed into them and deleted (go-xkms#1433).
 
-Browser trust injection is converted, but the code and its folder live in the
-xkey module, not here — see
+Browser trust injection is converted, but the code and its folder live in
+the go-xkey repository, not here — see
 [`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection)
 and the superseded-path row in `go-xkey/docs/README.md`. That folder also
 covers `xkey browser launch`'s NSS `cert9.db` and Firefox `policies.json`
@@ -278,7 +282,7 @@ tree was absorbed into that folder and deleted (go-xkms#1433).
 [`architecture/`](architecture/), [`configuration/`](configuration/),
 [`deployment/`](deployment/), [`development/`](development/),
 [`testing/`](testing/), [`fips/`](fips/),
-[`crypto/weak-hashes.md`](crypto/weak-hashes.md) — cross-cutting design,
+[`crypto/`](crypto/engineering.md) — cross-cutting design,
 build, operational and contributor documentation, not features.
 
 **Roadmaps stay out of feature folders.** Feature folders document what *is*.
@@ -295,8 +299,8 @@ code does not have, and were deleted rather than absorbed.
 
 ### [Architecture](architecture/)
 Core architectural concepts, design patterns, and technical specifications:
-- [Overview](architecture/overview.md) - System architecture and design philosophy
-- [API Specifications](architecture/api-specifications.md) - API design and interface contracts
+- [Overview](architecture/architecture.md) - System architecture and design philosophy
+- [API Specifications](architecture/api.md) - API design and interface contracts
 - [RBAC](rbac/architecture.md) - Role-based access control
 
 ### [Backends](crypto-backends/)
@@ -307,6 +311,7 @@ The `Backend` contract, the capability matrix and each backend's configuration:
 
 ### [Configuration](configuration/)
 Configuration guides for various components:
+- [Server configuration keys](configuration/api.md) - Types, defaults, limits and environment variables
 - [Build toggles](crypto-backends/engineering.md#build-toggles) - Build tags and compilation options
 - [TPM2 Session Encryption](tpm2/engineering.md#bus-protection) - TPM session security
 
@@ -341,13 +346,14 @@ xKey is the desktop GUI and CLI application built on go-xkms. All xKey documenta
 
 ### [Testing](testing/)
 Testing documentation and best practices:
-- [Integration Tests](testing/integration-tests.md) - End-to-end testing guide
-- [Docker Testing](testing/docker-testing.md) - Isolated test environments
+- [Integration Tests](testing/engineering.md#integration-test-suites) - End-to-end testing guide
+- [Docker Testing](testing/engineering.md#docker-integration-testing-guide) - Isolated test environments
 
 ### [Deployment](deployment/)
 Deployment guides and production configurations:
-- [Docker Deployment](deployment/docker.md) - Complete Docker deployment guide
-- [Docker Quick Start](deployment/docker-quickstart.md) - 5-minute Docker setup
+- [Backup and upgrade](backup-and-upgrade/user.md) - What exists today, and where a node keeps its state
+- [Docker Deployment](deployment/engineering.md) - Complete Docker deployment guide
+- [Docker Quick Start](deployment/user.md#docker-quick-start) - Build, provision, start and unseal the server image
 
 ### Sealed storage and credentials
 Encrypted-at-rest storage and credential management:
@@ -357,7 +363,7 @@ Encrypted-at-rest storage and credential management:
 
 ### [FIPS 140](fips/)
 FIPS compliance and algorithm selection:
-- [FIPS Strategy](fips/README.md) - crypto/fips140.Enabled mode detection, build provenance, KDF selection, and PasswordHasher
+- [FIPS Strategy](fips/engineering.md) - crypto/fips140.Enabled mode detection, build provenance, KDF selection, and PasswordHasher
 
 ### [Development](development/)
 Development and contributor documentation.
@@ -368,6 +374,7 @@ The simplest way to get started is with `AutoInitialize`, which discovers all co
 
 ```go
 import (
+    "context"
     "crypto/elliptic"
     "crypto/x509"
     "fmt"
@@ -378,6 +385,8 @@ import (
 )
 
 func main() {
+    ctx := context.Background()
+
     // See what backends are compiled in
     fmt.Println("Available backends:", xkms.SupportedBackends())
 
@@ -388,7 +397,7 @@ func main() {
     defer xkms.Close()
 
     // Generate a key using the service API
-    key, err := xkms.GenerateKey(&types.KeyAttributes{
+    key, err := xkms.GenerateKey(ctx, &types.KeyAttributes{
         CN:           "my-signing-key",
         StoreType:    types.BackendType("software"),
         KeyAlgorithm: x509.ECDSA,
@@ -399,7 +408,7 @@ func main() {
     }
 
     // Sign data
-    sig, err := xkms.Sign("software:::my-signing-key", []byte("hello"), nil)
+    sig, err := xkms.Sign(ctx, "software:::my-signing-key", []byte("hello"), nil)
     if err != nil {
         log.Fatal(err)
     }
