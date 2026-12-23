@@ -23,7 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 // An emptied store-backed format stays registered and refuses attestations;
@@ -34,7 +34,7 @@ func TestSignCSR_Attestation_EmptyStorePoolTakesImportWithoutRestart(t *testing.
 		signCSRCert: createSelfSignedCert(t),
 		cert:        createSelfSignedCert(t),
 	})
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc.SetTrustRootStore(store)
 
