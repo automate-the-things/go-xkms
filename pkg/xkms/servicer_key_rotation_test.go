@@ -343,6 +343,80 @@ func TestRotateDueKeys_BookkeepingFailureDoesNotRotateAgain(t *testing.T) {
 	assert.Greater(t, rotationOf(t, svc, "aead").NextRotation, now.Unix(), "the schedule moved on")
 }
 
+// A skip alone is no failure, but a skip rotateKeyAmending joins with a
+// failure to release the claim, or a version conflict joined with a failure
+// to remove the unrecorded key, keeps the failure: only the benign member is
+// dropped (#3266).
+func TestWithoutRotationSkips_KeepsOperationalFailures(t *testing.T) {
+	conflict := &keyversion.VersionConflictError{KeyID: "k", Backend: "software"}
+	unavailable := &keypolicy.KeyUnavailableError{KeyID: "k", Status: keypolicy.StatusDisabled}
+	release := errors.New("release claim: store offline")
+	removal := &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: "k--v2", Err: errors.New("backend offline")}
+
+	for _, skip := range []error{errRotationNotDue, conflict, unavailable, fmt.Errorf("claim: %w", conflict)} {
+		assert.NoError(t, withoutRotationSkips(skip), "%v", skip)
+		assert.NoError(t, withoutRotationSkips(errors.Join(skip, nil)), "%v", skip)
+	}
+	assert.NoError(t, withoutRotationSkips(nil))
+
+	err := withoutRotationSkips(errors.Join(errRotationNotDue, release))
+	require.ErrorIs(t, err, release, "a claim left held is reported")
+	assert.NotErrorIs(t, err, errRotationNotDue)
+
+	err = withoutRotationSkips(errors.Join(errors.Join(conflict, removal), release))
+	var op *ErrKeyOperation
+	require.ErrorAs(t, err, &op, "a failed removal is reported")
+	require.ErrorIs(t, err, release)
+	assert.NotErrorIs(t, err, keyversion.ErrVersionConflict)
+
+	other := errors.New("generate failed")
+	assert.Equal(t, other, withoutRotationSkips(other))
+}
+
+// claimKV is a version store's datastore whose next compare-and-swap, the
+// claim of a rotation, runs onClaim once it is written; every later one, as
+// the release of that claim, fails.
+type claimKV struct {
+	*qrdbsdk.MemoryKVStore
+	onClaim func()
+	claimed bool
+}
+
+func (s *claimKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if s.claimed {
+		return false, errors.New("injected release failure")
+	}
+	swapped, err := s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+	if s.onClaim != nil {
+		s.claimed = true
+		s.onClaim()
+	}
+	return swapped, err
+}
+
+// A key found not due under its claim, whose claim then cannot be released,
+// is reported: the claim refuses every rotation of the key until it expires.
+// The key is not due, so it is not counted overdue (#3266).
+func TestRotateDueKeys_FailedClaimReleaseIsReported(t *testing.T) {
+	svc, _ := policyKVService(t)
+	kv := &claimKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	versions, err := keyversion.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetKeyVersionStore(versions)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	_, err = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	kv.onClaim = func() { setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour)) }
+
+	rotated, overdue, err := svc.rotateDueKeys(context.Background(), "", time.Now())
+	require.ErrorContains(t, err, "injected release failure")
+	assert.NotErrorIs(t, err, errRotationNotDue)
+	assert.Empty(t, rotated)
+	assert.Zero(t, overdue, "the key is not due")
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
+}
+
 // RotateAllDueKeys rotates the due keys of every tenant, and RunKeyRotation
 // does so on each tick until its context ends.
 func TestRunKeyRotation_RotatesOnEachTickUntilCancelled(t *testing.T) {

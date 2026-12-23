@@ -140,7 +140,7 @@ type scheduledOutcome struct {
 func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledOutcome, error) {
 	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
-		return scheduledOutcome{}, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
+		return scheduledOutcome{settled: done.settled}, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
 	}
 	if done.skipped != "" {
 		return scheduledOutcome{settled: true}, s.auditScheduler(ctx, auditActionScheduledSkip, tenant, backendName, keyID, nil,

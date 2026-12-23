@@ -1159,6 +1159,11 @@ type scheduledRotation struct {
 	// skipped is the reason the key was skipped and not rotated (see
 	// RotateScopeKeys), "" when it was not.
 	skipped string
+
+	// settled, returned with an error, is whether another node or a person
+	// had settled the key and the error is only what this node then failed
+	// to clean up: the key is not left due.
+	settled bool
 }
 
 // skipScheduledRotation sets the time the scheduler judges k again, a due
@@ -1268,22 +1273,66 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	// Not due under the claim, a rotation elsewhere holding the claim or
 	// recording first, or a key disabled since it was judged: another node
 	// or a person has acted, which is not a failure of this one.
-	var conflict *keyversion.VersionConflictError
-	var unavailable *keypolicy.KeyUnavailableError
-	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
+	// rotateKeyAmending joins such a refusal with any failure to release
+	// the claim or remove an unrecorded key, which is still returned, and
+	// recorded by rotateScheduled's failure event.
+	if err != nil {
+		failure := withoutRotationSkips(err)
+		if failure != nil {
+			return scheduledRotation{settled: matchesRotationSkip(err)}, failure
+		}
 		if gated {
 			return scheduledRotation{}, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil)
 		}
 		return scheduledRotation{}, nil
-	}
-	if err != nil {
-		return scheduledRotation{}, err
 	}
 	done.version = rotated.version
 	return done, nil
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
+// withoutRotationSkips returns err without the members that only report a
+// scheduled rotation skipped because another node or a person acted
+// (rotationSkip), or nil when nothing else is left. errors.Is and errors.As
+// match any member of a joined error, so err is taken apart rather than
+// judged whole: a skip joined with a failed claim release or key removal
+// keeps the failure.
+func withoutRotationSkips(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var rest []error
+		for _, member := range joined.Unwrap() {
+			if member = withoutRotationSkips(member); member != nil {
+				rest = append(rest, member)
+			}
+		}
+		return errors.Join(rest...)
+	}
+	if err == nil || rotationSkip(err) {
+		return nil
+	}
+	return err
+}
+
+// rotationSkip reports whether err, an error that joins no others along its
+// chain, is a skip (matchesRotationSkip).
+func rotationSkip(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, ok := e.(interface{ Unwrap() []error }); ok {
+			return false
+		}
+	}
+	return matchesRotationSkip(err)
+}
+
+// matchesRotationSkip reports whether err or any error it wraps or joins is
+// a skip: the key not due under its claim, a rotation elsewhere holding the
+// claim or recording first, or the key no longer enabled.
+func matchesRotationSkip(err error) bool {
+	var conflict *keyversion.VersionConflictError
+	var unavailable *keypolicy.KeyUnavailableError
+	return errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable)
+}
+
 func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadata {
 	attrs := k.representative()
 	return &transport.KeyMetadata{
