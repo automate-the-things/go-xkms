@@ -288,7 +288,9 @@ jobs:
   reproducible-compare:
     name: Compare complete release assets
     needs: [reproducible-build, reproducible-sdk, reproducible-image]
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    # Not the caller's runner: this job downloads every leg's artifacts, and a
+    # self-hosted pool host must not fetch those from GitHub over the WAN.
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
