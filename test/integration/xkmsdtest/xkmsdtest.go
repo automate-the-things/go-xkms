@@ -169,6 +169,8 @@ type options struct {
 	allTransports bool
 	ca, backends  string
 	onServing     func(*Server) error
+	seedBackends  string
+	seed          func(*Server) error
 }
 
 // WithAllTransports serves every transport, not only REST: gRPC, MCP and
@@ -198,6 +200,15 @@ func WithBackends(section string) Option {
 // is where they are.
 func WithOnServing(fn func(*Server) error) Option {
 	return func(o *options) { o.onServing = fn }
+}
+
+// WithSeed runs the server once over the new data directory before Start
+// starts it: with the default CA section, because xkmsd refuses to start
+// without a CA, and the given backends section, only until fn returns. It is how an operator stores a credential that the configuration
+// names with credential:// and the server needs to start, a PKCS#11 PIN for
+// example: xkmsd resolves the reference before it serves the submit route.
+func WithSeed(backends string, fn func(*Server) error) Option {
+	return func(o *options) { o.seedBackends, o.seed = backends, fn }
 }
 
 // listeners are the server's listen addresses.
@@ -279,24 +290,75 @@ func start(bin, dir string, l listeners, o options) (*Server, error) {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return nil, err
 	}
-	config := filepath.Join(dir, "xkmsd.yaml")
-	if err := os.WriteFile(config, []byte(serverConfig(l, data, o)), 0o600); err != nil {
-		return nil, err
-	}
 	logFile, err := os.Create(s.log)
 	if err != nil {
 		return nil, err
 	}
-	if err := initialize(bin, config, data, logFile); err != nil {
+	if err := s.initialize(logFile); err != nil {
 		stepErr := &StepError{Step: "initialize the server with xkmsd init", Err: err, Log: s.LogTail(40)}
 		return nil, errors.Join(stepErr, logFile.Close())
 	}
-	s.cmd = exec.Command(bin, "-config", config)
-	s.cmd.Dir = dir
+	if err := logFile.Close(); err != nil {
+		return nil, err
+	}
+	if o.seed != nil {
+		if err := s.seed(); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.run(
+		startStep{"run the caller's step on the serving server", s.runOnServing},
+		startStep{"trust the server's CA", s.trustCA},
+	); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// seed runs the server for the WithSeed step and stops it.
+func (s *Server) seed() error {
+	seed := *s
+	seed.exited = make(chan struct{})
+	seed.opts.ca, seed.opts.backends = "", s.opts.seedBackends
+	if err := seed.run(
+		startStep{"trust the seed server's CA", seed.trustCA},
+		startStep{"run the caller's seed step", func() error { return s.opts.seed(&seed) }},
+	); err != nil {
+		return err
+	}
+	return seed.Close()
+}
+
+// startStep is one step of a server start.
+type startStep struct {
+	name string
+	run  func() error
+}
+
+// writeConfig writes the server's configuration and returns its path.
+func (s *Server) writeConfig() (string, error) {
+	config := filepath.Join(s.Dir, "xkmsd.yaml")
+	return config, os.WriteFile(config, []byte(serverConfig(s.listen, s.Data, s.opts)), 0o600)
+}
+
+// run starts the server over its initialized data directory, waits until it
+// serves and has its admin credential, and runs the steps in more. A failed
+// step stops the server.
+func (s *Server) run(more ...startStep) error {
+	config, err := s.writeConfig()
+	if err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(s.log, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	s.cmd = exec.Command(s.bin, "-config", config)
+	s.cmd.Dir = s.Dir
 	s.cmd.Stdout = logFile
 	s.cmd.Stderr = logFile
 	if err := s.cmd.Start(); err != nil {
-		return nil, errors.Join(err, logFile.Close())
+		return errors.Join(err, logFile.Close())
 	}
 	go func() {
 		s.err = s.cmd.Wait()
@@ -304,23 +366,18 @@ func start(bin, dir string, l listeners, o options) (*Server, error) {
 		close(s.exited)
 	}()
 
-	steps := []struct {
-		name string
-		run  func() error
-	}{
-		{"unseal the barrier through the sealed window", func() error { return s.unsealBarrier(data) }},
-		{"wait for the server", func() error { return s.waitServing(l) }},
-		{"find the first-boot admin credential", func() error { return s.findAdminCredential(data) }},
-		{"run the caller's step on the serving server", s.runOnServing},
-		{"trust the server's CA", s.trustCA},
-	}
+	steps := append([]startStep{
+		{"unseal the barrier through the sealed window", func() error { return s.unsealBarrier(s.Data) }},
+		{"wait for the server", func() error { return s.waitServing(s.listen) }},
+		{"find the first-boot admin credential", func() error { return s.findAdminCredential(s.Data) }},
+	}, more...)
 	for _, step := range steps {
 		if err := step.run(); err != nil {
 			stepErr := &StepError{Step: step.name, Err: err, Log: s.LogTail(40)}
-			return nil, errors.Join(stepErr, s.Close())
+			return errors.Join(stepErr, s.Close())
 		}
 	}
-	return s, nil
+	return nil
 }
 
 // Close stops the server.
@@ -410,14 +467,18 @@ func (s *Server) wait(deadline time.Time) error {
 	}
 }
 
-// initialize runs `xkmsd init` with the config at config over data, as an
-// operator does before a deployment's first start: it initializes the
-// barrier with the SO PIN as its passphrase and issues the admin mTLS
-// credential into data. The PIN travels in the environment, never argv.
-func initialize(bin, config, data string, out io.Writer) error {
-	cmd := exec.Command(bin, "init", "--config", config, "--data-dir", data,
+// initialize writes the configuration and runs `xkmsd init` with it over the
+// data directory, as an operator does before a deployment's first start: it
+// initializes the barrier with the SO PIN as its passphrase and issues the
+// admin mTLS credential. The PIN travels in the environment, never argv.
+func (s *Server) initialize(out io.Writer) error {
+	config, err := s.writeConfig()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(s.bin, "init", "--config", config, "--data-dir", s.Data,
 		"--hostname", "localhost", "--admin-factor", "mtls")
-	cmd.Dir = filepath.Dir(config)
+	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "XKMS_SO_PIN="+barrierPassphrase)
 	cmd.Stdout = out
 	cmd.Stderr = out
