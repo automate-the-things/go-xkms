@@ -63,8 +63,8 @@ fi
 
 # Keep the legacy lowercase stamps for workflow_dispatch repair of older tags.
 # The linker ignores variables absent from the selected main package.
-stamps="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$build_date"
-stamps+=" -X main.version=$version -X main.commit=$commit -X main.date=$build_date"
+# One line: the current variable names and the pre-#2255 ones older tags declare.
+stamps="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$build_date -X main.version=$version -X main.commit=$commit -X main.date=$build_date"
 stamps+=" -s -w"
 ldflags=$stamps
 if [[ "$cgo" == 1 ]]; then

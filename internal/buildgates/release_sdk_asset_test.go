@@ -22,7 +22,12 @@ import (
 const (
 	releaseSDKWorkflow = ".github/workflows/release.yml"
 	releaseSDKScript   = "scripts/release-assets.sh"
-	releaseSDKJob      = "pack-sdk"
+	// The release packs the SDK twice in the reusable reproducible workflow
+	// (two builders), compares the packs, and publishes the compared one.
+	reproducibleWorkflow = ".github/workflows/reproducible.yml"
+	releaseSDKJob        = "reproducible-sdk"
+	releaseSDKPackScript = "scripts/release-sdk-pack.sh"
+	releaseCompareJob    = "reproducible"
 )
 
 type releaseSDKStep struct {
@@ -43,15 +48,21 @@ type releaseSDKJobDef struct {
 
 func readReleaseSDKWorkflow(t *testing.T) (string, map[string]releaseSDKJobDef) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot, releaseSDKWorkflow))
+	return readSDKWorkflow(t, releaseSDKWorkflow)
+}
+
+// readSDKWorkflow returns the text and the jobs of the workflow at rel.
+func readSDKWorkflow(t *testing.T, rel string) (string, map[string]releaseSDKJobDef) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot, rel))
 	if err != nil {
-		t.Fatalf("read %s: %v", releaseSDKWorkflow, err)
+		t.Fatalf("read %s: %v", rel, err)
 	}
 	var wf struct {
 		Jobs map[string]releaseSDKJobDef `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(data, &wf); err != nil {
-		t.Fatalf("parse %s: %v", releaseSDKWorkflow, err)
+		t.Fatalf("parse %s: %v", rel, err)
 	}
 	return string(data), wf.Jobs
 }
@@ -76,58 +87,67 @@ func releaseSDKStepWith(j releaseSDKJobDef, subs ...string) *releaseSDKStep {
 
 func TestReleasePacksTheSDK(t *testing.T) {
 	text, jobs := readReleaseSDKWorkflow(t)
+	reproText, reproJobs := readSDKWorkflow(t, reproducibleWorkflow)
+	packData, err := os.ReadFile(filepath.Join(repoRoot, releaseSDKPackScript))
+	if err != nil {
+		t.Fatalf("read %s: %v", releaseSDKPackScript, err)
+	}
+	packScript := string(packData)
 
-	pack, ok := jobs[releaseSDKJob]
+	compare, ok := jobs[releaseCompareJob]
 	if !ok {
-		t.Fatalf("%s has no %s job: the release would carry no TypeScript SDK tarball", releaseSDKWorkflow, releaseSDKJob)
+		t.Fatalf("%s has no %s job: the release would carry no compared TypeScript SDK tarball", releaseSDKWorkflow, releaseCompareJob)
 	}
-	if !slices.Contains(pack.Needs, "create-release") {
-		t.Errorf("%s needs %v, want create-release (the release must exist before its upload)", releaseSDKJob, pack.Needs)
+	if !slices.Contains(compare.Needs, "create-release") {
+		t.Errorf("%s needs %v, want create-release (the release must exist before its upload)", releaseCompareJob, compare.Needs)
 	}
-	if got, want := pack.Env["VERSION"], "${{ needs.create-release.outputs.version }}"; got != want {
-		t.Errorf("%s env VERSION = %q, want %q (the tag without its v)", releaseSDKJob, got, want)
+	if !strings.Contains(text, "uses: ./"+reproducibleWorkflow) {
+		t.Errorf("%s does not call %s", releaseSDKWorkflow, reproducibleWorkflow)
 	}
 
+	pack, ok := reproJobs[releaseSDKJob]
+	if !ok {
+		t.Fatalf("%s has no %s job: the release would carry no TypeScript SDK tarball", reproducibleWorkflow, releaseSDKJob)
+	}
 	if s := releaseSDKStepWith(pack, "tool-pins.sh", "NODE_SHA256_LINUX_AMD64", "NPM_SHA256", "sha256sum -c"); s == nil {
 		t.Errorf("%s installs no Node checked against scripts/tool-pins.sh", releaseSDKJob)
 	}
-	build := releaseSDKStepWith(pack, "npm ci", `npm pkg set "version=${VERSION}"`, "npm run build", "npm pack")
+	build := releaseSDKStepWith(pack, "release-sdk-pack.sh")
 	if build == nil {
-		t.Errorf("%s has no step running npm ci, npm pkg set version=${VERSION}, npm run build and npm pack", releaseSDKJob)
-	} else {
-		if build.WorkingDirectory != "sdk/ts" {
-			t.Errorf("%s pack step runs in %q, want sdk/ts", releaseSDKJob, build.WorkingDirectory)
-		}
-		if !strings.Contains(build.Run, `sha256sum "$tgz" > "${tgz}.sha256"`) {
-			t.Errorf("%s pack step writes no sha256sum-format .sha256 for the tarball", releaseSDKJob)
-		}
-		if !strings.Contains(build.Run, "package/dist/index.js") {
-			t.Errorf("%s pack step does not check the tarball carries dist/", releaseSDKJob)
-		}
+		t.Errorf("%s has no step running %s", releaseSDKJob, releaseSDKPackScript)
+	} else if !strings.HasSuffix(build.WorkingDirectory, "/sdk/ts") {
+		t.Errorf("%s pack step runs in %q, want the checkout's sdk/ts", releaseSDKJob, build.WorkingDirectory)
 	}
-	if s := releaseSDKStepWith(pack, "release-assets.sh sdk", "release-assets.sh upload"); s == nil {
-		t.Errorf("%s does not upload the release-assets.sh sdk pair", releaseSDKJob)
+	for _, want := range []string{
+		"npm ci", `npm pkg set "version=$version"`, "npm run build", "npm pack",
+		`sha256sum "$tgz" > "$tgz.sha256"`, "package/dist/index.js",
+	} {
+		if !strings.Contains(packScript, want) {
+			t.Errorf("%s does not run %q", releaseSDKPackScript, want)
+		}
 	}
 	for _, banned := range []string{"npm publish", "registry-url", "NODE_AUTH_TOKEN"} {
-		if strings.Contains(text, banned) {
-			t.Errorf("%s mentions %q: the SDK goes to the release only, never to an npm registry", releaseSDKWorkflow, banned)
+		for rel, body := range map[string]string{releaseSDKWorkflow: text, reproducibleWorkflow: reproText, releaseSDKPackScript: packScript} {
+			if strings.Contains(body, banned) {
+				t.Errorf("%s mentions %q: the SDK goes to the release only, never to an npm registry", rel, banned)
+			}
 		}
 	}
 
 	checksums := jobs["create-checksums"]
-	if !slices.Contains(checksums.Needs, releaseSDKJob) {
-		t.Errorf("create-checksums needs %v, want %s: checksums.txt would race the SDK upload", checksums.Needs, releaseSDKJob)
+	if !slices.Contains(checksums.Needs, releaseCompareJob) {
+		t.Errorf("create-checksums needs %v, want %s: checksums.txt would race the SDK comparison", checksums.Needs, releaseCompareJob)
 	}
-	if releaseSDKStepWith(checksums, "release-assets.sh sdk", `release-assets.sh verify "$V" "${sdk[@]}"`) == nil {
-		t.Error("create-checksums does not verify the SDK pair before building checksums.txt")
+	if releaseSDKStepWith(checksums, "release-assets.sh", `"$tool" sdk "$version"`, `"$tool" upload`, `"$tool" verify "$version" "${sdk[@]}"`) == nil {
+		t.Error("create-checksums does not upload and verify the SDK pair before publishing checksums.txt")
 	}
 
 	verify, ok := jobs["verify-release-assets"]
 	if !ok {
 		t.Fatal("release.yml has no verify-release-assets job")
 	}
-	if !slices.Contains(verify.Needs, releaseSDKJob) {
-		t.Errorf("verify-release-assets needs %v, want %s", verify.Needs, releaseSDKJob)
+	if !slices.Contains(verify.Needs, "create-checksums") {
+		t.Errorf("verify-release-assets needs %v, want create-checksums (the SDK upload)", verify.Needs)
 	}
 	if releaseSDKStepWith(verify, "release-assets.sh sdk", `release-assets.sh verify-complete "$V" "${sdk[@]}"`) == nil {
 		t.Error("verify-release-assets does not require the SDK pair in verify-complete")
