@@ -47,6 +47,8 @@ func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
 	reExported := map[string]bool{
 		qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersList): true,
 		qrdbsdk.PermissionResource(qrdbsdk.PermissionRolesList): true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionPINRead):   true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionPIVRead):   true,
 	}
 
 	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)

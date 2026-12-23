@@ -353,3 +353,33 @@ func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }
+
+// TestRESTPermissions_PINAndPIVRoutesNameQRDBPermissions pins the pin:* and
+// piv:* routes to go-qrdb's own permissions (row #2610): scanning only the
+// permQRDB registrations, which name a qrdbsdk.Permission* constant, must
+// find every pin:* and piv:* route with its wire-contract pair.
+func TestRESTPermissions_PINAndPIVRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the permQRDB routes must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if pinOrPIV(pair) {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* routes must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
