@@ -45,6 +45,7 @@ var exampleServerConfigs = []string{
 	"examples/config/config-server.yaml",
 	"configs/xkmsd.yaml",
 	"configs/xkmsd.yaml.example",
+	"configs/xkmsd-single-node.yaml",
 	"configs/xkmsd-dev.yaml",
 	"configs/xkmsd-local.yaml",
 	"configs/xkmsd-integration.yaml",
