@@ -27,10 +27,11 @@ import (
 )
 
 // recordingApprovals is an EndorsementApprovalStore that keeps what it is
-// given, or refuses every Put with err.
+// given, or refuses every Put with err and every take with takeErr.
 type recordingApprovals struct {
-	puts []endorsement.Approval
-	err  error
+	puts    []endorsement.Approval
+	err     error
+	takeErr error
 }
 
 func (s *recordingApprovals) Put(_ context.Context, a endorsement.Approval) error {
@@ -39,6 +40,19 @@ func (s *recordingApprovals) Put(_ context.Context, a endorsement.Approval) erro
 	}
 	s.puts = append(s.puts, a)
 	return nil
+}
+
+func (s *recordingApprovals) TakeApproval(_ context.Context, tenant string, ek [sha256.Size]byte) (*endorsement.Approval, error) {
+	if s.takeErr != nil {
+		return nil, s.takeErr
+	}
+	for i, a := range s.puts {
+		if a.Tenant == tenant && a.EKSHA256 == ek {
+			s.puts = append(s.puts[:i], s.puts[i+1:]...)
+			return &a, nil
+		}
+	}
+	return nil, endorsement.ErrNoApproval
 }
 
 var endorsementApprovedAt = time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC)

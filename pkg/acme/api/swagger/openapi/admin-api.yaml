@@ -603,6 +603,12 @@ paths:
         permission acme_endorsements:approve, which xkms registers in
         go-qrdb's IAM registry and grants to Admin; acme_eab:create does not
         reach it.
+
+        A host may register hooks that are asked before the approval is
+        stored. A denied approval is not stored and answers 403 with the
+        problem type urn:trusted-ca:error:endorsement-denied and the host's
+        reason; a hook that fails answers 500 and nothing is stored. A stored
+        approval is audited as ENDORSEMENT_APPROVED, naming the approver.
       operationId: approveTenantEndorsement
       parameters:
         - $ref: '#/components/parameters/TenantIdParam'

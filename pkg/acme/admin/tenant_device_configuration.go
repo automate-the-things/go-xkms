@@ -15,11 +15,13 @@ package admin
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 
@@ -47,6 +49,9 @@ const problemDeviceConfigurationNotFound = "urn:trusted-ca:error:not-found"
 type DeviceConfigurationStore interface {
 	Put(ctx context.Context, cfg *deviceconfig.DeviceConfiguration) error
 	Delete(ctx context.Context, tenantID string, id uint64) error
+	// Lookup returns the configuration tenantID holds for the EK and MAC, or
+	// deviceconfig.ErrNoConfiguration.
+	Lookup(ctx context.Context, tenantID string, ekPub crypto.PublicKey, mac net.HardwareAddr) (*deviceconfig.DeviceConfiguration, error)
 }
 
 var _ DeviceConfigurationStore = (*deviceconfig.Store)(nil)
