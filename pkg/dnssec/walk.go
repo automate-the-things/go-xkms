@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,11 +155,13 @@ func cnameAt(res *walkResult, name string) *dns.CNAME {
 }
 
 // walk asks the root's servers for qname and qtype and follows each
-// referral to the zone whose server answers. A server that answers for a
-// zone and for a zone below it answers across the cut between them with no
-// referral, so before an answer is taken the walk looks for such a cut
-// (hiddenCut) and, when it finds one, asks again from the lower zone: every
-// zone cut down to the answer is in the result.
+// referral to the zone whose server answers. A server that serves a zone and
+// a zone below it answers, or refers, across the cut between them, so before
+// a response is taken the walk looks for such a cut (hiddenCut) and, when it
+// finds one, asks again from the lower zone: every zone cut down to the
+// answer is in the result. The search covers the names above a referral's
+// child zone, and the names down to the name asked for an answer; for DS,
+// which the parent side of a cut answers, the names above the name asked.
 func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype uint16) (*walkResult, error) {
 	cut := zoneCut{zone: ".", servers: w.roots}
 	var cuts []zoneCut
@@ -168,11 +171,19 @@ func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype 
 		if err != nil {
 			return nil, err
 		}
-		var next *zoneCut
-		if child != "" {
-			next = &zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}
-		} else if next, err = w.hiddenCut(ctx, st, cut, qname); err != nil {
+		last := qname
+		switch {
+		case child != "":
+			last = parentName(child)
+		case qtype == dns.TypeDS:
+			last = parentName(qname)
+		}
+		next, err := w.hiddenCut(ctx, st, cut, last)
+		if err != nil {
 			return nil, err
+		}
+		if next == nil && child != "" {
+			next = &zoneCut{zone: child, servers: referralServers(msg, cut.zone, child)}
 		}
 		if next == nil {
 			return &walkResult{
@@ -191,14 +202,25 @@ func (w *walker) walk(ctx context.Context, st *lookupState, qname string, qtype 
 	}
 }
 
-// hiddenCut looks for a zone cut between cut.zone and qname that the servers
-// of cut answered across. It asks those servers for the NS records of each
-// name below cut.zone, from the highest down to qname: a referral is a cut,
-// and so is an authoritative answer holding the NS records of the name
-// itself, the apex of a zone the same servers serve. A name error ends the
-// search, as no name exists below it. It returns nil when there is no cut.
-func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, qname string) (*zoneCut, error) {
-	labels := dns.SplitDomainName(qname)
+// parentName returns the name one label above name; the root's is the root.
+func parentName(name string) string {
+	i, end := dns.NextLabel(name, 0)
+	if end || i >= len(name) {
+		return "."
+	}
+	return name[i:]
+}
+
+// hiddenCut looks for a zone cut below cut.zone, at or above last, that the
+// servers of cut answered or referred across. It asks those servers for the
+// NS records of each name below cut.zone, from the highest down to last: a
+// referral is a cut, and so is an authoritative answer holding the NS
+// records of the name itself, the apex of a zone the same servers serve. The
+// servers of such a zone are the servers of cut, which answered for it,
+// then those its NS records name. A name error ends the search, as no name
+// exists below it. It returns nil when there is no cut.
+func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, last string) (*zoneCut, error) {
+	labels := dns.SplitDomainName(last)
 	for n := dns.CountLabel(cut.zone) + 1; n <= len(labels); n++ {
 		name := dns.Fqdn(strings.Join(labels[len(labels)-n:], "."))
 		msg, child, err := w.queryZone(ctx, st, cut, name, dns.TypeNS)
@@ -212,11 +234,22 @@ func (w *walker) hiddenCut(ctx context.Context, st *lookupState, cut zoneCut, qn
 			return nil, nil
 		}
 		if apex := recordsAt(msg, name, dns.TypeNS); len(apex) > 0 {
-			servers := referralServers(&dns.Msg{Ns: apex, Extra: msg.Extra}, cut.zone, name)
-			return &zoneCut{zone: name, servers: servers}, nil
+			named := referralServers(&dns.Msg{Ns: apex, Extra: msg.Extra}, cut.zone, name)
+			return &zoneCut{zone: name, servers: mergeServers(cut.servers, named)}, nil
 		}
 	}
 	return nil, nil
+}
+
+// mergeServers returns first, then each server of then not named in first.
+func mergeServers(first, then []nameServer) []nameServer {
+	out := append([]nameServer(nil), first...)
+	for _, s := range then {
+		if !slices.ContainsFunc(first, func(f nameServer) bool { return f.name == s.name }) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // recordsAt returns the answer's records of qtype at name, class IN.
@@ -298,7 +331,8 @@ func (w *walker) queryZone(ctx context.Context, st *lookupState, cut zoneCut, qn
 
 // classify reads one server's response for zone: an authoritative answer
 // (child is empty), or a referral to child, a zone strictly below zone at or
-// above qname. Any other response is an error and the next server is tried.
+// above qname (strictly above it when qtype is DS). Any other response is an
+// error and the next server is tried.
 func classify(msg *dns.Msg, zone, qname string, qtype uint16) (string, error) {
 	if !msg.Response {
 		return "", errors.New("the message is not a response")
@@ -315,7 +349,9 @@ func classify(msg *dns.Msg, zone, qname string, qtype uint16) (string, error) {
 		return "", fmt.Errorf("the server answered %s", dns.RcodeToString[msg.Rcode])
 	}
 	if msg.Rcode == dns.RcodeSuccess && len(msg.Answer) == 0 {
-		if child := referralZone(msg, zone, qname); child != "" {
+		// The DS records of a zone are its parent's: a referral to the
+		// zone asked for its own DS records leads to the side that has none.
+		if child := referralZone(msg, zone, qname); child != "" && (qtype != dns.TypeDS || child != qname) {
 			return child, nil
 		}
 	}
