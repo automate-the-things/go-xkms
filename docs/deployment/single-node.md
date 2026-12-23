@@ -30,12 +30,12 @@ For the FIPS build, download the two binaries with `-fips` at the end of the nam
 
 <!-- run: install -->
 ```bash
-sha256sum --ignore-missing -c checksums.txt
-bash install.sh
+sha256sum --ignore-missing -c checksums.txt && bash install.sh
 ```
 
-This installs `xkmsd` and `xkmsctl` in `/usr/bin`, the service unit, the `xkms` user, the empty data directory
-`/var/lib/xkms` and the configuration `/etc/xkms/xkmsd.yaml`. A configuration that is already there is kept.
+Nothing is installed when a file fails its checksum: download that file again. The script installs `xkmsd` and
+`xkmsctl` in `/usr/bin`, the service unit, the `xkms` user, the empty data directory `/var/lib/xkms` and the
+configuration `/etc/xkms/xkmsd.yaml`. A configuration that is already there is kept.
 
 ## 3. Choose the barrier
 
