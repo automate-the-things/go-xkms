@@ -56,6 +56,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
@@ -3061,6 +3062,9 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
+	if err := s.adoptTLSServerKey(request.KeyAttributes, keystoreType); err != nil {
+		return err
+	}
 
 	// Store the issued cert in the backend's cert storage so that
 	// ca.TLSCertificate() → keyStore.GetTLSCertificate() can find it.
@@ -3074,6 +3078,25 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	}
 
 	s.logger.Info("TLS server certificate issued", "cn", serverCN)
+	return nil
+}
+
+// adoptTLSServerKey writes back the lost metadata record of the key attrs
+// names, for which the TLS server certificate was just issued. A remote key
+// service keeps that key through a wipe of the data directory and issuance
+// finds it there by name, but the TLS certificate is loaded through the
+// record: without it the server would present its bootstrap certificate for
+// good (go-xkms#3061). A key with a record, and a backend that cannot adopt
+// keys, are left alone.
+func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType types.StoreType) error {
+	adopter, ok := s.backends[string(keystoreType)].(types.KeyAdopter)
+	if !ok || attrs == nil {
+		return nil
+	}
+	if err := adopter.AdoptKey(s.ctx, attrs); err != nil &&
+		!errors.Is(err, backendpkg.ErrNotSupported) && !errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return &ErrTLSCertOp{Operation: "adopt TLS server key", Err: err}
+	}
 	return nil
 }
 

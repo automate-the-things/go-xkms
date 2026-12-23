@@ -54,6 +54,7 @@ func (s *Server) initAWSKMSBackend() error {
 		Endpoint:        s.config.Backends.AWSKMS.Endpoint,
 		KeyID:           s.config.Backends.AWSKMS.KeyID,
 		KeyStorage:      storage,
+		CertStorage:     storage,
 		Leases:          leases,
 	})
 	if err != nil {
