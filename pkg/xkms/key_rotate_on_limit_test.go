@@ -257,7 +257,6 @@ func TestRotateOnLimit_OnSafetyLevelReportsEachRiseOnce(t *testing.T) {
 	require.Error(t, err, "at the limit")
 }
 
-
 // hookedBackend serves provider in place of its backend's key provider.
 type hookedBackend struct {
 	Backend
@@ -362,7 +361,6 @@ func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
 	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical}, got["aead"], "70% -> 96%")
 	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical, keypolicy.LevelExceeded}, got["chacha"], "70% -> 100%")
 }
-
 
 // Saving a rotation policy keeps the due mark a use left, unless the
 // operator names another time or stops automatic rotation: a client that
