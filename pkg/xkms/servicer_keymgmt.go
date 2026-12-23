@@ -1207,6 +1207,9 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	if err != nil || !due {
 		return done, err
 	}
+	if s.rotationJudged != nil {
+		s.rotationJudged(keyID)
+	}
 	// A key another subsystem names exactly, or one with a certificate,
 	// which stays on the version it certifies, is skipped with the reason
 	// RotateScopeKeys gives: a new version would not be used, and retention
