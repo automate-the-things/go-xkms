@@ -269,6 +269,9 @@ var (
 
 	// ErrCreateTenantFailed is the sentinel error "failed to create tenant".
 	ErrCreateTenantFailed = errors.New("failed to create tenant")
+	// ErrReadAdminCertFailed reports a tenant create whose --admin-cert file
+	// could not be read.
+	ErrReadAdminCertFailed = errors.New("failed to read the first admin certificate")
 
 	// ErrCreateUserFailed is the sentinel error "failed to create user".
 	ErrCreateUserFailed = errors.New("failed to create user")
@@ -622,6 +625,9 @@ var (
 
 	// ErrInvalidKeyType is the sentinel error "invalid key type".
 	ErrInvalidKeyType = errors.New("invalid key type")
+
+	// ErrInvalidValidityDays is the sentinel error "--validity must be between 0 and 106751 days".
+	ErrInvalidValidityDays = errors.New("--validity must be between 0 and 106751 days")
 
 	// ErrInvalidMessageHex is the sentinel error "invalid message hex".
 	ErrInvalidMessageHex = errors.New("invalid message hex")

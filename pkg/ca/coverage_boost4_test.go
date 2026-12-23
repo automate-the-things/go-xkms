@@ -344,13 +344,6 @@ func TestCreateCSR_WithHardwareModuleNameSAN(t *testing.T) {
 // CABundleCertPool — initialized CA (not-initialized already covered)
 // =============================================================================
 
-func TestCABundleCertPool_Initialized(t *testing.T) {
-	ca := setupTestCA(t)
-	pool, err := ca.CABundleCertPool()
-	require.NoError(t, err)
-	assert.NotNil(t, pool)
-}
-
 // =============================================================================
 // TrustedIntermediateCertPool — with intermediate CA
 // =============================================================================

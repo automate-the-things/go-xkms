@@ -17,14 +17,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 )
 
-// shareMCPServer answers device.share, device.unshare and device.sync the
-// way pkg/api/mcp does, decoding params into the server's own types and
-// answering sync with the server's own result; a share or unshare of
+// shareMCPServer answers the ShareDevice, UnshareDevice and SyncDevices
+// tools go-qrdb derives, decoding each request and answering sync with the
+// server's device records; a share or unshare of
 // "denied", and every sync while denySync is set, is refused with the
 // permission-denied envelope.
 type shareMCPServer struct {
@@ -41,19 +45,18 @@ func (m *shareMCPServer) start(t *testing.T, got *deviceCalls) *Transport {
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: d}
-		case "device.share", "device.unshare":
-			var p xkmsmcp.ShareDeviceParams
-			if err := json.Unmarshal(req.Params, &p); err != nil {
+		case "ShareDevice", "UnshareDevice":
+			var p pb.ShareDeviceRequest
+			if err := protoParams(req, &p); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error(), Envelope: qrdbsdk.MCPCodeInvalidArgument}
 			}
-			if p.ID == "denied" {
+			if p.GetId() == "denied" {
 				return jsonrpcResponse{ErrorText: "device:share required", Envelope: qrdbsdk.MCPCodePermissionDenied}
 			}
-			d, _ := json.Marshal(xkmsmcp.ShareDeviceResult(p))
-			return jsonrpcResponse{Result: d}
-		case "device.sync":
-			var p xkmsmcp.SyncDevicesParams
-			if err := json.Unmarshal(req.Params, &p); err != nil {
+			return protoResult(&pb.ShareDeviceResponse{Id: p.GetId(), Subject: p.GetSubject()})
+		case "SyncDevices":
+			var p pb.SyncDevicesRequest
+			if err := protoParams(req, &p); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error(), Envelope: qrdbsdk.MCPCodeInvalidArgument}
 			}
 			m.mu.Lock()
@@ -61,12 +64,22 @@ func (m *shareMCPServer) start(t *testing.T, got *deviceCalls) *Transport {
 			if m.denySync {
 				return jsonrpcResponse{ErrorText: "device:sync required", Envelope: qrdbsdk.MCPCodePermissionDenied}
 			}
-			devices := m.devices
-			if devices == nil {
-				devices = []*devicereg.Device{}
+			out := &pb.SyncDevicesResponse{}
+			for _, dev := range m.devices {
+				rec := &pb.DeviceRecord{
+					Id: dev.ID, Name: dev.Name, IdentityKey: dev.IdentityKey,
+					AttestationProtocolVersion: int64(dev.AttestationProtocolVersion),
+					PairedAt:                   timestamppb.New(dev.PairedAt), PairedBy: dev.PairedBy,
+				}
+				if dev.RevokedAt != nil {
+					rec.RevokedAt = timestamppb.New(*dev.RevokedAt)
+				}
+				for _, sh := range dev.Shares {
+					rec.Shares = append(rec.Shares, &pb.DeviceShare{Subject: sh.Subject, SharedAt: timestamppb.New(sh.SharedAt), SharedBy: sh.SharedBy})
+				}
+				out.Devices = append(out.Devices, rec)
 			}
-			d, _ := json.Marshal(xkmsmcp.SyncDevicesResult{Devices: devices})
-			return jsonrpcResponse{Result: d}
+			return protoResult(out)
 		}
 		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
 	})
@@ -85,14 +98,16 @@ func TestShareDevice_SendsServerParams(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, tr.ShareDevice(ctx, "phone-1", "alice@example.com"))
-	var sent xkmsmcp.ShareDeviceParams
-	require.NoError(t, json.Unmarshal(mustCall(t, got, "device.share"), &sent))
-	assert.Equal(t, xkmsmcp.ShareDeviceParams{ID: "phone-1", Subject: "alice@example.com"}, sent)
+	var sent pb.ShareDeviceRequest
+	require.NoError(t, protojson.Unmarshal(mustCall(t, got, "ShareDevice"), &sent))
+	assert.Equal(t, "phone-1", sent.GetId())
+	assert.Equal(t, "alice@example.com", sent.GetSubject())
 
 	require.NoError(t, tr.UnshareDevice(ctx, "phone-2", "bob@example.com"))
-	sent = xkmsmcp.ShareDeviceParams{}
-	require.NoError(t, json.Unmarshal(mustCall(t, got, "device.unshare"), &sent))
-	assert.Equal(t, xkmsmcp.ShareDeviceParams{ID: "phone-2", Subject: "bob@example.com"}, sent)
+	sent.Reset()
+	require.NoError(t, protojson.Unmarshal(mustCall(t, got, "UnshareDevice"), &sent))
+	assert.Equal(t, "phone-2", sent.GetId())
+	assert.Equal(t, "bob@example.com", sent.GetSubject())
 
 	for _, call := range []func(context.Context, string, string) error{tr.ShareDevice, tr.UnshareDevice} {
 		err := call(ctx, "denied", "alice@example.com")

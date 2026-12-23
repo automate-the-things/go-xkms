@@ -207,7 +207,7 @@ REST (`pkg/api/rest/handlers_attestation_appraisal.go`), gRPC
 (`pkg/api/mcp/handlers_attestation_appraisal.go`). Each delegates to
 `XKMSService`, which takes the tenant from the caller's identity, and maps
 errors through `apierrors.AttestationAppraisalClassOf`
-(`pkg/api/apierrors/tables.go:384`).
+(`pkg/api/apierrors/tables.go:411`).
 
 Invariants:
 
@@ -280,7 +280,7 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 - in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
 
 One table, `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:333`), classifies these errors for gRPC, MCP
+(`pkg/api/apierrors/tables.go:335`), classifies these errors for gRPC, MCP
 and REST.
 
 Tests:

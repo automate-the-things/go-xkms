@@ -410,7 +410,8 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:97-174`) is
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Admin holds all but
-  `roles:create`/`roles:update`/`roles:delete`; Operator and Auditor each hold
+  `roles:delete` (go-qrdb v0.58.5 places `roles:create`/`roles:update` on
+  Admin, capped by its rule that a grantor grants only what it holds); Operator and Auditor each hold
   a subset of the read/list permissions (qrdb's placement, not restated by
   xkms). `cmd/xkmsd/admin_authz_test.go` walks the published router
   and pins all three properties against a first-boot-seeded node.
@@ -985,12 +986,15 @@ its record selects. Nothing else the leaf says is believed until then.
 
 | Path | Record | The leaf is anchored when | Attested SPKI |
 |---|---|---|---|
-| raw key | `DeviceIDKey` | its SubjectPublicKeyInfo is byte-equal to the provisioned key (`ErrAttestedKeyMismatch`) **and** its ECDSA-SHA256 signature verifies under that key (`ErrAliasSignatureInvalid`) | the provisioned key |
+| raw key | `DeviceIDKey` | its ECDSA-SHA256 signature verifies under the provisioned key, and it carries either that key (a self-signed alias; another signer is `ErrAliasSignatureInvalid`) or another ECDSA P-256 key, the alias key the DeviceID key certified (the two-tier chain `CN=DeviceID` over `CN=Alias`, #2673; a signature that does not verify is `ErrAttestedKeyMismatch`) | the leaf's key: the provisioned key, or the alias key |
 | endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the DeviceID certificate's key |
 
-On the raw-key path neither check is enough alone: a leaf can copy the
+On the raw-key path the signature is the anchor: a leaf can copy the
 registered key and forge its measurements, and `dice.Verify` does not check a
-leaf's signature when it is given no roots. On the endorsement path an empty
+leaf's signature when it is given no roots. The record needs nothing more for
+the two-tier chain, and the evidence carries only the alias: the DeviceID
+certificate above it is not sent and not read, since the provisioned key is what
+vouches for the alias key (`rawKeyAnchor`, `registry.go`). On the endorsement path an empty
 `dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls back to
 the raw-key path. Because the attested SPKI there is the DeviceID certificate's
 key, finalization accepts only a CSR for that key, and the alias must carry it
@@ -1011,7 +1015,7 @@ answered as `incorrectResponse`.
 | the leaf carries no readable UEID | the identity error |
 | the resolver returns an error, including no record | the resolver's error (`ErrDeviceNotProvisioned` for no record) |
 | the record is malformed | `ErrProvisioningRecordInvalid` |
-| raw key: another key, or a signature that does not verify | `ErrAttestedKeyMismatch`, `ErrAliasSignatureInvalid` |
+| raw key: another key the provisioned key did not sign, or a key other than ECDSA P-256; the provisioned key signed by another | `ErrAttestedKeyMismatch`, `ErrAliasSignatureInvalid` |
 | endorsement: no `dice_roots`, another UEID, or no chain to the roots | `ErrNoTrustAnchors`, `ErrDeviceEndorsementInvalid` |
 | at finalization: the record is gone, or its key is no longer `AttestedSPKI` | the resolver's error, `ErrAttestedKeyMismatch` |
 
