@@ -46,6 +46,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
@@ -57,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -332,6 +334,10 @@ type Server struct {
 	// tenantCAKeys is the tenant login CA key factory wired into the node
 	// (nil when it is not); the tenant service is wrapped to provision it.
 	tenantCAKeys *tenantCAKeyFactory
+	// caKeyService is the one tenant CA key service (TenantCAKeys), built
+	// once and shared by ACME, the tenant admin service and XKMSService.
+	caKeyService     *backendkms.Service
+	caKeyServiceOnce sync.Once
 
 	// nodeSealEnabled indicates the qrdb node's barrier is engaged:
 	// Datastore.Mode=="standalone" && Barrier.Enabled. When true, the node
@@ -372,6 +378,11 @@ type Server struct {
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
 	// TrustedCA is not the cluster CA (see trustedCAIsClusterCA).
 	clusterCAKeyProvider *clustercapkg.KeyProvider
+
+	// headSignerProvider signs verifiable-log checkpoints with the key of
+	// the CA s.CA() returns; built with the node (tlogHeadSignerOptions),
+	// it answers *tlog.CAUnboundError until initializeCA sets the CA.
+	headSignerProvider *tlog.HeadSignerProvider
 
 	// tenantService is the node's go-qrdb TenantService, built over the
 	// node's barrier registry with the node seal strategy injected. It owns the
@@ -1218,6 +1229,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		s.wirePeerEvidenceCollector(svc)
 		s.wireDEKStatus(svc)
+		svc.SetTenantCAKeys(s.TenantCAKeys())
 		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
@@ -2042,23 +2054,22 @@ func (s *Server) QRDBUserStore() *auth.QRDBUserStore {
 	if s.qrdbNode == nil {
 		return auth.NewQRDBUserStore(s.qrdbClient.Users())
 	}
-	return auth.NewQRDBServiceUserStore(nodeCertUsers{node: s.qrdbNode})
+	return auth.NewNodeServiceUserStore(nodeCertUsers(s.qrdbNode))
 }
 
-// nodeCertUsers resolves certificates through the embedded node's user
-// service, read at each lookup: the node publishes the service only once it
-// has completed boot, which a sealed node does after it is unsealed.
-type nodeCertUsers struct {
-	node *qrdbnode.Node
-}
-
-// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
-func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
-	users := n.node.UserService()
-	if users == nil {
-		return nil, ErrQRDBNodeNotServing
+// nodeCertUsers returns the embedded node's user service, read at each
+// lookup: the node publishes the service only once it has completed boot,
+// which a sealed node does after it is unsealed. A lookup before then fails
+// with ErrQRDBNodeNotServing. A module host passes the same function as
+// rest.HostConfig.CertUserService.
+func nodeCertUsers(node *qrdbnode.Node) func() auth.CertUserResolver {
+	return func() auth.CertUserResolver {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
-	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
 // ceremonyUsers returns the function giving the tenant-confined user
@@ -2632,6 +2643,27 @@ func (s *Server) initializeHealth() error {
 	return nil
 }
 
+// transparencyLog returns the appender the CA writes its transparency-log
+// entries through: the node's verifiable logs of the system tenant, signed
+// by the CA key headSignerProvider resolves. It is nil, and the CA appends
+// nothing, when the node has no verifiable-log service (built without
+// qrdb_vlog) or no head signer.
+func (s *Server) transparencyLog() tlog.Appender {
+	if s.qrdbClient == nil || s.qrdbNode == nil || s.headSignerProvider == nil {
+		return nil
+	}
+	if svcs := s.qrdbNode.Services(); svcs == nil || svcs.Log == nil {
+		return nil
+	}
+	return tlog.NewNodeAppender(s.qrdbClient, tlog.NodeAppenderConfig{
+		Tenant: qrdbsdk.SystemTenantID,
+		Keys:   s.headSignerProvider,
+		// The CA's log writes are xkms's own, as its storage is: they run
+		// as the node's service principal.
+		Context: s.qrdbNode.ServiceContext,
+	})
+}
+
 // initializeCA creates and initializes a Certificate Authority from config.
 // If config.CA is nil, the CA is not configured and initialization is skipped.
 // On first startup (no existing CA data), Init() creates new root/intermediate certificates.
@@ -2714,13 +2746,17 @@ func (s *Server) initializeCA() error {
 		Storage:         s.caStorage,
 		BackendForStore: backendForStore,
 		AuditLogger:     s.auditLogger,
+		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
-		// Internal opt-out, never set from configuration: no node has a
-		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and BuildCA warns so on s.logger (#2661).
-		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes this opt-out.
+		// Internal opt-out, never set from configuration: the CA's
+		// fail-closed IssuanceLog (#2661) is not connected to the node's
+		// verifiable log yet, so BuildCA warns on s.logger. The node log
+		// above (TransparencyLog) receives the cert-issued, revoked and
+		// image-signed entries; it turns itself off, and issuance goes on,
+		// for a CA key no log checkpoint can be signed with. Connecting it
+		// as the IssuanceLog, which refuses an issuance it cannot log,
+		// removes this opt-out.
 		UnloggedIssuance: true,
 	})
 	if err != nil {
@@ -2731,9 +2767,14 @@ func (s *Server) initializeCA() error {
 
 	// The node was built before the CA, whose stores live in it: bind the
 	// TrustedCA as go-qrdb's cluster CA (Key A) now.
-	if s.clusterCAKeyProvider != nil {
-		if err := s.clusterCAKeyProvider.Bind(trustedCA); err != nil {
-			return &ErrCAInit{Operation: "bind cluster CA", Err: err}
+	if err := s.bindCAProviders(trustedCA); err != nil {
+		return err
+	}
+	// The CA's own certificates issued before the log could sign are
+	// logged now that the head signer is bound, not at the next issuance.
+	if flusher, ok := trustedCA.(interface{ FlushDeferredIssuance(context.Context) error }); ok {
+		if err := flusher.FlushDeferredIssuance(s.ctx); err != nil {
+			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
 

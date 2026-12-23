@@ -16,7 +16,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 func newPeerGateAnchorRoot(t *testing.T, cn string) *x509.Certificate {
@@ -57,7 +57,7 @@ func TestAttestedCallerGate_ReadsTheLiveTrustRootStore(t *testing.T) {
 	_, err = source(t.Context())
 	require.Error(t, err, "until the store opens the gate stays undecided")
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	idevid := newPeerGateAnchorRoot(t, "idevid issuer")

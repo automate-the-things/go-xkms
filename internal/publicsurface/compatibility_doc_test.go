@@ -542,7 +542,11 @@ func TestCompatibilityDoc_XkmsdMountedRoutes(t *testing.T) {
 		"the ACME admin plane `/admin/...`",
 		"the admin web UI under `"+ui+"`",
 		"`"+delivery+"`",
+		"`cmd/xkmsd/testdata/xkmsd-routes.golden`",
 		"`TestCompatibilityDoc_XkmsdMountedRoutes`")
+	if _, err := os.Stat("../../cmd/xkmsd/testdata/xkmsd-routes.golden"); err != nil {
+		t.Errorf("the xkmsd route golden the routes row names is missing: %v", err)
+	}
 }
 
 // TestCompatibilityDoc_TPMEventLogFormat holds the event log entry to the
