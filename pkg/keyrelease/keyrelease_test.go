@@ -2089,6 +2089,104 @@ func TestReleaseKeyAuditRunsOutsideTheKeyLock(t *testing.T) {
 	assert.Equal(t, uint64(1), got.OperationCounts[keypolicy.OpReleaseKey])
 }
 
+// heldNonces and heldRecords hold the first call they get until release is
+// closed, as a store that does not answer does, and serve every other.
+type heldNonces struct {
+	Nonces
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.Nonces.Consume(tenant, caller, keyID, nonce)
+}
+
+type heldRecords struct {
+	*memRecords
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldRecords) CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.memRecords.CompareAndPut(ctx, tenant, expected, next)
+}
+
+// A nonce or record store that does not answer one release delays no other,
+// not even one of the same key, which shares every lock the first takes.
+// The held release decided on the record as it was before the other
+// counted its use, so its own guarded write refuses it and one use is
+// stored.
+func TestReleaseKey_StoresRunOutsideTheKeyLock(t *testing.T) {
+	for _, store := range []string{"nonces", "records"} {
+		t.Run(store, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			f.records.strict = true
+			seed, _ := f.request(t)
+			swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+			require.NoError(t, err)
+			require.True(t, swapped)
+
+			first, held, release := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+			first <- struct{}{}
+			var nonces Nonces = f.nonces
+			var records Records = f.records
+			if store == "nonces" {
+				nonces = heldNonces{f.nonces, first, held, release}
+			} else {
+				records = heldRecords{f.records, first, held, release}
+			}
+			r, err := NewReleaser(testRegistry(t), nonces, records, f.sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			// Both releases share the caller's record.
+			req, _ := f.request(t)
+			req.Record = f.records.load(t, testTenant, testKeyID)
+			other, _ := f.request(t)
+			other.Record = req.Record
+			errs, done := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := r.ReleaseKey(ctx, req)
+				errs <- err
+			}()
+			<-held
+			go func() {
+				_, err := r.ReleaseKey(ctx, other)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.NoError(t, err, "the other release is taken while the store holds the first")
+			case <-time.After(10 * time.Second):
+				close(release)
+				t.Fatal("the other release waited on the held store")
+			}
+
+			close(release)
+			require.ErrorIs(t, <-errs, ErrReleaseNotPermitted, "the record changed since the first release read it")
+			got := f.records.load(t, testTenant, testKeyID)
+			assert.Equal(t, uint64(1), got.Usage.Uses, "one release stored one use")
+			assert.Equal(t, uint64(1), other.Record.Usage.Uses, "the caller's record is the stored one")
+			_, err = f.nonces.Consume(testTenant, testCaller, testKeyID, req.Nonce)
+			assert.ErrorIs(t, err, ErrReleaseNonceInvalid, "the refused release used its nonce up")
+		})
+	}
+}
+
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
 	f := newFixture(t)
 	req, _ := f.request(t)
