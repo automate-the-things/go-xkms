@@ -28,25 +28,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
-	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
-
-// frostBackendKeyStore is a test xkms.Backend whose KeyProvider() returns a
-// real *frost.FrostBackend, which is how the xkms service resolves
-// the FROST provider out of the registered backends.
-type frostBackendKeyStore struct {
-	*xkmsmocks.MockKeyStore
-	provider types.KeyProvider
-}
-
-func (f *frostBackendKeyStore) KeyProvider() types.KeyProvider {
-	return f.provider
-}
 
 // frostSecretBackend is an in-memory types.SealingKeyProvider that "seals"
 // FROST secret shares by prefixing them with a fixed marker, mirroring the
@@ -169,11 +158,12 @@ func setupFrostXKMS(t *testing.T) *xkms.XKMSService {
 	xkms.Reset()
 	t.Cleanup(func() { xkms.Reset() })
 
-	ks := &frostBackendKeyStore{
-		MockKeyStore: xkmsmocks.NewMockKeyStore(),
-		provider:     be,
-	}
+	// A real keystore over the FROST provider: a signing round is a key
+	// use the shared gate resolves and audits, so the key must be found.
+	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
+	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"frost": ks},
 		DefaultBackend: "frost",
 	}))

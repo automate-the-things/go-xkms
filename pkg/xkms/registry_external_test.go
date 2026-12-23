@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -114,6 +115,7 @@ func TestRegisterExternalBackend_EndToEnd(t *testing.T) {
 	// Initialize is a no-op once the service is up; start from a clean one.
 	Reset()
 	require.NoError(t, AutoInitialize(&AutoConfig{
+		KeyUseAudit:    audittest.Discard{},
 		DefaultBackend: string(name),
 		BackendConfigs: map[BackendType]map[string]interface{}{
 			name: {"device": "/dev/ttyACM0"},

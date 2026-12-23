@@ -573,10 +573,6 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 	if err != nil {
 		return nil, frostKeyError(err)
 	}
-	if err := s.admitFrostSign(ctx, req); err != nil {
-		return nil, err
-	}
-
 	nonces := &frost.NoncePackage{
 		ParticipantID: meta.ParticipantID,
 		SessionID:     req.SessionID,
@@ -590,9 +586,18 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 			BindingCommitment: req.BindingCommitment,
 		},
 	}
-	share, err = be.SignRound(storageKeyID, req.Message, nonces, req.Commitments)
+	// The round runs inside the key gate, after its event is written: a
+	// round whose use cannot be recorded produces no share.
+	err = s.admitFrostSign(ctx, req, func() error {
+		var signErr error
+		share, signErr = be.SignRound(storageKeyID, req.Message, nonces, req.Commitments)
+		if signErr != nil {
+			return frostKeyError(signErr)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, frostKeyError(err)
+		return nil, err
 	}
 	return share, nil
 }
@@ -602,17 +607,16 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 // reports it and the key's access policy applies. A literal versioned ID
 // such as "group--v2" is charged to its parent's record, as FrostDeleteKey
 // guards it.
-func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundRequest) error {
-	if s.keyPolicies.load() == nil {
-		return nil
-	}
+func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundRequest, run func() error) error {
 	name, _, err := s.frostBackendNamed()
 	if err != nil {
 		return err
 	}
-	keyID := req.KeyID
-	if base, _, ok := keyversion.Parse(keyID); ok {
-		keyID = base
+	// The event names the share version the round signs with: the one a
+	// literal versioned ID names, else the key's current version.
+	keyID, requested := req.KeyID, uint32(0)
+	if base, n, ok := keyversion.Parse(keyID); ok {
+		keyID, requested = base, n
 	}
 	tenantID, err := frostTenant(ctx)
 	if err != nil {
@@ -627,7 +631,12 @@ func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundReq
 	if err != nil {
 		return err
 	}
-	return s.admitKey(ctx, k, keypolicy.OpSign, uint64(len(req.Message)))
+	k.bindLiteralShare(requested)
+	// With no policy store the round is an implicit allow, audited the
+	// same way: a missing or failing sink refuses it.
+	return s.admitKeyRun(ctx, k, keypolicy.OpSign, keyUse{requested: requested}, func() (string, error) {
+		return "", run()
+	}, uint64(len(req.Message)))
 }
 
 // FrostAggregate combines signature shares into the group signature of the

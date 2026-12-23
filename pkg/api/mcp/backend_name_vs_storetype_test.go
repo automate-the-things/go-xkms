@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -57,6 +58,7 @@ func tokenABackendServer(t *testing.T) *Server {
 	}
 
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": build(),
 			"token-a":  build(),

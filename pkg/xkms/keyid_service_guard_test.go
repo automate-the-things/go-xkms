@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -145,6 +146,7 @@ func TestXKMSServiceGenerateKey_RefusesSeparatorInKeyID(t *testing.T) {
 
 	software := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": software},
 		DefaultBackend: "software",
 	}))

@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
@@ -74,6 +76,7 @@ func setupFrostService(t *testing.T) *XKMSService {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"frost": frostBackend, "software": softwareBackend},
 		DefaultBackend: "software",
 	}))
@@ -296,6 +299,64 @@ func TestFrostService_ThresholdSignatureWithinTenant(t *testing.T) {
 
 	_, err = svc.FrostVerify(identityCtx(frostTenantB), "k", message, agg.Signature)
 	assert.ErrorIs(t, err, ErrKeyNotFound, "another tenant cannot verify against tenant A's group key")
+}
+
+// TestFrostService_SignRoundIsAuditedWithoutAPolicyStore pins that a signing
+// round with no policy store wired is an implicit allow that still passes
+// the key-use gate: it writes one event naming the share version, and a
+// failing sink refuses the round before any share is produced.
+func TestFrostService_SignRoundIsAuditedWithoutAPolicyStore(t *testing.T) {
+	svc := setupFrostService(t)
+	require.Nil(t, svc.keyPolicies.load())
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	ctx := identityCtx(frostTenantA)
+	message := []byte("audited round")
+
+	dealt, err := svc.FrostGenerateKey(ctx, &FrostGenerateKeyRequest{KeyID: "audited", Threshold: 2, Total: 3, DealerMode: true})
+	require.NoError(t, err)
+	p1, p2 := dealt.Packages[0], dealt.Packages[1]
+	frostImport(t, svc, ctx, "audited", p1)
+	n1, err := svc.FrostGenerateNonces(ctx, "audited")
+	require.NoError(t, err)
+	frostImport(t, svc, ctx, "audited", p2)
+	n2, err := svc.FrostGenerateNonces(ctx, "audited")
+	require.NoError(t, err)
+	commitments := []*frost.Commitment{
+		{ParticipantID: n1.ParticipantID, Commitments: n1.Commitments},
+		{ParticipantID: n2.ParticipantID, Commitments: n2.Commitments},
+	}
+	round := func(n *frost.NoncePackage) (*frost.SignatureShare, error) {
+		return svc.FrostSignRound(ctx, &FrostSignRoundRequest{
+			KeyID: "audited", Message: message, SessionID: n.SessionID,
+			HidingNonce: n.Nonces.HidingNonce, BindingNonce: n.Nonces.BindingNonce,
+			HidingCommitment: n.Commitments.HidingCommitment, BindingCommitment: n.Commitments.BindingCommitment,
+			Commitments: commitments,
+		})
+	}
+
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: assert.AnError})
+	share, err := round(n2)
+	require.ErrorIs(t, err, assert.AnError, "a round whose use cannot be recorded is refused")
+	assert.Nil(t, share)
+	svc.SetKeyUseAuditLogger(nil)
+	share, err = round(n2)
+	require.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
+	assert.Nil(t, share)
+
+	svc.SetKeyUseAuditLogger(rec)
+	share, err = round(n2)
+	require.NoError(t, err, "the refused rounds consumed no nonce")
+	require.NotNil(t, share)
+	var events []*audit.Event
+	for _, ev := range rec.Events() {
+		if ev.Action == KeyUseAuditAction && ev.ResourceID == "audited" {
+			events = append(events, ev)
+		}
+	}
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, "1", events[0].Details["version"], "the event names the share version the round signed with")
 }
 
 func TestFrostService_ValidationRefusals(t *testing.T) {

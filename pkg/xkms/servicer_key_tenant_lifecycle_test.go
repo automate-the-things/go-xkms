@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -152,6 +153,7 @@ func TestExportKey_NamesTheMissingHalf(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"plain": newMockKeyStore("plain")},
 		DefaultBackend: "plain",
 	}))
@@ -181,6 +183,7 @@ func TestCopyKey_NamesTheMissingHalf(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"plain":    newMockKeyStore("plain"),

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
@@ -58,6 +59,7 @@ func newProvisionFixture(t *testing.T, token string) *provisionFixture {
 		t.Fatal(err)
 	}
 	svc.SetPKCS11StateStore(state)
+	svc.SetKeyUseAuditLogger(audittest.Discard{})
 	client, err := embedded.New(svc)
 	if err != nil {
 		t.Fatal(err)

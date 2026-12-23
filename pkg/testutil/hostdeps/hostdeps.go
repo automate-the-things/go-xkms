@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -56,6 +57,7 @@ func NewService(t *testing.T) *xkms.XKMSService {
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{BackendName: backend},
 		DefaultBackend: BackendName,
+		KeyUseAudit:    audittest.Discard{},
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
