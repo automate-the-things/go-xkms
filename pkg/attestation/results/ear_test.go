@@ -292,6 +292,10 @@ func TestVerifyEAR_Refusals(t *testing.T) {
 		{"no issuer", func(e *EAR) { e.Issuer = "" }, "issuer"},
 		{"another issuer", func(e *EAR) { e.Issuer = "other-verifier" }, "issuer"},
 		{"no submodule", func(e *EAR) { e.Submods = nil }, "no submodule"},
+		{"no issue time", func(e *EAR) { e.IssuedAt = 0 }, "no issue time"},
+		{"negative issue time", func(e *EAR) { e.IssuedAt = -1 }, "no issue time"},
+		{"expiry at the issue time", func(e *EAR) { e.ExpiresAt = e.IssuedAt }, "not after its issue time"},
+		{"expiry before the issue time", func(e *EAR) { e.ExpiresAt = e.IssuedAt - 1 }, "not after its issue time"},
 		{"no nonce", func(e *EAR) { dice0(e, func(a *EARAppraisal) { a.Nonce = "" }) }, "no nonce"},
 		{"no ueid", func(e *EAR) { dice0(e, func(a *EARAppraisal) { a.Ueid = "" }) }, "no ueid"},
 		{"status above the vector", func(e *EAR) {
@@ -344,6 +348,78 @@ func TestVerifyEAR_Refusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// signClaims signs the claims of ear, after change, as an EAR. It works on
+// the JSON object, so a claim can be absent or null.
+func signClaims(t *testing.T, key *ecdsa.PrivateKey, ear *EAR, change func(claims, submod map[string]any)) string {
+	t.Helper()
+	encoded, err := json.Marshal(ear)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(&claims); err != nil {
+		t.Fatal(err)
+	}
+	change(claims, claims["submods"].(map[string]any)[EARSubmodDICE].(map[string]any))
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := signTyped(key, jose.ES256, EARMediaType, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// TestVerifyEAR_MissingClaims: an EAR whose iat is absent or null is
+// refused.
+func TestVerifyEAR_MissingClaims(t *testing.T) {
+	iss, key := newIssuer(t)
+	keys := []crypto.PublicKey{&key.PublicKey}
+	valid, _, err := iss.IssueDICE("acme", tfwEvidence(dice.HardwareAppraisal{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the nonce is wanted, so an absent vector reaches the status check.
+	want := earWant()
+	want.Ueid = nil
+	unchanged := signClaims(t, key, valid, func(_, _ map[string]any) {})
+	if _, err := VerifyEAR(unchanged, keys, es256, fixedAt.Add(time.Minute), want); err != nil {
+		t.Fatalf("the unchanged EAR: %v", err)
+	}
+	for _, tc := range []struct {
+		claim    string
+		inSubmod bool
+		reason   string
+	}{
+		{"iat", false, "no issue time"},
+	} {
+		for form, change := range map[string]func(m map[string]any){
+			"absent": func(m map[string]any) { delete(m, tc.claim) },
+			"null":   func(m map[string]any) { m[tc.claim] = nil },
+		} {
+			t.Run(form+" "+tc.claim, func(t *testing.T) {
+				token := signClaims(t, key, valid, func(claims, submod map[string]any) {
+					m := claims
+					if tc.inSubmod {
+						m = submod
+					}
+					if _, ok := m[tc.claim]; !ok {
+						t.Fatalf("the EAR has no claim %s to change", tc.claim)
+					}
+					change(m)
+				})
+				if ear, err := VerifyEAR(token, keys, es256, fixedAt.Add(time.Minute), want); ear != nil || !errors.Is(err, ErrInvalidResult) || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("VerifyEAR = %+v, %v, want ErrInvalidResult for %q", ear, err, tc.reason)
+				}
+			})
+		}
+	}
 }
 
 // TestVerifyEAR_Expected: the EARs of two devices name their device and

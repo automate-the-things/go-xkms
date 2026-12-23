@@ -314,7 +314,8 @@ version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
 
 `results.VerifyEAR` checks an EAR under the one of the Verifier's keys its
 `kid` names (an EAR without a `kid` is refused), its type, profile, validity
-and verifier id, and compares it with what the relying party expects
+(both `iat` and `exp` are required, and `exp` must be after `iat`) and
+verifier id, and compares it with what the relying party expects
 (`results.EARExpected`): the issuer and the tenant, both required, and the
 nonce it sent, the device's UEID, or both. At least one of the two is
 required. Each submodule must match them. When the relying party expects a

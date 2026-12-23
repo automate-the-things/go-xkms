@@ -269,8 +269,8 @@ func xkmsVersion(bi *debug.BuildInfo) string {
 }
 
 // VerifyEAR checks token as VerifyWithKeys does, as an EAR: of type
-// EARMediaType, with a kid, the EAR profile, a verifier id, the issuer and
-// tenant want names, at least one submodule and, in each, the nonce and ueid
+// EARMediaType, with a kid, the EAR profile, an iat after 1970, an exp after
+// the iat, a verifier id, the issuer and tenant want names, at least one submodule and, in each, the nonce and ueid
 // want names, an affirming instance-identity claim when want names a ueid, a
 // status that is its vector's worst claim, and a crypto tier the Verifier
 // knows exactly when it makes a hardware claim. A want without
@@ -300,6 +300,12 @@ func verifyEAR(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time, 
 	}
 	if ear.Profile != EARProfile {
 		return nil, fmt.Errorf("%w: eat_profile %q is not %q", ErrInvalidResult, ear.Profile, EARProfile)
+	}
+	if ear.IssuedAt <= 0 {
+		return nil, fmt.Errorf("%w: no issue time", ErrInvalidResult)
+	}
+	if ear.ExpiresAt <= ear.IssuedAt {
+		return nil, fmt.Errorf("%w: its expiry is not after its issue time", ErrInvalidResult)
 	}
 	t := now.Unix()
 	if t >= ear.ExpiresAt {
