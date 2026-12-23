@@ -790,7 +790,6 @@ func TestTenantCAKeyFactory_FactoriesMakeOneKey(t *testing.T) {
 	}
 }
 
-
 // shortTenantLoginCAProvenanceWait shortens how long adoption waits for
 // another pass's provenance, so a test reaches the wait's end quickly.
 func shortTenantLoginCAProvenanceWait(t *testing.T) {
