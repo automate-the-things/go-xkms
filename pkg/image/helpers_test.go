@@ -430,6 +430,37 @@ func (r *testRegistry) seedImage(t *testing.T, repository, tag string) (string, 
 	return r.host() + "/" + repository + ":" + tag, digest
 }
 
+// testArtifactType is the artifactType of the artifacts seedArtifact stores.
+const testArtifactType = "application/vnd.example.plugin.v1+json"
+
+// seedArtifact stores a one-layer OCI artifact, a manifest with an
+// artifactType and the empty config, as repository:tag and returns its
+// reference and manifest digest.
+func (r *testRegistry) seedArtifact(t *testing.T, repository, tag string) (string, string) {
+	t.Helper()
+	layer := []byte("package " + repository + ":" + tag)
+	r.mu.Lock()
+	r.blobs[repository+"@"+sha256Digest(emptyJSON)] = emptyJSON
+	r.blobs[repository+"@"+sha256Digest(layer)] = layer
+	r.mu.Unlock()
+
+	body, err := json.Marshal(Manifest{
+		SchemaVersion: 2,
+		MediaType:     MediaTypeOCIManifest,
+		ArtifactType:  testArtifactType,
+		Config:        emptyDescriptor(),
+		Layers: []Descriptor{{
+			MediaType: "application/vnd.example.plugin.layer.v1.tar+gzip",
+			Digest:    sha256Digest(layer),
+			Size:      int64(len(layer)),
+		}},
+	})
+	require.NoError(t, err)
+	digest, _, err := r.putManifest(repository, tag, MediaTypeOCIManifest, body)
+	require.NoError(t, err)
+	return r.host() + "/" + repository + ":" + tag, digest
+}
+
 // manifest returns the manifest stored under repository and reference.
 func (r *testRegistry) manifest(repository, reference string) (storedManifest, bool) {
 	r.mu.Lock()
