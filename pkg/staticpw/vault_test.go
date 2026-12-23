@@ -78,7 +78,6 @@ func storedTexts(t *testing.T, stores *testutil.TenantStores, tenantID string) [
 	return texts
 }
 
-
 // minProbeLen is the shortest plaintext a stored-text probe may search for.
 // storedTexts lowercases sealed values, whose base64 ciphertext is random:
 // a 4-letter probe such as "bank" turns up in it about once in 2000 runs
