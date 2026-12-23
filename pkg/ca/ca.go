@@ -367,6 +367,14 @@ type CA struct {
 	// crlMu serializes CRL generation so each CRL number is read and persisted as one step.
 	crlMu sync.Mutex
 
+	// issueLocks serialises key acquisition and certificate publication
+	// under a name with revocation cleanup under the same name (see
+	// issuance_lock.go). It is shared by every CA in the process over the
+	// same certificate and revocation stores; read it through
+	// issuanceGuard, which resolves it on first use.
+	issueLocks     *issuanceLocks
+	issueLocksOnce sync.Once
+
 	// fetchClient downloads the PKI objects certificate extensions point at
 	// (AIA caIssuers certificates, CRL distribution points). nil in
 	// production, which uses the address-filtered pkiFetchClient (see
@@ -2695,7 +2703,16 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 			return nil, err
 		}
 	}
+	// The bound key's lock is held from this check through publication and
+	// the issued-key record, so a revocation cleanup of the key's other
+	// certificates either finishes first or sees this certificate as a user.
 	if opts != nil && opts.BoundKey != nil {
+		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, keyLockKey(opts.BoundKey.CN))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		ctx = lockedCtx
 		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
 			return nil, err
 		}
@@ -3042,18 +3059,89 @@ func (ca *CA) issueSignedSpec(
 	// common name is a user or node name scoped to its cluster, which another
 	// tenant's cluster may share, so it is never stored by name either: one
 	// tenant's certificate would replace another's.
-	if (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) && !isClusterScopedNameProfile(spec.Profile) {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+	//
+	// The record of the keystore key the certificate certifies is written
+	// before the certificate becomes visible under its name, and both under
+	// the issuance lock of that name: a revocation of the new certificate,
+	// which takes the same lock, always reads the record. A certificate for
+	// a caller-bound keystore key is recorded as a user of that key, so a
+	// revocation cleanup of another certificate keeps the key.
+	var keyRecord *types.KeyAttributes
+	if opts != nil {
+		keyRecord = opts.issuedKey
+		if keyRecord == nil {
+			keyRecord = opts.BoundKey
 		}
 	}
-
+	publish := (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) && !isClusterScopedNameProfile(spec.Profile)
+	if publish {
+		// Publication under the name waits for a revocation cleanup of the
+		// same name; an issuance that already holds the name lock goes on.
+		_, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	// Record the issuing tenant so a later revoke request can be refused for
 	// a caller bound to a different tenant (go-xkms#1229). This is the single
 	// recording site for both direct CSR signing and keypair issuance --
-	// IssueCertificateWithProfile routes through this method.
+	// IssueCertificateWithProfile routes through this method. It is written
+	// before the certificate becomes visible, so no published certificate is
+	// ever without its tenant.
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err
+	}
+	// A publication that fails hands the caller no certificate, so the
+	// tenant record written for it is removed again: no tenant is left on
+	// record as the owner of a certificate nobody received.
+	rollbackTenant := func(pubErr error) error {
+		if delErr := ca.deleteCertTenant(ctx, cert.SerialNumber); delErr != nil {
+			return errors.Join(pubErr, delErr)
+		}
+		return pubErr
+	}
+	// A record written ahead of publication is pending until the certificate
+	// is stored: a stop between the writes, or a record write that commits
+	// and then fails, leaves no false user of the key.
+	callerManaged := opts != nil && opts.issuedKey == nil
+	if keyRecord != nil {
+		if err := ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, publish, cert.RawSubjectPublicKeyInfo); err != nil {
+			return nil, rollbackTenant(err)
+		}
+	}
+	// Once the certificate is stored its record is no longer pending. A
+	// failure to clear the flag leaves the certificate published: a pending
+	// record whose certificate is stored still counts as a user of the key.
+	clearPending := func() {
+		if keyRecord != nil {
+			_ = ca.writeIssuedKeyRecord(ctx, cert.SerialNumber, keyRecord, callerManaged, false, cert.RawSubjectPublicKeyInfo)
+		}
+	}
+	if publish {
+		if err := ca.certStore.StoreCertificate(cert); err != nil {
+			storeErr := &errs.Wrapped{Msg: "failed to store certificate", Err: err}
+			// A store error does not show the certificate absent: a write
+			// that committed before failing leaves it published. The records
+			// are removed only once a read shows it is not stored; a stored
+			// certificate is published and keeps them, and an unreadable
+			// store leaves them in place rather than orphan a certificate.
+			stored, readErr := ca.storedCertificate(certstore.CertificateKey(cert))
+			if readErr != nil {
+				return nil, errors.Join(storeErr, readErr)
+			}
+			if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
+				clearPending()
+				return cert, nil
+			}
+			if keyRecord != nil {
+				if delErr := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); delErr != nil {
+					return nil, rollbackTenant(errors.Join(storeErr, delErr))
+				}
+			}
+			return nil, rollbackTenant(storeErr)
+		}
+		clearPending()
 	}
 
 	return cert, nil
@@ -3116,6 +3204,15 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		return nil, err
 	}
 
+	// Hold the name and the key from the existence check until the issued
+	// key is recorded, so a revocation cleanup under the same name or key
+	// waits for this issuance and then sees what it published.
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(request.Subject.CommonName), keyLockKey(issuanceKeyCN(request)))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	// Check if certificate already exists
 	exists, err := ca.certStore.GetCertificate(request.Subject.CommonName)
 	if err == nil && exists != nil {
@@ -3151,6 +3248,20 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		ExtraExtensions:   request.ExtraExtensions,
 		resolvedProfile:   resolvedProfile,
 	}
+	// Record the exact KeyAttributes the CA generated or resolved for this
+	// certificate's key, keyed by its serial number, so a later
+	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
+	// this key instead of reconstructing incomplete attributes from the
+	// certificate alone (go-xkms#751). The publication step writes the
+	// record before the certificate becomes visible. Skipped when the caller
+	// supplied an external Signer: CreateCSR never touched ca.keyStore for
+	// that request, so there is no CA-held key to record.
+	if request.Signer == nil {
+		if request.KeyAttributes == nil {
+			return nil, ErrInvalidKeyAttributes
+		}
+		opts.issuedKey = request.KeyAttributes
+	}
 
 	// Sign the CSR, forwarding the originating request so the profile sees the
 	// caller's full issuance context.
@@ -3161,19 +3272,6 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		// already hold the same key for a certificate it stored, and a
 		// retry of this one reuses it.
 		return nil, err
-	}
-
-	// Record the exact KeyAttributes the CA generated or resolved for this
-	// certificate's key, keyed by its serial number, so a later
-	// RevokeCert(..., RevokeOptions{DeleteKeys: true}) can delete precisely
-	// this key instead of reconstructing incomplete attributes from the
-	// certificate alone (go-xkms#751). Skipped when the caller supplied an
-	// external Signer: CreateCSR never touched ca.keyStore for that request,
-	// so there is no CA-held key to record.
-	if request.Signer == nil {
-		if err := ca.recordIssuedKey(ctx, cert.SerialNumber, request.KeyAttributes); err != nil {
-			return nil, err
-		}
 	}
 
 	// Build response
@@ -3215,6 +3313,11 @@ func (ca *CA) IssueCertificateForKey(ctx context.Context, request *CertificateRe
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(request.Subject.CommonName))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	// The SANs travel on the sign options alone: signVerifiedCSR appends them
 	// to the request's own, so naming them on both would list each twice.

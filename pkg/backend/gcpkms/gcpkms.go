@@ -858,6 +858,12 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// is rotated later.
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		// A key with no enabled version is told apart as Delete tells it:
+		// backend.ErrKeyDestroyed when every version is destroyed or
+		// scheduled for destruction, the original error otherwise.
+		if errors.Is(err, ErrNoUsableVersion) {
+			return nil, b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return nil, err
 	}
 
