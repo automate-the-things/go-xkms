@@ -489,6 +489,11 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     # Debian's openssh-client owns /etc/ssh/ssh_config and stays the fallback
     # at /usr/bin/ssh*; the PKCS#11 interop tests run the source build.
     openssh-client \
+    # Java's SunPKCS11 provider with keytool and jarsigner, and apksigner,
+    # for the Android signing interop suite
+    # (integration-test-pkcs11-android-signing).
+    default-jdk-headless \
+    apksigner \
     # TPM2 tools and libraries
     swtpm \
     swtpm-tools \
