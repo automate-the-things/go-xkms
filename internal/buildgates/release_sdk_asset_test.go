@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ type releaseSDKStep struct {
 	Uses             string            `yaml:"uses"`
 	Run              string            `yaml:"run"`
 	WorkingDirectory string            `yaml:"working-directory"`
+	Env              map[string]string `yaml:"env"`
 	With             map[string]string `yaml:"with"`
 }
 
@@ -175,6 +177,55 @@ func TestReproducibleJobsTakeTheDockerRunner(t *testing.T) {
 	const want = `${{ github.server_url == 'https://github.com' && needs.preflight.outputs.runner_docker || '"bigdisk"' }}`
 	if got := job.With["runner"]; got != want {
 		t.Errorf("%s job %s runner = %q, want %q", ciWorkflow, releaseCompareJob, got, want)
+	}
+}
+
+// reproVersionRead is the only way a reproducible.yml step may read VERSION:
+// the caller's version wins over the file.
+var reproVersionRead = regexp.MustCompile(`version=\$\{RELEASE_VERSION:-\$\(<(\.\./\.\./)?VERSION\)\}`)
+
+// reproVersionWord finds any other mention of the VERSION file or variable
+// (NODE_VERSION and RELEASE_VERSION are other words).
+var reproVersionWord = regexp.MustCompile(`\bVERSION\b`)
+
+// TestReproducibleBuildsTheReleasedVersion: a per-push tag is ahead of the
+// VERSION file, and the release uploads the assets by the tag's version. So
+// release.yml names the version, and no step of reproducible.yml reads the
+// file without that override. The version reaches the shell through env, never
+// as an expression inside a script.
+func TestReproducibleBuildsTheReleasedVersion(t *testing.T) {
+	_, release := readReleaseSDKWorkflow(t)
+	if got, want := release[releaseCompareJob].With["version"], "${{ needs.create-release.outputs.version }}"; got != want {
+		t.Errorf("%s job %s version = %q, want %q", releaseSDKWorkflow, releaseCompareJob, got, want)
+	}
+
+	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	for name, job := range jobs {
+		reads := 0
+		for _, s := range job.Steps {
+			if strings.Contains(s.Run, "inputs.version") {
+				t.Errorf("%s job %s step %q expands the version input inside its script", reproducibleWorkflow, name, s.Name)
+			}
+			n := len(reproVersionRead.FindAllString(s.Run, -1))
+			reads += n
+			if n > 0 && s.Env["RELEASE_VERSION"] != "${{ inputs.version }}" {
+				t.Errorf("%s job %s step %q does not take RELEASE_VERSION from the version input", reproducibleWorkflow, name, s.Name)
+			}
+			rest := reproVersionRead.ReplaceAllString(s.Run, "")
+			rest = strings.ReplaceAll(rest, `--build-arg VERSION="$version"`, "")
+			if reproVersionWord.MatchString(rest) {
+				t.Errorf("%s job %s step %q uses VERSION without the RELEASE_VERSION override", reproducibleWorkflow, name, s.Name)
+			}
+		}
+		if reads != 1 {
+			t.Errorf("%s job %s reads the version %d times, want once", reproducibleWorkflow, name, reads)
+		}
+	}
+	if releaseSDKStepWith(jobs["reproducible-build"], `-e RELEASE_VERSION="$RELEASE_VERSION"`) == nil {
+		t.Errorf("%s does not hand RELEASE_VERSION to the build container", reproducibleWorkflow)
+	}
+	if releaseSDKStepWith(jobs[releaseSDKJob], `release-sdk-pack.sh" "$version"`) == nil {
+		t.Errorf("%s does not pack the SDK at the released version", reproducibleWorkflow)
 	}
 }
 

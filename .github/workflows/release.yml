@@ -385,6 +385,9 @@ jobs:
     uses: ./.github/workflows/reproducible.yml
     with:
       ref: ${{ needs.create-release.outputs.commit }}
+      # The tag names the version: on a per-push tag the VERSION file still
+      # names the last hand-cut release.
+      version: ${{ needs.create-release.outputs.version }}
       runner: '"ubuntu-latest"'
 
   publish-images:

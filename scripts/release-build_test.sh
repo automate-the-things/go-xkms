@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+unset RELEASE_VERSION
 version=$(<VERSION)
 commit=$(git rev-parse HEAD)
 build_date=$(date -u -d "@$(git log -1 --format=%ct)" +%Y-%m-%dT%H:%M:%SZ)
@@ -12,7 +13,7 @@ build_date=$(date -u -d "@$(git log -1 --format=%ct)" +%Y-%m-%dT%H:%M:%SZ)
 # The release container builds a checkout that another user owns. git refuses
 # such a repository unless it is a safe directory, so the script must name it
 # for its own git calls and leave the global configuration alone. A stub go
-# records the stamps: only the script's git calls are under test here.
+# records the stamps: only what the script passes to go is under test here.
 (
     mkdir "$tmp/bin"
     cat > "$tmp/bin/go" <<'STUB'
@@ -40,6 +41,19 @@ STUB
     [[ "$stamps" == *"-X main.BuildDate=$build_date "* ]]
     if [[ -s "$tmp/gitconfig" ]]; then
         echo "release-build.sh wrote to the global git configuration" >&2
+        exit 1
+    fi
+
+    # The VERSION file names the version, unless the caller does: a per-push
+    # release tag is ahead of it.
+    [[ "$stamps" == *"-X main.Version=$version "* ]]
+    override=99.98.97-alpha
+    [[ "$override" != "$version" ]]
+    : > "$STUB_GO_LOG"
+    RELEASE_VERSION=$override bash scripts/release-build.sh amd64 fips "$tmp/override"
+    stamps=$(<"$STUB_GO_LOG")
+    if [[ "$stamps" != *"-X main.Version=$override "* || "$stamps" == *"=$version "* ]]; then
+        echo "release-build.sh did not stamp RELEASE_VERSION in place of VERSION" >&2
         exit 1
     fi
 )
