@@ -1145,7 +1145,8 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          python3 .release-tools/scripts/release-image-sbom.py \
+          .release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+            python3 .release-tools/scripts/release-image-sbom.py \
             "${REGISTRY}/${IMAGE_NAME_SERVER}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-server-$V"
 
       - name: Hand over the unsigned server image SBOMs
@@ -1323,7 +1324,8 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          python3 .release-tools/scripts/release-image-sbom.py \
+          .release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+            python3 .release-tools/scripts/release-image-sbom.py \
             "${REGISTRY}/${IMAGE_NAME_CLI}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-cli-$V"
 
       - name: Hand over the unsigned cli image SBOMs

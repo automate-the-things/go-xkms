@@ -218,10 +218,14 @@ verify|verify-complete)
 esac
 """)
         uploader.chmod(0o700)
-        # Stands in for the scanner: the documents it leaves for its arguments.
+        # Stands in for the scanner: the documents it leaves for its arguments,
+        # after a first pull that fails for each image.
         (tools / "release-image-sbom.py").write_text("""
 import json, os, sys
 image, index_digest, trivy_digest, prefix = sys.argv[1:]
+if not os.path.exists("pulled-" + prefix):
+    open("pulled-" + prefix, "w").close()
+    sys.exit("the registry did not answer")
 assert trivy_digest == os.environ["TRIVY_DIGEST"] and trivy_digest
 assert image == "ghcr.io/owner/" + prefix.split("-" + os.environ["RELEASED"])[0], image
 for arch in ("amd64", "arm64"):
@@ -246,6 +250,10 @@ case "$6" in
 esac
 """.replace("$V", VERSION))
         docker.chmod(0o700)
+        # The retries' waits.
+        pause = binaries / "sleep"
+        pause.write_text("#!/bin/sh\n")
+        pause.chmod(0o700)
         key = self.work / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
                        check=True)
@@ -305,9 +313,6 @@ if [ ! -e called ]; then touch called; printf '{"Path": "half'; exit 1; fi
 printf '{"Directory": "%s"}' "$PWD"
 """)
         go.chmod(0o700)
-        pause = self.work / "bin/sleep"
-        pause.write_text("#!/bin/sh\n")
-        pause.chmod(0o700)
         for wanted, files in (("false", {}), ("true", {"root": self.work,
                                                        "sdk": self.work / "sdk/go"})):
             with self.subTest(SBOM_MODULES=wanted):
