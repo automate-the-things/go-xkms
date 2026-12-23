@@ -99,7 +99,7 @@ func (opts *SignerOpts) IsPSS() bool {
 // the provided pre-computed digest.
 func (opts *SignerOpts) GetDigest(precomputed []byte) ([]byte, error) {
 	if opts.BlobData != nil {
-		// For Ed25519 (hash == 0), return the blob data directly
+		// For Ed25519 and ML-DSA (hash == 0), return the blob data directly
 		if opts.Hash == 0 {
 			return opts.BlobData, nil
 		}
