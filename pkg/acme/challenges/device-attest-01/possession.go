@@ -124,6 +124,11 @@ var (
 	// (273) is not the one shape that carries the application evidence.
 	ErrPossessionMeasurementsShape = errors.New("device-attest-01: the measurements claim is not the application evidence shape")
 
+	// ErrPossessionApplicationEvidenceMismatch is a possession request whose
+	// application evidence is not the reference registered for the device,
+	// or a device registered without one.
+	ErrPossessionApplicationEvidenceMismatch = errors.New("device-attest-01: the possession request application evidence is not the device's registered reference")
+
 	// errPossessionEvidenceMismatch is returned by VerifyPossessionCSR when
 	// the request's application evidence is not the evidence of the alias
 	// certificate the challenge verified: finalization holds the alias's
@@ -332,6 +337,11 @@ func AssemblePossessionCSR(cri, signature []byte) ([]byte, error) {
 	if rest, err := asn1.Unmarshal(signature, &sig); err != nil || len(rest) != 0 {
 		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not a DER ECDSA-Sig-Value"}
 	}
+	// The decoder ignores elements past the struct's two inside the
+	// SEQUENCE; re-encoding holds the signature to exactly r and s.
+	if exact, err := asn1.Marshal(sig); err != nil || !bytes.Equal(exact, signature) {
+		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not exactly the two-integer ECDSA-Sig-Value"}
+	}
 
 	csr, err := asn1.Marshal(possessionCSR{
 		Info:      asn1.RawValue{FullBytes: cri},
@@ -415,17 +425,20 @@ func possessionClaims(extensions []pkix.Extension) (*dice.ClaimsSet, error) {
 	return nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "no UCCS evidence extension"}
 }
 
-// VerifyPossessionCSR runs the four finalize checks a DICE device's
+// VerifyPossessionCSR runs the five finalize checks a DICE device's
 // possession request must pass, each refusing with its own error:
 //
 //  1. the request signature verifies       ErrPossessionSignatureInvalid
 //  2. its key is the attested key           ErrPossessionKeyMismatch
 //  3. its nonce is this order's challenge   ErrPossessionNonceMismatch
 //  4. its identifiers are the order's       ErrPossessionIdentifierMismatch
+//  5. its application evidence is           ErrPossessionApplicationEvidenceMismatch
+//     applicationReference, the device's registered reference
+//     (VerifiedAttestation.ApplicationReference); nil is refused
 //
 // A request that is not the possession template at all is
 // ErrPossessionCSRMalformed, and none of the checks run.
-func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier) error {
+func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier, applicationReference []byte) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
 	}
@@ -458,6 +471,12 @@ func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, 
 			Err:    ErrPossessionIdentifierMismatch,
 			Detail: "the request names only " + request.Identifier().Type + " " + request.Identifier().Value,
 		}
+	}
+	// The reference is the device's registered one
+	// (VerifiedAttestation.ApplicationReference); nil or any other value
+	// that is not exactly the request's evidence is refused.
+	if subtle.ConstantTimeCompare(request.ApplicationEvidence, applicationReference) != 1 {
+		return ErrPossessionApplicationEvidenceMismatch
 	}
 	return nil
 }

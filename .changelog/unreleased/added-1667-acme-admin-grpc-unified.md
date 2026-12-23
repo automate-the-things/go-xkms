@@ -1,0 +1,1 @@
+- **xkmsd serves the ACME admin plane over gRPC on its unified mTLS listener.** `trustedca.admin.v1.AdminService` is registered by the admin module beside the `/admin` REST routes, answers `Unavailable` until the admin service is composed, and authorizes each RPC by its `qrdb.v1.permission` option through the same qrdb chain as the REST routes; no admin RPC is public.
