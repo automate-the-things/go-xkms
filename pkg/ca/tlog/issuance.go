@@ -76,7 +76,7 @@ const SystemTenant = qrdbsdk.SystemTenantID
 
 // IssuanceLog is the CA's transparency log (ca.IssuanceLog) on go-qrdb's
 // verifiable log: each AppendIssued appends one cert-issued entry, encoded
-// by EncodeIssuedEntry, to the log IssuanceLogName of the entry's tenant,
+// by encodeIssuedEntry, to the log IssuanceLogName of the entry's tenant,
 // under the CallContext bound to that tenant, creating the log on first
 // use. go-qrdb's logs are per tenant, so no tenant sees another's entries
 // (docs/plans/1601.md). go-qrdb keeps the log, its tree and its proofs.
@@ -84,8 +84,17 @@ type IssuanceLog struct {
 	vlog    VlogClient
 	callCtx CallContext
 
-	mu      sync.Mutex
-	created map[string]bool
+	// mu guards inits; each tenant's log is set up under its own
+	// tenantInit, so one tenant's first use never stalls another's appends.
+	mu    sync.Mutex
+	inits map[string]*tenantInit
+}
+
+// tenantInit is one tenant's log set-up: mu serializes its attempts, done
+// records that the log exists.
+type tenantInit struct {
+	mu   sync.Mutex
+	done bool
 }
 
 var _ ca.IssuanceLog = (*IssuanceLog)(nil)
@@ -100,7 +109,7 @@ func NewIssuanceLog(client VlogClient, callCtx CallContext) (*IssuanceLog, error
 	if callCtx == nil {
 		return nil, ErrNoCallContext
 	}
-	return &IssuanceLog{vlog: client, callCtx: callCtx, created: map[string]bool{}}, nil
+	return &IssuanceLog{vlog: client, callCtx: callCtx, inits: map[string]*tenantInit{}}, nil
 }
 
 // issuedEntryWire is the JSON body of a cert-issued log entry.
@@ -112,11 +121,11 @@ type issuedEntryWire struct {
 	Tenant            string `json:"tenant,omitempty"`
 }
 
-// EncodeIssuedEntry is the log entry body of e: a JSON object with the
+// encodeIssuedEntry is the log entry body of e: a JSON object with the
 // kind, the certificate's SHA-256 and the serial in lowercase hex, and the
 // profile and tenant when set. It refuses an entry that is not a complete
 // cert-issued entry.
-func EncodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
+func encodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: nil entry", ErrInvalidIssuedEntry)
 	}
@@ -139,7 +148,7 @@ func EncodeIssuedEntry(e *ca.IssuedEntry) ([]byte, error) {
 // CA refuses the issuance, when the entry is invalid, the log cannot be
 // created or the append is not confirmed.
 func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error {
-	body, err := EncodeIssuedEntry(e)
+	body, err := encodeIssuedEntry(e)
 	if err != nil {
 		return err
 	}
@@ -165,8 +174,15 @@ func (l *IssuanceLog) AppendIssued(ctx context.Context, e *ca.IssuedEntry) error
 // returned and retried on the next append.
 func (l *IssuanceLog) ensureLog(ctx context.Context, tenant string) error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.created[tenant] {
+	ti := l.inits[tenant]
+	if ti == nil {
+		ti = &tenantInit{}
+		l.inits[tenant] = ti
+	}
+	l.mu.Unlock()
+	ti.mu.Lock()
+	defer ti.mu.Unlock()
+	if ti.done {
 		return nil
 	}
 	exists, err := l.logExists(ctx)
@@ -181,7 +197,7 @@ func (l *IssuanceLog) ensureLog(ctx context.Context, tenant string) error {
 			}
 		}
 	}
-	l.created[tenant] = true
+	ti.done = true
 	return nil
 }
 
