@@ -86,6 +86,11 @@ var WithAttestationResultIssuer = appraisal.WithResultIssuer
 // each, and without them a submitted log proves no launch.
 var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
 
+// WithAttestationFormats sets the format registry whose entries' root
+// purposes are, beside reference-signer, the endorsement kinds the
+// appraiser stores; without it the shipped formats' root purposes are.
+var WithAttestationFormats = appraisal.WithFormats
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
@@ -381,6 +386,13 @@ var (
 	VerifyAttestationMeasurementLog    = appraisal.VerifyMeasurementLog
 	AttestationLaunchMeasurementRecord = appraisal.LaunchMeasurementRecord
 )
+
+// The launch log's evidence format: its name and the format registry entry
+// a host registers so an appraiser given its own registry
+// (WithAttestationFormats) still appraises the launch log.
+const AttestationLaunchLogFormat = appraisal.LaunchLogFormat
+
+var AttestationLaunchLogEntry = appraisal.LaunchLogEntry
 
 // Attestation results recording.
 type (
