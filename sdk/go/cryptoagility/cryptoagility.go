@@ -14,7 +14,9 @@
 // Package cryptoagility re-exports go-xkms's cryptographic agility names
 // for SDK consumers: the identifier and class tables, suite and hybrid
 // names, negotiation, the uses with their defaults, policies, the allowed
-// set, the strength table, and the registry mapping table. The implementation
+// set, the strength and hash output tables, the registry mapping table,
+// and the permit checks of new use, verification, key creation and RSA
+// modulus. The implementation
 // is pkg/cryptoagility.
 package cryptoagility
 
@@ -146,6 +148,16 @@ var (
 	Choose = pkgca.Choose
 	// Strength returns a name's security strength in bits.
 	Strength = pkgca.Strength
+	// ListsUse reports whether the operator or tenant policy lists a use.
+	ListsUse = pkgca.ListsUse
+	// Permit checks a name for new use against the policies of a use.
+	Permit = pkgca.Permit
+	// PermitVerify checks a name for verification against the policies of a
+	// use; a retired name verifies until its VerifyUntil date.
+	PermitVerify = pkgca.PermitVerify
+	// PermitAny checks that the policies of a use permit at least one name,
+	// as key creation does.
+	PermitAny = pkgca.PermitAny
 	// HashOutput returns the output in bits of the hash a name names.
 	HashOutput = pkgca.HashOutput
 	// RSAModulusPermitted reports whether an RSA modulus meets a use's

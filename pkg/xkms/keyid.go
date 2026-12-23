@@ -511,6 +511,8 @@ func backendTypeToStoreType(bt types.BackendType) types.StoreType {
 		return types.StoreFrost
 	case types.BackendTypePhone:
 		return types.StorePhone
+	case types.BackendTypeIMXEdgeLock:
+		return types.StoreIMXEdgeLock
 	default:
 		// A registered external backend's keys carry its own name as their
 		// store type (types.RegisterBackendType).

@@ -88,6 +88,16 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	if err != nil {
 		return nil, err
 	}
+	// The batch runs the current version's AEAD in its default mode, the
+	// one Encrypt checks, judged again under the record's lock on the
+	// version admission settles on; a refused batch counts no use.
+	permit := s.storedSecretCheck(ctx, "")
+	if err := permit(k); err != nil {
+		return nil, err
+	}
+	if testHookEncryptBeforeAdmit != nil {
+		testHookEncryptBeforeAdmit()
+	}
 	sizes := make([]uint64, len(req.Items))
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
@@ -127,7 +137,10 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 		}
 		return versions
 	}
-	if err := s.gateKeyItems(ctx, k, keypolicy.OpEncrypt, defaultMeter(k, keypolicy.OpEncrypt), selected, items, nil, run, nil, sizes...); err != nil {
+	// permit is judged again inside the decision, on the version admission
+	// settles on, before anything is charged: a refused batch counts no use.
+	known := &keyUse{inDecision: true, check: func(keyVersion) error { return permit(k) }}
+	if err := s.gateKeyItems(ctx, k, keypolicy.OpEncrypt, defaultMeter(k, keypolicy.OpEncrypt), selected, items, known, run, nil, sizes...); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -172,6 +185,10 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
+		return nil, err
+	}
+	// Each version is judged by its own AEAD, as Decrypt judges it.
+	if err := s.permitSomeDecryptVersion(ctx, k, ""); err != nil {
 		return nil, err
 	}
 	// Each ciphertext is one decryption, selecting its versions as decryptVersioned does.
@@ -226,7 +243,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 				Tag:            item.Tag,
 				GCMNonceMode:   item.GCMNonceMode,
 				KeyVersion:     item.KeyVersion,
-			})
+			}, s.permitDecryptVersion(ctx, ""))
 			if err != nil {
 				results[i].Error = err.Error()
 				// A recorded item keeps the event written before it ran.
