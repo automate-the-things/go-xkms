@@ -1635,7 +1635,6 @@ func judgeComponents(manifest *refvalue.Manifest, bank crypto.Hash, replay *boot
 	return absentCheck(AppraisalCheckBaseline, joinStages(uncovered))
 }
 
-
 // bankComponents returns the components of manifest's stage table that
 // carry a digest of bank, and names each stage entry that carries none. An
 // uncovered stage cannot be judged in bank, but it never stops the covered

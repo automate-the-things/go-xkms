@@ -401,7 +401,6 @@ func TestComponents_BothBanks(t *testing.T) {
 	})
 }
 
-
 // A table that covers every stage in SHA-256 and only some in SHA-384 is
 // judged in SHA-384 by the stages it covers: an event that differs from its
 // signed SHA-384 digest is forged and named, though another stage has no
