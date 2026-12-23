@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -13,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -53,6 +57,77 @@ func TestStartHostNode_RefusesMissingConfig(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrHostNodeConfigMissing), "got %v", err)
 	assert.Nil(t, hn)
+}
+
+func TestStartHostNode_RefusesBadModules(t *testing.T) {
+	tests := []struct {
+		name string
+		mods []qrdbserver.ServiceModule
+		want HostModuleError
+	}{
+		{"nil", []qrdbserver.ServiceModule{&fakeServiceModule{name: "a"}, nil},
+			HostModuleError{Index: 1, Reason: "module is nil"}},
+		{"unnamed", []qrdbserver.ServiceModule{&fakeServiceModule{}},
+			HostModuleError{Index: 0, Reason: "module has no name"}},
+		{"duplicate", []qrdbserver.ServiceModule{&fakeServiceModule{name: "a"}, &fakeServiceModule{name: "a"}},
+			HostModuleError{Index: 1, Name: "a", Reason: "name is already mounted"}},
+		{"the xkms module's name", []qrdbserver.ServiceModule{&fakeServiceModule{name: apimodule.ModuleName}},
+			HostModuleError{Index: 0, Name: apimodule.ModuleName, Reason: "name is already mounted"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hn, err := StartHostNode(HostNodeConfig{Config: &config.Config{}, Modules: tt.mods})
+			var modErr *HostModuleError
+			require.ErrorAs(t, err, &modErr)
+			assert.Equal(t, tt.want, *modErr)
+			assert.Contains(t, err.Error(), tt.want.Reason)
+			assert.Nil(t, hn)
+		})
+	}
+}
+
+// closeCountingLogger is a host's audit logger that counts its closes.
+type closeCountingLogger struct {
+	audittest.Recorder
+	closes atomic.Int32
+}
+
+func (l *closeCountingLogger) Close() error {
+	l.closes.Add(1)
+	return nil
+}
+
+// TestStartHostNode_HostAuditLogger proves the host's logger is the node's
+// and the services' one sink, and that Shutdown leaves it open.
+func TestStartHostNode_HostAuditLogger(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	bootCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	host := &closeCountingLogger{}
+	hn, err := StartHostNode(HostNodeConfig{Config: cfg, AuditLogger: host, BootContext: bootCtx})
+	require.NoError(t, err)
+	assert.Same(t, host, hn.Server.qrdbAuditSink, "the node's sink")
+	assert.Same(t, host, hn.Server.auditLogger, "the services' sink")
+	assert.NotEmpty(t, host.Records(), "boot is audited to the host's logger")
+
+	require.NoError(t, hn.Server.Shutdown())
+	assert.Zero(t, host.closes.Load(), "the host closes its own logger")
+}
+
+// TestInitializeAuditLogger_HostLoggerWithoutNode covers a server that hosts
+// no node: the host's logger is used and stays the host's.
+func TestInitializeAuditLogger_HostLoggerWithoutNode(t *testing.T) {
+	host := &closeCountingLogger{}
+	s := &Server{config: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
+	WithAuditLogger(host)(s)
+	require.NoError(t, s.initializeAuditLogger())
+	assert.Same(t, host, s.auditLogger)
+	assert.Nil(t, s.ownedAuditLogger, "Shutdown closes only an owned logger")
 }
 
 // hostNodeServerOptionFloor and hostNodeNodeOptionFloor are the go-qrdb
