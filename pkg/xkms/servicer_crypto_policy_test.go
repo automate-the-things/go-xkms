@@ -550,10 +550,6 @@ func TestCryptoPolicy_OperatorCannotRetireTheLogSignature(t *testing.T) {
 	}
 }
 
-// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
-// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
-// minimum modulus and a 128-bit minimum strength, which a key rated at the
-// smallest modulus (2048 bits) would miss.
 // TestCryptoPolicy_OperatorCannotLockOutATenantIssuer: with a P-256
 // service-wide CA and an Ed25519 tenant CA, retiring Ed25519 for the
 // certificate-issuer use is refused, as the tenant would be left with no
@@ -665,6 +661,10 @@ func TestCryptoPolicy_UnenumerableTenantIssuersRefuse(t *testing.T) {
 	assert.Contains(t, err.Error(), "tenant-nil")
 }
 
+// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
+// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
+// minimum modulus and a 128-bit minimum strength, which a key rated at the
+// smallest modulus (2048 bits) would miss.
 func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)
