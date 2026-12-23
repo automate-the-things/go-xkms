@@ -84,7 +84,7 @@ Paths are relative to `/api/v1`. The collection path has a trailing slash.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/tenants/` | List tenants |
+| GET | `/tenants/` | List tenants; `status` filters on `active`, `suspended` or `disabled`, 400 `INVALID_TENANT_STATUS` for any other value |
 | POST | `/tenants/` | Create a tenant |
 | GET | `/tenants/{id}` | Get a tenant |
 | PUT | `/tenants/{id}` | Update a tenant |

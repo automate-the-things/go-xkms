@@ -60,7 +60,7 @@ The sidebar (titled "Trusted CA") has these entries:
 | Accounts | Paginated ACME account list, filter by status |
 | CA Manager | Root CA status, each tenant's CA status, create tenant intermediate CAs |
 | Orders | Order list; open one for order detail |
-| Tenants | Tenant list; create a tenant with an ID and a name; open tenant detail |
+| Tenants | Tenant list, filtered by status (`active`, `suspended`, `disabled`) when you select one; create a tenant with an ID and a name; open tenant detail |
 | Audit Log | Paginated audit list with filters |
 | Connection | Read-only: the API base URL and the connection status |
 | Settings | Theme: Light, Dark or System |

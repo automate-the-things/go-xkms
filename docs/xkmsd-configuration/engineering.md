@@ -309,7 +309,7 @@ adds the CA's own bundle to that union, not in place of it
 empty or `none` `tls.client_auth` (`pkg/config/config.go:1671-1675`).
 `Config.Validate` also refuses `tls.enabled` with `tls.client_auth` none or
 unset when the auth chain accepts mTLS (`config.go:1659-1664`;
-`AuthConfig.usesMTLS`, `config.go:445`: type `mtls`, or a composite with
+`AuthConfig.usesMTLS`, `pkg/config/config.go:453`: type `mtls`, or a composite with
 `mtls` or the default methods; the `auth.mtls` flag alone does not count), so the administrator `xkmsd
 init` provisions is asked for its certificate; the shipped
 `configs/xkmsd.yaml` sets `client_auth: verify`. Pinned by

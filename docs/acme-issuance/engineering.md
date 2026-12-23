@@ -855,44 +855,45 @@ request: a PKCS#10 CertificationRequestInfo built from a fixed template whose
 inputs are the attested key, the alias certificate's claims set and one
 host-supplied value, `b = DICENonce(keyAuthorization)`, signed by the device
 and wrapped by the host
-(`pkg/acme/challenges/device-attest-01/possession.go:38-77`). The template is an
+(`pkg/acme/challenges/device-attest-01/possession.go:40-81`). The template is an
 empty subject, a P-256 key and one `extensionRequest` holding a critical
 `subjectAltName` with the `permanentIdentifier` otherName `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias claims
 `{10: b, 256: ueid, 273: measurements}`; the ADR's 365-byte vector pins it
-(`possession_test.go:126`). The ACME identifier type is `permanent-identifier`
-(`possession.go:85`).
-`bindDeviceAttestationKey` runs `VerifyPossessionCSR` for every `dice` record
-before `BindCSRKey` (`pkg/acme/server/handlers/device_attest.go:228-235`).
-`ParsePossessionCSR` (`possession.go:318`) refuses anything the template would
+(`possession_test.go:141`). The ACME identifier type is `permanent-identifier`
+(`possession.go:89`).
+`bindDeviceAttestationKey` runs `BindCSRKey` first, before it reads the registry,
+and then `VerifyPossessionCSR` for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:229-259`).
+`ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then five checks run, each its own `badCSR` cause:
 
 | Check | Error | Where |
 |---|---|---|
-| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:386` |
-| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:389` |
-| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:392` |
-| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
-| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:756` |
+| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:502` |
+| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:505` |
+| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:508` |
+| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:518` |
+| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:526` |
 
 The reference is the provisioning record's `ApplicationReference`
-(`anchors.go:114`), 32 bytes when set; a record carrying any other length is
-`ErrProvisioningRecordInvalid` (`registry.go:178`). The handler re-reads it from
-the registry before the checks (`VerifiedAttestation.ApplicationReference`,
-`registry.go:353`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:205`; called at `handlers/device_attest.go:229`). The reference
+(`anchors.go:120`), 32 bytes when set; a record carrying any other length is
+`ErrProvisioningRecordInvalid` (`registry.go:246`). The handler re-reads it from
+the registry before the checks (`VerifiedAttestation.ApplicationReferenceIn`,
+`registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:258`; called at `handlers/device_attest.go:247`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
 reference. There is no option to admit such a device. Tests:
-`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and
-`TestApplicationReference` (`registry_test.go:73`).
+`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
+`TestApplicationReference` (`registry_test.go:75`).
 
-`BindCSRKey` (`binding.go:153`) then refuses, as `ErrKeyBindingUnavailable`
+`BindCSRKey` (`binding.go:167`) refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
 registry vouched for at the challenge, and as `attestation.ErrKeyNotBound` a
 request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
-`binding.go:184`).
+`binding.go:198`).
 
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`, `registry.go:389`, called from
@@ -2538,19 +2539,19 @@ The detail behind the `acme-issuance` row of [SPEC.md](../SPEC.md).
 
 ### The possession request
 
-At finalize, trusted-firmware's xkms adapter, composed by go-quicbaas, assembles the possession request with `AssemblePossessionCSR` from the signature `Device.AttestCSR` returns and the device's alias certificate; go-trusted-platform reaches it only through go-quicbaas. The possession request (acme-device-attest-10 §5, its identifier the permanentIdentifier of §3.2) carries a UCCS claims set (TCG DICE Attestation Architecture r0.23 §6.1.4) of exactly eat_nonce 10, ueid 256 and measurements 273 (version 1; RFC 9711 §4.1, §4.2.1, §4.2.16), or exactly those and eat_profile 265 and submods 266 (version 2, dice-claims-set-v2; RFC 9711 §4.3.2, §4.2.18), and nothing else (`pkg/acme/challenges/device-attest-01/possession.go:50-67`, `possessionSet` `:311`). A version-2 set is checked with `dice.VerifyClaimsSetV2` (`pkg/attestation/dice/claims_v2.go:73`), and a request whose claims set is not the verified alias certificate's version, or whose eat_profile or submods differ from the alias's, is refused with `ErrPossessionClaimsMismatch` (`possession.go:133`, `matchAliasClaims` `:178`).
+At finalize, trusted-firmware's xkms adapter, composed by go-quicbaas, assembles the possession request with `AssemblePossessionCSR` from the signature `Device.AttestCSR` returns and the device's alias certificate; go-trusted-platform reaches it only through go-quicbaas. The possession request (acme-device-attest-10 §5, its identifier the permanentIdentifier of §3.2) carries a UCCS claims set (TCG DICE Attestation Architecture r0.23 §6.1.4) of exactly eat_nonce 10, ueid 256 and measurements 273 (version 1; RFC 9711 §4.1, §4.2.1, §4.2.16), or exactly those and eat_profile 265 and submods 266 (version 2, dice-claims-set-v2; RFC 9711 §4.3.2, §4.2.18), and nothing else (`pkg/acme/challenges/device-attest-01/possession.go:50-67`, `possessionSet` `:311`). A version-2 set is checked with `dice.VerifyClaimsSetV2` (`pkg/attestation/dice/claims_v2.go:75`), and a request whose claims set is not the verified alias certificate's version, or whose eat_profile or submods differ from the alias's, is refused with `ErrPossessionClaimsMismatch` (`possession.go:133`, `matchAliasClaims` `:178`).
 
 ### The measurements claim (273)
 
-trusted-firmware application evidence travels only inside 273, as one opaque 32-byte string in one fixed shape go-xkms owns: 273 is exactly one measurements-format `[258, bstr .cbor evidence CoSWID]` (258 is the CoAP content-format of CoSWID; §4.2.16 requires an evidence CoSWID), whose evidence (3) holds one file (17), fs-name (24) `"app"`, with hash (7) the hash-entry `[1 (sha-256), 32 bytes]`; those 32 bytes are the application evidence, opaque to go-xkms, and the server matches them against the registered reference. The tag-id, tag-version, software-name and entity (with the tag-creator role) are the producer's (RFC 9393 §2.3): they are checked for presence and CBOR type, never fixed to a value; the shape carries no other field, and 273 and its CoSWID are each in RFC 8949 core deterministic encoding. Device and server hold 273 to that shape in one parser: `possessionSet` (`possession.go:311`) hands it to `dice.ApplicationEvidence` (`pkg/attestation/dice/measurements.go:128`), which refuses, under `ErrPossessionMeasurementsShape` (`possession.go:128`), any other entry count, content-format, payload, file count, fs-name, hash algorithm or digest length, a missing or mistyped required field (`producerFields` `measurements.go:205`, `tagCreator` `:240`), any other field (`evidenceFile` `:291`) and any other encoding (`deterministic` `:165`); `ParsePossessionCSR` (`possession.go:430`) returns the 32 bytes as `PossessionRequest.ApplicationEvidence` (`:210`), and `TestPossessionMeasurementsShape` (`possession_test.go:489`) pins each refusal and accepts trusted-firmware's own CoSWID (`:619`).
+trusted-firmware application evidence travels only inside 273, as one opaque 32-byte string in one fixed shape go-xkms owns: 273 is exactly one measurements-format `[258, bstr .cbor evidence CoSWID]` (258 is the CoAP content-format of CoSWID; §4.2.16 requires an evidence CoSWID), whose evidence (3) holds one file (17), fs-name (24) `"app"`, with hash (7) the hash-entry `[1 (sha-256), 32 bytes]`; those 32 bytes are the application evidence, opaque to go-xkms, and the server matches them against the registered reference. The tag-id, tag-version, software-name and entity (with the tag-creator role) are the producer's (RFC 9393 §2.3): they are checked for presence and CBOR type, never fixed to a value; the shape carries no other field, and 273 and its CoSWID are each in RFC 8949 core deterministic encoding. Device and server hold 273 to that shape in one parser: `possessionSet` (`possession.go:311`) hands it to `dice.ApplicationEvidence` (`pkg/attestation/dice/measurements.go:128`), which refuses, under `ErrPossessionMeasurementsShape` (`possession.go:128`), any other entry count, content-format, payload, file count, fs-name, hash algorithm or digest length, a missing or mistyped required field (`producerFields` `measurements.go:248`, `tagCreator` `:283`), any other field (`evidenceFile` `:334`) and any other encoding (`deterministic` `:184`); `ParsePossessionCSR` (`possession.go:430`) returns the 32 bytes as `PossessionRequest.ApplicationEvidence` (`:210`), and `TestPossessionMeasurementsShape` (`possession_test.go:495`) pins each refusal and accepts trusted-firmware's own CoSWID (`:618`).
 
 ### The registered application reference
 
-At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:217`, `:230`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:205`), which refuses a device registered without one (`:210`) and a `ProvisionedDevice.ApplicationReference` (`anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`anchors.go:125`, `registry.go:195`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and `TestApplicationReference` (`registry_test.go:71`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
+At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:217`, `:247`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`anchors.go:125`, `registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and `TestApplicationReference` (`registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
 
 ### Wire contract
 
-The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:54`, `TestPossessionVector` `:137`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`possession_v2_test.go:57`, `:109`, `:138`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
+The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
 
 ### ACME client front ends
 
