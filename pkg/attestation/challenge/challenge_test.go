@@ -16,6 +16,7 @@ package challenge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -119,6 +120,46 @@ func newIssuer(t *testing.T, store Store, opts ...Option) *Issuer {
 	return issuer
 }
 
+// readBarrier holds the first readers of an unused nonce record until
+// all of them have read it, so each goes on to its compare-and-swap with
+// the unused record in hand.
+type readBarrier struct {
+	*memStore
+	readers int
+	release chan struct{}
+
+	mu     sync.Mutex
+	unused int
+}
+
+func (b *readBarrier) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	data, found, err := b.memStore.Get(ctx, key)
+	if err != nil || !found || !strings.Contains(key, nonceSegment) {
+		return data, found, err
+	}
+	var rec record
+	if json.Unmarshal(data, &rec) != nil || rec.Used {
+		return data, found, err
+	}
+	b.mu.Lock()
+	b.unused++
+	if b.unused == b.readers {
+		close(b.release)
+	}
+	waits := b.unused <= b.readers
+	b.mu.Unlock()
+	if waits {
+		<-b.release
+	}
+	return data, found, err
+}
+
+func (b *readBarrier) unusedReads() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unused
+}
+
 func TestNonce_UsedOnceAcrossTwoNodes(t *testing.T) {
 	ctx := context.Background()
 	store := newMemStore()
@@ -147,39 +188,32 @@ func TestNonce_UsedOnceAcrossTwoNodes(t *testing.T) {
 		}
 	}
 
-	// Used at the same time on both nodes: exactly one use succeeds.
+	// Used at the same time on both nodes: both read the unused record
+	// before either writes, so one compare-and-swap must lose. Exactly
+	// one use succeeds and the other is refused as used.
+	barrier := &readBarrier{memStore: store, readers: 2, release: make(chan struct{})}
+	racerA := newIssuer(t, barrier)
+	racerB := newIssuer(t, barrier)
+	// Issued past the barrier: Issue's cleanup reads records too.
 	nonce, err = nodeA.Issue(ctx, "tenant-a", caller)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	const tries = 16
-	var wg sync.WaitGroup
-	errs := make(chan error, tries)
-	for i := range tries {
-		node := nodeA
-		if i%2 == 1 {
-			node = nodeB
-		}
-		wg.Add(1)
+	errs := make(chan error, 2)
+	for _, node := range []*Issuer{racerA, racerB} {
 		go func() {
-			defer wg.Done()
 			_, err := node.Use(ctx, "tenant-a", caller, nonce.Value)
 			errs <- err
 		}()
 	}
-	wg.Wait()
-	close(errs)
-	succeeded := 0
-	for err := range errs {
-		switch {
-		case err == nil:
-			succeeded++
-		case !errors.Is(err, ErrNonceUsed):
-			t.Fatalf("concurrent Use: unexpected error %v", err)
-		}
+	first, second := <-errs, <-errs
+	if barrier.unusedReads() != 2 {
+		t.Fatalf("%d readers saw the unused record, want 2", barrier.unusedReads())
 	}
-	if succeeded != 1 {
-		t.Fatalf("%d concurrent uses succeeded, want 1", succeeded)
+	switch {
+	case first == nil && errors.Is(second, ErrNonceUsed), second == nil && errors.Is(first, ErrNonceUsed):
+	default:
+		t.Fatalf("racing uses: errs = %v, %v; want one success and one ErrNonceUsed", first, second)
 	}
 }
 
