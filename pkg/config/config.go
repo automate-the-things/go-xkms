@@ -38,6 +38,7 @@ type Config struct {
 	Server      ServerConfig              `yaml:"server"`
 	Protocols   ProtocolsConfig           `yaml:"protocols"`
 	Unix        UnixConfig                `yaml:"unix"`
+	REST        RESTConfig                `yaml:"rest"`
 	Logging     LoggingConfig             `yaml:"logging"`
 	TLS         TLSConfig                 `yaml:"tls"`
 	Auth        AuthConfig                `yaml:"auth"`
@@ -344,8 +345,9 @@ type ServerConfig struct {
 // xkms capability plane through the registered ServiceModule
 // (pkg/apimodule). It therefore requires datastore.mode "standalone" (the
 // node this process hosts) and tls.enabled (qrdb's transports, the Unix
-// socket included, are TLS-only) -- see Validate. QUIC is served as HTTP/3
-// on the REST port (advertised via Alt-Svc).
+// socket included, are TLS-only) -- see Validate. HTTP/3 on the REST port
+// (advertised via Alt-Svc) is decided by rest.http3 (REST.HTTP3Enabled), not
+// by Protocols.QUIC, which the node does not read.
 //
 // The loopback desktop engine (pkg/server/loopback) is local IPC, but it
 // does so by forcing Protocols.REST on for a 127.0.0.1 listener, so this
@@ -371,6 +373,25 @@ type UnixConfig struct {
 	// SocketPath is the path of the embedded qrdb node's TLS Unix listener
 	// (default: the pkg/api/unix default path). Protocols.Unix turns it on.
 	SocketPath string `yaml:"socket_path"`
+}
+
+// RESTConfig contains settings of the REST port the embedded qrdb node
+// serves (server.rest_port, turned on by protocols.rest).
+type RESTConfig struct {
+	// HTTP3 turns the HTTP/3 listener on the REST port on or off. On (the
+	// default, and what a nil value means), the node binds a UDP socket on
+	// the REST port next to the TCP one and advertises it with an Alt-Svc
+	// header. Off (`http3: false`), the REST port is TCP only: no UDP socket
+	// is bound and no response carries Alt-Svc. protocols.quic has no effect
+	// on this listener; this key is what decides.
+	HTTP3 *bool `yaml:"http3,omitempty"`
+}
+
+// HTTP3Enabled reports whether the REST port serves HTTP/3: true unless
+// rest.http3 is explicitly false. Off means TCP only, with no UDP socket
+// and no Alt-Svc header.
+func (r RESTConfig) HTTP3Enabled() bool {
+	return r.HTTP3 == nil || *r.HTTP3
 }
 
 // LoggingConfig controls logging behavior

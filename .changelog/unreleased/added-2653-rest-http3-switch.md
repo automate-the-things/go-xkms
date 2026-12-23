@@ -1,0 +1,1 @@
+- **`rest.http3` turns HTTP/3 on the REST port off.** With `rest.http3: false` (`XKMS_REST_HTTP3=false`, `--rest-http3=false`) the REST port is TCP only: no UDP socket is bound and no `Alt-Svc` header is sent. The default is unchanged (HTTP/3 on); `protocols.quic` does not decide this listener. (#2653)
