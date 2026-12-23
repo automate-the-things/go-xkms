@@ -362,3 +362,91 @@ func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
 	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical}, got["aead"], "70% -> 96%")
 	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical, keypolicy.LevelExceeded}, got["chacha"], "70% -> 100%")
 }
+
+
+// Saving a rotation policy keeps the due mark a use left, unless the
+// operator names another time or stops automatic rotation: a client that
+// saves back what it read leaves a rotation_required key usable, decrypt
+// included, and the next tick rotates it; a save with NextRotation 0 leaves
+// it due; another time replaces the mark; auto-rotate off drops it.
+func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
+	// marked is a service whose "aead" key, with rotation_required, a use
+	// has marked due; it returns the schedule's deadline and a ciphertext.
+	marked := func(t *testing.T) (*XKMSService, int64, *transport.EncryptResponse) {
+		svc := rotateOnLimitService(t)
+		_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 10, RotateAtPercent: 50})
+		require.NoError(t, err)
+		scheduled := time.Now().Add(time.Hour)
+		setScheduledRotation(t, svc, "aead", true, scheduled)
+		k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+		require.NoError(t, err)
+		_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+			rec.Policy = &keypolicy.Policy{RotationRequired: true}
+			return nil
+		})
+		require.NoError(t, err)
+		first := encryptOnce(t, svc, "aead")
+		for range 4 {
+			encryptOnce(t, svc, "aead")
+		}
+		rot := rotationOf(t, svc, "aead")
+		require.LessOrEqual(t, rot.NextRotation, time.Now().Unix(), "marked due")
+		require.Equal(t, scheduled.Unix(), rot.Deadline)
+		return svc, scheduled.Unix(), first
+	}
+	save := func(t *testing.T, svc *XKMSService, p *transport.RotationPolicy) {
+		_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead", Policy: p})
+		require.NoError(t, err)
+	}
+
+	t.Run("save back what was read", func(t *testing.T) {
+		svc, deadline, first := marked(t)
+		before := rotationOf(t, svc, "aead").NextRotation
+		got, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("aead"))
+		require.NoError(t, err)
+		save(t, svc, got.Policy)
+		rot := rotationOf(t, svc, "aead")
+		assert.Equal(t, before, rot.NextRotation, "still due")
+		assert.Equal(t, deadline, rot.Deadline, "the schedule's deadline is kept")
+		require.NoError(t, decryptOf(svc, "aead", first), "rotation_required does not refuse the key")
+		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"aead"}, rotated, "the next tick rotates it")
+	})
+
+	t.Run("NextRotation 0", func(t *testing.T) {
+		svc, deadline, _ := marked(t)
+		before := rotationOf(t, svc, "aead").NextRotation
+		save(t, svc, &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600})
+		rot := rotationOf(t, svc, "aead")
+		assert.Equal(t, before, rot.NextRotation, "still due")
+		assert.Equal(t, deadline, rot.Deadline)
+
+		now := time.Now().Unix()
+		save(t, svc, &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 7200})
+		rot = rotationOf(t, svc, "aead")
+		assert.Equal(t, before, rot.NextRotation, "still due under a new interval")
+		assert.GreaterOrEqual(t, rot.Deadline, now+7200, "the deadline follows the new schedule")
+		assert.LessOrEqual(t, rot.Deadline, time.Now().Unix()+7200)
+		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"aead"}, rotated)
+	})
+
+	t.Run("another time", func(t *testing.T) {
+		svc, _, _ := marked(t)
+		at := time.Now().Add(2 * time.Hour).Unix()
+		save(t, svc, &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: at})
+		rot := rotationOf(t, svc, "aead")
+		assert.Equal(t, at, rot.NextRotation, "the operator's time replaces the mark")
+		assert.Zero(t, rot.Deadline)
+	})
+
+	t.Run("auto-rotate off", func(t *testing.T) {
+		svc, _, _ := marked(t)
+		save(t, svc, &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600})
+		rot := rotationOf(t, svc, "aead")
+		assert.Greater(t, rot.NextRotation, time.Now().Unix(), "the mark is gone")
+		assert.Zero(t, rot.Deadline)
+	})
+}
