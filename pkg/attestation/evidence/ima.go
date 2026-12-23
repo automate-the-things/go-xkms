@@ -294,6 +294,10 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The entry owns its template data: Data, FileDigest and Signature are
+	// slices of this copy, never of the caller's buffer, so reusing the
+	// buffer cannot change what the replay hashes or what was reported.
+	data = bytes.Clone(data)
 	e := &IMAEntry{
 		PCR:       pcr,
 		Template:  string(name),
