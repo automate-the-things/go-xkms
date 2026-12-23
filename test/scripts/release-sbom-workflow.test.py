@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Run the release workflow's SBOM shell steps against disposable assets."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
+VERSION = "0.99.1-alpha"
+MODULE = "github.com/jeremyhahn/go-xkms"
+
+
+def step(name):
+    marker = f"      - name: {name}\n"
+    _, body = WORKFLOW.split(marker, 1)
+    lines = body.splitlines()
+    run = lines.index("        run: |")
+    script = []
+    for line in lines[run + 1:]:
+        if not line or line.startswith("          "):
+            script.append(line)
+        else:
+            break
+    return textwrap.dedent("\n".join(script)).replace(
+        "${{ needs.create-release.outputs.version }}", VERSION)
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.published = self.work / "published"
+        self.published.mkdir()
+        tools = self.work / ".release-tools/scripts"
+        tools.mkdir(parents=True)
+        for filename in ("release-module-sbom.py", "release-sbom-sign.py"):
+            (tools / filename).symlink_to(ROOT / "scripts" / filename)
+        uploader = tools / "release-assets.sh"
+        uploader.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+upload)
+  test -z "${RELEASE_SIGNING_KEY:-}"
+  shift
+  cp -- "$@" published/
+  ;;
+download)
+  cp published/*.cdx.json* "$2/"
+  ;;
+sboms)
+  exec "$REAL_RELEASE_ASSETS" "$@"
+  ;;
+*) exit 1 ;;
+esac
+""")
+        uploader.chmod(0o700)
+        key = self.work / "key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+                       check=True)
+        self.env = os.environ.copy()
+        self.env["RELEASE_SIGNING_KEY"] = key.read_text()
+        self.env["RELEASE_SIGNING_PUBLIC_KEY"] = key.with_suffix(".pub").read_text()
+        self.env["REAL_RELEASE_ASSETS"] = str(ROOT / "scripts/release-assets.sh")
+
+    def execute(self, name, success=True):
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step(name)],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        if success:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, name)
+
+    def test_published_module_and_image_sboms_are_verified(self):
+        dist = self.work / "dist"
+        dist.mkdir()
+        for file, module in (("root", MODULE), ("sdk", MODULE + "/sdk/go")):
+            (dist / f"{file}.modules.json").write_text(json.dumps({"Path": module, "Main": True}))
+        self.execute("Generate module SBOMs from the build")
+        self.execute("Sign and upload module SBOMs")
+        for image in ("server", "cli"):
+            for arch in ("amd64", "arm64"):
+                (self.work / f"xkms-{image}-{VERSION}-linux-{arch}.cdx.json").write_text(
+                    json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
+                                "version": 1, "components": []}))
+            self.execute(f"Sign and upload {image} image SBOMs")
+        self.assertEqual(len(list(self.published.iterdir())), 12)
+        del self.env["RELEASE_SIGNING_KEY"]
+        self.execute("Verify the published SBOM signatures")
+        root_bom = self.published / f"go-xkms-{VERSION}.cdx.json"
+        root_bom.write_text(root_bom.read_text() + " ")
+        self.execute("Verify the published SBOM signatures", success=False)
+        (self.published / f"go-xkms-{VERSION}.cdx.json.sig").unlink()
+        self.execute("Verify the published SBOM signatures", success=False)
+
+    def test_missing_build_graph_stops_generation(self):
+        (self.work / "dist").mkdir()
+        self.execute("Generate module SBOMs from the build", success=False)
+        self.assertEqual(list(self.published.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
