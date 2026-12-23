@@ -77,7 +77,8 @@ func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
 	}
 	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
 		t.Helper()
-		w := newLaunchWorld(t)
+		w := newHostWorld(t)
+		WithLaunchRegisters(16, 17)(w.app)
 		pcrs := map[uint32][]byte{}
 		for _, e := range entries {
 			if e.Kind == MeasurementLogLaunch {

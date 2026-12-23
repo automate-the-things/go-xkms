@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
 
+### Fixed
+
+- **Launch-log appraisal and result keeping.** A submitted launch log no longer adds registers to the ones `WithLaunchRegisters` configures, so a launch it records on another register is never stated as proven. A quote refused for its PCR set still answers the launch log, so a gRPC client no longer discards the forged verdict. `MeasurementLog.Record` refuses an entry its own replay would refuse before it extends the PCR. `NewAppraiser` refuses a results store that cannot keep a result (`ErrResultKeepNotAtomic`) instead of failing every appraisal (#2822).
+- **Attested key release: no store is called under a lock.** A slow nonce or record store no longer delays releases of other keys, and a policy record whose release condition was stored in an older form is written back with its stored bytes, so its guarded writes match (#2822).
+
 ## [0.70.0-alpha] - 2026-12-22
 
 ### Added
