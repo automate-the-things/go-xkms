@@ -1315,7 +1315,6 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 	return done, nil
 }
 
-// keyMetadataOf returns the metadata of k with its record rec.
 // withoutRotationSkips returns err without the members that only report a
 // scheduled rotation skipped because another node or a person acted
 // (rotationSkip), or nil when nothing else is left. errors.Is and errors.As
@@ -1361,6 +1360,7 @@ func matchesRotationSkip(err error) bool {
 		errors.Is(err, ErrKeyDeletionInProgress) || errors.Is(err, errKeyGoneBeforeRotation)
 }
 
+// keyMetadataOf returns the metadata of k with its record rec.
 func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadata {
 	attrs := k.representative()
 	return &transport.KeyMetadata{
