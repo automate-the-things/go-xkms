@@ -65,8 +65,8 @@ var (
 	ErrReferenceSigner = errors.New("vmevidence: reference values not signed by a current reference signer")
 
 	// ErrCollateral reports revocation collateral the tenant's cache does
-	// not hold, cannot be read, does not parse, is not signed by the
-	// chain's root, or is stale.
+	// not hold, cannot be read, does not parse, is not signed by its
+	// issuer in the chain, or is not current.
 	ErrCollateral = errors.New("vmevidence: revocation collateral missing, stale or unauthenticated")
 
 	// ErrRevoked reports a signing chain with a certificate on its

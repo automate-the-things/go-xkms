@@ -281,9 +281,10 @@ func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceV
 	return signed
 }
 
-// collateralFor caches a current, empty CRL from each fixture's ARK and one
-// from its ASK under the product its ARK names, and reference values "snp-guest" naming the
-// fixture's measurement and another, signed by refSignerKey.
+// collateralFor caches what AMD publishes, a current, empty CRL from each
+// fixture's ARK and none from its ASK, under the product its ARK names, and
+// reference values "snp-guest" naming the fixture's measurement and another,
+// signed by refSignerKey.
 func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 	t.Helper()
 	c := fakeCollateral{
@@ -292,7 +293,7 @@ func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 		signers: []crypto.PublicKey{&refSignerKey.PublicKey},
 	}
 	for _, f := range fs {
-		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = [][]byte{arkCRL(t, f, currentCRL()), askCRL(t, f, currentCRL())}
+		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = [][]byte{arkCRL(t, f, currentCRL())}
 	}
 	return c
 }
@@ -331,9 +332,9 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		{name: "only the ASK's CRL", coll: milan(current()), want: vmevidence.ErrCollateral},
 		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey), current()), want: vmevidence.ErrCollateral},
 		{name: "ASK revoked", coll: milan(arkCRL(t, f, revoking(f.ask.SerialNumber)), current()), want: vmevidence.ErrRevoked},
-		// The report-signing VCEK needs its own coverage: the ARK's CRL
-		// covers only the ASK.
-		{name: "only the ARK's CRL", coll: milan(arkCRL(t, f, currentCRL())), want: vmevidence.ErrCollateral},
+		{name: "ASK revoked, no ASK CRL", coll: milan(arkCRL(t, f, revoking(f.ask.SerialNumber))), want: vmevidence.ErrRevoked},
+		// AMD publishes no CRL of an ASK, but one the cache holds is
+		// enforced, never skipped.
 		{name: "ASK's CRL stale", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, stale)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL not yet valid", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, early)), want: vmevidence.ErrCollateral},
 		{name: "CRL forged under the ASK's name", coll: milan(arkCRL(t, f, currentCRL()), signCRL(t, currentCRL(), f.ask, arkKey)), want: vmevidence.ErrCollateral},
@@ -351,10 +352,21 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		})
 	}
 
-	// CRLs revoking only serials of no chain member affirm.
-	coll := milan(arkCRL(t, f, revoking(big.NewInt(8))), askCRL(t, f, revoking(big.NewInt(9))))
-	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); err != nil {
-		t.Fatalf("AppraiseSNP with an unrelated revocation: %v", err)
+	affirmed := []struct {
+		name string
+		coll vmevidence.SNPCollateral
+	}{
+		// All AMD publishes: a list of the ARK, none of the ASK.
+		{name: "only the ARK's CRL", coll: milan(arkCRL(t, f, currentCRL()))},
+		{name: "current CRLs of the ARK and the ASK", coll: milan(arkCRL(t, f, currentCRL()), current())},
+		{name: "CRLs revoking no chain member", coll: milan(arkCRL(t, f, revoking(big.NewInt(8))), askCRL(t, f, revoking(big.NewInt(9))))},
+	}
+	for _, tc := range affirmed {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := v.AppraiseSNP(context.Background(), tc.coll, report, f.chain(), testBinding(), snpReference()); err != nil {
+				t.Fatalf("AppraiseSNP: %v", err)
+			}
+		})
 	}
 }
 
@@ -491,13 +503,14 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 }
 
 // tripleSpec shapes one SEV-SNP reference-value triple: its model, launch
-// measurement and, when set, its HOST_DATA, signed TCB minimum and
-// instance (CHIP_ID).
+// measurement and, when set, its HOST_DATA, signed TCB minimum or exact
+// SVN, and instance (CHIP_ID).
 type tripleSpec struct {
 	model    string
 	digest   []byte
 	hostData []byte
 	minSVN   *uint64
+	svn      *uint64
 	instance []byte
 }
 
@@ -520,6 +533,9 @@ func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
 	launch.AddDigest(swid.Sha384, spec.digest)
 	if spec.minSVN != nil {
 		launch.SetMinSVN(*spec.minSVN)
+	}
+	if spec.svn != nil {
+		launch.SetSVN(*spec.svn)
 	}
 	ms := comid.NewMeasurements().AddMeasurement(launch)
 	if spec.hostData != nil {
@@ -584,6 +600,14 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 		}},
 		{name: "signed TCB minimum in a triple naming no product", ref: noPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
 			{model: vmevidence.SNPReferenceModel, digest: measurement(), minSVN: u(testTCB())},
+		}},
+		// A signed exact SVN is never dropped for the policy floor, even
+		// when the report's TCB equals it.
+		{name: "signed exact SVN beside a policy floor", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), svn: u(above)},
+		}},
+		{name: "signed exact SVN equal to the report", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), svn: u(testTCB())},
 		}},
 		{name: "another product's triple", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
 			{model: vmevidence.SNPProductModel("Genoa"), digest: measurement()},
