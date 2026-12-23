@@ -131,13 +131,15 @@ func (s *XKMSService) SetOnSafetyLevel(fn SafetyLevelFunc) {
 }
 
 // reportSafetyLevel calls the host's safety level callback, if one is set,
-// for a level the uses of k just raised it to.
-func (s *XKMSService) reportSafetyLevel(k *versionedKey, level string) {
+// once for each level the uses of k just raised it to, in rising order.
+func (s *XKMSService) reportSafetyLevel(k *versionedKey, levels []string) {
 	fn := s.onSafetyLevel.Load()
-	if fn == nil || level == "" {
+	if fn == nil {
 		return
 	}
-	(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+	for _, level := range levels {
+		(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+	}
 }
 
 // requirePolicyStore returns the key-policy store, or
@@ -483,23 +485,23 @@ func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op key
 // meterKeyUseChecked is meterKeyUseAt with check, when not nil, run on the
 // version to be used before anything is charged (see admitKeyChecked).
 func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) error {
-	level, err := s.meterKeyUseLocked(ctx, k, op, mode, expect, check, sizes...)
+	levels, err := s.meterKeyUseLocked(ctx, k, op, mode, expect, check, sizes...)
 	if err != nil {
 		return err
 	}
-	// The host hears of a level the uses raised once they are recorded,
+	// The host hears of each level the uses raised once they are recorded,
 	// and outside the key's lock, so a slow callback holds up no other use.
-	s.reportSafetyLevel(k, level)
+	s.reportSafetyLevel(k, levels)
 	return nil
 }
 
 // meterKeyUseLocked is meterKeyUseChecked under the key's lock. It returns
-// the safety level the counted uses raised the key to, "" when they raised
-// none.
-func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) (string, error) {
+// each safety level the counted uses raised the key to, in rising order,
+// none when they raised none: one batch may pass more than one.
+func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) ([]string, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
-		return "", nil
+		return nil, nil
 	}
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
@@ -526,18 +528,18 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 	// the caller may retry it.
 	for attempt := range maxPolicyUseAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
-			return "", err
+			return nil, err
 		}
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		// A key whose deletion is under way, or died before its material
 		// went, is not used: the deletion is unresolved until it settles or
 		// an operator update recovers the key. A retirement claims one
 		// version only and leaves the key in use.
 		if rec.Deleting && rec.DeletingVersion == 0 {
-			return "", ErrKeyDeletionInProgress
+			return nil, ErrKeyDeletionInProgress
 		}
 		var expected *keypolicy.Record
 		if found {
@@ -553,7 +555,7 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 			// versions, not the deleted key's.
 			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			*k = *fresh
 		}
@@ -565,19 +567,19 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 			// the new version.
 			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			*k = *fresh
 			if !rec.Material(k.record.Current) {
-				return "", &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+				return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
 		}
 		if expect != 0 && k.record.Current != expect {
-			return "", &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
+			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
 		}
 		if check != nil {
 			if err := check(k); err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
@@ -593,24 +595,24 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 		// The uses that cross the key's rotate-on-limit threshold mark it
 		// due in this same guarded write; the scheduler rotates it on its
 		// next tick, never this operation.
-		before := rec.UsagePercent()
+		before := rec.Usage
 		for _, n := range sizes {
 			if mode == meterLate {
 				if err := rec.CheckSafety(n); err != nil {
-					return "", err
+					return nil, err
 				}
 				rec.ChargeSafety(n)
 				continue
 			}
 			if err := rec.CheckMetered(principal, op, mode != meterNone, n, now); err != nil {
-				return "", err
+				return nil, err
 			}
 			rec.UseMetered(op, mode == meterFull, n, now)
 		}
 		crossed := rec.Crossed(before, now)
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if testHookAdmitSwapLost != nil && testHookAdmitSwapLost() {
 			swapped = false
@@ -619,7 +621,7 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 			return crossed.Level, nil
 		}
 	}
-	return "", &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // testHookAdmitSwapLost, when set by a test and returning true, makes
