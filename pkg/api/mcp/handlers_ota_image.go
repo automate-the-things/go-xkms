@@ -134,5 +134,5 @@ func (s *Server) handleSignOTAImage(ctx context.Context, req *JSONRPCRequest) (i
 		return nil, mapKeyOpError(err)
 	}
 
-	return SignResult{Signature: resp.Signature, Algorithm: resp.Algorithm, KeyVersion: resp.KeyVersion}, nil
+	return SignResult{Signature: resp.Signature, Algorithm: resp.Algorithm, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }
