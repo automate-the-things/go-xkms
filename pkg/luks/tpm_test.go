@@ -342,7 +342,6 @@ func TestTPMSealer_UnsealPassphrase_PSRK_UnsealError(t *testing.T) {
 	}
 }
 
-
 // TestTPMSealer_UnsealPassphrase_PSRK_UnsealPanicIsTypedError drives an
 // unseal whose TPM stack panics the way upstream go-tpm's session crypto
 // does under GODEBUG=fips140=only (#3195). UnsealPassphrase must return

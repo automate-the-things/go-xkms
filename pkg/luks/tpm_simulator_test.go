@@ -141,7 +141,6 @@ func TestTPMSealer_PSRK_SealUnsealRoundTrip(t *testing.T) {
 	}))
 }
 
-
 // TestTPMSealer_PSRK_UnsealUnderFIPS140Only seals and unseals a PSRK
 // passphrase in a GODEBUG=fips140=only child process (#3195). The unseal
 // authorizes through the platform policy session, whose HMAC key is empty
