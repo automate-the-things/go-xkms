@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
 
+### Fixed
+
+- **A TPM reached over a socket no longer fails a command it only asked to have sent again.** A TPM may decline to start a command with `TPM_RC_RETRY`, `TPM_RC_YIELDED` or `TPM_RC_TESTING`; swtpm does so on the first use of an algorithm. The Linux driver resends for a TPM device, but the TCP and Unix socket transports returned the warning as an error, so the first TPM policy created after start failed. `pkg/tpm2` now resends the command, up to 8 times with a doubling wait. (#3070)
+
 ## [0.70.0-alpha] - 2026-12-22
 
 ### Added
