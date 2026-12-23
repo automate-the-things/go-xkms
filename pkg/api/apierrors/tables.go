@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -338,11 +339,34 @@ var SigningKeySentinelClasses = []SentinelClass{
 	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	{xkms.ErrKeyNotFound, ClassNotFound},
+	{xkms.ErrBackendNotFound, ClassNotFound},
+	{refvalue.ErrMalformed, ClassInvalidArgument},
+	{refvalue.ErrUnsupportedKey, ClassFailedPrecondition},
 }
 
 // SigningKeyClassOf classifies an error of the repository signing-key verbs.
+// A repository signer admits its key under key policy on every Sign, so the
+// key-policy refusals classify through KeyPolicyClassOf; a retained signer
+// whose key moved to a newer version is a failed precondition (obtain a new
+// signer), not a missing key.
 func SigningKeyClassOf(err error) (Class, bool) {
-	return ClassOf(SigningKeySentinelClasses, err)
+	// Checked first: the error also matches the key-not-found sentinel.
+	if As[*xkms.RepositorySigningKeyChangedError](err) {
+		return ClassFailedPrecondition, true
+	}
+	if As[*xkms.KeyVersionMissingError](err) {
+		return ClassFailedPrecondition, true
+	}
+	// After the overrides: a version name bound in place of a key is a bad
+	// argument, not a missing key.
+	if class, ok := KeyVersionClassOf(err); ok {
+		return class, true
+	}
+	if class, ok := ClassOf(SigningKeySentinelClasses, err); ok {
+		return class, true
+	}
+	return KeyPolicyClassOf(err)
 }
 
 // AttestationAppraisalSentinelClasses classifies the errors of the
@@ -546,6 +570,9 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //   - An operation the key's policy refuses is the caller's lack of
 //     permission; a key past its AEAD usage limit (NIST SP 800-38D §8.3) has
 //     used up a resource and must be rotated.
+//   - A policy record that kept changing under the request is a concurrent
+//     write conflict, classified like a key-version conflict; the caller
+//     retries.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
@@ -553,14 +580,21 @@ var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
 	{As[*xkms.KeyStatusTransitionError], ClassFailedPrecondition},
+	{As[*xkms.KeyDeletionProtectedError], ClassFailedPrecondition},
 	{As[*keypolicy.KeyUnavailableError], ClassFailedPrecondition},
 	{As[*keypolicy.PolicyDeniedError], ClassPermissionDenied},
 	{As[*keypolicy.SafetyLimitError], ClassResourceExhausted},
+	{As[*xkms.KeyPolicyConflictError], ClassFailedPrecondition},
 }
 
 // KeyPolicySentinelClasses classifies the key management API's sentinels.
 var KeyPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrKeyPoliciesNotConfigured, ClassUnavailable},
+	{xkms.ErrKeyDeletionInProgress, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
+	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
+	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

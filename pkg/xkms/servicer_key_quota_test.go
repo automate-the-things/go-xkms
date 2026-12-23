@@ -9,6 +9,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,25 +85,42 @@ func TestKeyQuota_RotateKeyDoesNotCount(t *testing.T) {
 
 func TestKeyQuota_DeleteKeyFreesSlot(t *testing.T) {
 	svc, q := keyQuotaService(t, 1)
+	withKeyPolicyStore(t, svc)
 	genKey(t, svc, "", "quota-purge", "ecdsa", 0)
 	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-purge"))
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""), "a key pending deletion keeps its slot")
+	purgeAllDue(t, svc)
 	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""))
 	genKey(t, svc, "", "quota-after-purge", "ecdsa", 0)
 }
 
+// purgeAllDue purges every key whose deletion window has passed, as the
+// host's purge tick does once the window ends.
+func purgeAllDue(t *testing.T, svc *XKMSService) {
+	t.Helper()
+	due := time.Now().Add(keypolicy.DefaultDeletionWindow + time.Hour)
+	purged, err := svc.PurgeAllDueKeys(context.Background(), due)
+	require.NoError(t, err)
+	require.Positive(t, purged)
+}
+
 func TestKeyQuota_DeleteKeyFreesOwnerTenantSlot(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
+	withKeyPolicyStore(t, svc)
 	q.MaxKeys = 1
 	genKey(t, svc, "tenant-a", "quota-owned", "ecdsa", 0)
 	require.Equal(t, int64(1), keyUsage(t, svc, "tenant-a"))
 
 	require.NoError(t, svc.DeleteKey(ctxFor("tenant-a"), "software", "quota-owned"))
+	assert.Equal(t, int64(1), keyUsage(t, svc, "tenant-a"), "a key pending deletion keeps the owner's slot")
+	purgeAllDue(t, svc)
 	assert.Equal(t, int64(0), keyUsage(t, svc, "tenant-a"), "the owner's slot must be free")
 	genKey(t, svc, "tenant-a", "quota-owned-next", "ecdsa", 0)
 }
 
 func TestKeyQuota_EnforcedFromStoredKeysAcrossServiceState(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
+	withKeyPolicyStore(t, svc)
 	q.MaxKeys = 1
 	genKey(t, svc, "tenant-a", "quota-durable", "ecdsa", 0)
 
@@ -113,6 +131,13 @@ func TestKeyQuota_EnforcedFromStoredKeysAcrossServiceState(t *testing.T) {
 	requireKeyQuotaRefusal(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctxFor("tenant-a"), "software", "quota-durable"))
+	svc.keyQuota = keyQuota{}
+	_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-durable-pending", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	requireKeyQuotaRefusal(t, err)
+
+	purgeAllDue(t, svc)
 	svc.keyQuota = keyQuota{}
 	genKey(t, svc, "tenant-a", "quota-durable-next", "ecdsa", 0)
 }

@@ -3335,3 +3335,7 @@ func (*mockCertClient) DeleteAttestationReferenceValues(context.Context, *transp
 func (*mockCertClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	return nil, nil
 }
+
+func (*mockCertClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}
