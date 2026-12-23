@@ -100,9 +100,9 @@ Keep the root's `subject` unchanged: clients match the root by its name and its
 key. Each example is the root's entry in the server configuration. In the first
 three, `ca.selected-ca: 0` selects that root.
 
-**An HSM (PKCS#11).** The key is in the token. `custody: "external"` lets a new
-deployment take back a key it has no record of. The server binary needs the
-`pkcs11` build tag.
+**An HSM (PKCS#11).** The key is in the token, and a new deployment finds it
+there by its name, the root's `cn`. The server binary needs the `pkcs11` build
+tag.
 
 ```yaml
 ca:
@@ -118,7 +118,6 @@ ca:
         - algorithm: "ECDSA"
           key-type: "CA"
           store: "pkcs11"
-          custody: "external"
           ecc:
             curve: "P-256"
 backends:
@@ -156,9 +155,13 @@ backends:
     device_path: "/dev/tpmrm0"
 ```
 
-**AWS KMS.** The key is found again through its alias, `alias/<cn>`. An alias
-takes only letters, digits, `/`, `_` and `-`, so the root's `cn` must have no
-spaces or dots. The server binary needs the `awskms` build tag.
+**AWS KMS.** The key is found again through its alias, `alias/<cn>`. The TLS
+server key is in AWS KMS too, under `alias/<tls.server_cn>`. An alias takes only
+letters, digits, `/`, `_` and `-`, so neither the root's `cn` nor
+`tls.server_cn` may have spaces or dots. `custody: "external"` lets a new
+deployment take over both keys. Without it, the server does not start when AWS
+KMS already has the TLS server key, and the error names the key and the setting.
+The server binary needs the `awskms` build tag.
 
 ```yaml
 ca:

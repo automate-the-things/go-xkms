@@ -1208,12 +1208,12 @@ passes when:
 
 - a client with the old trust file accepts the new REST and gRPC certificates;
 - the old leaf verifies against the root the new server publishes;
-- the root key is the same and every intermediate key is new, so the wipe
-  really happened.
+- the root key is the same. With the offline root, every intermediate key is
+  also new, so the wipe really happened.
 
 | Test | Root key held in |
 |---|---|
-| `TestSoftHSMRootSurvivesWipe` | a SoftHSM token (`pkcs11`, `custody: external`) |
+| `TestSoftHSMRootSurvivesWipe` | a SoftHSM token (`pkcs11`) |
 | `TestTPMRootSurvivesWipe` | a persistent handle of an swtpm (`tpm2`) |
 | `TestAWSKMSRootSurvivesWipe` | an AWS KMS emulator (`awskms`, `custody: external`) |
 | `TestOfflineRootSurvivesWipe` | the test process; `xkmsd` has the certificate only |
