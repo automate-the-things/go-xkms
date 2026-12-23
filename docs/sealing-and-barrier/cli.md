@@ -112,16 +112,8 @@ are managed with `xkmsctl tpm policy`; a TPM2 seal binds to one with
 ## Exit codes
 
 `0` on success. A sealed barrier is not an error from `barrier status` — it is a
-reported state. Unseal failures are non-zero and never partial. `policy verify`
-is non-zero when the policy no longer matches current PCR values.
+reported state. A failed seal or unseal is non-zero and never partial.
 
 ## Parity coverage
 
-`CommandDefinition` entries exist for `seal`, `unseal`, `can-seal`, and (as of
-go-xkms#691) every `policy` verb.
-
-**Defect:** none of the `barrier` verbs — `status`, `init`, `init-shamir`,
-`unseal`, `unseal-shares`, `seal`, `rekey`, the four `recovery` verbs, or
-`enable-encryption` — has a definition in
-`test/integration/api/commands/commands.go`, despite all of them having routes
-on four transports.
+`CommandDefinition` entries exist for `seal`, `unseal` and `can-seal`.

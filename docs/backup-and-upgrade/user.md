@@ -11,10 +11,11 @@
 | Upgrade a data directory to a newer release | not available, and not guaranteed to work |
 | Move data to another `datastore.engine` or `datastore.mode` | not available; see [Switching engines or modes](../datastore/user.md#switching-engines-or-modes) |
 
-Two planned rows of the [specification](../SPEC.md) cover this:
-`node-backup-restore` and `data-directory-upgrade`. Until they ship, treat a
-node's data as something you may have to create again. Do not make a node the
-only holder of a key you cannot lose.
+The planned row `node-backup-restore` of the [specification](../SPEC.md) covers
+backup and restore. Nothing covers upgrades: during alpha, no release promises
+to open a data directory that another release wrote. Treat a node's data as
+something you may have to create again. Do not make a node the only holder of a
+key you cannot lose.
 
 ## Where a node keeps its state
 

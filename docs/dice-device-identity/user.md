@@ -275,8 +275,9 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 
 ### Provisioning the device registry
 
-A DICE alias certificate is signed by the key it carries, so the server accepts
-it only for a device you provisioned. Implement `deviceattest01.DeviceResolver`
+A valid DICE certificate does not by itself make a device yours, and a lone
+alias certificate is signed by the key it carries, so the server accepts a DICE
+attestation only for a device you provisioned. Implement `deviceattest01.DeviceResolver`
 over wherever you record provisioning, and pass it as `TrustAnchors.Devices`:
 
 ```go
