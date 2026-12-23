@@ -897,9 +897,10 @@ func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName st
 	}
 
 	// The slot key is a system-tenant device key, used here for the
-	// device's own certificate (audited as piv_self_signed_cert_issued):
-	// it is signed with directly, not through the caller-tenant scoped
-	// package Signer handle.
+	// device's own certificate (audited as piv_self_signed_cert_issued).
+	// Its signature is one use of that key: it goes through the key-use
+	// gate, resolved in the system tenant that owns the slot, and is
+	// audited under the requesting caller.
 	if err := validateTenantAccess(attrs); err != nil {
 		return "", err
 	}
@@ -907,10 +908,15 @@ func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName st
 	if err != nil {
 		return "", err
 	}
-	signer, err := keyBackend.Signer(ctx, attrs)
+	raw, err := keyBackend.Signer(ctx, attrs)
 	if err != nil {
 		return "", err
 	}
+	h, err := newGatedKeyHandle(withSystemOwnedKey(ctx), keyBackend, attrs, raw.Public())
+	if err != nil {
+		return "", err
+	}
+	signer := gatedSigner{h}
 
 	subject := pkix.Name{CommonName: commonName}
 	if commonName == "" {

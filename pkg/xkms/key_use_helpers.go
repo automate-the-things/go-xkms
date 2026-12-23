@@ -95,11 +95,34 @@ func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttribut
 // gateHelperAttrsUseChecked is gateHelperAttrsUse with check, when set,
 // run inside the decision on the version the use selected, before the use
 // is charged or its event written: an error it returns refuses the use.
+// systemOwnedKeyKey marks a context whose helper key use names a
+// system-owned key (see withSystemOwnedKey).
+type systemOwnedKeyKey struct{}
+
+// withSystemOwnedKey returns ctx marked so the helper gate resolves the key
+// it names in the system tenant, whatever the caller's tenant: a PIV slot
+// key belongs to the device, and a tenant caller using it for the slot's
+// own certificate is still the use's actor.
+func withSystemOwnedKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, systemOwnedKeyKey{}, true)
+}
+
+// systemOwnedKey reports whether ctx was marked by withSystemOwnedKey.
+func systemOwnedKey(ctx context.Context) bool {
+	marked, _ := ctx.Value(systemOwnedKeyKey{}).(bool)
+	return marked
+}
+
 func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyAttributes, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, check func(b Backend, attrs *types.KeyAttributes) error, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	// The key is resolved within the caller's tenant only: a call with no
 	// tenant reaches untenanted keys, never a tenant-owned key of the same
 	// name.
 	tenant := recordTenant(scopedTenantIDFromContext(ctx))
+	if systemOwnedKey(ctx) {
+		// A system-owned device key (a PIV slot's) is resolved in the
+		// system tenant; the caller stays the use's actor.
+		tenant = recordTenant("")
+	}
 	// The helpers are in-process calls: one with no identity of its own is
 	// audited under the local service principal.
 	ctx = auth.WithLocalCaller(ctx)
