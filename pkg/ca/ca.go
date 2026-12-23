@@ -365,7 +365,7 @@ type CA struct {
 	// the secret a TPM would recover. Nil means tpm2.NewCredentialChallenge.
 	ekActivationMemory     storage.Backend
 	ekActivationMemoryOnce sync.Once
-	newEKChallenge       func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
+	newEKChallenge         func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
