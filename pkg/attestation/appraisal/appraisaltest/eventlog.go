@@ -31,10 +31,12 @@ const (
 )
 
 // LogEvent is one measurement a boot event log records: Digest is the
-// SHA-256 digest the firmware extended into PCR.
+// SHA-256 digest the firmware extended into PCR. Data is the text the event
+// carries, "boot component" when empty; the replay does not prove it.
 type LogEvent struct {
 	PCR    uint32
 	Digest []byte
+	Data   []byte
 }
 
 // BootEventLog builds a TCG PC Client crypto-agile event log with a SHA-256
@@ -71,6 +73,9 @@ func BootEventLogBank(hash crypto.Hash, events []LogEvent) ([]byte, map[uint32][
 	pcrs := make(map[uint32][]byte)
 	for _, ev := range events {
 		data := []byte("boot component")
+		if len(ev.Data) > 0 {
+			data = ev.Data
+		}
 		log = binary.LittleEndian.AppendUint32(log, ev.PCR)
 		log = binary.LittleEndian.AppendUint32(log, evPostCode)
 		log = binary.LittleEndian.AppendUint32(log, 1) // one digest
