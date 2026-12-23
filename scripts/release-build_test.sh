@@ -9,6 +9,41 @@ version=$(<VERSION)
 commit=$(git rev-parse HEAD)
 build_date=$(date -u -d "@$(git log -1 --format=%ct)" +%Y-%m-%dT%H:%M:%SZ)
 
+# The release container builds a checkout that another user owns. git refuses
+# such a repository unless it is a safe directory, so the script must name it
+# for its own git calls and leave the global configuration alone. A stub go
+# records the stamps: only the script's git calls are under test here.
+(
+    mkdir "$tmp/bin"
+    cat > "$tmp/bin/go" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" >> "$STUB_GO_LOG"
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == -o ]]; then : > "$2"; fi
+    shift
+done
+STUB
+    chmod 755 "$tmp/bin/go"
+    : > "$tmp/gitconfig"
+    export STUB_GO_LOG="$tmp/go.log" PATH="$tmp/bin:$PATH"
+    # An exception inherited from the caller's environment would hide the fault.
+    unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+    if git rev-parse HEAD >/dev/null 2>&1; then
+        echo "git accepted a checkout owned by another user: the ownership case tests nothing" >&2
+        exit 1
+    fi
+    bash scripts/release-build.sh amd64 fips "$tmp/other-owner"
+    stamps=$(<"$STUB_GO_LOG")
+    [[ "$stamps" == *"-X main.GitCommit=$commit "* ]]
+    [[ "$stamps" == *"-X main.BuildDate=$build_date "* ]]
+    if [[ -s "$tmp/gitconfig" ]]; then
+        echo "release-build.sh wrote to the global git configuration" >&2
+        exit 1
+    fi
+)
+
 TZ=UTC bash scripts/release-build.sh amd64 fips "$tmp/a"
 (
     umask 077

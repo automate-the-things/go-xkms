@@ -25,8 +25,12 @@ fi
 
 export GOOS=linux GOARCH="$arch" TZ=UTC LC_ALL=C
 export SOURCE_DATE_EPOCH
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-commit=$(git rev-parse HEAD)
+# In the release container this runs as root on a checkout the runner's user
+# owns, which git refuses. Except this directory for these calls only, so that
+# no git configuration is written when a person runs the script.
+checkout=$(pwd -P)
+SOURCE_DATE_EPOCH=$(git -c safe.directory="$checkout" log -1 --format=%ct)
+commit=$(git -c safe.directory="$checkout" rev-parse HEAD)
 version=$(<VERSION)
 [[ -n "$version" ]]
 build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
