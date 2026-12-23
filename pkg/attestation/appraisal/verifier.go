@@ -270,7 +270,8 @@ func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 		PCRBank:         req.PCRBank,
 		LaunchLog:       req.LaunchLog,
 		// The submitter chose which registers its log records.
-		launchPCRsFromLog: true,
+		launchPCRsFromLog:  true,
+		launchLogSubmitted: true,
 	}
 	// An out-of-bounds PCR set is refused by appraiseQuote; it derives no
 	// launch registers, so its size never drives the work done here.
@@ -1118,7 +1119,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 
 	eventLogCheck, replay := appraiseEventLog(req.EventLog, quote, proven, launchPCRs)
-	if replay != nil {
+	if replay != nil && host != nil && host.launchLogSubmitted {
 		replay.hidden = undeclaredLaunchRegisters(proven, launchPCRs, a.launchRegisters)
 	}
 	result.Checks = append(result.Checks, eventLogCheck)

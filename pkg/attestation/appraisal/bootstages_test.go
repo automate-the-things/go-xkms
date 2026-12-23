@@ -742,6 +742,37 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	}
 }
 
+// A launch register a trusted caller names to AppraiseHost is judged by the
+// reference values' final value, as before stage tables: only a register
+// the submitted launch log alone calls a launch register hides its boot
+// events. A boot whose stages and final values match is verified.
+func TestStages_CallerLaunchRegisterIsNotHidden(t *testing.T) {
+	w := newHostWorld(t)
+	raw, pcrs := bootLog(crypto.SHA256, genuineBoot)
+	pcrs[launchPCR] = appraisaltest.ExtendSHA256(make([]byte, sha256.Size), stageDigest(crypto.SHA256, 0x16))
+	var finals []appraisaltest.PCRDigest
+	for idx, value := range pcrs {
+		finals = append(finals, appraisaltest.PCRDigest{Index: idx, Hash: crypto.SHA256, Value: value})
+	}
+	corim, err := appraisaltest.SignCoRIMStages(finals, stageEntries(sha256Only, genuineBoot), w.signerKey, []*x509.Certificate{w.signerCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutReferenceValues(w.ctx, w.tenant, &PutReferenceValuesRequest{Name: "stages", SignedCoRIM: corim}); err != nil {
+		t.Fatalf("PutReferenceValues: %v", err)
+	}
+	ev := w.hostEvidence(t, pcrs, "stages")
+	ev.EventLog = raw
+	ev.LaunchPCRs = []uint32{launchPCR}
+	appraisal, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if !appraisal.Verified || len(appraisal.Failures) != 0 {
+		t.Fatalf("appraisal = %+v, want verified: PCR %d is a launch register the caller names", appraisal, launchPCR)
+	}
+}
+
 // stageEntry is one stage table entry on register pcr at position pos with
 // a SHA-256 digest.
 func stageEntry(name string, pcr uint64, pos uint64, digest []byte) refvalue.ReferenceValue {
