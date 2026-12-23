@@ -1,3 +1,7 @@
+# Two builds of a commit are byte-identical only under the same revision of this
+# workflow. The build scripts, Dockerfiles and tool pins come from the target
+# commit, but the QEMU and BuildKit pins and the steps below are the workflow's
+# and cannot follow it. See docs/plans/3559.md, "Rebuilding a release".
 name: Reproducible release assets
 on:
   workflow_call:
@@ -63,8 +67,11 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          tools="$GITHUB_WORKSPACE/.release-tools/scripts"
-          . "$tools/tool-pins.sh"
+          # Build with the target commit's own release tooling, all of it or none.
+          # A tag that predates the tooling takes the workflow's.
+          tools=$PWD
+          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          . "$tools/scripts/tool-pins.sh"
           source_path="/repro-checkout-$LEG"
           builder="xkms-repro-user-$LEG"
           host="xkms-repro-host-$LEG"
@@ -80,7 +87,7 @@ jobs:
           printf '%s\n' "$source_path" "/home/$builder" "$builder" "$host" > "$handoff/builder.txt"
 
           docker image inspect "$GO_IMAGE" >/dev/null 2>&1 || \
-            "$tools/retry.sh" --attempts 3 --backoff 15 -- docker pull "$GO_IMAGE"
+            "$tools/scripts/retry.sh" --attempts 3 --backoff 15 -- docker pull "$GO_IMAGE"
           CID=
           cleanup() {
             if [[ -n "$CID" ]]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
@@ -100,8 +107,8 @@ jobs:
                  "$GO_IMAGE" bash -c 'umask "$REPRO_UMASK"; exec bash /release-build.sh "$@"' \
                  -- "$ARCH" "$VARIANT" /repro-dist --install-deps) \
                && docker cp . "$CID:$source_path" \
-               && docker cp "$tools/release-build.sh" "$CID:/release-build.sh" \
-               && docker cp "$tools/release-apt-sources.sh" "$CID:/release-apt-sources.sh" \
+               && docker cp "$tools/scripts/release-build.sh" "$CID:/release-build.sh" \
+               && docker cp "$tools/scripts/release-apt-sources.sh" "$CID:/release-apt-sources.sh" \
                && docker start -a "$CID" \
                && docker cp "$CID:/repro-dist/." "$RUNNER_TEMP/repro-dist/"; then
               cleanup
@@ -154,9 +161,14 @@ jobs:
           sparse-checkout: scripts
 
       - name: Install pinned Node and npm
+        working-directory: source-${{ matrix.leg }}
         run: |
           set -euo pipefail
-          . .release-tools/scripts/tool-pins.sh
+          # Build with the target commit's own release tooling, all of it or none.
+          # A tag that predates the tooling takes the workflow's.
+          tools=$PWD
+          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          . "$tools/scripts/tool-pins.sh"
           if [[ "$(uname -m)" != x86_64 ]]; then
             echo "::error::The SDK uses the linux-x64 Node pin"
             exit 1
@@ -173,17 +185,22 @@ jobs:
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
 
       - name: Build and pack SDK
-        working-directory: source-${{ matrix.leg }}/sdk/ts
+        working-directory: source-${{ matrix.leg }}
         env:
           LEG: ${{ matrix.leg }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
+          # Build with the target commit's own release tooling, all of it or none.
+          # A tag that predates the tooling takes the workflow's.
+          tools=$PWD
+          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
           export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          version=${RELEASE_VERSION:-$(<../../VERSION)}
-          bash "$GITHUB_WORKSPACE/.release-tools/scripts/release-sdk-pack.sh" "$version" "$RUNNER_TEMP/repro-handoff/assets"
+          version=${RELEASE_VERSION:-$(<VERSION)}
+          cd sdk/ts
+          bash "$tools/scripts/release-sdk-pack.sh" "$version" "$RUNNER_TEMP/repro-handoff/assets"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -244,7 +261,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
-          tools="$GITHUB_WORKSPACE/.release-tools"
+          # Build with the target commit's own release tooling, all of it or none.
+          # A tag that predates the tooling takes the workflow's.
+          tools=$PWD
+          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
           . "$tools/scripts/tool-pins.sh"
           epoch=$(git log -1 --format=%ct)
           commit=$(git rev-parse HEAD)
@@ -252,10 +272,11 @@ jobs:
           version=${RELEASE_VERSION:-$(<VERSION)}
           if [[ "$IMAGE" == server ]]; then file=Dockerfile.release; else file=Dockerfile.cli; fi
 
-          # Recovery dispatches may build an older tag that predates the
-          # release tooling. The build definition comes from the workflow ref.
-          cp "$tools/scripts/release-apt-sources.sh" scripts/release-apt-sources.sh
-          cp "$tools/scripts/build-softhsm.sh" scripts/build-softhsm.sh
+          # The Dockerfiles copy these two from the build context.
+          if [[ "$tools" != "$PWD" ]]; then
+            cp "$tools/scripts/release-apt-sources.sh" scripts/release-apt-sources.sh
+            cp "$tools/scripts/build-softhsm.sh" scripts/build-softhsm.sh
+          fi
           chmod 755 scripts/release-apt-sources.sh scripts/build-softhsm.sh
           auth="$RUNNER_TEMP/gomodauth.env"
           trap 'rm -f "$auth"' EXIT

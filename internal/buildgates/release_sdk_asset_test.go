@@ -119,8 +119,8 @@ func TestReleasePacksTheSDK(t *testing.T) {
 	build := releaseSDKStepWith(pack, "release-sdk-pack.sh")
 	if build == nil {
 		t.Errorf("%s has no step running %s", releaseSDKJob, releaseSDKPackScript)
-	} else if !strings.HasSuffix(build.WorkingDirectory, "/sdk/ts") {
-		t.Errorf("%s pack step runs in %q, want the checkout's sdk/ts", releaseSDKJob, build.WorkingDirectory)
+	} else if build.WorkingDirectory != "source-${{ matrix.leg }}" || !strings.Contains(build.Run, "\ncd sdk/ts\nbash ") {
+		t.Errorf("%s pack step in %q does not pack in the checkout's sdk/ts", releaseSDKJob, build.WorkingDirectory)
 	}
 	for _, want := range []string{
 		"npm ci", `npm pkg set "version=$version"`, "npm run build", "npm pack",
@@ -182,7 +182,7 @@ func TestReproducibleJobsTakeTheDockerRunner(t *testing.T) {
 
 // reproVersionRead is the only way a reproducible.yml step may read VERSION:
 // the caller's version wins over the file.
-var reproVersionRead = regexp.MustCompile(`version=\$\{RELEASE_VERSION:-\$\(<(\.\./\.\./)?VERSION\)\}`)
+var reproVersionRead = regexp.MustCompile(`version=\$\{RELEASE_VERSION:-\$\(<VERSION\)\}`)
 
 // reproVersionWord finds any other mention of the VERSION file or variable
 // (NODE_VERSION and RELEASE_VERSION are other words).
@@ -226,6 +226,77 @@ func TestReproducibleBuildsTheReleasedVersion(t *testing.T) {
 	}
 	if releaseSDKStepWith(jobs[releaseSDKJob], `release-sdk-pack.sh" "$version"`) == nil {
 		t.Errorf("%s does not pack the SDK at the released version", reproducibleWorkflow)
+	}
+}
+
+// reproToolsChoice picks the release tooling of a build step that runs in the
+// target checkout.
+const reproToolsChoice = `tools=$PWD
+[[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+`
+
+// TestReproducibleBuildPrefersTheTargetsTooling: a release dispatched from
+// main for an older commit must build with that commit's scripts, Dockerfiles
+// and tool pins, or a rebuild of the commit gives other bytes. The workflow's
+// own copy serves only a tag that predates the tooling.
+func TestReproducibleBuildPrefersTheTargetsTooling(t *testing.T) {
+	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	for name, wantSteps := range map[string]int{"reproducible-build": 1, releaseSDKJob: 2, "reproducible-image": 1} {
+		steps := 0
+		for _, s := range jobs[name].Steps {
+			// Masking the log is not part of the build.
+			run := strings.ReplaceAll(s.Run, "bash .release-tools/scripts/ci-mask-lan.sh", "")
+			if strings.Contains(run, reproToolsChoice) {
+				steps++
+				if s.WorkingDirectory != "source-${{ matrix.leg }}" {
+					t.Errorf("%s job %s step %q looks for the target's tooling in %q", reproducibleWorkflow, name, s.Name, s.WorkingDirectory)
+				}
+			}
+			if strings.Contains(strings.ReplaceAll(run, reproToolsChoice, ""), ".release-tools") {
+				t.Errorf("%s job %s step %q uses the workflow's tooling without looking for the target's", reproducibleWorkflow, name, s.Name)
+			}
+		}
+		if steps != wantSteps {
+			t.Errorf("%s job %s chooses its tooling in %d steps, want %d", reproducibleWorkflow, name, steps, wantSteps)
+		}
+	}
+	const guardedCopy = `if [[ "$tools" != "$PWD" ]]; then
+  cp "$tools/scripts/release-apt-sources.sh" scripts/release-apt-sources.sh
+  cp "$tools/scripts/build-softhsm.sh" scripts/build-softhsm.sh
+fi
+`
+	image := releaseSDKStepWith(jobs["reproducible-image"], `--file "$tools/$file"`, guardedCopy)
+	if image == nil {
+		t.Fatalf("%s does not build the images from the chosen tooling", reproducibleWorkflow)
+	}
+	if n := strings.Count(image.Run, "cp \"$tools"); n != 2 {
+		t.Errorf("%s copies %d tooling files over the target's checkout, want only the 2 guarded ones", reproducibleWorkflow, n)
+	}
+
+	workspace := t.TempDir()
+	source := filepath.Join(workspace, "source-a")
+	if err := os.MkdirAll(filepath.Join(source, "scripts"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	choose := func() string {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+reproToolsChoice+`printf %s "$tools"`)
+		cmd.Dir = source
+		cmd.Env = append(os.Environ(), "PWD="+source, "GITHUB_WORKSPACE="+workspace)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("choose the tooling: %v", err)
+		}
+		return string(out)
+	}
+	if got, want := choose(), filepath.Join(workspace, ".release-tools"); got != want {
+		t.Errorf("a target without release tooling builds with %q, want %q", got, want)
+	}
+	if err := os.WriteFile(filepath.Join(source, "scripts", "release-build.sh"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := choose(); got != source {
+		t.Errorf("a target with release tooling builds with %q, want its own (%q)", got, source)
 	}
 }
 
