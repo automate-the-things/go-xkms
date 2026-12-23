@@ -136,7 +136,7 @@ func TestReleaseCondition_ChangedLegacyLaunchWritesCurrentForm(t *testing.T) {
 	assert.NotContains(t, string(out), `"name"`)
 
 	undecodable := c
-	undecodable.legacyLaunch = json.RawMessage(`[7]`)
+	undecodable.raw = json.RawMessage(`{"launch_measurements":[7]}`)
 	out, err = json.Marshal(&undecodable)
 	require.NoError(t, err)
 	assert.Contains(t, string(out), `"launch_measurements":["AQID"]`)

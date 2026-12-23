@@ -19,8 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -865,45 +863,6 @@ func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
 	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
 }
 
-// MarshalJSON writes a stored zero evidence age back by patching the last
-// "max_evidence_age_seconds":1 in the encoding. That holds while every
-// field encoded after it is text, which JSON escapes so it cannot hold the
-// key, and every object field that could hold it as a key comes before it.
-// A field added or moved against that order fails here.
-func TestReleaseCondition_FieldOrderKeepsTheZeroAgePatchSound(t *testing.T) {
-	typ := reflect.TypeFor[ReleaseCondition]()
-	after := false
-	for i := range typ.NumField() {
-		f := typ.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "max_evidence_age_seconds" {
-			after = true
-			continue
-		}
-		if !after {
-			continue
-		}
-		kind := f.Type.Kind()
-		if kind == reflect.Slice {
-			kind = f.Type.Elem().Kind()
-		}
-		assert.Equal(t, reflect.String, kind, "field %s after max_evidence_age_seconds must encode as text", f.Name)
-	}
-	require.True(t, after, "the condition encodes max_evidence_age_seconds")
-
-	// A TCB component named as the key, encoded before the field, is left.
-	var c ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
-		`"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0,"min_root_class":"virtual"}`), &c))
-	enc, err := json.Marshal(c)
-	require.NoError(t, err)
-	assert.Contains(t, string(enc), `"min_tcb":{"tpm":{"max_evidence_age_seconds":1}}`)
-	assert.Contains(t, string(enc), `,"max_evidence_age_seconds":0`)
-}
-
 // A condition stored with an explicit zero age, with or without launch
 // measurements, encodes back to the bytes it was read from; one read
 // without the field, or whose age changed, does not carry it.
@@ -931,6 +890,54 @@ func TestReleaseCondition_LegacyZeroAgeEncodesAsRead(t *testing.T) {
 	out, err := json.Marshal(&c)
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), "max_evidence_age_seconds")
+}
+
+// A condition stored in an old form keeps the bytes it was read from, so
+// a guarded write of its record compares equal whatever member order the
+// stored bytes have: such a key can still be disabled, and a write from a
+// stale read is still refused. A member this version does not know is
+// never written back.
+func TestStoreUpdatesAnOldFormRecordInAnyMemberOrder(t *testing.T) {
+	ctx := context.Background()
+	for _, stored := range []string{
+		`{"reference_values":["golden"],"platform_classes":["tpm"],"launch_measurements":[{"name":"kernel","digest":"AQID"}]}`,
+		`{"max_evidence_age_seconds":0,"platform_classes":["tpm"],"reference_values":["golden"]}`,
+	} {
+		t.Run(stored, func(t *testing.T) {
+			s, _ := storeWithStoredRelease(t, json.RawMessage(stored))
+			got, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			require.True(t, found)
+			requireInvalidCondition(t, got.Policy.Release)
+			out, err := json.Marshal(got.Policy.Release)
+			require.NoError(t, err)
+			assert.Equal(t, stored, string(out), "an unchanged condition encodes as it was stored")
+
+			disabled := got.Clone()
+			disabled.Status = StatusDisabled
+			swapped, err := s.CompareAndPut(ctx, "acme", got, disabled)
+			require.NoError(t, err)
+			require.True(t, swapped, "a key stored in an old form can be disabled")
+
+			after, _, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			assert.Equal(t, StatusDisabled, after.Status)
+			out, err = json.Marshal(after.Policy.Release)
+			require.NoError(t, err)
+			assert.Equal(t, stored, string(out), "the stored condition is left as it was")
+
+			swapped, err = s.CompareAndPut(ctx, "acme", got, disabled)
+			require.NoError(t, err)
+			assert.False(t, swapped, "a write from a stale read is refused")
+		})
+	}
+
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"allow_exceptions":true,"platform_classes":["tpm"],`+
+		`"reference_values":["golden"],"launch_measurements":[{"name":"kernel","digest":"AQID"}]}`), &c))
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "exception", "an old form with an unknown member is not written back")
 }
 
 // A condition stored in the old form could name one digest twice, under
