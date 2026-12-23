@@ -37,7 +37,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"slices"
 	"sync"
 	"time"
@@ -227,15 +226,12 @@ type Release struct {
 	Ciphertext []byte
 }
 
-// releaseLockStripes is the number of locks the release decisions of a
-// Releaser are spread over by tenant and key.
 const auditRecordVersion = 1
-
-const releaseLockStripes = 64
 
 // Releaser decides releases. It is safe for concurrent use: the decisions
 // of one tenant's key are taken one at a time, so a key's usage limit is
-// checked and its use counted as one step.
+// checked and its use counted as one step. Each key has a lock of its own,
+// so the decisions of other keys never wait on it.
 type Releaser struct {
 	registry *Registry
 	nonces   Nonces
@@ -246,20 +242,44 @@ type Releaser struct {
 	suites   cryptoagility.Set
 	hashes   cryptoagility.Set
 
-	seed  maphash.Seed
-	locks [releaseLockStripes]sync.Mutex
+	// locksMu guards locks, the lock of each key a decision holds or
+	// waits on; a key's lock is dropped once no decision holds or waits on
+	// it, so locks holds only the keys in use.
+	locksMu sync.Mutex
+	locks   map[releaseLockKey]*releaseLock
 }
 
-// lock takes the lock of tenant's key keyID and returns its unlock.
+// releaseLockKey names the key a release lock belongs to.
+type releaseLockKey struct{ tenant, keyID string }
+
+// releaseLock is the lock of one key and the number of decisions holding
+// or waiting on it.
+type releaseLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the lock of tenant's key keyID and returns its unlock. The
+// lock is the key's own: a decision of another key never waits on it.
 func (r *Releaser) lock(tenant, keyID string) (unlock func()) {
-	var h maphash.Hash
-	h.SetSeed(r.seed)
-	_, _ = h.WriteString(tenant)
-	_ = h.WriteByte(0)
-	_, _ = h.WriteString(keyID)
-	mu := &r.locks[h.Sum64()%releaseLockStripes]
-	mu.Lock()
-	return mu.Unlock
+	k := releaseLockKey{tenant: tenant, keyID: keyID}
+	r.locksMu.Lock()
+	l := r.locks[k]
+	if l == nil {
+		l = &releaseLock{}
+		r.locks[k] = l
+	}
+	l.refs++
+	r.locksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.locksMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(r.locks, k)
+		}
+		r.locksMu.Unlock()
+	}
 }
 
 // Option configures a Releaser.
@@ -324,7 +344,7 @@ func NewReleaser(registry *Registry, nonces Nonces, records Records, audit Audit
 		maxAge:   DefaultMaxEvidenceAge,
 		suites:   cryptoagility.NewSet(cryptoagility.UseKeyReleaseWrap.Defaults()...),
 		hashes:   cryptoagility.NewSet(cryptoagility.UseEvidenceBindingDigest.Defaults()...),
-		seed:     maphash.MakeSeed(),
+		locks:    map[releaseLockKey]*releaseLock{},
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -354,11 +374,11 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	// No other release of this key by this Releaser runs in between the
 	// usage limit checked at step 1 and the use counted; the guarded write
 	// of that use refuses a release whose record another server changed
-	// meanwhile. The lock is one of a fixed set of stripes shared by keys
-	// that hash alike, and the nonce store's Consume and the record
-	// store's CompareAndPut run while it is held, so a slow nonce or record
-	// store also delays the other keys of that stripe. The audit and a
-	// give-back run outside it, so a slow audit sink delays no other key.
+	// meanwhile. The lock is this key's own: the nonce store's Consume and
+	// the record store's CompareAndPut run while it is held, keeping the
+	// one-use order of the guarded write, so a slow nonce or record store
+	// delays only the releases of this key. The audit and a give-back run
+	// outside it, so a slow audit sink delays no other release.
 	unlock := r.lock(req.Tenant, req.Record.KeyID)
 	ev, rel, prior, next, err := r.decide(ctx, req)
 	unlock()
