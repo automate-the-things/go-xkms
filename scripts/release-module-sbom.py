@@ -26,8 +26,11 @@ def module_records(stream):
     while stream.strip():
         record, end = decoder.raw_decode(stream.lstrip())
         stream = stream.lstrip()[end:]
-        if not isinstance(record, dict) or not record.get("Path"):
+        if (not isinstance(record, dict) or not isinstance(record.get("Path"), str)
+                or not record["Path"]):
             raise ValueError("module record has no path")
+        if not isinstance(record.get("Main", False), bool):
+            raise ValueError(f"module {record['Path']} has an invalid Main flag")
         if record.get("Error"):
             raise ValueError(f"could not resolve {record['Path']}: {record['Error']}")
         yield record
