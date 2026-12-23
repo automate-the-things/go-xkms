@@ -105,7 +105,6 @@ func TestEKActivation_SuccessIssuesOnce_2875(t *testing.T) {
 	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
 }
 
-
 // TestEKActivation_SharedAcrossReplicas_3613 begins an activation on one CA,
 // completes it on a second and redeems it on a third, all sharing one store:
 // a load-balanced or restarted CA honours what another CA instance recorded.
