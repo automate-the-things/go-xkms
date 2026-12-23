@@ -10,10 +10,10 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 
 | Row | Status | Blocked on |
 |---|---|---|
-| `attested-caller-gate` | planned | nothing |
+| `attested-caller-gate` | shipped | nothing |
 | `trust-roots` | in progress | nothing |
 | `image-signing` | planned | nothing |
-| `workload-identity` | planned | go-qrdb accepting `spiffe://<tenant>/...` (ordered 00:32Z) |
+| `workload-identity` | planned | go-qrdb accepting `spiffe://<tenant>/...` |
 | `transparency-log` | planned | go-qrdb's verifiable-log type (#721/#722) |
 | `hsm-self-defence` | future | `hsm-device-protocol` (#1573), the HSM node |
 
@@ -22,8 +22,8 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 - The gate already exists:
   - `pkg/attestation/peergate` implements go-qrdb's `auth.PeerAttestationVerifier` (`verifier.go:144` VerifyPeer, `collector.go:115,179` Challenge/Submit).
   - go-qrdb provides `node.WithPeerAttestationGate` (`sdk/go/node/node.go:210`, installed in the auth chain at `pkg/auth/wiring/wiring.go:428`).
-  - It is not wired: the only caller is the SDK re-export.
-- Design:
+  - It is wired: `pkg/server/peer_gate.go` installs the gate with `WithPeerAttestationGate`, keeps evidence in a qrdb DAO, and serves REST `/peer-attestation/*`.
+- Design (as planned before it shipped):
   - `pkg/server/qrdb_node.go:151` adds the gate when `attestation.peer_gate` is `optional` or `required`.
   - The evidence store moves from `MemoryStore` to a qrdb DAO.
   - Challenge/Submit become xkms module verbs on every transport.
