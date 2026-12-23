@@ -97,9 +97,10 @@ reports it, and the web console's dashboard shows it as "clustered" or
 | Build-tag dispatch (standalone vs. clustered `newQRDBNode`) | `pkg/server/qrdb_node_standalone.go` (`!raft`), `qrdb_node_cluster.go` (`raft`); shared logic in `pkg/embeddednode` | go-xkms |
 | Inter-node Raft mTLS provisioning (4-tier precedence) | `Server.resolveRaftMTLS` (`pkg/server/qrdb_node_cluster.go`) | go-xkms (composes the runtime CA / TPM attestation xkms owns) |
 | Cluster CA key custody strategies (`barrier` / `hsm` / `tpm-kek`) | `pkg/trust/clusterca`, wired by `pkg/server/cluster_ca_strategy.go` | go-xkms (strategy toolkit re-exported via `sdk/go/clusterca` for the rest of the stack) |
-| Leader wait, cluster advertisement | `Server.waitForClusterLeader`, `startClusterAdvertiser` (`pkg/server/qrdb_node.go`, `cluster_advertise.go`) | go-xkms |
+| Leader wait | `Server.waitForClusterLeader` (`pkg/server/qrdb_node.go`) | go-xkms |
+| Trust-anchor advertisement to joining nodes (Noise) | go-qrdb's `clusterenroll.Advertiser`, started by the first node in `Server.provisionRaftClusterTrustedCA` (`pkg/server/qrdb_node_cluster_acme.go`) and stopped at shutdown | **go-qrdb** implements; go-xkms starts it |
 | Not-leader → redirect translation per transport | `pkg/api/rest/errors.go`, `pkg/api/grpc/errors.go`, `pkg/xkms/errors.go` | go-xkms |
-| Cluster admin / rebalance control plane (status, membership, shard stats) | go-qrdb's `AdminServicer`/`RebalanceServicer`, registered by `pkg/server/qrdb_control_plane.go` | **go-qrdb** implements; go-xkms registers it onto its own listeners |
+| Cluster admin / rebalance control plane (status, membership, shard stats) | go-qrdb's `AdminServicer`/`RebalanceServicer`, served by the embedded node itself (`pkg/server/qrdb_node.go`) | **go-qrdb** |
 | `xkmsctl cluster` / `xkmsctl rebalance` | `cmd/xkmsctl/cluster.go`, `rebalance.go` | go-xkms CLI, speaking the qrdb SDK client directly |
 | Leader API endpoint lookup for the redirect | `XKMSService.ClusterLeaderEndpoint` (`pkg/xkms/servicer_cluster.go`), `pkg/server/cluster_adapter.go` | go-xkms, delegating to the embedded go-qrdb node's cluster client |
 
@@ -115,7 +116,6 @@ boot (raft build, cluster.enabled=true):
   → qrdbnode.NewClusteredNode(..., WithClusterCAKeyProvider(TrustedCA)
     unless operator PEM files are configured; bound in initializeCA)
   → waitForClusterLeader (30s, 250ms poll) before the server reports ready
-  → startClusterAdvertiser publishes this node's API endpoints
 
 joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   joiner fetches the anchor (raft_enrollment.bootstrap)

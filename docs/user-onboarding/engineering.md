@@ -16,7 +16,7 @@ type InviteConfig struct {
 }
 
 // InviteStore is the storage seam CreateUser and invite redemption use.
-// pkg/server wires exactly one production implementation,
+// pkg/compose wires exactly one production implementation,
 // tenantPrefixedInviteStore (see "Configuration" below) — no
 // preferred-plus-fallback pair. qrdbsdk.TenantInviteStore also satisfies it
 // structurally with no adapter, and is what this package's own tests
@@ -114,11 +114,11 @@ see `architecture.md` "Closing the hole".
   redeemed" for an unauthenticated caller.
 - **No re-implemented single-use/expiry primitive.** Generation, digesting,
   expiry and single-use enforcement are qrdb's (`qrdbsdk.NewInviteStore`),
-  never reimplemented in this package. `pkg/server.tenantPrefixedInviteStore`
+  never reimplemented in this package. `pkg/compose.tenantPrefixedInviteStore`
   (see "Configuration") is a routing/caching wrapper around
   `qrdbsdk.InviteDAOStore`, not a parallel implementation.
 - **One storage path, no fallback.** The owner's standing rule is "never use
-  fallbacks without approval." `pkg/server` wires exactly one `InviteStore`
+  fallbacks without approval." `pkg/compose` wires exactly one `InviteStore`
   implementation, unconditionally — there is no preferred-implementation-
   with-fallback branch to keep in sync or reason about.
 
@@ -133,14 +133,15 @@ invite:
   max_ttl: "168h"                                    # empty -> 7 days
 ```
 
-Wired in `pkg/server/server.go` as ONE path, unconditionally:
-`pkg/server.tenantPrefixedInviteStore` (`invite_store.go`), built on the
-same `s.createStorage("invites")` seam every other xkmsd subsystem's
-persistent metadata uses — the identical precedent `pkcs11state` sets
+Wired as ONE path, unconditionally: `pkg/server/server.go` calls
+`compose.BuildInviteStore(s.createStorage)`, which returns
+`pkg/compose.tenantPrefixedInviteStore` (`pkg/compose/invite.go`) over the
+`invites` storage. That is the same `createStorage` seam every other xkmsd
+subsystem's persistent metadata uses — the identical precedent `pkcs11state` sets
 (`initializePKCS11StateStore`), not a second, independent storage path. It
 namespaces each tenant's records with a `storage.NewPrefixBackend` key
 prefix (a collision-proof sentinel for the empty/default tenant — see
-`invite_store.go`'s `defaultInviteStoreTenant`) over `pkg/storage/kvadapter`
+`pkg/compose/invite.go`'s `defaultInviteStoreTenant`) over `pkg/storage/kvadapter`
 (the existing `storage.Backend`→`qrdbsdk.KVStore` bridge; never duplicate
 it), and caches one `*qrdbsdk.InviteDAOStore` per tenant for the process
 lifetime. Guarded writes (the atomic `PutIfAbsent` single-use redemption
@@ -162,8 +163,8 @@ standing rule is "never use fallbacks without approval," and a
 preferred-plus-fallback pair is two storage paths to keep in sync for one
 capability. `qrdbsdk.TenantInviteStore` remains a valid `InviteStore`
 implementation (this package's own tests construct it directly, since it
-needs no `storage.Backend` at all) — it is simply not what `pkg/server`
-wires into a running xkmsd.
+needs no `storage.Backend` at all) — it is simply not what `pkg/compose`
+builds for a running xkmsd.
 
 `CreateUser` fails closed (`ErrNotConfigured`) only if `tenantPrefixedInviteStore`'s
 construction itself failed (for example `createStorage` erroring) — never
@@ -206,7 +207,7 @@ subsystem from starting. `pkg/server/invite_config.go` parses the
   lookup, opaque 404s (including a redeemed token answering identically to
   an unknown one), the FIDO2 begin/finish and PIV activate wiring gaps
   (503), and a full begin-ceremony round trip.
-- `pkg/server/invite_store_test.go` — `tenantPrefixedInviteStore`, the one
+- `pkg/compose/invite_test.go` — `tenantPrefixedInviteStore`, the one
   production `InviteStore`: create/lookup/redeem, single-use enforcement, an
   unknown token, tenant isolation, the empty-tenant sentinel not colliding
   with a realistic lookalike tenant name, and per-tenant store caching.
