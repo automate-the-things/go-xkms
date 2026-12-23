@@ -47,7 +47,9 @@ The barrier encrypts everything the node stores. Its strategy cannot be changed 
 | `tpm2` | the node unseals itself with the TPM of this host |
 
 For `tpm2` the host needs a TPM 2.0 at `/dev/tpmrm0`, and the `xkms` user must be able to open it: `install.sh`
-adds the user to the `tss` group when that group exists. Then:
+adds the user to the `tss` group when that group exists. The TPM must already be provisioned with its endorsement key
+and the platform storage root key. No command of this release does that for a hardware TPM: `xkmsd init` refuses one
+that is not provisioned. `xkey tpm provision`, of the separate xkey program, provisions one. Then:
 
 <!-- run: tpm2 -->
 ```bash

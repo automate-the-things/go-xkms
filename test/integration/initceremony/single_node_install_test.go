@@ -303,6 +303,13 @@ func TestSingleNodeInstallRefuses(t *testing.T) {
 		}
 	}
 
+	if os.Geteuid() != 0 {
+		// An empty DESTDIR is an install to this host, which needs root.
+		if out, err := install(""); err == nil || !strings.Contains(out, "must run as root") {
+			t.Errorf("install.sh without root = %v, want a refusal:\n%s", err, out)
+		}
+	}
+
 	second := filepath.Join(assets, "xkmsd-0.0.1-linux-"+runtime.GOARCH+"-fips")
 	writeSingleNodeFile(t, second, "", 0o644)
 	refused("more than one xkmsd")
