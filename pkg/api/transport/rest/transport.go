@@ -1257,7 +1257,7 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
 	path := fmt.Sprintf("/api/v1/certs/%s/chain?backend=%s", url.PathEscape(req.KeyID), url.QueryEscape(req.Backend))
 
-	_, err := t.DoRawRequest(ctx, http.MethodPost, path, req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, path, wire.NewSaveCertChainRequest(req))
 	return err
 }
 
@@ -1270,12 +1270,12 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 		return nil, err
 	}
 
-	var resp transport.GetCertificateChainResponse
+	var resp wire.GetCertChainResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.

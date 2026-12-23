@@ -95,7 +95,7 @@ func fullMockHandler() http.Handler {
 			respond(map[string]interface{}{"id": "t1", "name": "test-tenant"})
 		case strings.Contains(path, "/tenants") && r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/tenants":
+		case path == "/api/v1/tenants/":
 			respond(transport.ListTenantsResponse{
 				Tenants: []transport.TenantInfo{{ID: "t1", Name: "test-tenant"}},
 			})
@@ -209,7 +209,7 @@ func fullMockHandler() http.Handler {
 			if r.Method == http.MethodPost {
 				respond(map[string]bool{"success": true})
 			} else {
-				respond(transport.GetCertificateChainResponse{ChainPEM: []string{"cert-pem"}})
+				respond(wire.GetCertChainResponse{CertChainPEM: []string{"cert-pem"}})
 			}
 		case strings.HasPrefix(path, "/api/v1/tls/"):
 			respond(transport.GetTLSCertificateResponse{CertificatePEM: "cert", ChainPEM: []string{"chain"}})

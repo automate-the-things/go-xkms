@@ -1222,7 +1222,9 @@ func TenantCommands() []CommandDefinition {
 			Description:    "Create a tenant",
 			RequiresServer: true,
 			RequiredArgs: []ArgDefinition{id,
-				{Flag: "name", Value: "IT tenant", Description: "Tenant display name"}},
+				{Flag: "name", Value: "IT tenant", Description: "Tenant display name"},
+				{Flag: "admin-username", Value: "it-tenant-admin", Description: "First admin username"},
+				{Flag: "admin-cert", Value: MatrixWorkDir + "/" + MatrixTenantAdminCertFile, Description: "First admin certificate"}},
 			OptionalArgs: []ArgDefinition{{Flag: "isolation", Value: "prefix", Description: "Isolation mode"}},
 		}, ReasonEmbeddedNoTenant),
 		limitToServer(CommandDefinition{

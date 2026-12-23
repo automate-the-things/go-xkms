@@ -1265,7 +1265,7 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
 	path := fmt.Sprintf("/api/v1/certs/%s/chain?backend=%s", url.PathEscape(req.KeyID), url.QueryEscape(req.Backend))
 
-	_, err := t.doRawRequest(ctx, http.MethodPost, path, req)
+	_, err := t.doRawRequest(ctx, http.MethodPost, path, wire.NewSaveCertChainRequest(req))
 	return err
 }
 
@@ -1278,12 +1278,12 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 		return nil, err
 	}
 
-	var resp transport.GetCertificateChainResponse
+	var resp wire.GetCertChainResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
@@ -2795,9 +2795,10 @@ func (t *Transport) OIDCCredentialDevicePoll(ctx context.Context, req *transport
 
 // TenantService methods.
 
-// CreateTenant creates a new tenant.
+// CreateTenant creates a new tenant. The collection root is only routed with
+// its trailing slash; see the REST transport's CreateTenant.
 func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenantRequest) (*transport.CreateTenantResponse, error) {
-	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/tenants", req)
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/tenants/", req)
 	if err != nil {
 		return nil, err
 	}
@@ -2828,7 +2829,7 @@ func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.
 
 // ListTenants returns all tenants.
 func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error) {
-	data, err := t.doRawRequest(ctx, http.MethodGet, "/api/v1/tenants", nil)
+	data, err := t.doRawRequest(ctx, http.MethodGet, "/api/v1/tenants/", nil)
 	if err != nil {
 		return nil, err
 	}

@@ -127,7 +127,7 @@ func mockHandler() http.Handler {
 			if r.Method == http.MethodPost {
 				respond(map[string]bool{"success": true})
 			} else {
-				respond(transport.GetCertificateChainResponse{ChainPEM: []string{"cert-pem"}})
+				respond(wire.GetCertChainResponse{CertChainPEM: []string{"cert-pem"}})
 			}
 		case strings.HasPrefix(path, "/api/v1/tls/"):
 			respond(transport.GetTLSCertificateResponse{CertificatePEM: "cert", ChainPEM: []string{"chain"}})

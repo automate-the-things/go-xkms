@@ -9,7 +9,7 @@ import (
 
 // chainIdentifiers are the literal names the create chains share; the
 // runner derives a per-transport value from each.
-var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential", "it-admin"}
+var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"}
 
 // expectedChainName is the per-transport form of a chain identifier.
 func expectedChainName(base string, p ProtocolType, runID int64) string {
