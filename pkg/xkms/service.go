@@ -854,7 +854,6 @@ func Initialize(config *ServiceConfig) error {
 	return initErr
 }
 
-
 // Install makes svc, a service its caller built with NewService, the
 // process-wide service Get returns, but only when none is installed. It
 // reports whether it installed svc. A caller that gets false keeps serving
