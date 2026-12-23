@@ -1269,12 +1269,12 @@ func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendNam
 		gated = true
 		return nil
 	}
-	rotated, err := s.rotateKeyAmending(ctx, b, resolvedName, keyID, when, retain)
+	rotated, err := s.rotateKeyAt(ctx, b, resolvedName, keyID, when, retain, now)
 	// Not due under the claim, a rotation elsewhere holding the claim or
 	// recording first, or a key disabled since it was judged: another node
 	// or a person has acted, which is not a failure of this one.
-	// rotateKeyAmending joins such a refusal with any failure to release
-	// the claim or remove an unrecorded key, which is still returned, and
+	// rotateKeyAt joins such a refusal with any failure to release the
+	// claim or remove an unrecorded key, which is still returned, and
 	// recorded by rotateScheduled's failure event.
 	if err != nil {
 		failure := withoutRotationSkips(err)

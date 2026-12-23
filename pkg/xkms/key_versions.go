@@ -480,18 +480,24 @@ const claimReleaseTimeout = 30 * time.Second
 // key, in any process, can record a version while when runs, so a decision
 // it makes from the stored records still holds when the version is created.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
-	return s.rotateKeyAmending(ctx, b, backendName, keyID, when, nil)
+	return s.rotateKeyAt(ctx, b, backendName, keyID, when, nil, time.Time{})
 }
 
 // rotateAmend changes the version record a rotation commits, once the new
 // version next is in it; an error refuses the rotation.
 type rotateAmend func(rec *keyversion.Record, next uint32) error
 
-// rotateKeyAmending is rotateKey, and applies amend, if not nil, to the
-// record it commits after adding the new version: the change is written in
-// the same guarded write as the version, so either both are committed or
-// neither is, and no other rotation can come between them.
-func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend) (*rotation, error) {
+// rotateKeyAt is rotateKey, and applies amend, if not nil, to the record it
+// commits after adding the new version: the change is written in the same
+// guarded write as the version, so either both are committed or neither is,
+// and no other rotation can come between them.
+//
+// The new version is recorded as created at the process clock or notBefore,
+// whichever is later. A scheduled rotation passes the host's tick, so the
+// next deadline its reconciliation sets from the creation time is past the
+// tick that judged the key due: the same tick, repeated, finds it not due
+// even when it runs ahead of the process clock.
+func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend, notBefore time.Time) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -610,7 +616,11 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 	// an expired claim over reserves a higher version, so no other rotation
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
-	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
+	createdAt := time.Now().UTC()
+	if notBefore.After(createdAt) {
+		createdAt = notBefore.UTC()
+	}
+	k.record.AddCurrent(next, createdAt, callerSubject(ctx))
 	if amend != nil {
 		if err := amend(k.record, next); err != nil {
 			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
