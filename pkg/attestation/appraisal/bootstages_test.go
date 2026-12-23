@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/x509"
+	"encoding/binary"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -571,13 +573,18 @@ func TestFinalValues_MissingPCRDoesNotHideMismatch(t *testing.T) {
 	reference := map[int][][]byte{0: {stageDigest(crypto.SHA256, 0x01)}, 4: {stageDigest(crypto.SHA256, 0x04)}, 7: {good}}
 	proven := map[int][]byte{0: wrong, 7: good}
 
-	check, divergences := comparePCRBaseline(proven, reference)
+	check, divergences := comparePCRs(proven, reference, true)
 	if check.Outcome != AppraisalForged || len(divergences) != 1 || divergences[0].Index != 0 {
-		t.Fatalf("comparePCRBaseline = %+v, %+v; want forged on PCR 0", check, divergences)
+		t.Fatalf("comparePCRs = %+v, %+v; want forged on PCR 0", check, divergences)
+	}
+	// A register-only baseline is judged as before stage tables: a quote
+	// that lacks a register the reference names is absent, not forged.
+	if check, _ := comparePCRBaseline(proven, reference); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "does not equal") {
+		t.Fatalf("comparePCRBaseline = %+v, want absent for the incomplete quote", check)
 	}
 	proven[0] = reference[0][0]
-	if check, _ := comparePCRBaseline(proven, reference); check.Outcome != AppraisalAbsent {
-		t.Fatalf("comparePCRBaseline without a mismatch = %+v, want absent for the missing PCR 4", check)
+	if check, _ := comparePCRs(proven, reference, true); check.Outcome != AppraisalAbsent {
+		t.Fatalf("comparePCRs without a mismatch = %+v, want absent for the missing PCR 4", check)
 	}
 
 	t.Run("UnquotedLaunchRegister", func(t *testing.T) {
@@ -596,15 +603,18 @@ func TestFinalValues_MissingPCRDoesNotHideMismatch(t *testing.T) {
 			quoted[int(idx)] = value
 		}
 		exclude := map[int]bool{10: true}
-		check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude)
+		check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude, true)
 		if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "[4]") {
 			t.Fatalf("compareFinalValues = %+v, want forged on PCR 4 though launch PCR 10 is unquoted", check)
+		}
+		if check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude, false); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "launch PCR 10") {
+			t.Fatalf("compareFinalValues of a register-only baseline = %+v, want absent for the unquoted launch PCR 10, as before stage tables", check)
 		}
 		_, pcrs = bootLog(crypto.SHA256, genuineBoot)
 		for idx, value := range pcrs {
 			quoted[int(idx)] = value
 		}
-		if check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "launch PCR 10") {
+		if check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude, true); check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "launch PCR 10") {
 			t.Fatalf("compareFinalValues = %+v, want absent for the unquoted launch PCR 10", check)
 		}
 	})
@@ -635,11 +645,18 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	for idx, value := range pcrs {
 		proven[int(idx)] = value
 	}
-	if got := undeclaredLaunchRegisters(log, proven, []uint32{4, 10}, []uint32{10}); !slices.Equal(got, []int{4}) {
+	if got := undeclaredLaunchRegisters(proven, []uint32{4, 10}, []uint32{10}); !slices.Equal(got, []int{4}) {
 		t.Fatalf("undeclaredLaunchRegisters = %v, want [4]", got)
 	}
-	if got := undeclaredLaunchRegisters(log, proven, []uint32{4}, []uint32{4}); got != nil {
+	if got := undeclaredLaunchRegisters(proven, []uint32{4}, []uint32{4}); got != nil {
 		t.Fatalf("undeclaredLaunchRegisters with PCR 4 configured = %v, want none", got)
+	}
+	// A quoted register the boot log records no event for is still hidden:
+	// the submitter wrote the log, and one that drops a register's events
+	// must not drop the register from the verdict.
+	proven[10] = stageDigest(crypto.SHA256, 0x0A)
+	if got := undeclaredLaunchRegisters(proven, []uint32{10}, nil); !slices.Equal(got, []int{10}) {
+		t.Fatalf("undeclaredLaunchRegisters for a register with no boot event = %v, want [10]", got)
 	}
 
 	zero := uint64(0)
@@ -662,7 +679,7 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	if firmware, _ := judgeStages(manifest, crypto.SHA256, replay); !firmware.Affirms() {
 		t.Fatalf("firmware stages = %+v, want affirming before the hidden register is known", firmware)
 	}
-	replay.hidden = undeclaredLaunchRegisters(log, proven, []uint32{4}, nil)
+	replay.hidden = undeclaredLaunchRegisters(proven, []uint32{4}, nil)
 	firmware, _ := judgeStages(manifest, crypto.SHA256, replay)
 	if firmware.Affirms() {
 		t.Fatalf("firmware stages = %+v, affirm with PCR 4's boot events unreplayed", firmware)
@@ -670,5 +687,108 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	i := slices.IndexFunc(firmware, func(c StageClaim) bool { return c.Register != nil && *c.Register == 4 })
 	if i < 0 || firmware[i].Class != StageUnlisted || firmware[i].Position != nil || firmware[i].Digest != nil {
 		t.Fatalf("firmware stages = %+v, want PCR 4 unlisted by register alone", firmware)
+	}
+}
+
+// stageEntry is one stage table entry on register pcr at position pos with
+// a SHA-256 digest.
+func stageEntry(name string, pcr uint64, pos uint64, digest []byte) refvalue.ReferenceValue {
+	zero := uint64(0)
+	return refvalue.ReferenceValue{
+		Environment: refvalue.Environment{Model: name, Layer: &zero, Index: &pos},
+		Measurements: []refvalue.Measurement{{
+			Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: pcr, String: strconv.FormatUint(pcr, 10)},
+			Digests: []refvalue.Digest{{Algorithm: 1, Value: digest}},
+		}},
+	}
+}
+
+// variableData builds a UEFI_VARIABLE_DATA with a name of nameChars UTF-16
+// characters and the given data.
+func variableData(nameChars int, data []byte) []byte {
+	out := make([]byte, 32, 32+2*nameChars+len(data))
+	binary.LittleEndian.PutUint64(out[16:24], uint64(nameChars))
+	binary.LittleEndian.PutUint64(out[24:32], uint64(len(data)))
+	out = append(out, make([]byte, 2*nameChars)...)
+	return append(out, data...)
+}
+
+func TestComponents_MalformedVariableEventMakesNoClaim(t *testing.T) {
+	digest := stageDigest(crypto.SHA256, 0x07)
+	components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: digest, Stage: "secure-boot"}}
+	replayOf := func(data []byte) *bootReplay {
+		log := &evidence.EventLog{Events: []evidence.Event{{
+			PCR: 7, Type: evEFIVariableDriverConfig, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}, Data: data,
+		}}}
+		return &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{7: {}}}
+	}
+	if got := compareComponents(components, replayOf(variableData(10, []byte{1}))); got.Outcome != AppraisalPass {
+		t.Fatalf("compareComponents of a well-formed variable = %+v, want pass", got)
+	}
+	whole := variableData(10, []byte{1})
+	for name, data := range map[string][]byte{
+		"Short":    whole[:20],
+		"Trailing": append(bytes.Clone(whole), 0),
+		"NoName":   variableData(0, []byte{1}),
+		"Truncate": whole[:len(whole)-1],
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := compareComponents(components, replayOf(data))
+			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR 7 event 0 does not parse") {
+				t.Fatalf("compareComponents = %+v, want forged naming the variable event", got)
+			}
+		})
+	}
+}
+
+func TestStageTableFault_OneMeasurementPerEntry(t *testing.T) {
+	digest := stageDigest(crypto.SHA256, 0x01)
+	both := stageEntry("boot-rom", 0, 0, digest)
+	both.Measurements = append(both.Measurements, refvalue.Measurement{Key: refvalue.MeasurementKey{Kind: refvalue.KeyKindNone}})
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{both}}); !errors.Is(err, errStageMeasurements) {
+		t.Fatalf("stageTableFault of an entry both measured and vouched for = %v, want %v", err, errStageMeasurements)
+	}
+	two := stageEntry("loader", 0, 0, digest)
+	two.Measurements = append(two.Measurements, stageEntry("loader", 4, 0, digest).Measurements...)
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{two}}); !errors.Is(err, errStageMeasurements) {
+		t.Fatalf("stageTableFault of an entry on two registers = %v, want %v", err, errStageMeasurements)
+	}
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{stageEntry("loader", 0, 0, digest)}}); err != nil {
+		t.Fatalf("stageTableFault of one entry = %v, want nil", err)
+	}
+}
+
+func TestStages_ResultSizeIsBounded(t *testing.T) {
+	var rvs []refvalue.ReferenceValue
+	for i := 0; i <= maxStageEntries; i++ {
+		rvs = append(rvs, stageEntry("stage-"+strconv.Itoa(i), 0, uint64(i), stageDigest(crypto.SHA256, 0x01)))
+	}
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: rvs}); !errors.Is(err, errStageCount) {
+		t.Fatalf("stageTableFault of %d entries = %v, want %v", len(rvs), err, errStageCount)
+	}
+	long := stageEntry(strings.Repeat("s", maxStageName+1), 0, 0, stageDigest(crypto.SHA256, 0x01))
+	if err := stageTableFault(&refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{long}}); !errors.Is(err, errStageNameLength) {
+		t.Fatalf("stageTableFault of a long name = %v, want %v", err, errStageNameLength)
+	}
+
+	// A log of many events no entry names makes a bounded number of claims,
+	// and its layer still does not affirm.
+	const events = 5000
+	digest := stageDigest(crypto.SHA256, 0x01)
+	log := &evidence.EventLog{}
+	for i := 0; i < events; i++ {
+		log.Events = append(log.Events, evidence.Event{PCR: 0, Type: 1, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}})
+	}
+	replay := &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{0: {}}}
+	manifest := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{stageEntry("loader", 0, 0, digest)}}
+	firmware, boot := judgeStages(manifest, crypto.SHA256, replay)
+	if n := len(firmware) + len(boot); n > maxStageEntries+maxUnlistedStages {
+		t.Fatalf("judgeStages made %d claims for %d events, want at most %d", n, events, maxStageEntries+maxUnlistedStages)
+	}
+	if firmware.Affirms() {
+		t.Fatalf("firmware stages affirm with %d unlisted events", events-1)
+	}
+	if len(firmware) != 2 || firmware[0].Class != StageMeasured || firmware[1].Class != StageUnlisted || firmware[1].Position != nil || firmware[1].Digest != nil {
+		t.Fatalf("firmware stages = %+v, want the measured stage, then PCR 0 unlisted by register alone", firmware)
 	}
 }

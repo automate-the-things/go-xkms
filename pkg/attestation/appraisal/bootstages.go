@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/subtle"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -43,9 +44,9 @@ type bootReplay struct {
 	log       *evidence.EventLog
 	bank      tpm2.TPMAlgID
 	registers map[int][]byte
-	// hidden are quoted registers the boot log records events for that
-	// the replay left out only because the submitted launch log calls them
-	// launch registers (see undeclaredLaunchRegisters).
+	// hidden are quoted registers the replay left out only because the
+	// submitted launch log calls them launch registers (see
+	// undeclaredLaunchRegisters).
 	hidden []int
 }
 
@@ -66,38 +67,37 @@ func (r *bootReplay) eventDigests() map[int][][]byte {
 	return out
 }
 
-// maxNamedStages bounds how many stages one baseline reason names.
 // undeclaredLaunchRegisters returns, in order, the quoted registers that
 // launchPCRs takes out of the boot replay although the Appraiser does not
-// configure them as launch registers and the boot log records events for
-// them. Only the submitted launch log put them there, so their boot events
-// were never compared with the quote: a stage claim must not leave them out
-// as though there were none.
-func undeclaredLaunchRegisters(log *evidence.EventLog, proven map[int][]byte, launchPCRs, configured []uint32) []int {
+// configure them as launch registers. Only the submitted launch log put them
+// there, so the quote's value of each was never compared with any boot
+// event: a stage claim must not leave them out as though there were none.
+// Whether the boot log records events for such a register does not matter:
+// the submitter writes both logs, and a log that drops a register's events
+// proves nothing about what extended it.
+func undeclaredLaunchRegisters(proven map[int][]byte, launchPCRs, configured []uint32) []int {
 	var hidden []int
 	for _, pcr := range launchPCRs {
 		idx := int(pcr)
 		if _, quoted := proven[idx]; !quoted || slices.Contains(configured, pcr) || slices.Contains(hidden, idx) {
 			continue
 		}
-		for _, ev := range log.Events {
-			if ev.PCR == idx && ev.Type != evidence.EventNoAction {
-				hidden = append(hidden, idx)
-				break
-			}
-		}
+		hidden = append(hidden, idx)
 	}
 	slices.Sort(hidden)
 	return hidden
 }
 
+// maxNamedStages bounds how many stages one baseline reason names.
 const maxNamedStages = 8
 
 // compareComponents compares each component with the event the replayed log
 // holds at its position. An event whose digest differs from the signed one,
 // or that the log does not hold, is forged and named by its stage. A
 // component on a register the replay did not reproduce cannot be judged, so
-// it is absent, as is every component when no log replayed.
+// it is absent, as is every component when no log replayed. A replayed EFI
+// variable event whose data does not parse fails the check too, named by its
+// place: it makes no stage claim, measured or unlisted.
 func compareComponents(components []refvalue.Component, replay *bootReplay) AppraisalCheck {
 	if replay == nil {
 		return absentCheck(AppraisalCheckBaseline, "the reference values name boot events, and no event log replayed to the quote to compare them with")
@@ -119,6 +119,7 @@ func compareComponents(components []refvalue.Component, replay *bootReplay) Appr
 			forged = append(forged, stageLabel(c)+" differs from its signed digest")
 		}
 	}
+	forged = append(forged, malformedVariables(replay)...)
 	switch {
 	case len(forged) > 0:
 		return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: joinStages(forged)}
@@ -126,6 +127,60 @@ func compareComponents(components []refvalue.Component, replay *bootReplay) Appr
 		return absentCheck(AppraisalCheckBaseline, joinStages(absent))
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
+}
+
+// The EFI variable event types (TCG PC Client Platform Firmware Profile):
+// their event data is a UEFI_VARIABLE_DATA structure.
+const (
+	evEFIVariableDriverConfig uint32 = 0x80000001
+	evEFIVariableBoot         uint32 = 0x80000002
+	evEFIVariableBoot2        uint32 = 0x8000000C
+	evEFIVariableAuthority    uint32 = 0x800000E0
+)
+
+// malformedVariables names, by register and position, each EFI variable
+// event on a replayed register whose data is not a UEFI_VARIABLE_DATA
+// structure.
+func malformedVariables(replay *bootReplay) []string {
+	var out []string
+	positions := map[int]int{}
+	for _, ev := range replay.log.Events {
+		if ev.Type == evidence.EventNoAction {
+			continue
+		}
+		if _, replayed := replay.registers[ev.PCR]; !replayed {
+			continue
+		}
+		pos := positions[ev.PCR]
+		positions[ev.PCR]++
+		switch ev.Type {
+		case evEFIVariableDriverConfig, evEFIVariableBoot, evEFIVariableBoot2, evEFIVariableAuthority:
+		default:
+			continue
+		}
+		if !variableDataParses(ev.Data) {
+			out = append(out, "the EFI variable event at PCR "+strconv.Itoa(ev.PCR)+" event "+strconv.Itoa(pos)+" does not parse")
+		}
+	}
+	return out
+}
+
+// variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
+// a 16-byte vendor GUID, the name's length in UTF-16 characters and the
+// data's length in bytes (both little-endian uint64), a non-empty name, then
+// the data, with nothing after it.
+func variableDataParses(data []byte) bool {
+	const header = 16 + 8 + 8
+	if len(data) < header {
+		return false
+	}
+	nameLen := binary.LittleEndian.Uint64(data[16:24])
+	dataLen := binary.LittleEndian.Uint64(data[24:32])
+	rest := uint64(len(data) - header)
+	if nameLen == 0 || nameLen > rest/2 {
+		return false
+	}
+	return rest-2*nameLen == dataLen
 }
 
 // sortedComponents returns components ordered by register, then
@@ -167,14 +222,33 @@ func joinStages(findings []string) string {
 // outside the bank, a position past any log or an ambiguous digest is
 // refused here, as it was before components were judged.
 // The reasons a stage table's entry is refused: one the verifier cannot
-// place, one that names no stage, one at a position no event log can hold,
-// and two that name one event.
+// place, one that names no stage or a name too long to report, one at a
+// position no event log can hold, two that name one event, one that does not
+// carry exactly one measurement, and a table with more entries than a result
+// can report.
 var (
-	errStageKey       = errors.New("a stage table entry is keyed by neither a register nor absent")
-	errStageName      = errors.New("a stage table entry names no stage")
-	errStagePosition  = errors.New("a stage table entry's position is past any event log")
-	errStageDuplicate = errors.New("two stage table entries name the same event")
+	errStageKey          = errors.New("a stage table entry is keyed by neither a register nor absent")
+	errStageName         = errors.New("a stage table entry names no stage")
+	errStageNameLength   = errors.New("a stage table entry's name is too long")
+	errStagePosition     = errors.New("a stage table entry's position is past any event log")
+	errStageDuplicate    = errors.New("two stage table entries name the same event")
+	errStageMeasurements = errors.New("a stage table entry does not carry exactly one measurement")
+	errStageCount        = errors.New("the stage table has too many entries")
 )
+
+// maxStageEntries bounds the entries of one stage table, and maxStageName
+// the length of an entry's stage name: each entry makes a claim in the
+// result, which every transport must be able to return.
+const (
+	maxStageEntries = 1024
+	maxStageName    = 128
+)
+
+// maxUnlistedStages bounds the unlisted events a result names one by one.
+// Past it, the unlisted events of each register and layer make one claim by
+// register alone, so a log of many events cannot grow the result past what a
+// transport returns; the layer is unaffirmed either way.
+const maxUnlistedStages = 256
 
 // stageTableFault reports why the stage table entries of manifest (its
 // reference values with an index) could never be judged, or nil. Each entry
@@ -184,17 +258,31 @@ var (
 // only the hardware root vouches for); a file path or any other key names no
 // event and would drop out of the appraisal unjudged. A position must be one
 // a parsed event log can hold, and no two entries name one register and
-// position.
+// position. An entry carries exactly one measurement: one stage is either
+// an event or a stage only the hardware root vouches for, never both, and
+// never two events. A table holds at most maxStageEntries entries, each
+// named in at most maxStageName bytes.
 func stageTableFault(manifest *refvalue.Manifest) error {
 	seen := map[[2]uint64]bool{}
+	entries := 0
 	for _, rv := range manifest.ReferenceValues {
 		env := rv.Environment
 		if env.Index == nil {
 			continue
 		}
+		entries++
+		if entries > maxStageEntries {
+			return fmt.Errorf("%w: at most %d", errStageCount, maxStageEntries)
+		}
 		position := *env.Index
 		if strings.TrimSpace(env.Model) == "" {
 			return fmt.Errorf("%w: the entry at position %d", errStageName, position)
+		}
+		if len(env.Model) > maxStageName {
+			return fmt.Errorf("%w: the entry at position %d has a name of %d bytes, at most %d", errStageNameLength, position, len(env.Model), maxStageName)
+		}
+		if len(rv.Measurements) != 1 {
+			return fmt.Errorf("%w: stage %q carries %d", errStageMeasurements, env.Model, len(rv.Measurements))
 		}
 		if position >= evidence.MaxEvents {
 			return fmt.Errorf("%w: stage %q is at position %d, and a log holds at most %d events", errStagePosition, env.Model, position, evidence.MaxEvents)
@@ -364,7 +452,11 @@ func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootRepl
 			}
 		}
 	}
-	placed = append(placed, unlistedStages(events, named, algorithm)...)
+	unlisted := unlistedStages(events, named, algorithm)
+	if len(unlisted) > maxUnlistedStages {
+		unlisted = collapseUnlisted(unlisted)
+	}
+	placed = append(placed, unlisted...)
 	// A register whose boot events the replay left out for the submitted
 	// launch log's sake is reported unlisted, by register alone: none of
 	// its events was proven, so none is placed or measured.
@@ -418,6 +510,33 @@ func unlistedStages(events map[int][][]byte, named map[[2]int]bool, algorithm st
 				firmware: inFirmware, pcr: pcr, pos: pos,
 			})
 		}
+	}
+	return out
+}
+
+// collapseUnlisted reports unlisted events by register and layer alone: one
+// claim, with no position or digest, for the unlisted events of each
+// register in each layer, placed where the first of them stands.
+func collapseUnlisted(unlisted []placedStage) []placedStage {
+	type group struct {
+		pcr      int
+		firmware bool
+	}
+	first := map[group]int{}
+	var out []placedStage
+	for _, p := range unlisted {
+		g := group{pcr: p.pcr, firmware: p.firmware}
+		if i, ok := first[g]; ok {
+			if p.pos < out[i].pos {
+				out[i].pos = p.pos
+			}
+			continue
+		}
+		first[g] = len(out)
+		out = append(out, placedStage{
+			claim:    StageClaim{Class: StageUnlisted, Register: p.claim.Register},
+			firmware: p.firmware, pcr: p.pcr, pos: p.pos,
+		})
 	}
 	return out
 }
