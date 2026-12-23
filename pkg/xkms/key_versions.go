@@ -216,9 +216,34 @@ func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *ty
 // A selector field left unset matches any key, and so does a field the
 // backend's listing does not report: it cannot tell keys apart, and two
 // keys it leaves alike are refused as ambiguous (see versionsSelected).
+// partitionRootExact is the selector partition that matches the root
+// partition only. types.PartitionRoot is the empty string, which a selector
+// reads as "any partition" for KID callers that cannot name one; a caller
+// that names its key's partition exactly, as a package seal does, selects
+// the root partition with exactPartition.
+const partitionRootExact types.Partition = "\x00root"
+
+// exactPartition is the selector partition that matches p exactly, the
+// root partition included.
+func exactPartition(p types.Partition) types.Partition {
+	if p == types.PartitionRoot {
+		return partitionRootExact
+	}
+	return p
+}
+
 func selects(sel, attrs *types.KeyAttributes) bool {
-	if sel.Partition != "" && attrs.Partition != sel.Partition {
-		return false
+	switch sel.Partition {
+	case "":
+		// A KID caller cannot name a partition: any partition matches.
+	case partitionRootExact:
+		if attrs.Partition != types.PartitionRoot {
+			return false
+		}
+	default:
+		if attrs.Partition != sel.Partition {
+			return false
+		}
 	}
 	if sel.KeyType != 0 && attrs.KeyType != 0 && attrs.KeyType != sel.KeyType {
 		return false

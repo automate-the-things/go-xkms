@@ -48,27 +48,25 @@ func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendN
 		return nil, nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a package seal names its key in KeyAttributes"}
 	}
 	sel := kidSelector(attrs)
-	sel.Partition = attrs.Partition
+	sel.Partition = exactPartition(attrs.Partition)
 	k, err := s.resolveKeySelected(ctx, view, backendName, attrs.CN, recordTenant(tenant), sel)
 	return view, k, err
 }
 
 // packageSealTenant is the tenant a package-level seal's key is resolved
-// in. A caller with an identity -- the system tenant's included -- is bound
-// to its own tenant exactly as XKMSService.Seal binds it (ownTenant):
-// attributes naming any other tenant are refused. An in-process caller with
-// no identity uses the tenant the attributes name.
+// in. Every caller is bound to its own tenant exactly as XKMSService.Seal
+// binds it (ownTenant): a caller with no identity is the system tenant's,
+// and attributes naming any other tenant -- or naming the system tenant
+// for a tenant caller -- are refused.
 func packageSealTenant(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
 	requested := ""
-	if attrs != nil && attrs.TenantID != "" && !scope.IsSystem(attrs.TenantID) {
-		if err := validateTenantAccess(attrs); err != nil {
-			return "", err
+	if attrs != nil && attrs.TenantID != "" {
+		if !scope.IsSystem(attrs.TenantID) {
+			if err := validateTenantAccess(attrs); err != nil {
+				return "", err
+			}
 		}
 		requested = attrs.TenantID
-	}
-	if auth.GetIdentity(ctx) == nil {
-		// An in-process caller without an identity names the tenant itself.
-		return requested, nil
 	}
 	return ownTenant(ctx, "Seal", requested)
 }

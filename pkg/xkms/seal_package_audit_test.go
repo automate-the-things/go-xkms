@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -173,7 +174,6 @@ func TestPackageSeal_ResolvesTheKeyInTheCallersTenant(t *testing.T) {
 		attrs func(cn string) *types.KeyAttributes
 	}{
 		"identity tenant":   {identityCtx("acme"), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn} }},
-		"attribute tenant":  {context.Background(), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn, TenantID: "acme"} }},
 		"both, same tenant": {identityCtx("acme"), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn, TenantID: "acme"} }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -198,6 +198,22 @@ func TestPackageSeal_ResolvesTheKeyInTheCallersTenant(t *testing.T) {
 	_, err := SealWithBackend(identityCtx("acme"), "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal", TenantID: "other"}})
 	var binding *TenantBindingError
 	assert.ErrorAs(t, err, &binding, "attributes naming another tenant than the caller's are refused")
+
+	// A caller with no identity is the system tenant's, as XKMSService.Seal
+	// holds it: it cannot name a tenant's key (finding 2).
+	before := len(keyUseEvents(rec, "acme-only-seal"))
+	acmeAttrs := &types.KeyAttributes{CN: "acme-only-seal", TenantID: "acme"}
+	_, err = SealWithBackend(context.Background(), "software", data, &types.SealOptions{KeyAttributes: acmeAttrs})
+	require.ErrorAs(t, err, &binding, "a caller without an identity cannot seal under a tenant's key")
+	_, err = UnsealWithBackend(context.Background(), "software", &types.SealedData{Ciphertext: []byte("x")}, &types.UnsealOptions{KeyAttributes: acmeAttrs})
+	require.ErrorAs(t, err, &binding, "a caller without an identity cannot unseal with a tenant's key")
+	assert.Len(t, keyUseEvents(rec, "acme-only-seal"), before, "the tenant's key was never used")
+
+	// An explicitly named system tenant goes through the same comparison.
+	_, err = SealWithBackend(identityCtx("acme"), "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal", TenantID: qrdbsdk.SystemTenantID}})
+	require.ErrorAs(t, err, &binding, "a tenant caller cannot name the system tenant")
+	_, err = SealWithBackend(context.Background(), "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal", TenantID: qrdbsdk.SystemTenantID}})
+	require.NoError(t, err, "the system tenant named by a system caller is its own")
 }
 
 // TestPackageSeal_NeverProvisionsADefaultKey pins the package seal's input
@@ -275,6 +291,35 @@ func TestPackageSeal_MatchesTheCallersPartition(t *testing.T) {
 	require.NoError(t, err)
 }
 
+
+// TestPackageSeal_RootPartitionIsMatchedExactly covers finding 15: the root
+// partition is the empty string, and a package seal naming it selects only
+// a root key, while a KID selector, which cannot name a partition, still
+// matches any partition.
+func TestPackageSeal_RootPartitionIsMatchedExactly(t *testing.T) {
+	tenant := recordTenant("")
+	root := &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA}
+	signing := &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA, Partition: types.PartitionSigningKeys}
+	exactRoot := &types.KeyAttributes{Partition: exactPartition(types.PartitionRoot)}
+
+	got, err := versionsSelected([]*types.KeyAttributes{signing}, "k", tenant, exactRoot)
+	require.NoError(t, err)
+	assert.Empty(t, got, "a root-partition seal does not select a partitioned key")
+
+	got, err = versionsSelected([]*types.KeyAttributes{root, signing}, "k", tenant, exactRoot)
+	require.NoError(t, err, "the root key alone is selected: no ambiguity")
+	require.Len(t, got, 1)
+	assert.Same(t, root, got[1])
+
+	got, err = versionsSelected([]*types.KeyAttributes{signing}, "k", tenant, &types.KeyAttributes{Partition: exactPartition(types.PartitionSigningKeys)})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "a named partition is matched")
+
+	got, err = versionsSelected([]*types.KeyAttributes{signing}, "k", tenant, &types.KeyAttributes{})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "a KID selector names no partition and matches any")
+}
+
 // fakeTPM2Backend stands in for a TPM 2.0 backend: it records the key
 // attributes each seal and unseal reaches it with.
 type fakeTPM2Backend struct {
@@ -342,4 +387,16 @@ func TestPackageSeal_TPM2IsBoundToTheCallersTenant(t *testing.T) {
 	var binding *TenantBindingError
 	require.ErrorAs(t, err, &binding, "attributes naming another tenant are refused on TPM2 too")
 	assert.Len(t, bound.sealed, 2)
+
+	// With no object named the TPM would use its system scope's Platform
+	// SRK and key store: a tenant call is refused before dispatch (finding 1).
+	_, err = svc.sealWith(ctx, bound, "tpm2", []byte("data"), nil)
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	_, err = svc.sealWith(ctx, bound, "tpm2", []byte("data"), &types.SealOptions{})
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	_, err = svc.unsealWith(ctx, bound, "tpm2", &types.SealedData{}, nil)
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	_, err = svc.unsealWith(ctx, bound, "tpm2", &types.SealedData{}, &types.UnsealOptions{})
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	assert.Len(t, bound.sealed, 2, "the TPM was never called without a tenant-bound object")
 }
