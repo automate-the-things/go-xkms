@@ -86,6 +86,192 @@ Like every other `ca` verb, this needs the same authenticated session as
 signed CRL replicates the same way the revocation itself does, so you do not
 need to find the specific instance that processed the revocation.
 
+## Keep the CA when a deployment is wiped and created again
+
+A CA key in the data directory is deleted with it. The next start makes a new
+root, and every client that trusts the old one refuses the server. To delete a
+deployment and create it again without touching its clients, hold the root key
+outside the data directory, in one of the four ways below, and start the new
+deployment from the same configuration. The new server then presents a chain to
+the same root key, over REST and gRPC, and certificates issued before the wipe
+still verify.
+
+Keep the root's `subject` unchanged: clients match the root by its name and its
+key. Each example is the root's entry in the server configuration. In the first
+three, `ca.selected-ca: 0` selects that root.
+
+**An HSM (PKCS#11).** The key is in the token. `custody: "external"` lets a new
+deployment take back a key it has no record of. The server binary needs the
+`pkcs11` build tag.
+
+```yaml
+ca:
+  enabled: true
+  selected-ca: 0
+  identity:
+    - subject:
+        cn: "example-root-ca"
+      valid: 10
+      is-root: true
+      max-path-length: 1
+      keys:
+        - algorithm: "ECDSA"
+          key-type: "CA"
+          store: "pkcs11"
+          custody: "external"
+          ecc:
+            curve: "P-256"
+backends:
+  pkcs11:
+    enabled: true
+    library: "/usr/lib/softhsm/libsofthsm2.so"
+    token: "ca-root"
+    pin: credential://pkcs11-user-pin
+```
+
+**A TPM.** The key stays in the TPM at a persistent handle you choose, on the
+same machine. Pick one from `0x81000000` to `0x817FFFFF` that nothing else uses
+(`0x81000001` is the storage root key). Clearing the TPM deletes the key.
+
+```yaml
+ca:
+  enabled: true
+  selected-ca: 0
+  identity:
+    - subject:
+        cn: "example-root-ca"
+      valid: 10
+      is-root: true
+      max-path-length: 1
+      keys:
+        - algorithm: "ECDSA"
+          key-type: "CA"
+          store: "tpm2"
+          tpm-persistent-handle: 0x81000120
+          ecc:
+            curve: "P-256"
+backends:
+  tpm2:
+    enabled: true
+    device_path: "/dev/tpmrm0"
+```
+
+**AWS KMS.** The key is found again through its alias, `alias/<cn>`. An alias
+takes only letters, digits, `/`, `_` and `-`, so the root's `cn` must have no
+spaces or dots. The server binary needs the `awskms` build tag.
+
+```yaml
+ca:
+  enabled: true
+  selected-ca: 0
+  identity:
+    - subject:
+        cn: "example-root-ca"
+      valid: 10
+      is-root: true
+      max-path-length: 1
+      keys:
+        - algorithm: "ECDSA"
+          key-type: "CA"
+          store: "awskms"
+          custody: "external"
+          ecc:
+            curve: "P-256"
+backends:
+  awskms:
+    enabled: true
+    region: "us-east-1"
+    access_key: "<access key ID>"
+    secret_key: credential://awskms-secret-key
+```
+
+**An offline root.** The server has the root's certificate and never its key.
+The issuing CA below it is new after each wipe and waits for your signature.
+
+```yaml
+ca:
+  enabled: true
+  selected-ca: 1
+  identity:
+    - subject:
+        cn: "Example Offline Root CA"
+      valid: 10
+      is-root: true
+      certificate-file: "/etc/xkms/offline-root.pem"
+    - subject:
+        cn: "Example Issuing CA"
+      valid: 5
+      keys:
+        - algorithm: "ECDSA"
+          key-type: "CA"
+          store: "software"
+          ecc:
+            curve: "P-256"
+```
+
+After the first start and after each wipe, sign the request with the offline
+key and import the result. Until then the server presents its bootstrap
+certificate, `unified-tls/cert.pem` in the data directory. Your clients do not
+trust it; trust it for these two commands only.
+
+```
+xkmsctl ca requests > issuing.csr
+xkmsctl ca import --cert issuing.pem
+```
+
+`pin` and `secret_key` take only a `credential://` reference, and the wipe
+deletes the stored credential. Keep the value elsewhere. Start each new
+deployment without the HSM or KMS backend and its CA, submit the value, then
+start it with the full configuration. Both starts need these two settings:
+
+```yaml
+backend_pin:
+  strategy: sealed
+credentials:
+  seal_strategy: barrier
+```
+
+```
+xkmsctl credential submit --name pkcs11-user-pin --value "$PIN"
+```
+
+### Pin the root
+
+Set `ca.expected-root-spki` once the first deployment has its root. A pinned
+server never makes a new root key: if the key is missing or is another one, it
+does not start. Without the pin, a wrong token or a cleared TPM gives you a new
+root that no client trusts.
+
+The pin is the hex SHA-256 of the root's public key (its DER
+SubjectPublicKeyInfo):
+
+```
+openssl x509 -in root.pem -noout -pubkey | openssl pkey -pubin -outform der | sha256sum
+```
+
+```yaml
+ca:
+  expected-root-spki: "<64 hex characters>"
+```
+
+A refusal ends the server with one of these messages:
+
+```
+ca: root "example-root-ca" is pinned to <pin> but no root key exists; a pinned root key is never generated
+ca: root "example-root-ca" is pinned to <pin> but its key is <other pin>
+```
+
+Bring the right key back (token, TPM, KMS account or certificate file). Remove
+the pin only if you mean to replace the root and every client's trust file.
+
+### What a wipe still loses
+
+- **Revocations.** They are stored in the data directory. A certificate you
+  revoked before the wipe is valid again until it expires. Give the
+  intermediates a new key on each wipe, and keep leaf lifetimes short.
+- **Key passwords.** A key password stored in the wiped directory is gone too,
+  and a key that needs it cannot be used again. Keep a copy elsewhere.
+
 ## Store a certificate against a key
 
 Issuance and storage are separate. If you issued elsewhere and want the
@@ -148,6 +334,7 @@ constraint binds only the trust domain.
 | What you see | What it means | What to do |
 |---|---|---|
 | CA verbs return "not implemented" | no CA configured on this server | server-side configuration |
+| the server stops with "is pinned to … but no root key exists" or "but its key is …" | `ca.expected-root-spki` names a root key this server cannot find | see [Pin the root](#pin-the-root) |
 | "not initialized" | the CA exists in config but was never created | run the init ceremony |
 | certificate validates locally but peers reject it | wrong profile, or the peer got an unfiltered bundle | re-issue with the right `--profile`; for mixed-algorithm CAs give the peer the filtered bundle |
 | chain building fails on the far end | the peer does not have the intermediate | ship the chain, not just the leaf |
