@@ -57,6 +57,7 @@ func TestMCPPort_ShippedConfigsMatchSDK(t *testing.T) {
 		"xkmsd-local.yaml",
 		"xkmsd-integration.yaml",
 		"xkmsd.yaml.example",
+		"xkmsd-single-node.yaml",
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", "configs", name))

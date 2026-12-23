@@ -225,8 +225,8 @@ release object exists at all — `if: always()`, independent of whether every
 other job in the run went green — and calls `scripts/release-assets.sh
 verify-complete <version>`. Unlike the checksums job's own verification (which
 necessarily runs *before* `checksums.txt` exists, to decide whether creating
-it is safe), this is the run's true terminal state: it requires the full 21
-asset set — the build matrix plus `checksums.txt` — names anything `missing:`
+it is safe), this is the run's true terminal state: it requires the full
+asset set — the build matrix, the SDK pair and `checksums.txt` — names anything `missing:`
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run.

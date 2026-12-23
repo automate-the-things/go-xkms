@@ -137,6 +137,35 @@ func TestReleasePacksTheSDK(t *testing.T) {
 	}
 }
 
+// TestReleaseInstallFileNames pins the names release-assets.sh states for the
+// files that install one node, to configs/ and to the runbook's download.
+func TestReleaseInstallFileNames(t *testing.T) {
+	out, err := exec.Command("bash", filepath.Join(repoRoot, releaseSDKScript), "install").Output()
+	if err != nil {
+		t.Fatalf("%s install: %v", releaseSDKScript, err)
+	}
+	want := []string{
+		"install.sh", "install.sh.sha256",
+		"xkmsd.service", "xkmsd.service.sha256",
+		"xkmsd-single-node.yaml", "xkmsd-single-node.yaml.sha256",
+	}
+	if got := strings.Fields(string(out)); !slices.Equal(got, want) {
+		t.Fatalf("install = %v, want %v", got, want)
+	}
+	runbook, err := os.ReadFile(filepath.Join(repoRoot, "docs/deployment/single-node.md"))
+	if err != nil {
+		t.Fatalf("read the runbook: %v", err)
+	}
+	for i := 0; i < len(want); i += 2 {
+		if _, err := os.Stat(filepath.Join(repoRoot, "configs", want[i])); err != nil {
+			t.Errorf("release-assets.sh names a file configs/ does not have: %v", err)
+		}
+		if !strings.Contains(string(runbook), want[i]) {
+			t.Errorf("the runbook does not download %s", want[i])
+		}
+	}
+}
+
 // TestReleaseAlphaPublishes: nothing holds an alpha release back. No job
 // waits on an environment (a manual approval), the release is created as a
 // published pre-release, never a draft, and no xkey leg is left.

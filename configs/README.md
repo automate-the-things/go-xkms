@@ -7,6 +7,8 @@ This directory contains configuration files and examples for the xkms daemon (`x
 - `xkmsd.yaml.example` - Comprehensive example configuration with all available options
 - `xkmsd.yaml` - Minimal working configuration for development/testing
 - `xkmsd.service` - Systemd service unit file
+- `xkmsd-single-node.yaml` - Configuration a release installs for one node ([runbook](../docs/deployment/single-node.md))
+- `install.sh` - Installs the release's binaries, unit and configuration
 - `README.md` - This file
 
 ## Quick Start
