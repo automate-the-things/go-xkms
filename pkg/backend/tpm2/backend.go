@@ -160,7 +160,7 @@ func NewBackend(config *Config) (*Backend, error) {
 		// definition a fresh dev/test device, so provision EK+SRK in place
 		// (mirrors the seal first-boot recipe in go-quicbaas). Real hardware
 		// is NEVER auto-provisioned — boot-time provisioning of physical TPMs
-		// is an operator action (`xkmsd init`).
+		// is an operator action, which `xkmsd init` does not do.
 		if errors.Is(err, pkgtpm2.ErrNotInitialized) && config.UseSimulator && tpm != nil {
 			if perr := pkgtpm2.ProvisionFresh(tpm, tpmConfig); perr != nil {
 				closeErr := tpm.Close()
