@@ -610,6 +610,61 @@ func TestUEFI_StageTableAndHiddenRegisters(t *testing.T) {
 	}
 }
 
+// A launch log that takes out of the replay every register that marks a log
+// as a PC's leaves those registers reported. A log that is not a PC's stays
+// without a claim, whatever other register is hidden.
+func TestUEFI_HiddenMarkersAreReported(t *testing.T) {
+	// board is a replay of one event on PCR 10, with hidden left out.
+	board := func(hidden ...int) *bootReplay {
+		event := appraisaltest.DataEvent(crypto.SHA256, 10, appraisaltest.EventIPL, []byte("other"))
+		return &bootReplay{
+			log: &evidence.EventLog{Events: []evidence.Event{{PCR: 10, Type: event.Type, Data: event.Data,
+				Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: event.Digest}}}},
+			bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{10: nil}, hidden: hidden,
+		}
+	}
+	assertHidden := func(t *testing.T, layer string, got StageList, pcrs ...uint32) {
+		t.Helper()
+		if len(got) != len(pcrs) || got.Affirms() {
+			t.Fatalf("%s claims = %+v, want PCRs %v unclassified", layer, got, pcrs)
+		}
+		for i, pcr := range pcrs {
+			if c := got[i]; c.Class != StageUnclassified || c.Register == nil || *c.Register != pcr || c.Position != nil || c.Digest != nil {
+				t.Fatalf("%s claim %d = %+v, want PCR %d unclassified by register alone", layer, i, c, pcr)
+			}
+		}
+	}
+	t.Run("EveryClaimRegister", func(t *testing.T) {
+		firmware, boot, failures := appraiseUEFI(board(0, 2, 4, 7, 9, 11, 12))
+		if len(failures) > 0 {
+			t.Fatalf("failures = %v, want none", failures)
+		}
+		assertHidden(t, "firmware", firmware, 0, 2, 7)
+		assertHidden(t, "boot", boot, 4, 9, 11, 12)
+	})
+	t.Run("OnlyTheUnifiedKernelImage", func(t *testing.T) {
+		firmware, boot, _ := appraiseUEFI(board(11))
+		assertHidden(t, "boot", boot, 11)
+		if firmware != nil {
+			t.Fatalf("firmware claims = %+v, want none", firmware)
+		}
+	})
+	t.Run("AStageTableReportsThem", func(t *testing.T) {
+		firmware, boot, _ := appraiseUEFI(board(0), StageList{{Class: StageUnlisted, Register: u32(0)}})
+		if firmware != nil || boot != nil {
+			t.Fatalf("claims = %+v %+v, want the register reported once", firmware, boot)
+		}
+	})
+	t.Run("AnotherPlatform", func(t *testing.T) {
+		for _, replay := range []*bootReplay{board(), board(int(launchPCR))} {
+			firmware, boot, failures := appraiseUEFI(replay)
+			if firmware != nil || boot != nil || failures != nil {
+				t.Fatalf("hidden %v: claims %+v %+v, failures %v; want none", replay.hidden, firmware, boot, failures)
+			}
+		}
+	})
+}
+
 // Past the bounds, events are unclassified and collapse by register: a log
 // cannot grow the result without end, nor lose an event silently.
 func TestUEFI_ClaimsAreBounded(t *testing.T) {
