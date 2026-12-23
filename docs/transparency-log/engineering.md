@@ -61,10 +61,12 @@ The node's CA writes the `cert-issued` entry of every certificate it issues
 before it hands the certificate out (#2661). `pkg/ca/tlog.IssuanceLog`
 implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
 
-- One log per tenant, `ca-issuance` (`tlog.IssuanceLogName`), in the CA's
-  database (`certstore.DatabaseName`), inside the tenant the entry names; an
-  entry with no tenant goes to the system tenant. Each log's origin is
-  `go-xkms/ca-issuance/<tenant>` (`tlog.IssuanceLogOrigin`).
+- One log, `ca-issuance` (`tlog.IssuanceLogName`), in the CA's database
+  (`certstore.DatabaseName`), in the system tenant; each entry names its
+  tenant. go-qrdb lets the node's service principal, a system-tenant
+  identity, reach only the system tenant's logs, and no tenant principal
+  reaches them, so no tenant sees another's entries. The log's origin is
+  `go-xkms/ca-issuance/system` (`tlog.IssuanceLogOrigin(tlog.SystemTenant)`).
 - The log is created on first use: list, then create, then list again when
   the create fails, so a log another node created is used. A failed create
   is retried on the next append.
@@ -73,7 +75,7 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   entry written; any other answer, and every list, create or append error,
   refuses the issuance.
 - Calls run under the node's service context (`qrdb-service:xkms`) bound to
-  the tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
+  the system tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
   and `vlog:get`.
 - go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
   Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`

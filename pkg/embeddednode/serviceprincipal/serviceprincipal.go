@@ -55,10 +55,11 @@ const Name = "xkms"
 //     shard-state read.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
 //   - vlog:list, vlog:create, vlog:append -- the CA writes each issued
-//     certificate's cert-issued entry to its tenant's transparency log
-//     (pkg/ca/tlog.IssuanceLog), creating the log on first use.
-//   - vlog:get -- the node reads its tenants' issuance-log entries back
-//     (the CA's audit of what it logged).
+//     certificate's cert-issued entry, naming its tenant, to the system
+//     tenant's issuance log (pkg/ca/tlog.IssuanceLog), creating the log on
+//     first use.
+//   - vlog:get -- the node reads the issuance log's entries back (the CA's
+//     audit of what it logged).
 //   - vlog:create, vlog:append -- the CA transparency log
 //     (tlog.NodeAppender) also creates its log when missing and appends
 //     each entry.

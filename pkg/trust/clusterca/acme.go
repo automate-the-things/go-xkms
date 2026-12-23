@@ -413,7 +413,7 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		// before the go-qrdb node exists, so it has no verifiable log and
 		// issues without a transparency log entry; the warning below says
 		// so (#2661). The node's own CA logs every certificate it issues
-		// to its tenant's log (pkg/server caIssuanceLog, SPEC row
+		// to the issuance log (pkg/server caIssuanceLog, SPEC row
 		// transparency-log).
 		UnloggedIssuance: true,
 	})

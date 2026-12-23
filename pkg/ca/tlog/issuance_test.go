@@ -36,7 +36,9 @@ func tenantCtx(ctx context.Context, tenantID string) (context.Context, error) {
 }
 
 // issuanceVlog is an in-memory VlogClient whose logs are per tenant, the
-// tenant taken from the call's context. A call without a tenant fails.
+// tenant taken from the call's context. A call without a tenant fails, and
+// so does a call in any tenant but the system tenant, as go-qrdb refuses
+// the node's service principal there.
 type issuanceVlog struct {
 	mu      sync.Mutex
 	logs    map[string]map[string][][]byte
@@ -59,6 +61,9 @@ func (f *issuanceVlog) tenantLogs(ctx context.Context) (map[string][][]byte, err
 	tenant, ok := ctx.Value(tenantKey{}).(string)
 	if !ok || tenant == "" {
 		return nil, errors.New("no tenant on the call")
+	}
+	if tenant != SystemTenant {
+		return nil, errors.New("permission denied: identity not in target tenant")
 	}
 	if f.logs[tenant] == nil {
 		f.logs[tenant] = map[string][][]byte{}
@@ -125,10 +130,11 @@ func (f *issuanceVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendReque
 	return &vlogwire.AppendResult{FirstIndex: uint64(len(entries)), Count: len(req.Entries)}, nil
 }
 
-func (f *issuanceVlog) entries(tenant string) [][]byte {
+// entries returns the system tenant's issuance log.
+func (f *issuanceVlog) entries() [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.logs[tenant][IssuanceLogName]
+	return f.logs[SystemTenant][IssuanceLogName]
 }
 
 func issuedEntry(tenant string) *IssuedEntry {
@@ -164,7 +170,7 @@ func TestIssuanceLog_AppendsEntry(t *testing.T) {
 	if f.creates != 1 {
 		t.Fatalf("log created %d times, want 1", f.creates)
 	}
-	entries := f.entries("tenant-a")
+	entries := f.entries()
 	if len(entries) != 2 {
 		t.Fatalf("log holds %d entries, want 2", len(entries))
 	}
@@ -190,44 +196,55 @@ func TestIssuanceLog_AppendsEntry(t *testing.T) {
 	}
 }
 
-// TestIssuanceLog_TenantIsolation: each entry goes to its own tenant's
-// log, never another's; a tenantless entry goes to the system tenant's.
-func TestIssuanceLog_TenantIsolation(t *testing.T) {
+// TestIssuanceLog_EveryTenantInSystemLog: every tenant's entry, and a
+// tenantless one, goes to the system tenant's single log, the only tenant
+// the node's service principal may write in, and names its own tenant; no
+// call is made in another tenant.
+func TestIssuanceLog_EveryTenantInSystemLog(t *testing.T) {
 	f := newIssuanceVlog()
-	l, _ := NewIssuanceLog(f, tenantCtx)
-	for _, tenant := range []string{"tenant-a", "tenant-b", "tenant-a", ""} {
+	var callTenants []string
+	l, _ := NewIssuanceLog(f, func(ctx context.Context, tenantID string) (context.Context, error) {
+		callTenants = append(callTenants, tenantID)
+		return tenantCtx(ctx, tenantID)
+	})
+	order := []string{"tenant-a", "tenant-b", "tenant-a", ""}
+	for _, tenant := range order {
 		if err := l.AppendIssued(context.Background(), issuedEntry(tenant)); err != nil {
 			t.Fatalf("AppendIssued(%q): %v", tenant, err)
 		}
 	}
-	wantTenant := map[string]string{"tenant-a": "tenant-a", "tenant-b": "tenant-b", SystemTenant: ""}
-	for tenant, want := range map[string]int{"tenant-a": 2, "tenant-b": 1, SystemTenant: 1} {
-		entries := f.entries(tenant)
-		if len(entries) != want {
-			t.Fatalf("tenant %q log holds %d entries, want %d", tenant, len(entries), want)
+	entries := f.entries()
+	if len(entries) != len(order) {
+		t.Fatalf("system log holds %d entries, want %d", len(entries), len(order))
+	}
+	for i, e := range entries {
+		var got map[string]string
+		if err := json.Unmarshal(e, &got); err != nil {
+			t.Fatal(err)
 		}
-		for _, e := range entries {
-			var got map[string]string
-			if err := json.Unmarshal(e, &got); err != nil {
-				t.Fatal(err)
-			}
-			if got["tenant"] != wantTenant[tenant] {
-				t.Fatalf("tenant %q log holds an entry of tenant %q", tenant, got["tenant"])
-			}
+		if got["tenant"] != order[i] {
+			t.Fatalf("entry %d names tenant %q, want %q", i, got["tenant"], order[i])
 		}
 	}
-	if f.creates != 3 {
-		t.Fatalf("logs created %d times, want one per tenant (3)", f.creates)
+	if len(f.logs) != 1 {
+		t.Fatalf("logs kept in %d tenants, want only the system tenant", len(f.logs))
 	}
-	wantOrigins := []string{IssuanceLogOrigin("tenant-a"), IssuanceLogOrigin("tenant-b"), IssuanceLogOrigin(SystemTenant)}
-	if !slices.Equal(f.origins, wantOrigins) {
-		t.Fatalf("create origins %q, want %q (one origin per tenant log)", f.origins, wantOrigins)
+	for _, tenant := range callTenants {
+		if tenant != SystemTenant {
+			t.Fatalf("log call made in tenant %q, want only %q", tenant, SystemTenant)
+		}
+	}
+	if f.creates != 1 {
+		t.Fatalf("log created %d times, want 1", f.creates)
+	}
+	if want := []string{IssuanceLogOrigin(SystemTenant)}; !slices.Equal(f.origins, want) {
+		t.Fatalf("create origins %q, want %q", f.origins, want)
 	}
 }
 
 func TestIssuanceLog_UsesExistingLog(t *testing.T) {
 	f := newIssuanceVlog()
-	f.logs["tenant-a"] = map[string][][]byte{IssuanceLogName: {[]byte("earlier")}}
+	f.logs[SystemTenant] = map[string][][]byte{IssuanceLogName: {[]byte("earlier")}}
 	l, _ := NewIssuanceLog(f, tenantCtx)
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err != nil {
 		t.Fatalf("AppendIssued: %v", err)
@@ -235,7 +252,7 @@ func TestIssuanceLog_UsesExistingLog(t *testing.T) {
 	if f.creates != 0 {
 		t.Fatalf("existing log re-created")
 	}
-	if n := len(f.entries("tenant-a")); n != 2 {
+	if n := len(f.entries()); n != 2 {
 		t.Fatalf("log holds %d entries, want 2", n)
 	}
 }
@@ -247,7 +264,7 @@ func TestIssuanceLog_CreateRaceUsesOtherNodesLog(t *testing.T) {
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err != nil {
 		t.Fatalf("AppendIssued: %v", err)
 	}
-	if n := len(f.entries("tenant-a")); n != 1 {
+	if n := len(f.entries()); n != 1 {
 		t.Fatalf("log holds %d entries, want 1", n)
 	}
 }
@@ -271,7 +288,7 @@ func TestIssuanceLog_RefusesOnFailures(t *testing.T) {
 			if !errors.Is(err, boom) {
 				t.Fatalf("AppendIssued = %v, want boom", err)
 			}
-			if len(f.entries("tenant-a")) != 0 {
+			if len(f.entries()) != 0 {
 				t.Fatal("entry written despite the failure")
 			}
 		})
@@ -289,7 +306,7 @@ func TestIssuanceLog_RetriesCreateAfterFailure(t *testing.T) {
 	if err := l.AppendIssued(context.Background(), issuedEntry("tenant-a")); err != nil {
 		t.Fatalf("AppendIssued after recovery: %v", err)
 	}
-	if n := len(f.entries("tenant-a")); n != 1 {
+	if n := len(f.entries()); n != 1 {
 		t.Fatalf("log holds %d entries, want 1", n)
 	}
 }

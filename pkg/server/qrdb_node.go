@@ -381,8 +381,9 @@ var ErrCAIssuanceLogUnavailable = errors.New("server: the CA's transparency log 
 
 // caIssuanceLog is the node CA's transparency log: the verifiable log
 // tlog.IssuanceLogName in the CA's database (certstore.DatabaseName), on
-// the node's go-qrdb client, each entry written in its tenant's log under
-// the node's service context bound to that tenant.
+// the node's go-qrdb client, in the system tenant under the node's service
+// context: go-qrdb lets that principal reach only the system tenant's logs,
+// so every tenant's entry goes there and names its tenant.
 // Without the node it returns ErrCAIssuanceLogUnavailable, unless a test
 // set s.caIssuanceLogOverride. In a build without the qrdb_vlog tag, which
 // has no verifiable-log service, it reports unlogged: the CA's internal
@@ -407,6 +408,8 @@ func (s *Server) caIssuanceLog() (log ca.IssuanceLog, unlogged bool, err error) 
 		return nil, false, fmt.Errorf("scope the CA database: %w", err)
 	}
 	bind := s.qrdbNode.ServiceContext
+	// tlog.IssuanceLog asks for tlog.SystemTenant only; the binding sets it
+	// over any tenant the request's context carries.
 	issuanceLog, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
 		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	})

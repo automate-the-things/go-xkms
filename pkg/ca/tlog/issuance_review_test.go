@@ -15,13 +15,12 @@ package tlog
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"sync"
 	"testing"
-	"time"
-
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
 // TestIssuanceLog_EntryEncoderIsInternal pins the package's public surface:
@@ -43,50 +42,35 @@ func TestIssuanceLog_EntryEncoderIsInternal(t *testing.T) {
 	}
 }
 
-// blockingListVlog blocks VlogList for one tenant until release is closed.
-type blockingListVlog struct {
-	*issuanceVlog
-	blockTenant string
-	entered     chan struct{}
-	release     chan struct{}
-}
-
-func (b *blockingListVlog) VlogList(ctx context.Context, req *vlogwire.ListRequest) (*vlogwire.ListResult, error) {
-	if tenant, _ := ctx.Value(tenantKey{}).(string); tenant == b.blockTenant {
-		close(b.entered)
-		<-b.release
-	}
-	return b.issuanceVlog.VlogList(ctx, req)
-}
-
-// TestIssuanceLog_SlowTenantInitDoesNotBlockOthers: while one tenant's
-// first log lookup hangs, another tenant's issuance is appended.
-func TestIssuanceLog_SlowTenantInitDoesNotBlockOthers(t *testing.T) {
-	fake := &blockingListVlog{issuanceVlog: newIssuanceVlog(), blockTenant: "slow", entered: make(chan struct{}), release: make(chan struct{})}
-	l, err := NewIssuanceLog(fake, tenantCtx)
+// TestIssuanceLog_ConcurrentFirstUseCreatesOnce: issuances racing on the
+// log's first use create it once and every entry is appended.
+func TestIssuanceLog_ConcurrentFirstUseCreatesOnce(t *testing.T) {
+	f := newIssuanceVlog()
+	l, err := NewIssuanceLog(f, tenantCtx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	slowDone := make(chan error, 1)
-	go func() { slowDone <- l.AppendIssued(context.Background(), issuedEntry("slow")) }()
-	<-fake.entered
-
-	fastDone := make(chan error, 1)
-	go func() { fastDone <- l.AppendIssued(context.Background(), issuedEntry("fast")) }()
-	select {
-	case err := <-fastDone:
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- l.AppendIssued(context.Background(), issuedEntry(fmt.Sprintf("tenant-%d", i)))
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
 		if err != nil {
-			t.Fatalf("fast tenant AppendIssued: %v", err)
+			t.Fatalf("AppendIssued: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		close(fake.release)
-		t.Fatal("fast tenant's issuance waited on the slow tenant's log set-up")
 	}
-	close(fake.release)
-	if err := <-slowDone; err != nil {
-		t.Fatalf("slow tenant AppendIssued: %v", err)
+	if f.creates != 1 {
+		t.Fatalf("log created %d times, want 1", f.creates)
 	}
-	if n := len(fake.entries("fast")); n != 1 {
-		t.Fatalf("fast tenant log has %d entries, want 1", n)
+	if got := len(f.entries()); got != n {
+		t.Fatalf("log holds %d entries, want %d", got, n)
 	}
 }
