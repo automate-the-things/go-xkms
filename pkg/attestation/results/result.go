@@ -241,10 +241,12 @@ func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, 
 // values passed, and then leaves the shared baseline absent when either
 // layer's stages do not affirm, so the appraisal as a whole is not
 // verified. A layer whose own stages affirm is not judged by the other
-// layer's unlisted or absent stage: its baseline passes. The checks the
+// layer's unlisted or absent stage: its baseline passes. A layer with no
+// stage claims has nothing of its own to affirm and keeps the shared
+// verdict. The checks the
 // result's basis records are the appraisal's, unchanged.
 func layerBaseline(ar *appraisal.AttestationResult, checks []appraisal.AppraisalCheck, stages appraisal.StageList) []appraisal.AppraisalCheck {
-	if len(ar.FirmwareStages) == 0 && len(ar.BootStages) == 0 || !stages.Affirms() {
+	if len(stages) == 0 || !stages.Affirms() {
 		return checks
 	}
 	out := make([]appraisal.AppraisalCheck, len(checks))
