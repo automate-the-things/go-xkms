@@ -536,11 +536,12 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			next = now.Unix() + req.Policy.IntervalSeconds
 		}
 		rec.Rotation = &keypolicy.Rotation{
-			Enabled:         req.Policy.Enabled,
-			IntervalSeconds: req.Policy.IntervalSeconds,
-			NextRotation:    next,
-			AutoRotate:      req.Policy.AutoRotate,
-			RetainVersions:  req.Policy.RetainVersions,
+			Enabled:          req.Policy.Enabled,
+			IntervalSeconds:  req.Policy.IntervalSeconds,
+			NextRotation:     next,
+			AutoRotate:       req.Policy.AutoRotate,
+			RetainVersions:   req.Policy.RetainVersions,
+			ScheduledVersion: currentVersionOf(k),
 		}
 		return nil
 	})
@@ -992,21 +993,26 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 			return nil
 		}
 		rec.Material(k.record.Current)
-		rotationReconciled(rec, versionCreatedAt(k, now))
+		rotationReconciled(rec, k.record.Current, versionCreatedAt(k, now))
 		return nil
 	})
 	return err
 }
 
 // rotationReconciled moves the next scheduled rotation of a record whose
-// counters just moved to a new key version to one interval after rotatedAt,
-// when that version was created.
-func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
-	if rec.Rotation != nil && rec.Rotation.Enabled {
-		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
-		rec.Rotation.SkippedUntil = 0
-		rec.Rotation.Deadline = 0
+// counters just moved to key version version to one interval after
+// rotatedAt, when that version was created. A schedule already set for that
+// version or a later one -- a policy installed after the rotation -- is its
+// own and is left as it is.
+func rotationReconciled(rec *keypolicy.Record, version uint32, rotatedAt time.Time) {
+	r := rec.Rotation
+	if r == nil || !r.Enabled || r.ScheduledVersion >= version {
+		return
 	}
+	r.NextRotation = rotatedAt.Unix() + r.IntervalSeconds
+	r.ScheduledVersion = version
+	r.SkippedUntil = 0
+	r.Deadline = 0
 }
 
 // versionCreatedAt is when k's current version was created, or now when the
@@ -1022,6 +1028,15 @@ func versionCreatedAt(k *versionedKey, now time.Time) time.Time {
 		return now
 	}
 	return v.CreatedAt
+}
+
+// currentVersionOf is k's current version, 1 for a key without a version
+// record.
+func currentVersionOf(k *versionedKey) uint32 {
+	if k.record == nil || k.record.Current == 0 {
+		return 1
+	}
+	return k.record.Current
 }
 
 // errRotationNotDue refuses a scheduled rotation of a key that is no longer
