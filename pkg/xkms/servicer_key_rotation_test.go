@@ -22,6 +22,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -482,6 +483,61 @@ func TestKeyRotationPolicy_AutoRotateRefusesPinnedKeys(t *testing.T) {
 	var unsupported *KeyRotationUnsupportedError
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, SkipReasonBarrierSealKey, unsupported.Reason)
+}
+
+// An interval whose next deadline cannot be represented is refused when the
+// policy is installed, and a stored record carrying one -- written before
+// the bound -- rotates once and is then never due, rather than wrapping
+// into the past and rotating on every tick (#3266).
+func TestKeyRotationPolicy_IntervalOverflow(t *testing.T) {
+	svc, _ := policyKVService(t)
+	var invalid *InvalidKeyPolicyError
+	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: math.MaxInt64, AutoRotate: true}})
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "interval_seconds", invalid.Field)
+	_, err = svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: maxRotationIntervalSeconds, AutoRotate: true}})
+	require.NoError(t, err, "the bound itself is accepted")
+
+	storeUnboundedInterval(t, svc, "aead")
+	now := time.Now()
+	for i, want := range [][]string{{"aead"}, nil} {
+		rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+		require.NoError(t, err)
+		assert.Equal(t, want, rotated, "tick %d", i)
+	}
+	assert.Equal(t, int64(math.MaxInt64), rotationOf(t, svc, "aead").NextRotation, "the deadline saturates")
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
+}
+
+// The time a skipped key is judged again saturates too: a certified key
+// whose stored interval predates the bound is skipped once, not on every
+// tick (#3266).
+func TestRotateDueKeys_SkipIntervalOverflow(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", "tls", "ecdsa", 0)
+	saveCert(t, svc, "tls")
+	storeUnboundedInterval(t, svc, "tls")
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	assert.Equal(t, int64(math.MaxInt64), rotationOf(t, svc, "tls").SkippedUntil, "the retry time saturates")
+}
+
+// storeUnboundedInterval stores on keyID an overdue automatic policy with an
+// interval no policy can be installed with, as a record written before the
+// interval was bounded may hold.
+func storeUnboundedInterval(t *testing.T, svc *XKMSService, keyID string) {
+	t.Helper()
+	k, err := svc.resolveKeyIn(context.Background(), "software", keyID)
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, now time.Time) error {
+		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: math.MaxInt64 - 10, NextRotation: now.Add(-time.Minute).Unix()}
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 // A key type that cannot be rotated is refused when an automatic rotation
