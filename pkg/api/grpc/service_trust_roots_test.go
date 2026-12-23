@@ -25,6 +25,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -32,7 +33,7 @@ import (
 // newTrustRootGRPC returns a gRPC service over an in-memory trust-root store.
 func newTrustRootGRPC(t *testing.T) *Service {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetTrustRootStore(store)

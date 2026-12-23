@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -48,6 +49,23 @@ func (p *platformRoots) RemovedFingerprints() ([]string, error) {
 		return nil, p.removedErr
 	}
 	return p.removed, nil
+}
+
+// PlatformRootSnapshot reads the quarantine and the removals together, as
+// the appraiser requires of a platform store.
+func (p *platformRoots) PlatformRootSnapshot(context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	certs, err := p.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	removed, err = p.RemovedFingerprints()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, cert := range certs {
+		quarantined = append(quarantined, truststore.Fingerprint(cert))
+	}
+	return quarantined, removed, nil, nil
 }
 
 func (p *platformRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
@@ -271,6 +289,18 @@ func (p *positionedRoots) RootListPositions() ([]truststore.RootListPosition, er
 	return p.positions, p.positionsErr
 }
 
+// PlatformRootSnapshot reads the withdrawals and the positions together.
+func (p *positionedRoots) PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	quarantined, removed, _, err = p.platformRoots.PlatformRootSnapshot(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if p.positionsErr != nil {
+		return nil, nil, nil, p.positionsErr
+	}
+	return quarantined, removed, p.positions, nil
+}
+
 func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
@@ -282,6 +312,32 @@ func TestVerifier_ReportsTrustRootListPosition(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result.TrustRootLists, held) {
 		t.Fatalf("appraisal reported list positions %+v, want %+v", result.TrustRootLists, held)
+	}
+}
+
+// The appraisal reports every list position the store's snapshot names: a
+// root withdrawn by a list of another purpose is refused with that list in
+// the basis.
+func TestVerifier_SnapshotReportsEveryListItNames(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	held := []truststore.RootListPosition{
+		{Purpose: truststore.PurposeImageSigner, Authority: "ef", Sequence: 3, Digest: "01"},
+		{Purpose: truststore.PurposeTPMManufacturer, Authority: "ab", Sequence: 7, Digest: "cd"},
+	}
+	w.withPlatformRoots(t, &positionedRoots{
+		platformRoots: platformRoots{removed: []string{truststore.Fingerprint(w.akCA.Certificate)}},
+		positions:     held,
+	})
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, w.quoteRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verified {
+		t.Fatalf("a withdrawn ak-root was admitted: %+v", result)
+	}
+	if !reflect.DeepEqual(result.TrustRootLists, held) {
+		t.Fatalf("appraisal reported list positions %+v, want every list the store holds %+v", result.TrustRootLists, held)
 	}
 }
 
