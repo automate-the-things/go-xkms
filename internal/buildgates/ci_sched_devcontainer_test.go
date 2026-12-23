@@ -616,10 +616,11 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	// is backlogged, so both are full and the shorter queue (a tie) wins.
 	bothWaiting := append(slices.Clone(hostedBacklog), queuedSelfHosted)
 	const (
-		overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
-		allQ     = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
-		hostNote = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
-		selfNote = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		overflow  = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+		allQ      = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
+		hostNote  = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
+		selfNote  = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		queueNote = "::notice::runner selection: CI_QUEUE_RUNNER_LABEL=merge-queue is set; this merge queue run's jobs run on the queue runners"
 	)
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
@@ -648,13 +649,19 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"self-hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", nil,
 			[]string{"POOL=self-hosted"}, hosted, "a fork", false},
 		{"self-hosted, merge_group, queue label", "false", "merge_group", queue, nil,
-			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, selfNote, false},
+			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, queueNote, false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
+		// #3734: the queue label places a queue run, whatever the pool value
+		// and the load, with no count.
 		{"hosted, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
+			[]string{"POOL=hosted", "QL=merge-queue"}, allQ, queueNote, false},
+		{"balanced, merge_group, queue label, self-hosted backlogged", "false", "merge_group", queue, waiting,
+			[]string{"PRIVATE=false", "QL=merge-queue"}, allQ, queueNote, false},
+		{"balanced, merge_group, no queue label, self-hosted backlogged", "false", "merge_group", queue, waiting,
+			[]string{"PRIVATE=false"}, hosted, "two-way overflow (v1.79)", true},
 		{"hosted, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
 		{"hosted, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
