@@ -11,12 +11,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 func newReviewStore(t *testing.T) *truststore.DAOStore {
 	t.Helper()
-	store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	if err != nil {
 		t.Fatalf("BuildTrustRootStore: %v", err)
 	}

@@ -23,6 +23,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -53,7 +54,7 @@ func TestQRDBUserStore_EmbeddedNodeAnswersAnonymousLookup(t *testing.T) {
 // TestNodeCertUsers_NodeNotBooted proves a lookup against a node that has not
 // published its user service fails with ErrQRDBNodeNotServing.
 func TestNodeCertUsers_NodeNotBooted(t *testing.T) {
-	users := nodeCertUsers{node: &qrdbnode.Node{}}
-	_, err := users.UserByCertThumbprint(context.Background(), "thumb")
+	store := auth.NewNodeServiceUserStore(nodeCertUsers(&qrdbnode.Node{}))
+	_, err := store.GetByCertFingerprint(context.Background(), "thumb")
 	assert.ErrorIs(t, err, ErrQRDBNodeNotServing)
 }

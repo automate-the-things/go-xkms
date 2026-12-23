@@ -94,6 +94,20 @@ func (b hardwareBackend) Capabilities() types.Capabilities {
 	return c
 }
 
+// KeyCustody reports every key sealed, as a hardware backend reports a
+// token-generated key.
+func (hardwareBackend) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustody, error) {
+	return types.KeyCustodyNonExportable, nil
+}
+
+// KeyAgreementProvider is the backend the test doubles wrap: a key
+// agreement backend that reports key custody, as [NewBackendManifestKey]
+// requires.
+type KeyAgreementProvider interface {
+	types.KeyAgreementProvider
+	types.KeyCustodyReporter
+}
+
 // pqKey is an ML-KEM-768 key standing in for one in a hardware backend.
 type pqKey struct {
 	mu        sync.Mutex
@@ -155,7 +169,7 @@ func (k embeddingKey) privateKey(context.Context) (hpke.PrivateKey, error) { ret
 // testBackend is a hardware backend whose ECDH can be made to fail or to
 // block until released, and that counts the deletes it runs.
 type testBackend struct {
-	types.KeyAgreementProvider
+	KeyAgreementProvider
 	fail    atomic.Bool
 	block   atomic.Bool
 	entered chan struct{}

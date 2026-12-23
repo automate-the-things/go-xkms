@@ -464,6 +464,14 @@ func (m *mockBackendsClient) GenerateCRL(ctx context.Context, req *transport.Gen
 	return nil, nil
 }
 
+func (m *mockBackendsClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockBackendsClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockBackendsClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -1040,6 +1048,12 @@ func (*mockBackendsClient) OIDCCredentialGet(context.Context, *transport.OIDCCre
 func (*mockBackendsClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockBackendsClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockBackendsClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockBackendsClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }
@@ -1138,6 +1152,15 @@ func (m *mockBackendsClient) PairDevice(_ context.Context, _ *transport.PairDevi
 
 func (m *mockBackendsClient) RevokeDevice(_ context.Context, _ string) error {
 	return nil
+}
+func (m *mockBackendsClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockBackendsClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockBackendsClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockBackendsClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

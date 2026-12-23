@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
 
@@ -275,32 +276,44 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 func isProtocolAvailable(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType) bool {
 	t.Helper()
 
+	// Each probe retries within serverProbeWindow, so one slow answer from a
+	// busy server does not fail the test (#3220).
 	switch protocol {
 	case commands.ProtocolEmbedded:
 		return true // Embedded mode is always available
 	case commands.ProtocolUnix:
-		return checkUnixSocketExists(runner.UnixSocketPath)
+		return probeServer(t, "unix socket "+runner.UnixSocketPath, func() error {
+			return checkUnixSocketExists(runner.UnixSocketPath)
+		})
 	case commands.ProtocolREST:
-		return checkHTTPEndpoint(runner.RESTBaseURL + "/health")
+		return probeServer(t, "REST "+runner.RESTBaseURL, func() error {
+			return checkHTTPEndpoint(runner.RESTBaseURL + "/health")
+		})
 	case commands.ProtocolGRPC:
-		return checkTCPEndpoint(runner.GRPCAddr)
+		return probeServer(t, "gRPC "+runner.GRPCAddr, func() error {
+			return checkTCPEndpoint(runner.GRPCAddr)
+		})
 	case commands.ProtocolQUIC:
-		return checkQUICEndpoint(runner.QUICBaseURL)
+		return probeServer(t, "QUIC "+runner.QUICBaseURL, func() error {
+			return checkQUICEndpoint(runner.QUICBaseURL)
+		})
 	case commands.ProtocolMCP:
-		return checkTCPEndpoint(runner.MCPAddr)
+		return probeServer(t, "MCP "+runner.MCPAddr, func() error {
+			return checkTCPEndpoint(runner.MCPAddr)
+		})
 	default:
 		return false
 	}
 }
 
-func checkUnixSocketExists(socketPath string) bool {
-	if _, err := os.Stat(socketPath); os.IsNotExist(err) {
-		return false
+func checkUnixSocketExists(socketPath string) error {
+	if _, err := os.Stat(socketPath); err != nil {
+		return &errs.Wrapped{Msg: "stat unix socket " + socketPath, Err: err}
 	}
-	return true
+	return nil
 }
 
-func checkHTTPEndpoint(url string) bool {
+func checkHTTPEndpoint(url string) error {
 	caFile := os.Getenv("KEYSTORE_TLS_CA")
 	if caFile == "" {
 		caFile = "/etc/xkms/certs/ca.crt"
@@ -317,22 +330,26 @@ func checkHTTPEndpoint(url string) bool {
 			},
 		},
 	}
+	defer client.CloseIdleConnections()
 	resp, err := client.Get(url) //nolint:noctx // simple health check
 	if err != nil {
-		return false
+		return &errs.Wrapped{Msg: "health probe", Err: err}
 	}
 	resp.Body.Close()
-	return resp.StatusCode < 500
+	if resp.StatusCode >= 500 {
+		return &errs.Message{Msg: fmt.Sprintf("GET %s: status %d", url, resp.StatusCode)}
+	}
+	return nil
 }
 
-func checkQUICEndpoint(baseURL string) bool {
+func checkQUICEndpoint(baseURL string) error {
 	// QUIC uses HTTP/3 over UDP — standard HTTP/TCP clients can't reach it.
 	// Probe the server via the CLI with a lightweight backends list command that
 	// requires an actual server round-trip.
 	runner := commands.NewTestRunner()
 	binPath := runner.CLIBinPath
-	if _, err := os.Stat(binPath); os.IsNotExist(err) {
-		return false
+	if _, err := os.Stat(binPath); err != nil {
+		return &errs.Wrapped{Msg: "stat CLI " + binPath, Err: err}
 	}
 	caFile := os.Getenv("KEYSTORE_TLS_CA")
 	if caFile == "" {
@@ -341,14 +358,17 @@ func checkQUICEndpoint(baseURL string) bool {
 	host := strings.TrimPrefix(strings.TrimPrefix(baseURL, "https://"), "http://")
 	args := append([]string{"--server", "quic://" + host, "--tls-ca", caFile}, clientCertArgs()...)
 	cmd := exec.Command(binPath, append(args, "backends", "list")...)
-	return cmd.Run() == nil
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return &errs.Wrapped{Msg: "backends list over quic://" + host + ": " + strings.TrimSpace(string(out)), Err: err}
+	}
+	return nil
 }
 
-func checkTCPEndpoint(addr string) bool {
+func checkTCPEndpoint(addr string) error {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
-		return false
+		return &errs.Wrapped{Msg: "tcp probe", Err: err}
 	}
 	conn.Close()
-	return true
+	return nil
 }

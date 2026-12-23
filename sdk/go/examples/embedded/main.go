@@ -289,6 +289,14 @@ func (m *MockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, &mockUnsupportedError{capability: "CRL generation"}
 }
 
+func (m *MockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *MockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *MockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, &mockUnsupportedError{capability: "revocation check"}
 }
@@ -706,6 +714,12 @@ func (*MockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 func (*MockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "oidc credentials"}
 }
+func (*MockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
+func (*MockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
 func (*MockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "trust roots"}
 }
@@ -787,6 +801,15 @@ func (m *MockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceR
 
 func (m *MockXKMSService) RevokeDevice(_ context.Context, _ string) error {
 	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
 }
 
 func (m *MockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

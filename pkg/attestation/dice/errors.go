@@ -251,3 +251,43 @@ var (
 	// submodule verifier's own error is joined beside it.
 	ErrSubmoduleInvalid = errors.New("dice: submodule did not verify")
 )
+
+// Errors of the trusted-firmware EAT profile (OID 1.3.6.1.4.1.29377.102.1,
+// docs/dice-device-identity/eat-profile.md): its claims set and the
+// appraisal of its measured layers against the image's reference CoSWID.
+var (
+	// ErrEATProfileClaims indicates a claims set naming the trusted-firmware
+	// profile lacks one of its required claims or carries a claim the profile
+	// does not list. The profile refuses a claim it cannot place.
+	ErrEATProfileClaims = errors.New("dice: the claims set is not the trusted-firmware profile's claim set")
+
+	// ErrMalformedOemid indicates the oemid claim (258) is neither an IANA
+	// Private Enterprise Number nor a random 16-byte OEM ID.
+	ErrMalformedOemid = errors.New("dice: oemid is neither a PEN nor a random 16-byte OEM ID")
+
+	// ErrMalformedHwmodel indicates the hwmodel claim (259) is not a 3-byte
+	// byte string.
+	ErrMalformedHwmodel = errors.New("dice: hwmodel is not a 3-byte byte string")
+
+	// ErrDuplicateLayer indicates the evidence names one fs-name twice, so
+	// which digest the device meant for that layer is undecidable.
+	ErrDuplicateLayer = errors.New("dice: the measurements name a layer twice")
+
+	// ErrLayerReferenceNotFound indicates no reference CoSWID has the
+	// evidence's tag-id.
+	ErrLayerReferenceNotFound = errors.New("dice: no reference CoSWID has the evidence's tag-id")
+
+	// ErrLayerSetMismatch indicates the evidence's fs-names are not exactly
+	// the reference's: the layer set is a per-image constant.
+	ErrLayerSetMismatch = errors.New("dice: the evidence's layers are not the reference's")
+
+	// ErrLayerMismatch indicates a layer's algorithm or digest differs from
+	// the reference, the evidence's digest is the all-zero digest, which
+	// never matches, or the evidence's tag-version is not the reference's.
+	ErrLayerMismatch = errors.New("dice: a layer does not match its reference")
+
+	// ErrMalformedLayerReference indicates the reference CoSWID cannot be
+	// appraised against: two references share the tag-id, a file has no
+	// sha-256 digest, a fs-name repeats, or a digest is the all-zero digest.
+	ErrMalformedLayerReference = errors.New("dice: malformed layer reference")
+)

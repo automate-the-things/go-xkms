@@ -418,6 +418,33 @@ func TestErrorTypes(t *testing.T) {
 	assert.NotEqual(t, ErrAccountNotFound, ErrOrderNotFound)
 }
 
+// TestTenantStatusProblem proves a client adapter reading an RFC 7807
+// problem gets the typed tenant status refusal back from the problem type
+// and detail, and nil for any other problem (go-xkms#2624).
+func TestTenantStatusProblem(t *testing.T) {
+	invalid := &InvalidTenantStatusError{Value: "deleted"}
+	transition := &TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+
+	assert.Equal(t, invalid, TenantStatusProblem(ProblemTypeTenantStatusInvalid, invalid.Error()))
+	assert.Equal(t, transition, TenantStatusProblem(ProblemTypeTenantStatusTransition, transition.Error()))
+	assert.Equal(t, &InvalidTenantStatusError{}, TenantStatusProblem(ProblemTypeTenantStatusInvalid, "unexpected detail"),
+		"a detail without the value still types the refusal")
+	assert.Nil(t, TenantStatusProblem("about:blank", invalid.Error()))
+}
+
+// TestTenantStatusErrorFromMessage proves a client adapter reading a gRPC
+// status message or MCP error data gets the typed tenant status refusal back
+// from the service's error text, and nil for any other text (go-xkms#2624).
+func TestTenantStatusErrorFromMessage(t *testing.T) {
+	invalid := &InvalidTenantStatusError{Value: "deleted"}
+	transition := &TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+
+	assert.Equal(t, invalid, TenantStatusErrorFromMessage(invalid.Error()))
+	assert.Equal(t, transition, TenantStatusErrorFromMessage(transition.Error()))
+	assert.Nil(t, TenantStatusErrorFromMessage("admin: tenant not found"))
+	assert.Nil(t, TenantStatusErrorFromMessage(""))
+}
+
 func TestConfig_DefaultValues(t *testing.T) {
 	config := Config{
 		Enabled:    false,
