@@ -38,6 +38,7 @@ func (s *Server) initAzureKVBackend() error {
 		ClientSecret:       s.config.Backends.AzureKV.ClientSecret,
 		AllowLocalVaultURL: s.config.Backends.AzureKV.AllowLocalVaultURL,
 		KeyStorage:         storage,
+		CertStorage:        storage,
 	})
 	if err != nil {
 		return &ErrBackendCreate{Backend: "Azure Key Vault", Err: err}
