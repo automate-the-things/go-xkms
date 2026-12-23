@@ -172,7 +172,7 @@ func malformedVariables(replay *bootReplay) []string {
 		case !variableDataParses(ev.Data):
 			out = append(out, place+" does not parse")
 		case bindingOf(ev, replay.bank, func(digest []byte, bank tpm2.TPMAlgID) bool {
-			return variableDataBound(ev.Data, digest, bank)
+			return variableDataBound(ev.PCR, ev.Data, digest, bank)
 		}) != bound:
 			out = append(out, place+" does not match its recorded digest")
 		}
@@ -181,13 +181,15 @@ func malformedVariables(replay *bootReplay) []string {
 }
 
 // variableDataBound reports whether the recorded digest of a parsed EFI
-// variable event, in bank, is the digest of its data: the replay proves the
-// digest, not the data, so data the digest does not bind is not the variable
-// that was measured. The digest covers the whole UEFI_VARIABLE_DATA; for a
-// boot option variable the profile measures the variable's data alone, so
-// that digest is accepted as well. Which form applies is read from the
-// variable, never from the submitted event type.
-func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
+// variable event of register pcr, in bank, is the digest of its data: the
+// replay proves the digest, not the data, so data the digest does not bind is
+// not the variable that was measured. The digest covers the whole
+// UEFI_VARIABLE_DATA. The profile measures a boot option variable in PCR 1 by
+// its value alone, so there that digest is accepted as well; it does not
+// cover the vendor and the name, so no other register accepts it. Which form
+// applies is read from the register and the variable, never from the
+// submitted event type.
+func variableDataBound(pcr int, data, digest []byte, bank tpm2.TPMAlgID) bool {
 	hash, err := tpm2.TPMIAlgHash(bank).Hash()
 	if err != nil || !hash.Available() {
 		return false
@@ -200,13 +202,17 @@ func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
 	if subtle.ConstantTimeCompare(sum(data), digest) == 1 {
 		return true
 	}
-	if !bootOptionVariable(data) {
+	if pcr != pcrBootOptions || !bootOptionVariable(data) {
 		return false
 	}
 	// variableDataParses passed: the variable's data is the tail of data.
 	dataLen := binary.LittleEndian.Uint64(data[24:32])
 	return subtle.ConstantTimeCompare(sum(data[uint64(len(data))-dataLen:]), digest) == 1
 }
+
+// pcrBootOptions is the register the profile measures boot option variables
+// into.
+const pcrBootOptions = 1
 
 // variableType reports whether eventType is an EFI variable event type.
 func variableType(eventType uint32) bool {

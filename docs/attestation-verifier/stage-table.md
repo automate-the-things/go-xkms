@@ -63,9 +63,9 @@ entries is judged as before: a quote that lacks a register it names is
    log lacks, refuses the quote (`baseline: forged`) and is named by its
    stage. So does an EFI variable event on a replayed register whose data
    is not one `UEFI_VARIABLE_DATA` structure, or whose recorded digest is
-   not the digest of that data (for `EV_EFI_VARIABLE_BOOT`, of the
-   variable's data alone is accepted too), named by its register and
-   position: it makes no claim.
+   not the digest of that data (for `BootOrder` and `Boot####` in PCR 1,
+   the digest of the variable's value alone is accepted too), named by its
+   register and position: it makes no claim.
 4. When the events and the final values match, every event of every replayed register makes
    one claim, in `firmware_stages` or `boot_stages`:
    - `measured`: an event the table names;

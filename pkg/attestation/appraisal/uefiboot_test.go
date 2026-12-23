@@ -377,6 +377,49 @@ func TestUEFI_AlteredEventDataWithKeptDigestMakesNoClaim(t *testing.T) {
 	}
 }
 
+// Only PCR 1 measures a boot option by its value alone. In any other
+// register the digest must cover the vendor and the name too: they decide
+// the claim.
+func TestUEFI_BootOptionValueDigestOnlyInPCR1(t *testing.T) {
+	bootOption := func(name string, value []byte) []byte {
+		return appraisaltest.UEFIVariable(appraisaltest.EFIGlobalVariable, name, value)
+	}
+	eachBank(t, func(t *testing.T, hash crypto.Hash) {
+		off := appraisaltest.DataEvent(hash, 7, appraisaltest.EventEFIVariableConfig,
+			appraisaltest.UEFIVariable(appraisaltest.EFIGlobalVariable, "SecureBoot", []byte{0}))
+		offOnly := appraisaltest.PCBoot(hash)
+		offOnly[at(t, offOnly, 7, 0)] = off
+		for name, tc := range map[string]struct {
+			events []appraisaltest.LogEvent
+			pos    int
+		}{
+			"BeforeTheSeparator": {offOnly, 0},
+			"OneOfTwo":           {append([]appraisaltest.LogEvent{off}, appraisaltest.PCBoot(hash)...), 0},
+			"AfterTheSeparator":  {appraisaltest.PCBoot(hash), 6},
+		} {
+			for _, option := range []string{"Boot0000", "BootOrder"} {
+				t.Run(name+"/"+option, func(t *testing.T) {
+					events := append([]appraisaltest.LogEvent(nil), tc.events...)
+					ev := &events[at(t, events, 7, tc.pos)]
+					ev.Data = bootOption(option, ev.Data)
+					assertUEFIRefused(t, appraisePC(t, hash, events), place(7, tc.pos), "recorded digest")
+				})
+			}
+		}
+		t.Run("InPCR1", func(t *testing.T) {
+			events := appraisaltest.PCBoot(hash)
+			for name, value := range map[string][]byte{"BootOrder": {0, 0}, "Boot0000": []byte("load option")} {
+				events = append(events, appraisaltest.DescribedEvent(hash, 1, evEFIVariableBoot, value, bootOption(name, value)))
+			}
+			result := appraisePC(t, hash, events)
+			assertVerifiedBoot(t, result)
+			if got := claimsOn(result.UEFIFirmware, 7); len(got) != 6 {
+				t.Fatalf("claims = %+v, want the six of PCR 7", got)
+			}
+		})
+	})
+}
+
 // Data must hash to the digest of every bank the log carries: the quote
 // proves one bank, and a digest of another that differs is of other data.
 func TestUEFI_DataIsComparedInEveryBank(t *testing.T) {
