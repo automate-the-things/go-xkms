@@ -52,6 +52,11 @@ type AttestationChallenge struct {
 	// it is empty.
 	AuthorizedIdentity string
 
+	// TenantID is the tenant the certificate this challenge authorizes is
+	// issued under. endorse-01 binds its EK credential activation to it, so
+	// the activation authorizes an EK certificate in that tenant only.
+	TenantID string
+
 	// Payload is the body of the client's authenticated POST to the challenge
 	// URL, as the JWS carried it. A challenge answered by the client
 	// (device-attest-01: {"attObj": ...}) is verified from it; a challenge the

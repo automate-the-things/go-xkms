@@ -94,6 +94,7 @@ func (s *RestService) verifyAttestation(
 	dialTarget, port, keyAuth string,
 	payload []byte,
 	authorizedIdentity string,
+	tenantID string,
 ) error {
 	attested, err := verifier.VerifyAttested(net.DefaultResolver, s.ca, common.AttestationChallenge{
 		IdentifierType:     identifier.Type,
@@ -102,6 +103,7 @@ func (s *RestService) verifyAttestation(
 		Port:               port,
 		Payload:            payload,
 		AuthorizedIdentity: authorizedIdentity,
+		TenantID:           tenantID,
 		Token:              challenge.Token,
 		KeyAuthorization:   keyAuth,
 	})
@@ -264,6 +266,14 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// endorse-01's first answer starts EK credential activation (#2875):
+	// the challenge stays pending and the response carries the
+	// TPM2_MakeCredential challenge the device answers in its second.
+	if IsEndorseChallengeType(challenge.Type) &&
+		s.beginEndorseActivation(w, r, challenge, payload, endorseAuthorizedIdentity, issuanceTenant(account)) {
+		return
+	}
+
 	// Transition challenge to "processing"
 	challenge.Status = common.StatusProcessing
 	if err := authzDAO.Save(ctx, authz); err != nil {
@@ -409,7 +419,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 			if dialsDevice(challenge.Type) {
 				dialTarget, port = challengeDomain, strconv.Itoa(int(challengePort))
 			}
-			verifyErr = s.verifyAttestation(attestingVerifier, challenge, authz.Identifier, dialTarget, port, keyAuth, payload, endorseAuthorizedIdentity)
+			verifyErr = s.verifyAttestation(attestingVerifier, challenge, authz.Identifier, dialTarget, port, keyAuth, payload, endorseAuthorizedIdentity, issuanceTenant(account))
 			if verifyErr != nil {
 				challenge.Status = common.StatusInvalid
 				challenge.Error = challengeProblem(verifyErr)
