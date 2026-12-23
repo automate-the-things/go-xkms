@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -146,8 +147,8 @@ func TestModule_HostStores_KeyUseAuditFailureReachesCaller(t *testing.T) {
 
 // TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable pins that a
 // host datastore that fails to open leaves key use unavailable: no key-use
-// sink is live while the key-policy store it gates on is missing, so a use is
-// refused instead of admitted unchecked.
+// sink is live while the key-policy store it gates on is missing, and the
+// crypto policy gate, whose store failed with it, refuses the use first.
 func TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T) {
 	sink := qrdbsdk.NewAuditRingBuffer(64)
 	node, err := testutil.NewFirstBootNode(t, qrdbserver.WithAuditLogger(sink))
@@ -163,15 +164,71 @@ func TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T
 	})
 	require.NoError(t, err)
 
+	errDown := errors.New("datastore down")
 	open := hostStorageOpen
 	hostStorageOpen = func(*Module, *qrdbsdk.Client, []string) (compose.StorageFactory, *qrdbsdk.DAOFactory, error) {
-		return nil, nil, errors.New("datastore down")
+		return nil, nil, errDown
 	}
 	t.Cleanup(func() { hostStorageOpen = open })
 
 	st := m.hostStores(svc)
 	require.Nil(t, st.KeyPolicies)
+	require.Nil(t, st.CryptoPolicies)
 	require.Nil(t, st.KeyUseAudit, "no key-use sink without the policy store")
+
+	// The crypto policy gate judges the signature before admission, so with
+	// its store down too the call is refused with that store's fault before
+	// the key-use gate is reached; the key use is refused either way.
+	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data")})
+	require.ErrorIs(t, err, xkms.ErrNotConfigured, "the crypto policy gate refuses")
+	require.ErrorIs(t, err, errDown, "the refusal carries the store's fault")
+	require.Nil(t, resp)
+
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
+	require.NoError(t, err)
+	require.Empty(t, page.Events, "no use was admitted")
+}
+
+// TestModule_HostStores_KeyPolicyStoreFailureKeepsKeyUseUnavailable pins the
+// key-use gate on its own: with the crypto policy store open and only the
+// key-policy database unavailable, no key-use sink is live, so Sign passes
+// the crypto policy gate and is refused at admission, unaudited and unused.
+func TestModule_HostStores_KeyPolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T) {
+	sink := qrdbsdk.NewAuditRingBuffer(64)
+	node, err := testutil.NewFirstBootNode(t, qrdbserver.WithAuditLogger(sink))
+	require.NoError(t, err)
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc },
+		WithQRDBClient(node.Client))
+	require.NoError(t, err)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.NoError(t, err)
+
+	// A DAO factory serving every database but the key-policy one.
+	kv := qrdbsdk.NewMemoryKVStore()
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider: func(uint64) qrdbsdk.KVStore { return kv },
+		PartitionedProvider: func(name string, _ uint64) qrdbsdk.KVStore {
+			if name == keypolicy.DatabaseName {
+				return nil
+			}
+			return kv
+		},
+	})
+	open := hostStorageOpen
+	hostStorageOpen = func(*Module, *qrdbsdk.Client, []string) (compose.StorageFactory, *qrdbsdk.DAOFactory, error) {
+		return nil, daos, nil
+	}
+	t.Cleanup(func() { hostStorageOpen = open })
+
+	st := m.hostStores(svc)
+	require.Nil(t, st.KeyPolicies)
+	require.NotNil(t, st.CryptoPolicies, "the crypto policy store opened")
+	require.Nil(t, st.KeyUseAudit, "no key-use sink without the key-policy store")
 
 	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data")})
 	require.ErrorIs(t, err, xkms.ErrKeyUseAuditNotConfigured, "key use stays unavailable")
