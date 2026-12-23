@@ -64,9 +64,10 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 	// Unified API server: network serving runs exclusively on the node's
 	// own multi-protocol server, which takes xkmsd's REST/gRPC/Unix/MCP
 	// ports and serves the xkms capability plane through the registered
-	// ServiceModule. QUIC is HTTP/3 on the REST port (the node's REST
-	// server runs an HTTP/3 listener alongside TCP and advertises it via
-	// Alt-Svc). Enabling protocols here means node construction runs the
+	// ServiceModule. HTTP/3 on the REST port (a UDP listener beside TCP,
+	// advertised via Alt-Svc) is decided by rest.http3 and handed to the
+	// node through qrdbnode.WithHTTP3 below; off, the REST port is TCP
+	// only. protocols.quic does not reach the node. Enabling protocols here means node construction runs the
 	// full qrdb server start pipeline — module surfaces answer
 	// Unavailable/503 until xkmsd finishes composing the XKMSService.
 	//
@@ -164,6 +165,10 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	nodeOpts := []qrdbnode.NodeOption{
 		qrdbnode.WithLogger(s.logger),
 		qrdbnode.WithAuthenticators(qrdbsdk.ChainAfterMTLS, auth.NewQRDBBearerAuthenticator(s.liveAuthenticator)),
+		// rest.http3 (default on): off, the node binds no UDP socket on the
+		// REST port and sends no Alt-Svc header. The loopback desktop engine
+		// opens no node listener, so the option has nothing to act on there.
+		qrdbnode.WithHTTP3(s.config.REST.HTTP3Enabled()),
 	}
 
 	// The audit sink and the hardware auth-factor registry are wired into the
