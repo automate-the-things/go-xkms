@@ -582,7 +582,10 @@ func (m *Module) keystore() (pb.KeystoreServiceServer, error) {
 	}
 	var composed *compose.Stores
 	if m.selfBuilds() {
-		composed = m.hostStores(x)
+		if composed = m.hostStores(x); composed == nil {
+			return nil, status.Error(codes.Unavailable,
+				"xkms crypto service is not yet available (the host's datastore is still starting)")
+		}
 	}
 	svc := grpcapi.NewService(nil, nil, x, grpcapi.WithLocalTrust())
 	switch {

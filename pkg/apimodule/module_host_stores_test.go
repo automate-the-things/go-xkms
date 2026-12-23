@@ -23,12 +23,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
@@ -342,6 +345,44 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 	// fault: it refuses with the bare ErrNotConfigured, as with no store.
 	_, _, err = svc.CryptoPolicies(context.Background())
 	assert.Equal(t, xkms.ErrNotConfigured, err, "a storeless embedding is not a build fault")
+}
+
+// TestModule_HostMount_StartingDatastoreIsNotStoreless: a host whose qrdb
+// node is still starting (the resolver answers nil) is no storeless
+// embedding. Every transport answers "still composing", the key service
+// refuses what a crypto policy could govern, nothing is composed for good,
+// and the first use after the node is up serves the policy store.
+func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
+	ctx := context.Background()
+	ready := newHostNodeClient(t)
+	var client atomic.Pointer[qrdbsdk.Client]
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc }, WithQRDBClient(client.Load))
+	require.NoError(t, err)
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+	h := &hostMount{module: m, routes: recs, svc: svc}
+
+	w := h.call(t, http.MethodGet, "/api/v1/passwords/", "/api/v1/passwords/", nil, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "still composing")
+	_, err = m.keystore()
+	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+	assert.Nil(t, m.HostStores())
+	sign := &transport.GenerateKeyRequest{Backend: "software", KeyID: "early", KeyType: "signing", Algorithm: "ed25519"}
+	_, err = svc.GenerateKey(ctx, sign)
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorContains(t, err, "not yet available")
+
+	client.Store(ready)
+	_, err = m.keystore()
+	require.NoError(t, err)
+	require.NotNil(t, m.HostStores())
+	assert.NotNil(t, m.HostStores().CryptoPolicies)
+	_, _, err = svc.CryptoPolicies(auth.WithIdentity(ctx, hostAdmin))
+	require.NoError(t, err)
+	w = h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
 // hostIssuanceLog counts the cert-issued entries it is given.

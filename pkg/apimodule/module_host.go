@@ -71,7 +71,7 @@ func (e *HostBuildError) Unwrap() error { return e.Err }
 // existing.
 //
 // Returns (nil, nil) while composition is still in progress (the resolved
-// XKMSService is not yet available) — callers retry on the next request, as
+// XKMSService or the host's qrdb client is not yet available) — callers retry on the next request, as
 // before. Returns a non-nil error only for a genuine, sticky-until-retried
 // construction failure; callers surface it as a loud 503 rather than the
 // generic "still composing" message.
@@ -95,6 +95,9 @@ func (m *Module) restServer() (*rest.Server, error) {
 	}
 
 	stores := m.hostStores(x)
+	if stores == nil {
+		return nil, nil
+	}
 	hc := &rest.HostConfig{
 		XKMSService:   x,
 		Session:       m.sessionOptions,
@@ -165,6 +168,10 @@ func tenantCredentialFactory(resolve TenantStoresResolver) func(tenantID string)
 
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
+// errHostDatastoreStarting is why the crypto policies cannot be read while
+// the host's qrdb client is not yet available.
+var errHostDatastoreStarting = errors.New("the host's datastore is not yet available")
+
 // hostStores composes the module's store-backed features from the host's
 // inputs through pkg/compose -- the construction path xkmsd uses -- and
 // wires them into x, exactly once. Every transport's first use (REST
@@ -173,6 +180,13 @@ func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 //
 // A dependency the host did not supply leaves its feature off; compose
 // logs each one with a typed reason and records it in Stores.Disabled.
+//
+// It returns nil, composing nothing, while the host's qrdb client resolver
+// answers that its node is not yet available: composing then would keep the
+// module storeless, and its key verbs outside every crypto policy, for the
+// life of the process. Callers answer "still composing" and the next use
+// tries again; until one succeeds the service refuses every operation a
+// crypto policy could govern.
 func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	if st := m.stores.Load(); st != nil {
 		return st
@@ -181,6 +195,14 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	defer m.composeMu.Unlock()
 	if st := m.stores.Load(); st != nil {
 		return st
+	}
+
+	var client *qrdbsdk.Client
+	if m.resolveQRDBClient != nil {
+		if client = m.resolveQRDBClient(); client == nil {
+			x.SetCryptoPolicyStoreFailed(errHostDatastoreStarting)
+			return nil
+		}
 	}
 
 	deps := compose.Deps{
@@ -201,11 +223,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),
 		Logger:              slog.Default().With("module", ModuleName),
 	}
-	var client *qrdbsdk.Client
 	var storageErr error
-	if m.resolveQRDBClient != nil {
-		client = m.resolveQRDBClient()
-	}
 	// The host gates each RPC through go-qrdb's RBAC, but some decisions
 	// are made below that gate (users:invite on CreateUser, ssh:service,
 	// ...); wire the same plane into the service so they are enforced
