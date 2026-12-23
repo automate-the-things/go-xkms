@@ -375,6 +375,115 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
 	}
 }
 
+// TestCryptoPolicy_OperatorCannotLockOutTheSealingKey: while the default
+// backend seals, an operator policy that forbids the sealing AEAD for
+// stored-secret is refused, naming the sealing key.
+func TestCryptoPolicy_OperatorCannotLockOutTheSealingKey(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	require.True(t, e.svc.CanSealDirect(), "the software backend seals")
+	doc := func(names ...types.AEADAlgorithm) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: allowed}}}
+	}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADChaCha20Poly1305))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), "sealing key")
+	_, err = e.svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	require.NoError(t, err)
+
+	_, err = setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADAES256GCM, types.AEADChaCha20Poly1305))
+	require.NoError(t, err, "a policy keeping the sealing AEAD is written")
+}
+
+// tpm2Provider is a key provider that reports itself as a TPM 2.0, which
+// seals a keyed-hash object natively rather than under an AEAD.
+type tpm2Provider struct{ types.KeyProvider }
+
+func (tpm2Provider) Type() types.BackendType { return types.BackendTypeTPM2 }
+
+type tpm2Backend struct{ Backend }
+
+func (b tpm2Backend) KeyProvider() types.KeyProvider {
+	return tpm2Provider{b.Backend.KeyProvider()}
+}
+
+// TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD: a TPM 2.0
+// default backend seals without AES-256-GCM, so a stored-secret policy that
+// leaves it out does not lock the sealing key out and is written.
+func TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = tpm2Backend{e.svc.backends["software"]}
+	require.True(t, e.svc.CanSealDirect(), "the default backend seals")
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.NoError(t, err)
+}
+
+// TestCryptoPolicy_SystemTenantPolicyCannotLockOut: the system tenant's own
+// tenant policy judges the service's system callers beside the operator
+// policy, so the lockout guard runs on it too: a system-tenant policy, or
+// an operator policy combined with it, under which the CA key could sign
+// nothing or the sealing key could not seal, is refused and not written.
+// Another tenant's policy judges no system caller and is not limited.
+func TestCryptoPolicy_SystemTenantPolicyCannotLockOut(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	only := func(names ...types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return signedDocumentPolicy(transport.CryptoPolicyUse{Allowed: allowed})
+	}
+	getTenant := func(ctx context.Context, svc *XKMSService) uint64 {
+		got, err := svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+		require.NoError(t, err)
+		return got.Revision
+	}
+
+	t.Run("CA key, system tenant policy", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), `CA key of "Lockout Root"`)
+		assert.Zero(t, getTenant(systemCtx(), svc), "the refused policy was not written")
+
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigECDSAWithSHA384))
+		require.NoError(t, err, "a system tenant policy the CA key can sign under is written")
+	})
+
+	t.Run("CA key, operator policy combined with the system tenant's", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA256))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy, "each allows a CA signature alone, the two together none")
+		got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+		require.NoError(t, err)
+		assert.Zero(t, got.Revision, "the refused operator policy was not written")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+	})
+
+	t.Run("sealing key, system tenant policy", func(t *testing.T) {
+		e := newPolicyEnforcer(t)
+		doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+		_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), "sealing key")
+		assert.Zero(t, getTenant(systemCtx(), e.svc))
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+	})
+}
+
 // TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature: retiring the
 // one signature a P-256 CA issues certificates with for the
 // certificate-issuer use is refused, though signed documents stay
@@ -441,10 +550,6 @@ func TestCryptoPolicy_OperatorCannotRetireTheLogSignature(t *testing.T) {
 	}
 }
 
-// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
-// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
-// minimum modulus and a 128-bit minimum strength, which a key rated at the
-// smallest modulus (2048 bits) would miss.
 // TestCryptoPolicy_OperatorCannotLockOutATenantIssuer: with a P-256
 // service-wide CA and an Ed25519 tenant CA, retiring Ed25519 for the
 // certificate-issuer use is refused, as the tenant would be left with no
@@ -556,6 +661,10 @@ func TestCryptoPolicy_UnenumerableTenantIssuersRefuse(t *testing.T) {
 	assert.Contains(t, err.Error(), "tenant-nil")
 }
 
+// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
+// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
+// minimum modulus and a 128-bit minimum strength, which a key rated at the
+// smallest modulus (2048 bits) would miss.
 func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)
