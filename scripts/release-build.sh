@@ -34,11 +34,11 @@ build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 if [[ "$variant" == fips ]]; then
     export GOFIPS140=v1.0.0
     cgo=0
-    tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go
+    tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog
 else
     export GOFIPS140=off
     cgo=1
-    tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
+    tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog
     if [[ ${4:-} == --install-deps ]]; then
         script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
         snapshot=/etc/apt/sources.list.d/release-snapshot.sources
