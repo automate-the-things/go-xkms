@@ -190,6 +190,28 @@ type SignRequest struct {
 	// Selects Ed25519ctx/Ed25519ph when non-empty or when PreHash is set;
 	// ignored for every non-EdDSA key algorithm.
 	Context []byte `json:"context,omitempty"`
+	// KeyStore, when set, names the store type (types.StoreType) the caller
+	// checked holds the key, for example when it admitted the key as a KMS
+	// key. The service refuses to sign (ErrKeyStoreChanged) unless the backend
+	// the request resolves to reports that store type, so a backend registered
+	// again under the same name as a different kind of store never signs for
+	// a caller that checked the old one. Empty skips the check.
+	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion, when set, names the version the caller checked, as
+	// ListKeyVersions reported it. The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless it is the key's current version,
+	// so a rotation between the caller's check and the signature never signs
+	// with a version the caller did not check. Zero signs with the current
+	// version.
+	KeyVersion uint32 `json:"key_version,omitempty"`
+	// SignatureAlgorithm, when set, names the signing scheme the caller
+	// checked, as a cryptographic agility signature name
+	// (types.SignatureAlgorithmName: "ECDSA-SHA256", "SHA256-RSA",
+	// "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless the scheme the request selects
+	// on the current version (its Padding and Hash), and the scheme that
+	// version records when it fixes one, is that one. Empty skips the check.
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResponse contains the signature.
@@ -199,6 +221,12 @@ type SignResponse struct {
 	// KeyVersion is the key version that produced the signature: always the
 	// current one. It is metadata beside the signature, never inside it.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers
+	// ("SHA-256", "SHA-384", ...), the one Verify needs: the request's,
+	// or for an omitted hash the default the crypto-agility policies
+	// permit. Empty for a scheme that hashes nothing first (Ed25519,
+	// ML-DSA) and for an RSA digest signed under "NONE".
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyRequest contains parameters for signature verification.
@@ -977,6 +1005,10 @@ type BeginAuthenticationRequest struct {
 	// with GetUserByEmail; a username is a different identifier and is not
 	// accepted.
 	Email string `json:"email"`
+
+	// TenantID is the tenant of the account (go-xkms#2319). Empty selects
+	// the system tenant; an unknown tenant gets decoy options.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // BeginAuthenticationResponse carries the session ID and the JSON-marshaled
@@ -1007,6 +1039,10 @@ type FinishAuthenticationRequest struct {
 	// authenticator (the response from navigator.credentials.get()). It is the
 	// exact body that protocol.ParseCredentialRequestResponseBody expects.
 	AssertionJSON string `json:"assertion_json"`
+
+	// TenantID is the tenant named at BeginAuthentication; the session is
+	// held by that tenant's relying party.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // FinishAuthenticationResponse contains the result of WebAuthn authentication.
@@ -1597,13 +1633,30 @@ type EnrollDeviceRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
 }
 
-// EnrollDeviceResponse contains the enrollment result with certificates and challenge.
+// EnrollDeviceResponse is the challenge step of TCG device enrollment: the
+// TPM2_MakeCredential challenge and the id of the pending enrollment. It
+// carries no certificate: the device runs TPM2_ActivateCredential and
+// presents the recovered secret with CompleteDeviceEnrollment.
 type EnrollDeviceResponse struct {
-	IAKCertDER      []byte `json:"iak_cert_der"`
-	IDevIDCertDER   []byte `json:"idevid_cert_der"`
+	EnrollmentID    string `json:"enrollment_id"`
 	CredentialBlob  []byte `json:"credential_blob"`
 	EncryptedSecret []byte `json:"encrypted_secret"`
-	PlainSecret     []byte `json:"plain_secret"`
+}
+
+// CompleteDeviceEnrollmentRequest completes a TCG device enrollment with
+// the secret the device recovered with TPM2_ActivateCredential.
+type CompleteDeviceEnrollmentRequest struct {
+	EnrollmentID    string `json:"enrollment_id"`
+	ActivatedSecret []byte `json:"activated_secret"`
+	// TenantID optionally scopes this operation to a specific tenant.
+	TenantID string `json:"tenant_id,omitempty"`
+}
+
+// CompleteDeviceEnrollmentResponse contains the IAK and IDevID
+// certificates a completed enrollment issued.
+type CompleteDeviceEnrollmentResponse struct {
+	IAKCertDER    []byte `json:"iak_cert_der"`
+	IDevIDCertDER []byte `json:"idevid_cert_der"`
 }
 
 // IssueLAKCertificateRequest contains the TPM2_Certify evidence and TPM
@@ -2225,7 +2278,11 @@ type TPMPolicy struct {
 	// Approved reports whether every branch holds an approval; it is false
 	// after a revoke until the next update. Epoch is the revocation-counter
 	// value the approvals were signed at, and AuthorityGeneration the policy
-	// authority that signed them.
+	// authority that signed them. A policy approved in part, after an
+	// update restored one branch of a revoked policy, reports Approved false
+	// with the Epoch and AuthorityGeneration of its approved branches: it
+	// is revoked only when Epoch is 0 too. Each branch's own Approved says
+	// which branches work.
 	Approved            bool   `json:"approved"`
 	Epoch               uint64 `json:"epoch,omitempty"`
 	AuthorityGeneration uint64 `json:"authority_generation,omitempty"`
@@ -2439,4 +2496,10 @@ type (
 
 	// AlgorithmsResponse groups the supported algorithms by purpose.
 	AlgorithmsResponse = types.AlgorithmsResponse
+
+	// AllowedAlgorithms is an authenticated caller's tenant's allowed set.
+	AllowedAlgorithms = types.AllowedAlgorithms
+
+	// AllowedUse is the allowed set of one use.
+	AllowedUse = types.AllowedUse
 )

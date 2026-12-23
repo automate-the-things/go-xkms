@@ -1,0 +1,19 @@
+# Registry layer cache for `make integration-images` (#2690), read side of the
+# shared suite images (see devcontainer.cache-from.yml): main's cache tag and
+# the queue-<tag> image main's push points at (#3189), both read only; the inline
+# cache_to records the cache in the image's own config and writes nothing.
+services:
+  suite:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:suite
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-suite
+      cache_to:
+        - type=inline
+  suite-softhsm:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:suite-softhsm
+        - type=registry,ref=${IT_CACHE_HANDOFF}:queue-suite-softhsm
+      cache_to:
+        - type=inline

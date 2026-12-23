@@ -59,7 +59,8 @@ func mapCAError(err error) error {
 	}
 
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
-	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) || ca.IsProfileRefusal(err) {
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
 
@@ -72,6 +73,31 @@ func mapCAError(err error) error {
 	// A svc SPIFFE kind without certs:issue_service (go-xkms#1659).
 	if errors.Is(err, xkms.ErrSPIFFEKindForbidden) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
+
+	// TCG device enrollment: certificates only after the activated
+	// secret matches; the direct TCG CSR route is refused.
+	// An AK certificate needs TPM residency proof (go-xkms#2859), and
+	// generic issuance refuses the AK profiles (owner ruling 2026, #3140).
+	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
+		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) ||
+		errors.Is(err, ca.ErrPublisherProfileRefused) {
+		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
+	if errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired) {
+		return &KeyOpError{Code: sdkssh.JSONRPCCodeNotFound, Err: err}
+	}
+	// A CA under an offline root (SPEC row ca-continuity): a certificate it
+	// does not wait for, or a CA with nothing to import, is the caller's
+	// error.
+	if errors.Is(err, ca.ErrIssuedCARefused) || errors.Is(err, ca.ErrNotOfflineRoot) {
+		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
+	}
+	if errors.Is(err, xkms.ErrNotSupported) {
+		return &KeyOpError{Code: ErrCodeServiceUnavailable, Err: err}
+	}
+	if errors.Is(err, ca.ErrTCGActivationSecretRequired) {
+		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
 
 	return &KeyOpError{Code: ErrCodeInternalError, Err: err}

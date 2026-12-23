@@ -96,6 +96,9 @@ xkmsctl attestation appraise --reference-values <name> \
   ID, signer, baseline source, appraisal time) and one line per check with
   its outcome (`pass`, `forged`, `absent`, `skipped`) and reason; `-o json`
   prints the result as JSON.
+- When the reference values are a stage table, text output also prints one
+  line per firmware and boot stage (`measured`, `endorsed`, `absent` or
+  `unlisted`); see [`stage-table.md`](stage-table.md).
 - Exit rule: the command exits 0 only when the result is verified. Otherwise
   it prints the result, then exits non-zero with `ErrAttestationNotVerified`,
   adding "cryptographic failure: evidence present and wrong" when
@@ -114,11 +117,11 @@ xkey's verbs reach the same `Verifier` through the SDK aliases in
 `WithAttestationTrustStore`). See [`architecture.md`](architecture.md)
 §"Purpose-pooled checks". The calls are:
 
-- `xkey device attest` (`xkey/cmd/xkey/cmd/device_attest.go:260`) builds
+- `xkey device attest` (`go-xkey/cmd/xkey/cmd/device_attest.go:260`) builds
   the Android hardware pool;
 - `xkey device enroll-phone`
-  (`xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:73`) does the same;
-- `xkey tpm ek show` (`xkey/cmd/xkey/cmd/tpm_ek.go:401`) verifies the EK
+  (`go-xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:73`) does the same;
+- `xkey tpm ek show` (`go-xkey/cmd/xkey/cmd/tpm_ek.go:401`) verifies the EK
   certificate.
 
 Two related but distinct CLI surfaces exist, neither of which is this
@@ -132,3 +135,28 @@ feature:
   not a CLI verb — see [`engineering.md`](engineering.md) §"Configuration".
   There is no `xkmsctl` command that edits it; it takes effect on server
   restart, wired in `pkg/server/server.go:916-926`.
+
+## Repository signing keys
+
+`xkmsctl key signing-key` (`cmd/xkmsctl/key_signing_key.go`) names the key
+that signs a repository's images and CoRIMs (#2190). A tenant may bind a
+different key to each repository; the tenant's release key signs every
+repository it has not bound. Each verb acts on the caller's tenant and calls
+the sdk/go client method named below; `-o json` prints the response as JSON.
+
+| Verb | Usage | Client call | Permission |
+|---|---|---|---|
+| sign | `xkmsctl key signing-key sign <repository> <corim-file>` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
+| set | `xkmsctl key signing-key set <repository> <key-id> [--key-backend <b>]` | `SetSigningKeyBinding` | `attestation_signing_keys:bind` |
+| get | `xkmsctl key signing-key get <repository>` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
+| list | `xkmsctl key signing-key list` | `ListSigningKeyBindings` | `attestation_signing_keys:list` |
+| delete | `xkmsctl key signing-key delete <repository>` | `DeleteSigningKeyBinding` | `attestation_signing_keys:bind` |
+| resolve | `xkmsctl key signing-key resolve <repository>` | `ResolveSigningKey` | `attestation_signing_keys:get` |
+
+`sign` sends the unsigned CoRIM to the server, which signs it (COSE_Sign1)
+with the key `resolve` names, and prints the key id, the backend and the
+signed CoRIM in base64 (`printReleaseCoRIM`); with `-o json` the signed CoRIM
+is the response's `signed_corim` field. The corim-meta signer name is always the
+repository; the caller cannot name another signer. `set` without `--key-backend` binds the key on the
+tenant's default backend. `resolve` marks the release key when the repository
+has no binding (`printSigningKeyResolution`).

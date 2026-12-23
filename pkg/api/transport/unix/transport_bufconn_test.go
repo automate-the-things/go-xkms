@@ -7,7 +7,9 @@ package unix
 
 import (
 	"context"
+	"math"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -333,6 +335,14 @@ func (s *mockKeystoreServer) SignTCGCSR(_ context.Context, _ *pb.SignTCGCSRReque
 
 func (s *mockKeystoreServer) EnrollDevice(_ context.Context, _ *pb.EnrollDeviceRequest) (*pb.EnrollDeviceResponse, error) {
 	return &pb.EnrollDeviceResponse{
+		EnrollmentId:    "enrollment-1",
+		CredentialBlob:  []byte("cred-blob"),
+		EncryptedSecret: []byte("enc-secret"),
+	}, nil
+}
+
+func (s *mockKeystoreServer) CompleteDeviceEnrollment(_ context.Context, _ *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	return &pb.CompleteDeviceEnrollmentResponse{
 		IakCertDer:    []byte("iak-cert-der"),
 		IdevidCertDer: []byte("idevid-cert-der"),
 	}, nil
@@ -988,6 +998,23 @@ func TestRevokeCertificate_Connected(t *testing.T) {
 	resp, err := tr.RevokeCertificate(context.Background(), &transport.RevokeCertificateRequest{SerialNumber: "ABCD"})
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
+}
+
+// TestRevokeCertificate_RefusesReasonOutsideInt32 pins that a reason the
+// wire's int32 cannot hold is refused on the client, never narrowed: 1<<32+1
+// would otherwise reach the server as 1 (keyCompromise).
+func TestRevokeCertificate_RefusesReasonOutsideInt32(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("int holds no value outside int32 on this platform")
+	}
+	tr, cleanup := newBufconnTransport(t)
+	defer cleanup()
+
+	for _, reason := range []int64{1<<32 + 1, 1 << 32, math.MaxInt32 + 1, math.MinInt32 - 1} {
+		resp, err := tr.RevokeCertificate(context.Background(), &transport.RevokeCertificateRequest{SerialNumber: "ABCD", Reason: int(reason)})
+		require.Error(t, err, "reason %d", reason)
+		assert.Nil(t, resp, "reason %d", reason)
+	}
 }
 
 func TestGenerateCRL_Connected(t *testing.T) {

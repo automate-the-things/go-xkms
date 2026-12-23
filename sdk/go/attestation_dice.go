@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // DICE device identity (go-xkms#646): a device whose key is derived from a
@@ -105,6 +106,44 @@ type DICEUeid = dice.Ueid
 // verifier's report of what the device said stays true.
 type DICEClaimsSet = dice.ClaimsSet
 
+// DICEClaimsSetV2 is what a verified version-2 alias claims set states beyond
+// the version-1 set: its eat_profile and its security-event submodule. It is
+// DICEEvidence.ClaimsV2.
+type DICEClaimsSetV2 = dice.ClaimsSetV2
+
+// DICEClaimsSetTrustedFirmware is a verified trusted-firmware claims set
+// (eat_profile 1.3.6.1.4.1.29377.102.1 or .102.2): the device's UEID, oemid,
+// hwmodel and measured layers. It is DICEEvidence.ClaimsTrustedFirmware.
+type DICEClaimsSetTrustedFirmware = dice.ClaimsSetTrustedFirmware
+
+// DICEOEMID is a trusted-firmware oemid: an IANA Private Enterprise Number
+// or a random 16-byte OEM ID.
+type DICEOEMID = dice.OEMID
+
+// DICESoftwareTag is a reference CoSWID's tag-id, tag-version and files, the
+// reference a trusted-firmware image's measured layers are appraised against.
+type DICESoftwareTag = refvalue.SoftwareTag
+
+// DICELayerReference is an image's reference CoSWID together with the model
+// (oemid, hwmodel) it was issued for. DICEVerifyOptions.LayerReferences takes
+// the references of the model the caller registered the device as, and
+// DICEVerify then appraises the device's layers against them.
+type DICELayerReference = dice.LayerReference
+
+// DICESoftwareTagFromCoSWID reads a reference CoSWID (RFC 9393), such as a
+// verified CoRIM's software tag, into a DICESoftwareTag.
+func DICESoftwareTagFromCoSWID(coswid []byte) (DICESoftwareTag, error) {
+	return refvalue.SoftwareTagFromCoSWID(coswid)
+}
+
+// DICEAppraiseModelLayers appraises a verified trusted-firmware claims set's
+// layers against the references of the model the device is registered as,
+// the same appraisal DICEVerify runs when DICEVerifyOptions.LayerReferences
+// is set.
+func DICEAppraiseModelLayers(claims *DICEClaimsSetTrustedFirmware, references []DICELayerReference) error {
+	return dice.AppraiseModelLayers(claims, references)
+}
+
 // DICEVerify verifies a DICE certificate chain and returns its evidence.
 //
 // Freshness is the nonce and nothing else: a DICE device has no clock, so
@@ -137,6 +176,24 @@ var DICEDeviceUeid = dice.DeviceUeid
 
 // DICEClaimUeid is the CWT claim key (256) of the ueid in a claims set.
 const DICEClaimUeid = dice.ClaimUeid
+
+const (
+	// DICEClaimEatProfile is the CWT claim key (265) of the eat_profile a
+	// version-2 alias claims set names.
+	DICEClaimEatProfile = dice.ClaimEatProfile
+
+	// DICEClaimSubmods is the CWT claim key (266) of the submodules a
+	// version-2 alias claims set carries.
+	DICEClaimSubmods = dice.ClaimSubmods
+
+	// DICEProfileAliasClaimsSetV2 is the eat_profile value of a version-2
+	// alias claims set.
+	DICEProfileAliasClaimsSetV2 = dice.ProfileAliasClaimsSetV2
+
+	// DICESubmodSecurityEvent is the submods name of the security-event
+	// record's Detached Submodule Digest.
+	DICESubmodSecurityEvent = dice.SubmodSecurityEvent
+)
 
 // DICEHasExtensions reports whether a certificate carries any DICE evidence
 // extension at all, for a caller deciding which verifier to route to.
@@ -300,6 +357,30 @@ var (
 	// DICERootTypeUnreported or an undefined one.
 	ErrDICEUnknownRootType = dice.ErrUnknownRootType
 
+	// ErrDICEClaimsSetV2Unanchored reports a version-2 claims set read from
+	// a chain verified to no trusted root.
+	ErrDICEClaimsSetV2Unanchored = dice.ErrClaimsSetV2Unanchored
+
+	// ErrDICEMalformedEatProfile reports an eat_profile that is absent or not
+	// a CBOR text string.
+	ErrDICEMalformedEatProfile = dice.ErrMalformedEatProfile
+
+	// ErrDICEUnknownEatProfile reports an eat_profile this verifier does not
+	// know.
+	ErrDICEUnknownEatProfile = dice.ErrUnknownEatProfile
+
+	// ErrDICEMalformedSubmods reports a submods claim that is absent, not a
+	// map, empty or keyed by something other than text.
+	ErrDICEMalformedSubmods = dice.ErrMalformedSubmods
+
+	// ErrDICEUnknownSubmodule reports a submodule this verifier does not
+	// know.
+	ErrDICEUnknownSubmodule = dice.ErrUnknownSubmodule
+
+	// ErrDICESubmoduleInvalid reports a known submodule whose value fails its
+	// check.
+	ErrDICESubmoduleInvalid = dice.ErrSubmoduleInvalid
+
 	// ErrDICEApplicationEvidenceMismatch reports a leaf whose measurements
 	// claim does not carry the registered application reference, or that
 	// carries no measurements claim at all.
@@ -312,4 +393,36 @@ var (
 	// ErrDICEMeasurementsShape reports a measurements claim (273) that is not
 	// the application evidence shape DICEApplicationEvidence reads.
 	ErrDICEMeasurementsShape = dice.ErrMeasurementsShape
+
+	// ErrDICEEATProfileClaims reports a trusted-firmware claims set that
+	// lacks a claim the profile requires or carries one it does not list.
+	ErrDICEEATProfileClaims = dice.ErrEATProfileClaims
+
+	// ErrDICEMalformedOemid reports an oemid claim (258) that is neither an
+	// IANA Private Enterprise Number nor a random 16-byte OEM ID.
+	ErrDICEMalformedOemid = dice.ErrMalformedOemid
+
+	// ErrDICEMalformedHwmodel reports a hwmodel claim (259) that is not a
+	// 3-byte byte string.
+	ErrDICEMalformedHwmodel = dice.ErrMalformedHwmodel
+
+	// ErrDICEDuplicateLayer reports evidence that names one layer twice.
+	ErrDICEDuplicateLayer = dice.ErrDuplicateLayer
+
+	// ErrDICELayerReferenceNotFound reports layer references given for a
+	// device whose claims set carries no trusted-firmware layers, whose
+	// model is not the references' model, or whose tag-id no reference has.
+	ErrDICELayerReferenceNotFound = dice.ErrLayerReferenceNotFound
+
+	// ErrDICELayerSetMismatch reports a device whose measured layers are not
+	// the set its reference lists.
+	ErrDICELayerSetMismatch = dice.ErrLayerSetMismatch
+
+	// ErrDICELayerMismatch reports a measured layer whose digest or
+	// tag-version does not match its reference.
+	ErrDICELayerMismatch = dice.ErrLayerMismatch
+
+	// ErrDICEMalformedLayerReference reports layer references that cannot be
+	// appraised against: more than one model, or a malformed reference.
+	ErrDICEMalformedLayerReference = dice.ErrMalformedLayerReference
 )

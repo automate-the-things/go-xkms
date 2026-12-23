@@ -44,18 +44,23 @@ import (
 
 // tenantPolicyGoldens pins the policy fingerprint of each tenant CA path.
 var tenantPolicyGoldens = map[string]string{
-	"tenant_root":         "89ad76f79b5433a46472ee22096ce6f54c2a9d63d12132229d26a1deb7b7602f",
-	"tenant_intermediate": "95ef853ed6059116f7a1ccb06ca03465bd987058a8513c3caaf55b0d2b73d65b",
+	"tenant_root":         "61826afec118a8eac9764414bc5f856a69018313d0847cb0c7b45d2934932ab5",
+	"tenant_intermediate": "7494b83ad3302f93fb7d8cc5d4567092e09c47ca709bf0bbf4c7dc096bb2a5d3",
 }
 
 // newPolicyTestTenantService builds a TenantAwareAdminService with no keystore,
-// no DAO and no KV service. Tenant CA creation degrades to in-memory caching in
-// that configuration, which is exactly the surface these tests need.
-func newPolicyTestTenantService() *TenantAwareAdminService {
-	return &TenantAwareAdminService{
+// no DAO and no KV service, and the in-memory tenant CA key service the slice 1
+// tests use: tenant CA keys always live in a key service, and the certificates
+// it issues are the surface these tests need.
+func newPolicyTestTenantService(t testing.TB) *TenantAwareAdminService {
+	t.Helper()
+	svc := &TenantAwareAdminService{
 		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		tenantCAs: make(map[string]*tenantCAEntry),
 	}
+	svc.SetTenantCAKeys(newSoftwareTenantCAKeys(t))
+	withTenantRecordStore(t, svc)
+	return svc
 }
 
 // issueTenantCAPaths drives tenant root and intermediate CA creation and
@@ -63,7 +68,7 @@ func newPolicyTestTenantService() *TenantAwareAdminService {
 func issueTenantCAPaths(t *testing.T) map[string]*x509.Certificate {
 	t.Helper()
 	ctx := context.Background()
-	svc := newPolicyTestTenantService()
+	svc := newPolicyTestTenantService(t)
 
 	rootInfo, err := svc.CreateTenantRootCA(ctx, "tenant-a", CreateTenantRootCARequest{
 		CommonName:    "Tenant A Root CA",
@@ -184,7 +189,7 @@ func TestCertificatePolicy_PlatformProfileReachesTenantCAs(t *testing.T) {
 // tenant's own root has no platform authority behind it and carries none; one
 // under the platform CA inherits the platform CA's.
 func TestCertificatePolicy_TenantParentIdentity(t *testing.T) {
-	svc := newPolicyTestTenantService()
+	svc := newPolicyTestTenantService(t)
 	require.Nil(t, svc.parentIdentity("tenant"))
 	require.Nil(t, svc.parentIdentity("global"), "no platform CA is wired in this service")
 

@@ -1,0 +1,280 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package cryptoagility
+
+import (
+	"crypto/fips140"
+	"errors"
+	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// ErrUnknownUse is returned for a use outside the table of contract §3.
+var ErrUnknownUse = errors.New("cryptoagility: unknown use")
+
+// Use is one cryptographic parameter of contract §3: what the stack uses
+// an algorithm for. A row of §3 that carries two parameters (a unit
+// certificate's key algorithm and curve) is two uses.
+type Use string
+
+// ErrFormatDefault is returned by Choose for a use whose default is the
+// format's own value (DefaultFromFormat), not a name of the identifier
+// table: the caller takes FormatDefault.
+var ErrFormatDefault = errors.New("cryptoagility: the use's default is the format's own value")
+
+// DefaultSource says where a use's default comes from (contract §3).
+type DefaultSource int
+
+const (
+	// DefaultFromName: the default is a name of the identifier table
+	// (Defaults).
+	DefaultFromName DefaultSource = iota
+	// DefaultFromFormat: the default is the format's own value
+	// (FormatDefault), such as the ocicrypt default cipher or a LUKS2
+	// header value.
+	DefaultFromFormat
+	// DefaultFromKey: the default is the algorithm of the key the use is
+	// made with (a CA's or a log's key): Allowed under that Key gives the
+	// key's names and Choose the strongest of them.
+	DefaultFromKey
+)
+
+// String returns the source's name.
+func (d DefaultSource) String() string {
+	switch d {
+	case DefaultFromName:
+		return "name"
+	case DefaultFromFormat:
+		return "format"
+	case DefaultFromKey:
+		return "key"
+	}
+	return fmt.Sprintf("DefaultSource(%d)", int(d))
+}
+
+// Uses of contract §3, one per parameter of each row.
+const (
+	// UseKeyReleaseWrap: the key-encapsulation suite of a key release
+	// (attested-key-release).
+	UseKeyReleaseWrap Use = "key-release-wrap"
+	// UseEvidenceBindingDigest: the hash binding evidence to a release.
+	UseEvidenceBindingDigest Use = "evidence-binding-digest"
+	// UseMeasurementLogDigest: the hash of measurement log entries.
+	UseMeasurementLogDigest Use = "measurement-log-digest"
+	// UseImageLayerKeyWrap: the key wrap or suite of an image layer key
+	// (image-key-wrap).
+	UseImageLayerKeyWrap Use = "image-layer-key-wrap"
+	// UseStateDataKey: the data key algorithm of OpenTofu state and plan
+	// data (state-key-provider).
+	UseStateDataKey Use = "state-data-key"
+	// UseImageLayerCipher: the cipher of an image layer; the ocicrypt
+	// default cipher, or an AEAD of the registry where the format allows
+	// one.
+	UseImageLayerCipher Use = "image-layer-cipher"
+	// UseSignedDocument: the signature algorithm, or hybrid pair, of a
+	// signed document of the stack.
+	UseSignedDocument Use = "signed-document"
+	// UseUnitCertificateKey: the subject key algorithm of a unit or node
+	// certificate.
+	UseUnitCertificateKey Use = "unit-certificate-key"
+	// UseUnitCertificateCurve: the subject key curve of a unit or node
+	// certificate.
+	UseUnitCertificateCurve Use = "unit-certificate-curve"
+	// UseCertificateIssuerSignature: the issuer's signature algorithm on
+	// a unit or node certificate, as the tenant CA's key gives.
+	UseCertificateIssuerSignature Use = "certificate-issuer-signature"
+	// UseServiceAccountToken: the signature algorithm of a Kubernetes
+	// service-account token.
+	UseServiceAccountToken Use = "service-account-token"
+	// UseTransparencyLogSignature: the signature algorithms of a
+	// transparency-log head, more than one allowed; the log key's
+	// algorithm, with an ML-DSA co-signature when the tenant has one.
+	UseTransparencyLogSignature Use = "transparency-log-signature"
+	// UseLUKS2Cipher: the cipher of a LUKS2 volume (luks-key-release), a
+	// LUKS2 header value.
+	UseLUKS2Cipher Use = "luks2-cipher"
+	// UseLUKS2KeySize: the volume key size of a LUKS2 volume.
+	UseLUKS2KeySize Use = "luks2-key-size"
+	// UseLUKS2KDF: the key-derivation function of a LUKS2 keyslot.
+	UseLUKS2KDF Use = "luks2-kdf"
+	// UseLUKS2Integrity: the integrity mode of a LUKS2 volume.
+	UseLUKS2Integrity Use = "luks2-integrity"
+	// UseStoredSecret: the AEAD of stored secrets and sealed blobs.
+	UseStoredSecret Use = "stored-secret"
+	// UseKeyServiceWrap: the key wrap between keys in the key service.
+	UseKeyServiceWrap Use = "key-service-wrap"
+)
+
+// useInfo is one row of the use table.
+type useInfo struct {
+	use Use
+	// kinds are the kinds a name of the use may be, in order; their name
+	// spaces do not overlap.
+	kinds []Kind
+	// defaults are tried in order: the first one in the allowed set is
+	// the default (§3 gives a second default for a wrap to an RSA key).
+	// Empty unless source is DefaultFromName.
+	defaults []Name
+	// source is where the default comes from.
+	source DefaultSource
+	// formatDefault is the format's own default value for
+	// DefaultFromFormat; empty when §3 leaves it to the format's
+	// implementation (pkg/luks).
+	formatDefault string
+}
+
+// fromName, fromFormat and fromKey build the rows of useTable.
+func fromName(u Use, kinds []Kind, defaults ...Name) useInfo {
+	return useInfo{use: u, kinds: kinds, defaults: defaults, source: DefaultFromName}
+}
+
+func fromFormat(u Use, kinds []Kind, value string) useInfo {
+	return useInfo{use: u, kinds: kinds, source: DefaultFromFormat, formatDefault: value}
+}
+
+func fromKey(u Use, kinds []Kind) useInfo {
+	return useInfo{use: u, kinds: kinds, source: DefaultFromKey}
+}
+
+// useTable is contract §3, in its order. The LUKS2 uses carry LUKS2
+// header values of their own kinds (the values pkg/luks accepts), so a
+// policy can allow, retire and set minimums for them; pkg/luks sets the
+// values.
+var useTable = []useInfo{
+	fromName(UseKeyReleaseWrap, []Kind{KindSuite},
+		Name(dhkemPrefix+string(types.CurveP256)+suiteSeparator+
+			hkdfPrefix+string(types.HashSHA256)+suiteSeparator+string(types.AEADAES256GCM))),
+	fromName(UseEvidenceBindingDigest, []Kind{KindHash}, Name(types.HashSHA512)),
+	fromName(UseMeasurementLogDigest, []Kind{KindHash}, Name(types.HashSHA384)),
+	fromName(UseImageLayerKeyWrap, []Kind{KindKeyWrap, KindSuite}, Name(types.WrapAES256KWP)),
+	fromName(UseStateDataKey, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
+	// The ocicrypt default is a name of its own kind (names.go), rated
+	// as AES-256-CTR with HMAC-SHA256 (strength.go).
+	fromFormat(UseImageLayerCipher, []Kind{KindAEAD, KindOCICryptCipher}, ocicryptDefaultCipher),
+	fromName(UseSignedDocument, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
+	fromName(UseUnitCertificateKey, []Kind{KindKeyAlgorithm}, Name(types.AlgorithmECDSA)),
+	fromName(UseUnitCertificateCurve, []Kind{KindCurve}, Name(types.CurveP256)),
+	fromKey(UseCertificateIssuerSignature, []Kind{KindSignature}),
+	fromName(UseServiceAccountToken, []Kind{KindSignature}, Name(types.SigECDSAWithSHA256)),
+	fromKey(UseTransparencyLogSignature, []Kind{KindSignature}),
+	// The LUKS2 format defaults are rated as their names are (strength.go).
+	fromFormat(UseLUKS2Cipher, []Kind{KindLUKS2Cipher}, "aes-xts-plain64"),
+	// go-luks2's DefaultKeySize; the KDF default depends on FIPS mode
+	// (FormatDefault).
+	fromFormat(UseLUKS2KeySize, []Kind{KindLUKS2KeySize}, "512"),
+	fromFormat(UseLUKS2KDF, []Kind{KindLUKS2KDF}, ""),
+	fromFormat(UseLUKS2Integrity, []Kind{KindLUKS2Integrity}, "none"),
+	fromName(UseStoredSecret, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
+	fromName(UseKeyServiceWrap, []Kind{KindKeyWrap},
+		Name(types.WrapAES256KWP), Name(types.WrapRSAOAEPSHA256)),
+}
+
+var useIndex = func() map[Use]useInfo {
+	idx := make(map[Use]useInfo, len(useTable))
+	for _, u := range useTable {
+		idx[u.use] = u
+	}
+	return idx
+}()
+
+// Uses returns every use, in the order of contract §3.
+func Uses() []Use {
+	out := make([]Use, 0, len(useTable))
+	for _, u := range useTable {
+		out = append(out, u.use)
+	}
+	return out
+}
+
+// ParseUse returns the use named s, matched exactly.
+func ParseUse(s string) (Use, error) {
+	if _, ok := useIndex[Use(s)]; !ok {
+		return "", fmt.Errorf("%w: %q", ErrUnknownUse, s)
+	}
+	return Use(s), nil
+}
+
+// Kinds returns the kinds a name of the use may be; nil for an unknown use.
+func (u Use) Kinds() []Kind {
+	info, ok := useIndex[u]
+	if !ok {
+		return nil
+	}
+	return append([]Kind(nil), info.kinds...)
+}
+
+// Defaults returns the use's defaults of contract §3 in order: the first
+// one in the allowed set is the default. Nil for an unknown use.
+func (u Use) Defaults() []Name {
+	info, ok := useIndex[u]
+	if !ok {
+		return nil
+	}
+	return append([]Name(nil), info.defaults...)
+}
+
+// DefaultSource returns where the use's default comes from; an unknown
+// use reports DefaultFromName with no defaults.
+func (u Use) DefaultSource() DefaultSource {
+	return useIndex[u].source
+}
+
+// FormatDefault returns the format's own default value of a
+// DefaultFromFormat use, the value the format writes when the call names
+// none: "aes-xts-plain64" for a LUKS2 cipher, "512" for its key size
+// (go-luks2 DefaultKeySize) and, for its KDF, "pbkdf2" in FIPS 140 mode and
+// "argon2id" otherwise (go-luks2 DefaultKDFType). Empty for another source.
+func (u Use) FormatDefault() string {
+	if u == UseLUKS2KDF {
+		if fips140.Enabled() {
+			return "pbkdf2"
+		}
+		return "argon2id"
+	}
+	return useIndex[u].formatDefault
+}
+
+// KindOf returns the kind the name fills for the use: the first of the
+// use's kinds the name parses as. A use with no kind takes no name and
+// returns ErrUnknownAlgorithm.
+func (u Use) KindOf(name Name) (Kind, error) {
+	info, ok := useIndex[u]
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", ErrUnknownUse, string(u))
+	}
+	if len(info.kinds) == 0 {
+		return 0, fmt.Errorf("use %s takes no name of the identifier table: %w: %q", u, ErrUnknownAlgorithm, string(name))
+	}
+	var first error
+	for _, k := range info.kinds {
+		if _, err := ParseName(k, string(name)); err == nil {
+			return k, nil
+		} else if first == nil {
+			first = err
+		}
+	}
+	return 0, fmt.Errorf("use %s: %w", u, first)
+}
+
+// outsideFIPS reports whether a valid name of the kind is implemented
+// outside the Go Cryptographic Module.
+func outsideFIPS(kind Kind, name Name) bool {
+	if kind == KindSuite {
+		s, err := ParseSuite(string(name))
+		return err == nil && s.OutsideFIPSModule()
+	}
+	id, err := Lookup(kind, name)
+	return err == nil && id.OutsideFIPSModule
+}

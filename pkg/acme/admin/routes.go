@@ -108,10 +108,24 @@ func adminRoute(method, path, resource, action string, serve func(*Handlers, htt
 	}
 }
 
+// adminPermissionRoute declares a route under /admin gated on one whole qrdb
+// permission: a go-qrdb constant such as qrdbsdk.PermissionCertsList, so the
+// gate names go-qrdb's own vocabulary rather than an xkms resource/action
+// pair (row #2610).
+func adminPermissionRoute(method, path string, perm qrdbsdk.Permission, serve func(*Handlers, http.ResponseWriter, *http.Request)) route[*Handlers] {
+	return route[*Handlers]{method: method, path: path, grant: grant{perm: perm}, serve: serve}
+}
+
 // tenantRoute declares a route under /api/v1/tenants gated on
-// resource:action.
+// resource:action: an xkms-owned pair go-qrdb's SDK has no constant for
+// (acme_endorsements:approve, acme_device_configurations:configure).
 func tenantRoute(method, path, resource, action string, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
-	return route[*TenantHandlers]{method: method, path: path, grant: grant{perm: qrdbsdk.Permission(resource + ":" + action)}, serve: serve}
+	return route[*TenantHandlers]{
+		method: method,
+		path:   path,
+		grant:  grant{perm: qrdbsdk.Permission(resource + ":" + action)},
+		serve:  serve,
+	}
 }
 
 // tenantPermissionRoute declares a route under /api/v1/tenants gated on one
@@ -140,26 +154,28 @@ func adminRoutes() []route[*Handlers] {
 		// Certificate management. /certificates/expiring must precede
 		// /certificates/{serial}, or gorilla/mux matches "expiring" as a
 		// serial number.
-		adminRoute("GET", "/certificates", auth.ResourceCerts, auth.ActionList, (*Handlers).ListCertificates),
-		adminRoute("GET", "/certificates/expiring", auth.ResourceCerts, auth.ActionList, (*Handlers).ListExpiringCertificates),
-		adminRoute("GET", "/certificates/{serial}", auth.ResourceCerts, auth.ActionRead, (*Handlers).GetCertificate),
-		adminRoute("POST", "/certificates/{serial}/revoke", auth.ResourceCerts, auth.ActionRevoke, (*Handlers).RevokeCertificate),
+		adminPermissionRoute("GET", "/certificates", qrdbsdk.PermissionCertsList, (*Handlers).ListCertificates),
+		adminPermissionRoute("GET", "/certificates/expiring", qrdbsdk.PermissionCertsList, (*Handlers).ListExpiringCertificates),
+		adminPermissionRoute("GET", "/certificates/{serial}", qrdbsdk.PermissionCertsRead, (*Handlers).GetCertificate),
+		adminPermissionRoute("POST", "/certificates/{serial}/revoke", qrdbsdk.PermissionCertsRevoke, (*Handlers).RevokeCertificate),
 
-		// ACME account management.
-		adminRoute("GET", "/accounts", auth.ResourceACMEAccounts, auth.ActionList, (*Handlers).ListAccounts),
-		adminRoute("GET", "/accounts/{id}", auth.ResourceACMEAccounts, auth.ActionRead, (*Handlers).GetAccount),
-		adminRoute("DELETE", "/accounts/{id}", auth.ResourceACMEAccounts, auth.ActionDisable, (*Handlers).DisableAccount),
+		// ACME account management. go-qrdb owns the acme_accounts:* and
+		// acme_orders:* vocabulary, so these gates name its constants (row
+		// #2610).
+		adminPermissionRoute("GET", "/accounts", qrdbsdk.PermissionACMEAccountsList, (*Handlers).ListAccounts),
+		adminPermissionRoute("GET", "/accounts/{id}", qrdbsdk.PermissionACMEAccountsRead, (*Handlers).GetAccount),
+		adminPermissionRoute("DELETE", "/accounts/{id}", qrdbsdk.PermissionACMEAccountsDisable, (*Handlers).DisableAccount),
 
 		// ACME order management.
-		adminRoute("GET", "/orders", auth.ResourceACMEOrders, auth.ActionList, (*Handlers).ListOrders),
-		adminRoute("GET", "/orders/{id}", auth.ResourceACMEOrders, auth.ActionRead, (*Handlers).GetOrder),
+		adminPermissionRoute("GET", "/orders", qrdbsdk.PermissionACMEOrdersList, (*Handlers).ListOrders),
+		adminPermissionRoute("GET", "/orders/{id}", qrdbsdk.PermissionACMEOrdersRead, (*Handlers).GetOrder),
 
 		// Audit trail.
-		adminRoute("GET", "/audit", auth.ResourceAudit, auth.ActionRead, (*Handlers).ListAuditLogs),
+		adminPermissionRoute("GET", "/audit", qrdbsdk.PermissionAuditRead, (*Handlers).ListAuditLogs),
 
 		// CA status and statistics.
-		adminRoute("GET", "/status", auth.ResourceAdmin, auth.ActionStatus, (*Handlers).GetStatus),
-		adminRoute("GET", "/stats", auth.ResourceAdmin, auth.ActionStatus, (*Handlers).GetStats),
+		adminPermissionRoute("GET", "/status", qrdbsdk.PermissionAdminStatus, (*Handlers).GetStatus),
+		adminPermissionRoute("GET", "/stats", qrdbsdk.PermissionAdminStatus, (*Handlers).GetStats),
 
 		// Algorithm capability discovery.
 		adminRoute("GET", "/algorithms", auth.ResourceAdmin, auth.ActionCapabilities, (*Handlers).GetAlgorithms),
@@ -179,22 +195,39 @@ func tenantRoutes() []route[*TenantHandlers] {
 
 		// Tenant CA hierarchy. Creating or retiring a signing CA is strictly
 		// more privileged than issuing a leaf certificate, so it is gated on
-		// ca:* rather than certs:*.
-		tenantRoute("POST", "/{id}/root-ca", auth.ResourceCA, auth.ActionCreate, (*TenantHandlers).CreateTenantRootCA),
-		tenantRoute("GET", "/{id}/intermediate-cas", auth.ResourceCA, auth.ActionList, (*TenantHandlers).ListTenantIntermediateCAs),
-		tenantRoute("POST", "/{id}/intermediate-cas", auth.ResourceCA, auth.ActionCreate, (*TenantHandlers).CreateTenantIntermediateCA),
-		tenantRoute("GET", "/{id}/intermediate-cas/{caid}", auth.ResourceCA, auth.ActionRead, (*TenantHandlers).GetTenantIntermediateCA),
-		tenantRoute("PUT", "/{id}/intermediate-cas/{caid}/status", auth.ResourceCA, auth.ActionUpdate, (*TenantHandlers).UpdateTenantIntermediateCAStatus),
-		tenantRoute("PUT", "/{id}/default-intermediate-ca", auth.ResourceCA, auth.ActionUpdate, (*TenantHandlers).SetTenantDefaultIntermediateCA),
-		tenantRoute("GET", "/{id}/ca-status", auth.ResourceCA, auth.ActionRead, (*TenantHandlers).GetTenantCAStatus),
+		// ca:* rather than certs:*, named by go-qrdb's own constants (row
+		// #2610).
+		tenantPermissionRoute("POST", "/{id}/root-ca", qrdbsdk.PermissionCACreate, (*TenantHandlers).CreateTenantRootCA),
+		tenantPermissionRoute("GET", "/{id}/intermediate-cas", qrdbsdk.PermissionCAList, (*TenantHandlers).ListTenantIntermediateCAs),
+		tenantPermissionRoute("POST", "/{id}/intermediate-cas", qrdbsdk.PermissionCACreate, (*TenantHandlers).CreateTenantIntermediateCA),
+		tenantPermissionRoute("GET", "/{id}/intermediate-cas/{caid}", qrdbsdk.PermissionCARead, (*TenantHandlers).GetTenantIntermediateCA),
+		tenantPermissionRoute("PUT", "/{id}/intermediate-cas/{caid}/status", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).UpdateTenantIntermediateCAStatus),
+		tenantPermissionRoute("PUT", "/{id}/default-intermediate-ca", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).SetTenantDefaultIntermediateCA),
+		tenantPermissionRoute("GET", "/{id}/ca-status", qrdbsdk.PermissionCARead, (*TenantHandlers).GetTenantCAStatus),
 
 		// External Account Bindings. acme_eab:create is the "endorser"
 		// authority; a deployment that needs an endorse-only principal
 		// creates a qrdb role holding exactly that permission.
-		tenantRoute("GET", "/{id}/eab", auth.ResourceACMEEAB, auth.ActionList, (*TenantHandlers).ListTenantEABs),
-		tenantRoute("POST", "/{id}/eab", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).CreateTenantEAB),
-		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
-		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
+		tenantPermissionRoute("GET", "/{id}/eab", qrdbsdk.PermissionACMEEABList, (*TenantHandlers).ListTenantEABs),
+		tenantPermissionRoute("POST", "/{id}/eab", qrdbsdk.PermissionACMEEABCreate, (*TenantHandlers).CreateTenantEAB),
+		tenantPermissionRoute("GET", "/{id}/eab/{kid}", qrdbsdk.PermissionACMEEABRead, (*TenantHandlers).GetTenantEAB),
+		tenantPermissionRoute("DELETE", "/{id}/eab/{kid}", qrdbsdk.PermissionACMEEABDelete, (*TenantHandlers).DeleteTenantEAB),
+
+		// Device endorsement approval (endorse-01, #2616): an admin approves
+		// the request a device shows in its QR code, or accepts a bootstrapped
+		// node's EK TOFU. Gated on the endorse permission,
+		// acme_endorsements:approve, which xkms registers in go-qrdb's
+		// registry (pkg/apimodule endorsementPermissions); acme_eab:create
+		// does not reach it.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, (*TenantHandlers).ApproveTenantEndorsement),
+
+		// Device configurations (enroll-01, #2615): an admin defines the
+		// configuration a device downloads once enroll-01 matched its EK and
+		// MAC, or deletes it. Gated on the configure-devices permission,
+		// acme_device_configurations:configure, which xkms registers in
+		// go-qrdb's registry (pkg/apimodule deviceConfigurationPermissions).
+		tenantRoute("POST", "/{id}/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DefineTenantDeviceConfiguration),
+		tenantRoute("DELETE", "/{id}/device-configurations/{configId}", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, (*TenantHandlers).DeleteTenantDeviceConfiguration),
 
 		// Tenant role management. go-qrdb owns the roles:* vocabulary, so
 		// these gates name its constants (row #2610).

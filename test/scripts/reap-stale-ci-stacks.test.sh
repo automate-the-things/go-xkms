@@ -47,9 +47,11 @@ case "$1 $2" in
     exit 0
     ;;
   "images --filter")
-    want=${3#reference=}
+    # Every reference= filter counts, as docker ORs them.
+    wants=" "
+    for a in "$@"; do case $a in reference=*) wants+="${a#reference=} " ;; esac; done
     while read -r repo tag _ _ _; do
-      [ "$repo" = "$want" ] || continue
+      case $wants in *" $repo "*) ;; *) continue ;; esac
       removed "$repo:$tag" || echo "$repo:$tag"
     done <"$FAKE_STATE"
     exit 0
@@ -65,9 +67,12 @@ case "$1 $2" in
     # FAKE_HUNG_IMAGE: the image whose tag-time inspect does not answer.
     [ "$3" != -f ] || [ -z "${FAKE_HUNG_IMAGE:-}" ] || [ "$ref" != "$FAKE_HUNG_IMAGE" ] || exec sleep 600
     removed "$ref" && exit 1
-    while read -r repo tag _ created tagged; do
+    while read -r repo tag digest created tagged; do
       [ "$repo:$tag" = "$ref" ] || continue
-      [ "$3" != -f ] || echo "$created $tagged"
+      case "$3 $4" in
+        "-f "*RepoDigests*) [ "$digest" = "<none>" ] || echo "$digest" ;;
+        "-f "*) echo "$created $tagged" ;;
+      esac
       exit 0
     done <"$FAKE_STATE"
     exit 1
@@ -199,6 +204,39 @@ if grep -qF "::warning::reaper: the 0s budget is spent" "$WORK_DIR/stdout"; then
 else
   fail "no budget warning"
 fi
+
+# A handed-over image's host tag (scripts/ci-registry.sh handoff use): reaped
+# with its digest reference once no job tagged it for REAP_IMAGE_MIN_AGE,
+# kept while fresh or in use.
+HO=ghcr.io/example/go-xkms-ci-handoff
+HA=$(printf 'a%.0s' {1..64}) HB=$(printf 'b%.0s' {1..64}) HC=$(printf 'c%.0s' {1..64})
+cat >"$STATE" <<EOF
+go-xkms-ci-handoff $HA $HO@sha256:$HA $OLD 1577836800
+go-xkms-ci-handoff $HB $HO@sha256:$HB $NOW $NOW_UNIX
+go-xkms-ci-handoff $HC $HO@sha256:$HC $OLD 1577836800
+EOF
+start_case "reap: a stale handoff host tag goes with its digest reference; a fresh or used one stays"
+run_reaper go-xkms-ci- FAKE_USED="go-xkms-ci-handoff:$HC"
+removed "go-xkms-ci-handoff:$HA"
+removed "$HO@sha256:$HA"
+kept "go-xkms-ci-handoff:$HB"
+kept "$HO@sha256:$HB"
+kept "go-xkms-ci-handoff:$HC"
+kept "$HO@sha256:$HC"
+
+# The content tags of the images that read no source tree
+# (scripts/ci-registry.sh handoff): reaped once no job tagged them for
+# REAP_IMAGE_MIN_AGE, kept while fresh or in use.
+cat >"$STATE" <<EOF
+go-xkms-ci-softhsm 0123456789abcdef <none> $OLD 1577836800
+go-xkms-ci-swtpm 0123456789abcdef <none> $NOW $NOW_UNIX
+go-xkms-ci-dev 0123456789abcdef <none> $OLD 1577836800
+EOF
+start_case "reap: a stale softhsm or dev content tag goes; a fresh swtpm one stays"
+run_reaper go-xkms-ci-
+removed "go-xkms-ci-softhsm:0123456789abcdef"
+kept "go-xkms-ci-swtpm:0123456789abcdef"
+removed "go-xkms-ci-dev:0123456789abcdef"
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES assertion(s)"

@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -43,11 +44,32 @@ func TestKeyPolicyClassOf(t *testing.T) {
 		{&keypolicy.KeyUnavailableError{KeyID: "k"}, ClassFailedPrecondition},
 		{&keypolicy.PolicyDeniedError{KeyID: "k", Operation: keypolicy.OpSign}, ClassPermissionDenied},
 		{&keypolicy.SafetyLimitError{KeyID: "k", Limit: "operations"}, ClassResourceExhausted},
+		{&xkms.KeyPolicyConflictError{KeyID: "k", Backend: "software"}, ClassFailedPrecondition},
 		{fmt.Errorf("wrapped: %w", &keypolicy.PolicyDeniedError{KeyID: "k"}), ClassPermissionDenied},
+		// The crypto policies a key operation reads changed during every
+		// read: a retryable conflict, not an internal failure.
+		{fmt.Errorf("%w: crypto policies changed during every read; retry", policystore.ErrRevisionConflict), ClassFailedPrecondition},
 	}
 	for _, tt := range tests {
 		got, ok := KeyPolicyClassOf(tt.err)
 		assert.True(t, ok, "%T must classify", tt.err)
+		assert.Equal(t, tt.want, got, "%v", tt.err)
+	}
+}
+
+func TestKeyPolicyClassOf_DeletionRefusals(t *testing.T) {
+	tests := []struct {
+		err  error
+		want Class
+	}{
+		{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
+		{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
+		{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+		{fmt.Errorf("wrapped: %w", keypolicy.ErrNotPendingDeletion), ClassFailedPrecondition},
+	}
+	for _, tt := range tests {
+		got, ok := KeyPolicyClassOf(tt.err)
+		assert.True(t, ok, "%v must classify", tt.err)
 		assert.Equal(t, tt.want, got, "%v", tt.err)
 	}
 }

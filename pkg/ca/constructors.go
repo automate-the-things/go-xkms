@@ -240,7 +240,14 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 		Profiles:           params.Profiles,
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
-		AuditLogger:        params.AuditLogger,
+		// The root built here is the one ca.expected-root-spki pins.
+		// NewIntermediateCA does not take the pin: its issuer is the
+		// parent, already checked, and its own key is not the root's.
+		ExpectedRootSPKI: params.ExpectedRootSPKI,
+		AuditLogger:      params.AuditLogger,
+		IssuanceLog:      params.IssuanceLog,
+		TransparencyLog:  params.TransparencyLog,
+		UnloggedIssuance: params.UnloggedIssuance,
 		// Pass the root Identity as index 0 so New() builds the keystoreMap
 		// from its full multi-key slice (the flat CAConfig keeps only Keys[0]).
 		Identity: []Identity{root},
@@ -265,7 +272,9 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 // NewIntermediateCA creates an intermediate TrustedCA from params.Identity[1]
 // signed by the provided parent root CA. parent must be initialized (its
 // IsInitialized() must return true); otherwise ErrParentCANotInitialized is
-// returned.
+// returned. parent must also expose its transparency log policy, which
+// applies to the intermediate's certificate: a *CA, or a type that embeds
+// one; any other parent is refused with ErrParentIssuancePolicy.
 //
 // The intermediate CA is returned fully initialized: its key has been
 // generated in the resolved KeyStore and its certificate has been signed by
@@ -327,6 +336,9 @@ func NewIntermediateCA(ctx context.Context, params *Params, parent TrustedCA) (T
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
 		AuditLogger:        params.AuditLogger,
+		TransparencyLog:    params.TransparencyLog,
+		IssuanceLog:        params.IssuanceLog,
+		UnloggedIssuance:   params.UnloggedIssuance,
 		// Pass the intermediate Identity as index 0 so New() builds the
 		// keystoreMap from its full multi-key slice.
 		Identity: []Identity{intermediateID},
@@ -379,7 +391,16 @@ func initializeAsIntermediate(ctx context.Context, caInstance *CA, identity Iden
 		return &errs.Message{Msg: fmt.Sprintf("ca: parent %T does not implement crypto.Signer", parent)}
 	}
 
-	cert, err := caInstance.createSingleIntermediateCertificate(ctx, &identity, parentCert, parentSigner)
+	// The parent issues this certificate, so the parent's transparency log
+	// policy applies to it; the child's applies to what it issues later. A
+	// parent that wraps a *CA passes its policy through by embedding it.
+	holder, ok := parent.(issuancePolicyCA)
+	if !ok {
+		return &errs.Joined{Lead: ErrParentIssuancePolicy, Detail: fmt.Sprintf("parent %T", parent)}
+	}
+	issuing := holder.issuancePolicy()
+
+	cert, err := caInstance.createSingleIntermediateCertificate(ctx, &identity, parentCert, parentSigner, issuing)
 	if err != nil {
 		return &errs.Wrapped{Msg: "ca: create intermediate certificate", Err: err}
 	}

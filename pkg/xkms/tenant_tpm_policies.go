@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -103,20 +104,30 @@ func (t *TenantTPMPolicies) TPMPolicyGet(ctx context.Context, req *transport.TPM
 	return t.policyOp(ctx, req, (*tpmpolicy.Service).Policy)
 }
 
-// TPMPolicyUpdate re-captures a policy's PCR values and re-approves it at the
-// scope's next epoch. No object is re-keyed.
+// TPMPolicyUpdate updates one named branch of a policy from signed reference
+// values (a CoRIM) and re-approves it at the scope's next epoch. A request
+// without both the branch and its reference values (an unsigned live
+// re-capture) is refused with ErrTPMPolicyBranchUpdate. No object is re-keyed.
 func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.TPMPolicyUpdateRequest) (*transport.TPMPolicy, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if (req.Branch == "") != (len(req.ReferenceValues) == 0) {
+	var (
+		p   *tpmpolicy.Policy
+		err error
+	)
+	switch {
+	case req.Branch == "" && len(req.ReferenceValues) == 0:
+		// No reference values: only a policy without a pcr condition is
+		// re-approved. One with a pcr condition is refused: it needs a
+		// signed named update, which restores the named branch alone.
+		p, err = t.svc.ReapprovePolicy(ctx, t.tenant, req.Name)
+		if errors.Is(err, tpmpolicy.ErrPCRConditionNeedsReference) {
+			return nil, ErrTPMPolicyBranchUpdate
+		}
+	case req.Branch == "" || len(req.ReferenceValues) == 0:
 		return nil, ErrTPMPolicyBranchUpdate
-	}
-	var p *tpmpolicy.Policy
-	var err error
-	if req.Branch == "" {
-		p, err = t.svc.UpdatePolicy(ctx, t.tenant, req.Name)
-	} else {
+	default:
 		p, err = t.svc.UpdateBranch(ctx, t.tenant, req.Name, req.Branch, req.ReferenceValues)
 	}
 	if err != nil {
@@ -312,9 +323,15 @@ func tpmPolicyToTransport(tenant string, p *tpmpolicy.Policy) *transport.TPMPoli
 		out.Branches[i] = tpmBranchToTransport(b, approved)
 		out.Approved = out.Approved && approved
 	}
-	if out.Approved {
-		out.Epoch = p.Approvals[0].Epoch
-		out.AuthorityGeneration = p.Approvals[0].AuthorityGeneration
+	// Approved means every branch is; a policy approved in part still
+	// reports the epoch and authority its approved branches are signed at
+	// (all are re-signed together, so the first one speaks for them).
+	for i := 0; i < len(p.Branches) && i < len(p.Approvals); i++ {
+		if a := p.Approvals[i]; a != nil {
+			out.Epoch = a.Epoch
+			out.AuthorityGeneration = a.AuthorityGeneration
+			break
+		}
 	}
 	return out
 }

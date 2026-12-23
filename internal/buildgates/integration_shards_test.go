@@ -39,8 +39,21 @@ func isShardStep(run string) bool {
 	return strings.Contains(run, "make "+strings.Join(shardTestSetup, " ")+" $SUITES ")
 }
 
-// wantShards is the integration matrix, balanced by measured suite time (#2525).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+// wantShards is the integration matrix, balanced by measured suite time
+// (#2525); nine groups since #3012, none over 10 min with its setup; group
+// 10 runs the Kubernetes API server acceptance alone (#3488).
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+
+// gatedSuites pins the integration-test shard of each suite a SPEC row names
+// as its gate: the generic checks hold every suite of integration-test in a
+// shard, but not that a row's suite is in integration-test at all.
+// #3089 slice 2: virtual-tpm-appraisal runs in "Integration [integration image] (1)".
+var gatedSuites = map[string]string{
+	"integration-test-virtual-tpm-appraisal": "1",
+	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
+	// kube-apiserver of every supported minor (#3488).
+	"integration-test-kubernetes": "10",
+}
 
 // integrationSuites returns the integration-test-* prerequisites of target.
 func integrationSuites(mk, target string) ([]string, bool) {
@@ -110,9 +123,36 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	if !ok || len(full) == 0 {
 		return []string{"Makefile: no integration-test rule with integration-test-* suites"}
 	}
+	// #2961: a shard may name an integration-test suite or one of its
+	// sub-suites (integration-test-pkcs11-module-all's), as a ci.yml group
+	// may, so the Makefile shards and the groups are the same lists.
 	inFull := map[string]bool{}
-	for _, s := range full {
+	var addTree func(s string, depth int)
+	addTree = func(s string, depth int) {
 		inFull[s] = true
+		if depth > 8 {
+			return
+		}
+		sub, _ := integrationSuites(mk, s)
+		for _, x := range sub {
+			addTree(x, depth+1)
+		}
+	}
+	for _, s := range full {
+		addTree(s, 0)
+	}
+	// leaves returns the suites s runs that name no integration-test-* suite.
+	var leaves func(s string, depth int) []string
+	leaves = func(s string, depth int) []string {
+		sub, _ := integrationSuites(mk, s)
+		if len(sub) == 0 || depth > 8 {
+			return []string{s}
+		}
+		var out []string
+		for _, x := range sub {
+			out = append(out, leaves(x, depth+1)...)
+		}
+		return out
 	}
 	fullVars := targetSpecificVars(mk, "integration-test")
 
@@ -126,6 +166,8 @@ func integrationShardProblems(mk string, ci []byte) []string {
 		problems = append(problems, "Makefile: no integration-test-shard-<n> target")
 	}
 	owner := map[string]string{}
+	leafOwner := map[string]string{}
+	shardSuites := map[string][]string{}
 	for _, n := range shards {
 		target := "integration-test-shard-" + n
 		prereqs, _ := makePrerequisites(mk, target)
@@ -138,6 +180,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: builds integration-images itself; the %s job builds them once per run", target, imagesJob))
 		}
 		suites, _ := integrationSuites(mk, target)
+		shardSuites[n] = suites
 		if len(suites) == 0 {
 			problems = append(problems, fmt.Sprintf("%s: runs no suite", target))
 		}
@@ -150,6 +193,15 @@ func integrationShardProblems(mk string, ci []byte) []string {
 				continue
 			}
 			owner[s] = target
+			// One make runs a shared sub-suite once, so a leaf may repeat
+			// within a shard (pkcs11-compat-all and -openssl-all both name
+			// pkcs11-openssl), never across two.
+			for _, l := range leaves(s, 0) {
+				if prev, dup := leafOwner[l]; dup && prev != target {
+					problems = append(problems, fmt.Sprintf("%s: in both %s and %s", l, prev, target))
+				}
+				leafOwner[l] = target
+			}
 		}
 		if slices.Contains(suites, "integration-test-challenges") && len(suites) != 1 {
 			problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard, it has %q", target, suites))
@@ -158,8 +210,24 @@ func integrationShardProblems(mk string, ci []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: target-specific variables %q, integration-test has %q", target, got, fullVars))
 		}
 	}
+	var inShard func(s string, depth int) bool
+	inShard = func(s string, depth int) bool {
+		if _, ok := owner[s]; ok {
+			return true
+		}
+		sub, _ := integrationSuites(mk, s)
+		if len(sub) == 0 || depth > 8 {
+			return false
+		}
+		for _, x := range sub {
+			if !inShard(x, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, s := range full {
-		if _, ok := owner[s]; !ok && len(shards) > 0 {
+		if !inShard(s, 0) && len(shards) > 0 {
 			problems = append(problems, fmt.Sprintf("%s: in integration-test but in no shard", s))
 		}
 	}
@@ -176,7 +244,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	// not the Makefile's shard targets. Every suite a group names must be a
 	// Makefile target, and every suite of integration-test must be run by
 	// some group, directly or through all of its own integration-test-*
-	// suites (integration-test-api-all split over two groups).
+	// suites (an aggregate target split over groups).
 	inGroup := map[string]bool{}
 	var groups []string
 	for _, g := range job.Strategy.Matrix.Include {
@@ -198,6 +266,26 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	}
 	if len(groups) == 0 {
 		problems = append(problems, "ci.yml: integration matrix has no include groups")
+	}
+	// #2961: each ci.yml group is the Makefile shard of its number, suite
+	// for suite and in order, so integration-test-shard-<n> reproduces it.
+	for _, g := range job.Strategy.Matrix.Include {
+		n := fmt.Sprint(g.Shard)
+		want, ok := shardSuites[n]
+		if !ok {
+			if len(shards) > 0 {
+				problems = append(problems, fmt.Sprintf("ci.yml: integration group %s has no Makefile integration-test-shard-%s", n, n))
+			}
+			continue
+		}
+		if got := strings.Fields(g.Suites); !slices.Equal(got, want) {
+			problems = append(problems, fmt.Sprintf("ci.yml: integration group %s runs %q, Makefile integration-test-shard-%s runs %q", n, got, n, want))
+		}
+	}
+	for _, n := range shards {
+		if !slices.Contains(groups, n) {
+			problems = append(problems, fmt.Sprintf("ci.yml: no integration group %s for Makefile integration-test-shard-%s", n, n))
+		}
 	}
 	var covered func(s string, depth int) bool
 	covered = func(s string, depth int) bool {
@@ -275,8 +363,11 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	if !slices.Contains([]string(img.Needs), "preflight") {
 		problems = append(problems, "ci.yml: "+imagesJob+" does not need preflight")
 	}
-	// v1.80: the images job's merge queue skip key is its own name.
-	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itIf {
+	// v1.80: the images job's merge queue skip key is its own name. v1.85:
+	// integration's !cancelled() hand-over prefix carries one more result
+	// term, for its integration-images need; the rest of the two match.
+	itOwn := strings.Replace(itIf, "needs."+imagesJob+".result == 'success' && ", "", 1)
+	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itOwn {
 		problems = append(problems, fmt.Sprintf("ci.yml: %s if %q, integration has %q", imagesJob, img.If, itIf))
 	}
 	if fmt.Sprint(img.RunsOn) != fmt.Sprint(itRunsOn) {
@@ -337,6 +428,15 @@ func TestIntegrationShardsCoverIntegrationTest(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^INTEGRATION_SHARDS[ \t]*:=[ \t]*` + strings.Join(wantShards, " ") + `[ \t]*$`).MatchString(mk) {
 		t.Errorf("Makefile must set INTEGRATION_SHARDS := %s", strings.Join(wantShards, " "))
 	}
+	full, _ := integrationSuites(mk, "integration-test")
+	for suite, n := range gatedSuites {
+		if !slices.Contains(full, suite) {
+			t.Errorf("integration-test does not run %s", suite)
+		}
+		if got, _ := integrationSuites(mk, "integration-test-shard-"+n); !slices.Contains(got, suite) {
+			t.Errorf("integration-test-shard-%s does not run %s; it runs %q", n, suite, got)
+		}
+	}
 }
 
 // TestIntegrationShardsPullTheHandedImages keeps the pull target a shard runs
@@ -391,9 +491,10 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	if p := integrationShardProblems(good, []byte(ci)); len(p) != 0 {
 		t.Fatalf("good layout: %q", p)
 	}
-	// A suite split over groups is covered when each of its suites is.
+	// A suite split over groups is covered when each of its suites is; the
+	// Makefile shards name the same sub-suites as the groups (#2961).
 	split := splitB + full +
-		shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
+		shard("1", "integration-test-a integration-test-b1") + shard("2", "integration-test-challenges") + shard("3", "integration-test-b2")
 	splitCI := strings.Replace(ci, "suites: integration-test-a integration-test-b\n", "suites: integration-test-a integration-test-b1\n          - shard: 3\n            suites: integration-test-b2\n", 1)
 	if p := integrationShardProblems(split, []byte(splitCI)); len(p) != 0 {
 		t.Fatalf("split layout: %q", p)
@@ -421,6 +522,10 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"full suite in ci":           {good, strings.Replace(ci, "make clean-test-containers integration-images-pull $SUITES ", "make integration-test ", 1), "runs the full make integration-test"},
 		"step not on the group":      {good, strings.Replace(ci, "${{ matrix.suites }}", "integration-test-a", 1), "no make clean-test-containers integration-images-pull $SUITES step"},
 		"shared project":             {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
+		"group differs from shard":   {good, strings.Replace(ci, "suites: integration-test-a integration-test-b\n", "suites: integration-test-b integration-test-a\n", 1), "Makefile integration-test-shard-1 runs"},
+		"group with no shard":        {good, strings.Replace(ci, "          - shard: 2\n", "          - shard: 3\n", 1), "has no Makefile integration-test-shard-3"},
+		"sub-suite in two shards":    {splitB + full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges") + shard("3", "integration-test-b1"), ci, "integration-test-b1: in both"},
+		"sub-suite of no suite":      {splitB + full + shard("1", "integration-test-a integration-test-b integration-test-b3") + shard("2", "integration-test-challenges"), ci, "does not run"},
 		"shard lacks vars":           {full + "integration-test-shard-1: clean-test-containers integration-images-pull integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
 		"shard builds images": {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), "integration-images-pull", "integration-images", 1) +
 			shard("2", "integration-test-challenges"), ci, "builds integration-images itself"},
@@ -452,6 +557,11 @@ var pushContext = map[string]any{
 	"github.repository":               "owner/repo",
 	"github.ref":                      "refs/heads/main",
 	"needs.preflight.outputs.verdict": "run",
+	// v1.85/v1.86: jobs gate on the !cancelled() hand-over prefix with a
+	// result term per need; a push run that reaches a job had its needs
+	// succeed.
+	"needs.preflight.result":          "success",
+	"needs.integration-images.result": "success",
 }
 
 // withContext returns ctx plus the extra entries.
@@ -751,6 +861,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		"github.event.pull_request.draft":         true,
 		"github.event.pull_request.labels.*.name": []string{"ci:full"},
 		"needs.preflight.outputs.verdict":         "run",
+		"needs.preflight.result":                  "success", // v1.85 hand-over prefix
 	}
 	if ok, err := evalCondition(img.If, draft); err != nil || ok {
 		t.Errorf("%s if on a draft ci:full PR = %v, %v; want false", imagesJob, ok, err)
@@ -827,6 +938,115 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		p := imageHandoffPushProblems(c)
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
 			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
+		}
+	}
+}
+
+// A compose-backed suite target starts its stack with `<project> run`. Two
+// runs in one shard, in one suite's recipe or in two suites', that share a
+// compose project with no full `down -v` of it between them reuse the first
+// run's containers: the second `run` finds the first stack's swtpm still up
+// and unhealthy, and fails before its tests start (#2961). These events are
+// what composeSuiteProblems reads from a recipe, in order.
+type composeEvent struct {
+	pos     int
+	project string
+	down    bool // `down -v`; otherwise a `run`
+}
+
+var (
+	composeTrap    = regexp.MustCompile(`trap '[^']*'`)
+	composeCallUse = regexp.MustCompile(`\$\(call compose,([A-Za-z0-9_-]+)\)[ \t]+(run|down -v)\b`)
+	composeVarUse  = regexp.MustCompile(`\$\(([A-Za-z0-9_]+)\)[ \t]+(run|down -v)\b`)
+	composeCallDef = regexp.MustCompile(`\$\(call compose,([A-Za-z0-9_-]+)\)`)
+	composeDefCall = regexp.MustCompile(`\$\(call ([A-Za-z0-9_]+)\)`)
+)
+
+// composeEvents returns the compose runs and full teardowns recipe performs,
+// in order. A trap's body runs at exit, not where it stands, so it is dropped;
+// a $(call <define>) is read in place.
+func composeEvents(mk, recipe string) []composeEvent {
+	recipe = composeTrap.ReplaceAllString(recipe, "")
+	recipe = composeDefCall.ReplaceAllStringFunc(recipe, func(m string) string {
+		if body, ok := makeDefine(mk, composeDefCall.FindStringSubmatch(m)[1]); ok {
+			return composeTrap.ReplaceAllString(body, "")
+		}
+		return m
+	})
+	var out []composeEvent
+	for _, m := range composeCallUse.FindAllStringSubmatchIndex(recipe, -1) {
+		out = append(out, composeEvent{pos: m[0], project: recipe[m[2]:m[3]], down: recipe[m[4]:m[5]] != "run"})
+	}
+	for _, m := range composeVarUse.FindAllStringSubmatchIndex(recipe, -1) {
+		def := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recipe[m[2]:m[3]]) + `[ \t]*:?=(.*)$`).FindStringSubmatch(mk)
+		if def == nil {
+			continue
+		}
+		p := composeCallDef.FindStringSubmatch(def[1])
+		if p == nil {
+			continue
+		}
+		out = append(out, composeEvent{pos: m[0], project: p[1], down: recipe[m[4]:m[5]] != "run"})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].pos < out[j].pos })
+	return out
+}
+
+// composeSuiteProblems reports each compose run in a shard that would start
+// on a project an earlier run in the same shard left up.
+func composeSuiteProblems(mk string, shards []string) []string {
+	var problems []string
+	for _, shard := range shards {
+		suites, ok := integrationSuites(mk, "integration-test-shard-"+shard)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("integration-test-shard-%s: no such target", shard))
+			continue
+		}
+		up := map[string]string{} // project -> suite whose run left it up
+		for _, suite := range suites {
+			recipe, ok := makeRecipe(mk, suite)
+			if !ok {
+				continue
+			}
+			for _, e := range composeEvents(mk, recipe) {
+				if e.down {
+					delete(up, e.project)
+					continue
+				}
+				if prev, ok := up[e.project]; ok {
+					problems = append(problems, fmt.Sprintf("shard %s: %s starts compose project %q that %s left up; give it its own project or `down -v` it first", shard, suite, e.project, prev))
+				}
+				up[e.project] = suite
+			}
+		}
+	}
+	return problems
+}
+
+func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
+	for _, p := range composeSuiteProblems(readMakefile(t), wantShards) {
+		t.Error(p)
+	}
+}
+
+func TestComposeSuiteProblems_CanFail(t *testing.T) {
+	mk := "API_COMPOSE := cd x && $(call compose,api)\n" +
+		"SSH_COMPOSE := cd x && $(call compose,api-ssh)\n" +
+		"define kill_api\n\t@$(API_COMPOSE) down -v --remove-orphans || true\nendef\n" +
+		"integration-test-shard-1: clean-test-containers integration-test-a integration-test-b\n"
+	cases := map[string]struct {
+		rules string
+		want  int
+	}{
+		"one project, two runs": {"integration-test-a:\n\t@trap '$(API_COMPOSE) down -v' EXIT; $(API_COMPOSE) run --rm t && $(API_COMPOSE) run --rm t\n", 1},
+		"down -v between":       {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t && $(API_COMPOSE) down -v && $(API_COMPOSE) run --rm t\n", 0},
+		"own project":           {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t && $(API_COMPOSE) down -v && $(SSH_COMPOSE) run --rm t\n", 0},
+		"two suites, no down":   {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,api) run --rm t\n", 1},
+		"two suites, define":    {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t$(call kill_api)\n\t@$(API_COMPOSE) run --rm t\n", 0},
+	}
+	for name, c := range cases {
+		if got := len(composeSuiteProblems(mk+c.rules, []string{"1"})); got != c.want {
+			t.Errorf("%s: %d problems, want %d", name, got, c.want)
 		}
 	}
 }

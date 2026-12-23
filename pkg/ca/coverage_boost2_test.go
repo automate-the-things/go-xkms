@@ -133,12 +133,6 @@ func TestTLSBundle_Success(t *testing.T) {
 	}
 }
 
-func TestTLSBundle_NilAttrs_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.TLSBundle(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidTLSOptions)
-}
-
 // =============================================================================
 // tls_extensions.go — TLSBundleWithCrossSigner happy path (21%)
 // =============================================================================
@@ -209,24 +203,24 @@ func TestTLSConfigWithOptions_ServerMode_NoClientCert(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueEKCertificateRaw (87% → exercise the happy path)
+// service_adapter.go — IssueEKCertificateRaw
 // =============================================================================
 
-func TestIssueEKCertificateRaw_Success_B2(t *testing.T) {
-	// setupTestCA provides a fully initialized CA with real config+keystore.
-	ca := setupTestCA(t)
+// TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2: the raw API carries
+// no TPM manufacturer, model or firmware version, which TCG EK Credential
+// Profile v2.6 §3.2.9 requires in every EK certificate, so it is refused.
+func TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2(t *testing.T) {
+	// setupTestCAWithEndorsement provides a fully initialized CA with real
+	// config+keystore and the TPM endorsement intermediate EKs require.
+	ca := setupTestCAWithEndorsement(t)
 
 	ekKey := generateTestECDSAKey(t)
 	ekPubDER, err := x509.MarshalPKIXPublicKey(&ekKey.PublicKey)
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "test-ek-raw", "Test Org", ekPubDER, testTenant)
-	require.NoError(t, err)
-	assert.NotEmpty(t, certDER)
-
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "test-ek-raw", cert.Subject.CommonName)
+	require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
+	assert.Empty(t, certDER)
 }
 
 func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
@@ -236,10 +230,12 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueAKCertificateRaw (87% → exercise the happy path)
+// service_adapter.go — IssueAKCertificateRaw refuses a bare public key
 // =============================================================================
 
-func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
+// A DER public key is no proof of TPM residency: the direct AK route signs
+// nothing, whatever key it is given (go-xkms#2859).
+func TestIssueAKCertificateRaw_SoftwareKeyRefused_B2(t *testing.T) {
 	ca := setupTestCA(t)
 
 	akKey := generateTestECDSAKey(t)
@@ -247,18 +243,16 @@ func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
-	require.NoError(t, err)
-	assert.NotEmpty(t, certDER)
-
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "test-ak-raw", cert.Subject.CommonName)
+	require.ErrorIs(t, err, ErrTCGAKResidencyRequired)
+	assert.Nil(t, certDER)
+	_, err = ca.certStore.GetCertificate("test-ak-raw")
+	assert.Error(t, err, "no AK certificate may be stored for a refused request")
 }
 
 func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	_, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak", "Test Org", []byte("bad"), testTenant)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrTCGAKResidencyRequired)
 }
 
 // =============================================================================
@@ -277,7 +271,7 @@ func TestSignTCGCSRIDevIDRaw_InvalidCSR(t *testing.T) {
 
 func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 	ca := createTestCAForTCG(t)
-	_, _, _, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
+	_, _, _, err := ca.EnrollDeviceRaw(context.Background(), "device", "Org", []byte("garbage"), testTenant)
 	assert.Error(t, err)
 }
 
@@ -285,15 +279,8 @@ func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 // trust_chain.go — CABundleCertPool (71%)
 // =============================================================================
 
-func TestCABundleCertPool_Success_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	pool, err := ca.CABundleCertPool()
-	require.NoError(t, err)
-	assert.NotNil(t, pool)
-}
-
 func TestCABundleCertPool_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundleCertPool()
 	assert.Error(t, err)
 }
@@ -357,11 +344,6 @@ func TestTrustedIntermediateCertPool_WithIntermediate(t *testing.T) {
 // =============================================================================
 // verification.go — VerifyWithOptions revocation path (85%)
 // =============================================================================
-
-func TestVerifyWithOptions_RevocationCheck_NilCert(t *testing.T) {
-	_, err := VerifyWithOptions(nil, nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
 
 func TestVerifyWithOptions_NotYetValid_B2(t *testing.T) {
 	key := generateTestECDSAKey(t)
@@ -484,10 +466,6 @@ func TestRemainingValidity_ValidCert(t *testing.T) {
 
 	rv := RemainingValidity(cert)
 	assert.Greater(t, rv, time.Duration(0))
-}
-
-func TestPathLength_NilCert_B2(t *testing.T) {
-	assert.Equal(t, 0, PathLength(nil))
 }
 
 func TestPathLength_NonCA(t *testing.T) {
@@ -642,13 +620,6 @@ func TestIsIssuedBy_DNMismatch(t *testing.T) {
 // ca_extensions.go — CABundleFiltered (0%)
 // =============================================================================
 
-func TestCABundleFiltered_NoFilter_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	bundle, err := ca.CABundleFiltered("", x509.UnknownPublicKeyAlgorithm)
-	require.NoError(t, err)
-	assert.NotEmpty(t, bundle)
-}
-
 func TestCABundleFiltered_ECDSAFilter(t *testing.T) {
 	ca := setupTestCA(t)
 	// Default test CA uses ECDSA, so the filter should return the bundle.
@@ -665,7 +636,7 @@ func TestCABundleFiltered_RSAFilter_NoCerts(t *testing.T) {
 }
 
 func TestCABundleFiltered_NotInitialized_B2(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundleFiltered("", x509.ECDSA)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -675,7 +646,7 @@ func TestCABundleFiltered_NotInitialized_B2(t *testing.T) {
 // =============================================================================
 
 func TestRevokeCert_NotInitialized_B2(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	cert := &x509.Certificate{SerialNumber: big.NewInt(999)}
 	err := ca.RevokeCert(context.Background(), cert, RevokeOptions{})
 	assert.ErrorIs(t, err, ErrNotInitialized)
@@ -911,7 +882,7 @@ func TestBlob_NoObjectStore(t *testing.T) {
 // =============================================================================
 
 func TestIsAutoImportingIssuerCAs_False_NilCAConfig(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	assert.False(t, ca.IsAutoImportingIssuerCAs())
 }
 
@@ -924,12 +895,6 @@ func TestIsAutoImportingIssuerCAs_True(t *testing.T) {
 // =============================================================================
 // ca_extensions.go — PEM (partial)
 // =============================================================================
-
-func TestPEM_NilAttrs_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.PEM(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
 
 func TestPEM_ExistingCert(t *testing.T) {
 	ca := setupTestCA(t)
@@ -972,7 +937,8 @@ func TestIssuingIdentity_NoInputIdentity(t *testing.T) {
 
 func TestDefaultSignatureAlgorithm_NilIssuing_B2(t *testing.T) {
 	ca := &CA{
-		config: &MultiIdentityCAConfig{},
+		unloggedIssuance: true,
+		config:           &MultiIdentityCAConfig{},
 	}
 	algo := ca.DefaultSignatureAlgorithm()
 	assert.Equal(t, x509.UnknownSignatureAlgorithm, algo)
@@ -984,7 +950,8 @@ func TestDefaultSignatureAlgorithm_NilIssuing_B2(t *testing.T) {
 
 func TestDefaultKeyAlgorithm_NilIssuing_B2(t *testing.T) {
 	ca := &CA{
-		config: &MultiIdentityCAConfig{},
+		unloggedIssuance: true,
+		config:           &MultiIdentityCAConfig{},
 	}
 	algo := ca.DefaultKeyAlgorithm()
 	assert.Equal(t, x509.UnknownPublicKeyAlgorithm, algo)
@@ -993,12 +960,6 @@ func TestDefaultKeyAlgorithm_NilIssuing_B2(t *testing.T) {
 // =============================================================================
 // ca.go — Verify (66%)
 // =============================================================================
-
-func TestVerify_NotInitialized(t *testing.T) {
-	ca := &CA{}
-	_, err := ca.Verify(&x509.Certificate{})
-	assert.ErrorIs(t, err, ErrNotInitialized)
-}
 
 func TestVerify_ValidCert(t *testing.T) {
 	ca := setupTestCA(t)

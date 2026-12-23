@@ -102,7 +102,7 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	f := &bindingFixture{svc: svc}
 
 	for _, id := range []string{boundTenantA, boundTenantB} {
-		_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
+		_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: id})
 		require.NoError(t, err)
 		require.NoError(t, node.ProvisionTenant(id))
 	}
@@ -341,7 +341,12 @@ func TestTenantBinding_TenantCallerManagesOwnTenant(t *testing.T) {
 
 	_, err := svc.GetTenant(ctx, boundTenantA)
 	require.NoError(t, err)
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive))
+	// Its own status is the platform's to move: a suspended tenant must not
+	// reactivate itself.
+	err = svc.UpdateTenantStatus(ctx, boundTenantA, entities.TenantStatusActive)
+	var scopeErr *PlatformScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	assert.ErrorIs(t, err, ErrForbidden)
 
 	role, err := svc.UpdateTenantRole(ctx, boundTenantA, &db.UpdateRoleRequest{ID: f.roleA.ID, Permissions: []string{"keys:create"}})
 	require.NoError(t, err)
@@ -383,7 +388,7 @@ func TestTenantBinding_ListTenantsShowsOnlyOwnTenant(t *testing.T) {
 func TestTenantBinding_CreateTenantIsPlatformOnly(t *testing.T) {
 	f := newBindingFixture(t)
 
-	_, err := f.svc.CreateTenant(callerCtx(boundTenantA), CreateTenantRequest{ID: "tenant-c", Name: "C"})
+	_, err := f.svc.CreateTenant(callerCtx(boundTenantA), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-c", Name: "C"})
 	var scopeErr *PlatformScopeError
 	require.ErrorAs(t, err, &scopeErr)
 	assert.ErrorIs(t, err, ErrForbidden)
@@ -391,7 +396,7 @@ func TestTenantBinding_CreateTenantIsPlatformOnly(t *testing.T) {
 	_, err = f.svc.GetTenant(platformCtx(), "tenant-c")
 	assert.ErrorIs(t, err, ErrTenantNotFound, "the refused tenant must not exist")
 
-	_, err = f.svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "tenant-c", Name: "C"})
+	_, err = f.svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-c", Name: "C"})
 	require.NoError(t, err)
 }
 
@@ -402,11 +407,16 @@ func TestTenantBinding_PlatformReachesEveryTenant(t *testing.T) {
 	svc := f.svc
 	ctx := platformCtx()
 
-	assertTenantStatusUnsupported(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusSuspended))
+	tenants, _, err := svc.ListTenants(ctx, ListTenantsRequest{Status: entities.TenantStatusSuspended})
+	require.NoError(t, err)
+	require.Len(t, tenants, 1)
+	assert.Equal(t, boundTenantB, tenants[0].ID)
+	require.NoError(t, svc.UpdateTenantStatus(ctx, boundTenantB, entities.TenantStatusActive))
 
 	// Tenant IAM stays the tenant's own: go-qrdb's roles:* and users:* are
 	// self-scope, so the platform is refused and tenant-b's caller is not.
-	_, err := svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
+	_, err = svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
 	requireSelfScopeDenied(t, err, "platform update user")
 	requireSelfScopeDenied(t, svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID), "platform delete role")
 	user, err := svc.UpdateTenantUser(callerCtx(boundTenantB), boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "Renamed B"})
@@ -416,6 +426,72 @@ func TestTenantBinding_PlatformReachesEveryTenant(t *testing.T) {
 	require.NoError(t, svc.DeleteTenant(ctx, boundTenantB))
 	_, err = svc.GetTenant(ctx, boundTenantB)
 	assert.ErrorIs(t, err, ErrTenantNotFound)
+}
+
+// TestTenantBinding_SystemTenantAdminRefusedTenantIAM: SPEC row
+// authz-tenant-iam. A system-tenant admin administers none of another
+// tenant's users and roles: every tenant IAM method is go-qrdb's decision
+// on the tenant it names (bindTenantIAM binds, admits nothing), go-qrdb
+// refuses the platform caller on each, and tenant-b is intact.
+func TestTenantBinding_SystemTenantAdminRefusedTenantIAM(t *testing.T) {
+	f := newBindingFixture(t)
+	svc := f.svc
+	ctx := platformCtx()
+	userBID := strconv.FormatUint(f.userB.ID, 10)
+
+	iamOps := map[string]func() error{
+		"create role": func() error {
+			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
+			return err
+		},
+		"get role": func() error { _, err := svc.GetTenantRole(ctx, boundTenantB, f.roleB.ID); return err },
+		"update role": func() error {
+			_, err := svc.UpdateTenantRole(ctx, boundTenantB, &db.UpdateRoleRequest{ID: f.roleB.ID, Permissions: []string{"keys:create"}})
+			return err
+		},
+		"delete role": func() error { return svc.DeleteTenantRole(ctx, boundTenantB, f.roleB.ID) },
+		"list roles": func() error {
+			_, err := svc.ListTenantRoles(ctx, boundTenantB, &db.ListRolesRequest{})
+			return err
+		},
+		"create user": func() error {
+			_, err := svc.CreateTenantUser(ctx, boundTenantB, &db.CreateUserRequest{Username: "planted", Email: "planted@example.com"})
+			return err
+		},
+		"get user": func() error { _, err := svc.GetTenantUser(ctx, boundTenantB, userBID); return err },
+		"update user": func() error {
+			_, err := svc.UpdateTenantUser(ctx, boundTenantB, &db.UpdateUserRequest{ID: f.userB.ID, Name: "pwned"})
+			return err
+		},
+		"delete user": func() error { return svc.DeleteTenantUser(ctx, boundTenantB, userBID) },
+		"list users": func() error {
+			_, err := svc.ListTenantUsers(ctx, boundTenantB, &db.ListUsersRequest{})
+			return err
+		},
+	}
+	for op, call := range iamOps {
+		t.Run(op, func(t *testing.T) {
+			requireSelfScopeDenied(t, call(), "platform "+op)
+		})
+	}
+
+	bctx := callerCtx(boundTenantB)
+	role, err := svc.GetTenantRole(bctx, boundTenantB, f.roleB.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keys:get"}, role.Permissions)
+	user, err := svc.GetTenantUser(bctx, boundTenantB, userBID)
+	require.NoError(t, err)
+	assert.Equal(t, "User B", user.Name)
+	roles, err := svc.ListTenantRoles(bctx, boundTenantB, &db.ListRolesRequest{})
+	require.NoError(t, err)
+	for _, r := range roles.Roles {
+		assert.NotEqual(t, "planted", r.Name, "the platform may plant no role in tenant-b")
+	}
+	users, err := svc.ListTenantUsers(bctx, boundTenantB, &db.ListUsersRequest{})
+	require.NoError(t, err)
+	for _, u := range users.Users {
+		assert.NotEqual(t, "planted", u.Username, "the platform may plant no user in tenant-b")
+	}
 }
 
 // acmeScopeFixture is an admin service over real ACME storage holding one

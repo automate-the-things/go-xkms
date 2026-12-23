@@ -477,6 +477,11 @@ func (a *Authenticator) RPPolicyStore() RPPolicyStore {
 
 // requestUserPresence requests user presence confirmation via the configured handler.
 func (a *Authenticator) requestUserPresence(ctx context.Context, rpID, rpName, userName, operation string) error {
+	return a.askUserPresence(ctx, rpID, rpName, userName, operation)
+}
+
+// askUserPresence prompts the configured UserPresenceHandler once.
+func (a *Authenticator) askUserPresence(ctx context.Context, rpID, rpName, userName, operation string) error {
 	// Read the handler once, under the lock. SetUserPresenceHandler runs on the
 	// UI goroutine while a CTAP command may be in flight on the transport
 	// goroutine, and an interface value is two words — an unsynchronized read
@@ -514,7 +519,7 @@ func (a *Authenticator) requestUserPresence(ctx context.Context, rpID, rpName, u
 		}
 		return err
 	}
-	if !result.Approved {
+	if result == nil || !result.Approved {
 		return ErrUserPresenceRequired
 	}
 	return nil
@@ -1119,6 +1124,8 @@ func errorToStatus(err error) byte {
 		return StatusNoCredentials
 	case errors.Is(err, ErrUVBlocked):
 		return StatusUVBlocked
+	case errors.Is(err, ErrUVInvalid):
+		return StatusUVInvalid
 	case errors.Is(err, ErrLargeBlobsGetSetConflict):
 		return StatusInvalidParameter
 	// CTAP 2.1 §6.10.2 maps a missing offset or a missing length to
@@ -1147,16 +1154,22 @@ func errorToStatus(err error) byte {
 }
 
 func (a *Authenticator) handleSelection() ([]byte, error) {
-	// CTAP2.1 authenticatorSelection: indicates the authenticator is present
-	// and ready. For a virtual authenticator, always auto-approve — the user
-	// selected xkey by having it running. Requiring touch here would create a
-	// redundant interaction before the PIN dialog, causing the user to
-	// experience touch→PIN→touch instead of just PIN→touch.
+	// CTAP 2.1 §6.9 authenticatorSelection: a platform sends it to every
+	// connected authenticator and uses the one the user touches, so the
+	// answer waits for user presence. Answering at once would make xkey win
+	// every choice and hide the user's hardware keys (#2345).
 	//
-	// The user intent check feature (EnableUserIntentCheck) is implemented in
-	// MakeCredential/GetAssertion where it shows a touch dialog BEFORE
-	// returning ErrPINRequired, giving multi-authenticator users a chance to
-	// decline without an extra Selection-level prompt.
+	// While it waits the CTAPHID transport sends UP_NEEDED keepalives. An
+	// approval returns CTAP2_OK; a decline CTAP2_ERR_OPERATION_DENIED; no
+	// answer CTAP2_ERR_USER_ACTION_TIMEOUT; CTAPHID_CANCEL (another
+	// authenticator was touched) CTAP2_ERR_KEEPALIVE_CANCEL and closes the
+	// prompt through the cancelled context.
+	//
+	// The approval is not carried over: the MakeCredential or GetAssertion
+	// that follows asks for presence itself and shows its relying party.
+	if err := a.waitForSelectionPresence(a.commandContext(), "", "", "", PresenceOperationSelect); err != nil {
+		return nil, err
+	}
 	return a.successResponse(nil), nil
 }
 

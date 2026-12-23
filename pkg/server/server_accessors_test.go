@@ -113,7 +113,7 @@ func TestWithAuthenticatorDecorator(t *testing.T) {
 
 	cfg := createMinimalConfig(t)
 	marker := &namedAuthenticator{name: "decorator-marker"}
-	decorator := func(auth.Authenticator) auth.Authenticator { return marker }
+	decorator := func(auth.Authenticator, DecoratorUsers) auth.Authenticator { return marker }
 
 	s, err := newServerWithCleanup(t, cfg, WithAuthenticatorDecorator(decorator))
 	require.NoError(t, err)

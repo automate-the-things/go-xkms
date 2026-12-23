@@ -784,8 +784,17 @@ func (m *MockCertificateAuthority) SignTCGCSRIDevID(ctx context.Context, tcgCSR 
 }
 
 // EnrollDevice performs complete TCG enrollment.
-func (m *MockCertificateAuthority) EnrollDevice(ctx context.Context, packedCSR []byte, request *ca.CertificateRequest) (*ca.TCGEnrollmentResult, error) {
+func (m *MockCertificateAuthority) EnrollDevice(ctx context.Context, packedCSR []byte, request *ca.CertificateRequest) (*ca.TCGEnrollmentChallenge, error) {
 	args := m.Called(packedCSR, request)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*ca.TCGEnrollmentChallenge), args.Error(1)
+}
+
+// CompleteDeviceEnrollment mocks the second step of TCG device enrollment.
+func (m *MockCertificateAuthority) CompleteDeviceEnrollment(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (*ca.TCGEnrollmentResult, error) {
+	args := m.Called(enrollmentID, activatedSecret, tenantID)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}

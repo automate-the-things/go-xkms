@@ -289,6 +289,14 @@ func (m *MockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, &mockUnsupportedError{capability: "CRL generation"}
 }
 
+func (m *MockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *MockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *MockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, &mockUnsupportedError{capability: "revocation check"}
 }
@@ -308,6 +316,10 @@ func (m *MockXKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCG
 }
 
 func (m *MockXKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "TCG CA"}
+}
+
+func (m *MockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
 
@@ -702,6 +714,12 @@ func (*MockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 func (*MockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "oidc credentials"}
 }
+func (*MockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
+func (*MockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
 func (*MockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "trust roots"}
 }
@@ -777,6 +795,23 @@ func (m *MockXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return &mockUnsupportedError{capability: "tenant"}
 }
 
+func (m *MockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
+}
+
+func (m *MockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return &mockUnsupportedError{capability: "device"}
+}
+func (m *MockXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, &mockUnsupportedError{capability: "device"}
+}
+
 func (m *MockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -830,6 +865,14 @@ func (m *MockXKMSService) RevokeKey(context.Context, *transport.RevokeKeyRequest
 }
 
 func (m *MockXKMSService) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
 
@@ -906,5 +949,9 @@ func (*MockXKMSService) DeleteSigningKeyBinding(context.Context, *transport.Dele
 	return nil
 }
 func (*MockXKMSService) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*MockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

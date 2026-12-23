@@ -62,21 +62,13 @@ Appraiser wired, each returns `ErrNotConfigured`.
 | Read a binding | `GET /api/v1/attestation/signing-keys/binding?repository=` | `GetSigningKeyBinding` | same as REST | `attestation.signing_key.get` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
 | Remove a binding | `DELETE /api/v1/attestation/signing-keys/binding?repository=` (204) | `DeleteSigningKeyBinding` | same as REST | `attestation.signing_key.delete` | `DeleteSigningKeyBinding` | `attestation_signing_keys:bind` |
 | Resolve a repository's key | `GET /api/v1/attestation/signing-keys/resolve?repository=` | `ResolveSigningKey` | same as REST | `attestation.signing_key.resolve` | `ResolveSigningKey` | `attestation_signing_keys:get` |
-| Sign a CoRIM with a repository's key | `POST /api/v1/attestation/signing-keys/sign-corim` | `SignCoRIM` | same as REST | `attestation.signing_key.sign_corim` | `SignCoRIM` | `attestation_signing_keys:sign` |
-
-`SignCoRIM` resolves the repository's key like `ResolveSigningKey` and wraps
-the unsigned CoRIM in a COSE_Sign1 with that key, draft-ietf-rats-corim-11
-§4.2 (`XKMSService.SignCoRIM`, `pkg/xkms/servicer_signing_keys.go:219`;
-`refvalue.Sign`, `pkg/attestation/refvalue/sign.go:69`). A malformed CoRIM or
-signer metadata is a 400 / `InvalidArgument`; a missing key is a 503 /
-`FailedPrecondition`. `sdk/go/evidence` re-exports the signer as `SignCoRIM`
-(`sdk/go/evidence/refvalue.go:58`); `sdk/ts` posts it as `signingKeys.signCoRIM`.
+| Sign a release CoRIM | `POST /api/v1/attestation/signing-keys/sign` | `SignReleaseCoRIM` | same as REST (server side) | `attestation.signing_key.sign` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
 
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
-parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1052`–`:1073`. MCP routes them in
-`pkg/api/mcp/server.go:535`–`:539`. The TypeScript SDK serves them as
+parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
+`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -92,21 +84,21 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:330`).
+(`pkg/api/apierrors/tables.go:335`).
 
 ## Endorsements, reference values and quote appraisal
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:486-498`, handled in
+`pkg/api/rest/routes.go:518-530`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
-`sdk/go/attestation_appraisal.go:36`). A write sent to a follower is answered
+`sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:543-550`, handles them in
+routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 
@@ -139,7 +131,7 @@ which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1037-1077`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
 `Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
 and classifies errors with the shared table below
@@ -184,11 +176,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:355-371`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:375`).
+(`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:385`).
+`pkg/api/apierrors/tables.go:420`).
 
 ## Host and container evidence (embedded)
 

@@ -15,9 +15,11 @@ package kvadapter
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
 // guardedBatchKVStoreAdapter is the atomic adapter for a backend that can also
@@ -35,9 +37,19 @@ type guardedBatchKVStoreAdapter struct {
 var _ qrdbsdk.MultiGuardedBatchKVStore = (*guardedBatchKVStoreAdapter)(nil)
 
 // PutAllIfAllUnchanged applies every write atomically while every guard holds,
-// delegating to the backend.
+// delegating to the backend. A run-time refusal of the capability is reported
+// as storage.GuardedBatchUnsupportedError, which matches
+// qrdbsdk.ErrKVAtomicWriteUnsupported, so the SDK's probe reads it as "this
+// store cannot".
 func (a *guardedBatchKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	applied, err := a.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
+	var unsupported *storage.GuardedBatchUnsupportedError
+	if errors.As(err, &unsupported) {
+		return false, unsupported
+	}
+	if errors.Is(err, storage.ErrGuardedBatchUnsupported) || errors.Is(err, qrdb.ErrTransactionsUnsupported) {
+		return false, &storage.GuardedBatchUnsupportedError{Err: err}
+	}
 	if err != nil {
 		return false, &PutError{Key: firstBatchKey(guards, writes), Err: err}
 	}

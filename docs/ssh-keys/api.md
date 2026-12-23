@@ -63,7 +63,10 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 | `GET` | `/keys/{scope}/{owner}/{name}` | `Keys().Get` | `ssh:read` |
 | `DELETE` | `/keys/{scope}/{owner}/{name}` | `Keys().Delete` | `ssh:delete` |
 | `GET` | `/keys/{scope}/{owner}/{name}/public` | `Keys().ExportPublic` | `ssh:read` |
-| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:use` |
+| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:write` |
+| `GET` | `/caller/keys/{scope}/{name}` | `Keys().Get` with no owner | `ssh:read` |
+| `GET` | `/caller/keys/{scope}/{name}/public` | `Keys().ExportPublic` with no owner | `ssh:read` |
+| `POST` | `/caller/keys/{scope}/{name}/sign` | `Keys().Signer` with no owner (one signature) | `ssh:write` |
 | `POST` | `/known-hosts` | `KnownHosts().Add` | `ssh:write` |
 | `GET` | `/known-hosts` | `KnownHosts().List` | `ssh:read` |
 | `DELETE` | `/known-hosts/{host}` | `KnownHosts().Remove` | `ssh:delete` |
@@ -77,7 +80,15 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 
 The table is pinned by `pkg/api/rest/server_ssh_authz_test.go`: every route
 is refused without its grant, admitted with it alone, and refused to a caller
-holding every other `ssh:*` action.
+holding every other `ssh:*` action. `pkg/api/rest/ssh_api_doc_test.go` fails
+when a registered SSH route is missing from it.
+
+The `/caller/keys/...` routes are the owner-omitted form of the three key
+lookups (#2284): they carry no owner segment, so the server resolves a
+user-scope owner to the authenticated caller, as it does for an empty owner on
+gRPC and MCP (`keyLookupOwner`, `pkg/api/rest/handlers_ssh.go`). Every owner
+segment on `/keys/{scope}/{owner}/{name}`, `~` included, is an explicit owner.
+The Go and TypeScript SDKs call them when `GetKeyRequest.Owner` is empty.
 
 ### `Key` (response shape for generate/import/get/list)
 
@@ -198,6 +209,15 @@ surface gap". A caller talking gRPC directly (not through `sdk/go/client/ssh`)
 must implement the same List-and-compare pattern itself; there is no
 server-side verify/emit call to make.
 
+There is no authorized-key Get RPC either: the gRPC SDK client lists and
+matches the name itself. A by-name authorized-key request needs an explicit
+owner, because an owner-less list spans every owner the caller may see: the
+client refuses an owner-less `AuthorizedKeys().Get` with
+`*InvalidRequestError` before any RPC (`sdk/go/client/ssh/grpc.go`), and the
+server refuses an owner-less `SSHRemoveAuthorizedKey` with
+`InvalidArgument` (`pkg/api/grpc/service_ssh.go`). An owner-less
+`SSHListAuthorizedKeys` stays valid.
+
 ## MCP (`pkg/api/mcp/handlers_ssh.go`, dispatch table in `server.go:415-435`)
 
 Map-dispatched dotted methods, three families:
@@ -237,6 +257,18 @@ binding. A multi-tenant server wraps the DAO factory and backends in
 `tenancy.New(tenancy.Options{DAOs, Resolver, Permissions})`
 (`pkg/ssh/tenancy/client.go:81-139`), exactly as `ensureSSHClient` does
 inside the daemon (see architecture.md).
+
+Two functions in `sdk/go/client/ssh` serve a client that talks to a server:
+
+- `NewClientForServerContext(ctx, server, opts)` is `NewClientForServerWith`
+  with the network setup it performs (the MCP session initialisation and
+  health probe) bound by `ctx` (`sdk/go/client/ssh/dial.go`).
+- `ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner)` returns the
+  pin store (scope, owner) a session dial reads host keys from: an omitted
+  host scope is the key's, an explicit host-key owner wins, otherwise the key
+  owner is reused; with both owners omitted, user-scope pins resolve to the
+  caller and any other pin scope is refused
+  (`sdk/go/client/ssh/session_dial.go`).
 
 ### Migrating the pre-DAO stores
 

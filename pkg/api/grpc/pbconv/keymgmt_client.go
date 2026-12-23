@@ -85,6 +85,47 @@ func (c KeyManagementClient) UpdateKeyStatus(ctx context.Context, req *transport
 	}, nil
 }
 
+// ScheduleKeyDeletion calls KeystoreService.ScheduleKeyDeletion.
+func (c KeyManagementClient) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	resp, err := c.Client.ScheduleKeyDeletion(ctx, &pb.ScheduleKeyDeletionRequest{
+		KeyId:         req.KeyID,
+		Backend:       req.Backend,
+		WindowSeconds: req.WindowSeconds,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return KeyDeletionResponseFromProto(resp), nil
+}
+
+// CancelKeyDeletion calls KeystoreService.CancelKeyDeletion.
+func (c KeyManagementClient) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	resp, err := c.Client.CancelKeyDeletion(ctx, &pb.CancelKeyDeletionRequest{
+		KeyId:   req.KeyID,
+		Backend: req.Backend,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return KeyDeletionResponseFromProto(resp), nil
+}
+
+// KeyDeletionResponseFromProto converts a schedule or cancel result.
+func KeyDeletionResponseFromProto(resp *pb.KeyDeletionResponse) *transport.KeyDeletionResponse {
+	return &transport.KeyDeletionResponse{
+		KeyID:        resp.GetKeyId(),
+		Status:       KeyStatusFromProto(resp.GetStatus()),
+		DeletionDate: resp.GetDeletionDate(),
+		Timestamp:    resp.GetTimestamp(),
+	}
+}
+
 // GetKeyMetadata calls KeystoreService.GetKeyMetadata.
 func (c KeyManagementClient) GetKeyMetadata(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	if req == nil {
@@ -240,11 +281,12 @@ func (c KeyManagementClient) SetKeySafety(ctx context.Context, req *transport.Se
 		return nil, ErrNilRequest
 	}
 	resp, err := c.Client.SetKeySafety(ctx, &pb.SetKeySafetyRequest{
-		KeyId:          req.KeyID,
-		MaxOperations:  req.MaxOperations,
-		MaxBytes:       req.MaxBytes,
-		WarningPercent: req.WarningPercent,
-		Backend:        req.Backend,
+		KeyId:           req.KeyID,
+		MaxOperations:   req.MaxOperations,
+		MaxBytes:        req.MaxBytes,
+		WarningPercent:  req.WarningPercent,
+		RotateAtPercent: req.RotateAtPercent,
+		Backend:         req.Backend,
 	})
 	if err != nil {
 		return nil, err

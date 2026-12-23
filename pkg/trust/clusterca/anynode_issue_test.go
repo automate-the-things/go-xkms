@@ -96,12 +96,13 @@ func TestBarrierStrategy_AnyNodeIssues(t *testing.T) {
 	backendA, err := newSoftwareBackend(nodeLocalKeys, storage.NewMemory())
 	require.NoError(t, err)
 	caA, err := ca.NewHierarchicalCA(&ca.MultiIdentityParams{
-		Config:          caConfigA,
-		KeyStore:        backendA,
-		BackendForStore: singleBackendFactory(backendA),
-		CertStore:       certStore,
-		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
-		RevocationStore: storage.NewMemory(),
+		Config:           caConfigA,
+		KeyStore:         backendA,
+		BackendForStore:  singleBackendFactory(backendA),
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewMemoryStorage()),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caA.Init(ctx), "first node CA init")
@@ -118,12 +119,13 @@ func TestBarrierStrategy_AnyNodeIssues(t *testing.T) {
 	backendB, err := newSoftwareBackend(replicatedKeys, storage.NewMemory())
 	require.NoError(t, err)
 	caB, err := ca.NewHierarchicalCA(&ca.MultiIdentityParams{
-		Config:          caConfigB,
-		KeyStore:        backendB,
-		BackendForStore: singleBackendFactory(backendB),
-		CertStore:       certStore, // shared — has the first node's CA certs
-		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
-		RevocationStore: storage.NewMemory(),
+		Config:           caConfigB,
+		KeyStore:         backendB,
+		BackendForStore:  singleBackendFactory(backendB),
+		CertStore:        certStore, // shared — has the first node's CA certs
+		SerialGen:        ca.NewSerialGenerator(ca.NewMemoryStorage()),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caB.Load(ctx), "second node must LOAD the promoted CA, not fork a new one")

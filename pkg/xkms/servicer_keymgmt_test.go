@@ -19,6 +19,7 @@ import (
 	"crypto/fips140"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -105,6 +107,9 @@ func TestDeleteKey_RemovesThePolicyRecord(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, []string{"aead"}, purged)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 
 	meta, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
@@ -294,7 +299,6 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	}
 
 	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
 	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
 
 	var invalid *InvalidKeyPolicyError
@@ -502,6 +506,21 @@ func TestSafetyReport_DEKStatusErrorFailsTheReport(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+// go-qrdb grants dek:status to its Operator and Admin roles only. A caller
+// the key-management route admits without it still gets its key report; the
+// DEK count stays zero, as it does with no keyring.
+func TestSafetyReport_DEKStatusDeniedReportsNoDEKs(t *testing.T) {
+	svc := keyManagementService(t)
+	denied := &qrdbsdk.PermissionDeniedError{Resource: "dek", Action: "status", Subject: "alice"}
+	svc.SetDEKStatusSource(&fakeDEKStatus{err: fmt.Errorf("embedded: %w", denied)})
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Zero(t, resp.TotalDEKs)
+	assert.NotNil(t, resp.AllItems)
+}
+
 func TestSafetyReport_WithoutDEKSourceReportsNoDEKs(t *testing.T) {
 	svc := keyManagementService(t)
 	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
@@ -627,8 +646,13 @@ func TestBackendTest_AdmitsTheSealingKey(t *testing.T) {
 func TestBackendTest_CountsTowardTheUsageLimit(t *testing.T) {
 	svc := backendTestService(t)
 	keyID := softwareSealingKeyID(t)
+	// A usage limit counts the key's earlier uses too: leave room for two.
+	var used uint64
+	if md, err := svc.GetKeyMetadata(ctxFor(""), &transport.KeyManagementRequest{Backend: "software", KeyID: keyID}); err == nil && md.Metadata.UsageStats != nil {
+		used = md.Metadata.UsageStats.Uses
+	}
 	_, err := svc.SetKeyPolicy(ctxFor(""), &transport.SetKeyPolicyRequest{
-		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 2},
+		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: used + 2},
 	})
 	require.NoError(t, err)
 

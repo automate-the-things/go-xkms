@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -24,6 +25,8 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // AttestationEndorsementToProto converts a trust anchor to its proto form.
@@ -214,20 +217,68 @@ func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationRef
 	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
-func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request. The
+// gRPC request has no field for an IMA measurement list, so a request that
+// carries one, empty or not, is refused (errors.ErrUnsupported) rather than
+// converted without it.
+func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) (*pb.AppraiseAttestationQuoteRequest, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	if r.IMALog != nil {
+		return nil, errIMALogNotCarried
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
+		EkCertificatePem: r.EKCertificatePEM,
 		Quote:            r.Quote,
 		Signature:        r.Signature,
 		Nonce:            r.Nonce,
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
+		PcrBank:          r.PCRBank,
+		LaunchLog:        launchLogToProto(r.LaunchLog),
+	}, nil
+}
+
+// launchLogToProto converts a node measurement log. A nil log is unset on
+// the wire and an empty one is an empty wrapper, so the server judges an
+// empty log rather than taking it as absent.
+func launchLogToProto(log []appraisal.MeasurementLogEntry) *pb.AttestationLaunchLog {
+	if log == nil {
+		return nil
 	}
+	out := &pb.AttestationLaunchLog{Entries: make([]*pb.AttestationMeasurementLogEntry, 0, len(log))}
+	for i := range log {
+		e := &log[i]
+		out.Entries = append(out.Entries, &pb.AttestationMeasurementLogEntry{
+			Sequence: e.Sequence, Kind: e.Kind, Base: e.Base, Image: e.Image, ImageDigest: e.ImageDigest,
+			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned, Pcr: int64(e.PCR), Bank: e.Bank, Measurement: e.Measurement,
+			RecordedAt: timeToProto(e.RecordedAt), Chain: e.Chain,
+		})
+	}
+	return out
+}
+
+// launchLogFromProto converts a node measurement log back: an unset log is
+// nil and a set one, empty or not, is non-nil.
+func launchLogFromProto(log *pb.AttestationLaunchLog) []appraisal.MeasurementLogEntry {
+	if log == nil {
+		return nil
+	}
+	out := make([]appraisal.MeasurementLogEntry, 0, len(log.GetEntries()))
+	for _, e := range log.GetEntries() {
+		out = append(out, appraisal.MeasurementLogEntry{
+			Sequence: e.GetSequence(), Kind: e.GetKind(), Base: e.GetBase(), Image: e.GetImage(),
+			ImageDigest: e.GetImageDigest(), ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(),
+			TrustLabel: e.GetTrustLabel(), AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()),
+			Bank: e.GetBank(), Measurement: e.GetMeasurement(), RecordedAt: timeFromProto(e.GetRecordedAt()),
+			Chain: e.GetChain(),
+		})
+	}
+	return out
 }
 
 // AppraiseAttestationQuoteRequestFromProto converts a proto appraisal request.
@@ -237,12 +288,15 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 	}
 	return &transport.AppraiseAttestationQuoteRequest{
 		AKCertificatePEM: r.GetAkCertificatePem(),
+		EKCertificatePEM: r.GetEkCertificatePem(),
 		Quote:            r.GetQuote(),
 		Signature:        r.GetSignature(),
 		Nonce:            r.GetNonce(),
 		PCRs:             r.GetPcrs(),
 		EventLog:         r.GetEventLog(),
 		ReferenceValues:  r.GetReferenceValues(),
+		PCRBank:          r.GetPcrBank(),
+		LaunchLog:        launchLogFromProto(r.GetLaunchLog()),
 	}
 }
 
@@ -262,13 +316,72 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		BootState:            r.BootState,
 		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
+		Results:              r.Results,
+		Id:                   r.ID,
+		FormatVersion:        int32(r.FormatVersion),
+		PlatformClass:        r.PlatformClass,
+		RootClass:            string(r.RootClass),
+	}
+	for _, e := range r.LaunchEntries {
+		out.LaunchEntries = append(out.LaunchEntries, &pb.AttestationLaunchEntry{
+			ImageDigest:  e.ImageDigest,
+			ConfigDigest: e.ConfigDigest, PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned, Pcr: int32(e.PCR), Bank: e.Bank,
+		})
+	}
+	for _, x := range r.PolicyExceptions {
+		out.PolicyExceptions = append(out.PolicyExceptions, &pb.AttestationPolicyException{
+			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
+		})
 	}
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
 		})
 	}
+	for _, p := range r.TrustRootLists {
+		out.TrustRootLists = append(out.TrustRootLists, &pb.TrustRootListPosition{
+			Purpose: string(p.Purpose), Authority: p.Authority, Sequence: p.Sequence,
+			Digest: p.Digest, IssuedAt: timeToProto(p.IssuedAt),
+		})
+	}
+	out.FirmwareStages = stagesToProto(r.FirmwareStages)
+	out.BootStages = stagesToProto(r.BootStages)
 	return out
+}
+
+// stagesToProto converts a stage list; an unset register or position stays
+// unset, apart from position 0.
+func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
+	var out []*pb.AttestationStageClaim
+	for _, c := range stages {
+		out = append(out, &pb.AttestationStageClaim{
+			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report,
+		})
+	}
+	return out
+}
+
+// stagesFromProto converts a proto stage list.
+func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
+	var out appraisal.StageList
+	for _, c := range stages {
+		out = append(out, appraisal.StageClaim{
+			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(),
+		})
+	}
+	return out
+}
+
+// cloneU32 copies an optional value, keeping nil apart from zero.
+func cloneU32(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // AttestationResultFromProto converts a proto attestation result.
@@ -287,12 +400,37 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		BootState:            r.GetBootState(),
 		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
+		Results:              r.GetResults(),
+		ID:                   r.GetId(),
+		FormatVersion:        int(r.GetFormatVersion()),
+		PlatformClass:        r.GetPlatformClass(),
+		RootClass:            claims.RootClass(r.GetRootClass()),
+	}
+	for _, e := range r.GetLaunchEntries() {
+		out.LaunchEntries = append(out.LaunchEntries, appraisal.LaunchEntry{
+			ImageDigest:  e.GetImageDigest(),
+			ConfigDigest: e.GetConfigDigest(), PolicyDigest: e.GetPolicyDigest(), TrustLabel: e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(), PCR: int(e.GetPcr()), Bank: e.GetBank(),
+		})
+	}
+	for _, x := range r.GetPolicyExceptions() {
+		out.PolicyExceptions = append(out.PolicyExceptions, appraisal.PolicyException{
+			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
+		})
 	}
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
 		})
 	}
+	for _, p := range r.GetTrustRootLists() {
+		out.TrustRootLists = append(out.TrustRootLists, truststore.RootListPosition{
+			Purpose: truststore.CertPurpose(p.GetPurpose()), Authority: p.GetAuthority(), Sequence: p.GetSequence(),
+			Digest: p.GetDigest(), IssuedAt: timeFromProto(p.GetIssuedAt()),
+		})
+	}
+	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
+	out.BootStages = stagesFromProto(r.GetBootStages())
 	return out
 }
 
@@ -390,12 +528,42 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	in, err := AppraiseAttestationQuoteRequestToProto(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, in)
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
+	// A server that predates launch logs drops the field unread and
+	// answers as though none was sent; its result never judged the log.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+		return nil, ErrLaunchLogNotAppraised
+	}
 	return AttestationResultFromProto(resp), nil
 }
+
+// ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
+// log and the server's result carries no launch-log check: the server does
+// not read launch logs, so its result proves nothing about the launches.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+
+// judgedLaunchLog reports whether resp carries the launch-log check every
+// appraisal of a quote sent with a launch log reports.
+func judgedLaunchLog(resp *pb.AttestationResult) bool {
+	for _, c := range resp.GetChecks() {
+		if c.GetName() == appraisal.AppraisalCheckLaunchLog {
+			return true
+		}
+	}
+	return false
+}
+
+// errIMALogNotCarried refuses a request carrying an IMA measurement list,
+// empty or not, for the same reason: the gRPC request has no field for it,
+// and the server would judge the quote without the list.
+var errIMALogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry an IMA measurement list; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

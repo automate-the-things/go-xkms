@@ -16,8 +16,13 @@ package xkms
 import (
 	"context"
 	"errors"
+	"sort"
+	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/grpc"
@@ -1014,6 +1019,14 @@ func (m *mockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, nil
 }
 
+func (m *mockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -1031,6 +1044,10 @@ func (m *mockXKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCG
 }
 
 func (m *mockXKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
 	return nil, nil
 }
 
@@ -1299,6 +1316,12 @@ func (*mockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 func (*mockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }
@@ -1384,6 +1407,23 @@ func (m *mockXKMSService) DeleteTenant(ctx context.Context, tenantID string) err
 	return nil
 }
 
+func (m *mockXKMSService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
+
 func (m *mockXKMSService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -1449,5 +1489,87 @@ func (*mockXKMSService) DeleteSigningKeyBinding(context.Context, *transport.Dele
 	return nil
 }
 func (*mockXKMSService) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
+	return nil, nil
+}
+
+// sdkEvidenceFetcher records every device the engine collects evidence from.
+type sdkEvidenceFetcher struct {
+	mu        sync.Mutex
+	collected []string
+}
+
+func (f *sdkEvidenceFetcher) Collect(_ context.Context, tenant, deviceID string, _ []byte) (*AppraiseAttestationQuoteRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collected = append(f.collected, tenant+"/"+deviceID)
+	return &AppraiseAttestationQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
+}
+
+// sdkDeviceLister is the composing product's device inventory.
+type sdkDeviceLister map[string][]string
+
+func (l sdkDeviceLister) Tenants(context.Context) ([]string, error) {
+	tenants := make([]string, 0, len(l))
+	for t := range l {
+		tenants = append(tenants, t)
+	}
+	return tenants, nil
+}
+
+func (l sdkDeviceLister) Devices(_ context.Context, tenant string) ([]string, error) {
+	return l[tenant], nil
+}
+
+type sdkVerifyingAppraiser struct{}
+
+func (sdkVerifyingAppraiser) AppraiseQuote(context.Context, string, *AppraiseAttestationQuoteRequest) (*AttestationAppraisalResult, error) {
+	return &AttestationAppraisalResult{Verified: true}, nil
+}
+
+// TestContinuousAttestation_CallerFetcherAndLister: the engine seam of ruling
+// 1003 (2) is reachable from the SDK alone; the engine re-attests through the
+// caller's fetcher and visits the devices the caller's lister names.
+func TestContinuousAttestation_CallerFetcherAndLister(t *testing.T) {
+	store, err := NewAttestationVerdictStore(AttestationVerdictStoreConfig{DAOs: NewStoreDAOFactory(qrdbsdk.NewMemoryKVStore())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &sdkEvidenceFetcher{}
+	lister := sdkDeviceLister{"acme": {"dev-1", "dev-2"}, "globex": {"dev-9"}}
+	engine, err := NewContinuousAttestationEngine(
+		ContinuousAttestationConfig{Store: store, Appraiser: sdkVerifyingAppraiser{}, EnrolledKeys: AttestationEnrolledKeys(continuoustest.EnrolledKeys{})},
+		WithAttestationEvidence(fetcher, lister),
+	)
+	if err != nil {
+		t.Fatalf("NewContinuousAttestationEngine: %v", err)
+	}
+	ctx := context.Background()
+	if err := engine.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	sort.Strings(fetcher.collected)
+	want := []string{"acme/dev-1", "acme/dev-2", "globex/dev-9"}
+	if len(fetcher.collected) != len(want) {
+		t.Fatalf("collected %v, want %v", fetcher.collected, want)
+	}
+	for i := range want {
+		if fetcher.collected[i] != want[i] {
+			t.Fatalf("collected %v, want %v", fetcher.collected, want)
+		}
+	}
+	latest, err := store.LatestVerdict(ctx, "globex", "dev-9")
+	if err != nil {
+		t.Fatalf("LatestVerdict: %v", err)
+	}
+	if !latest.Verified {
+		t.Fatalf("latest verdict %+v, want verified", latest)
+	}
+
+	if _, err := NewContinuousAttestationEngine(ContinuousAttestationConfig{Store: store, Appraiser: sdkVerifyingAppraiser{}}); err == nil {
+		t.Fatal("an engine without a caller-supplied fetcher must be refused")
+	}
+}
+
+func (*mockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

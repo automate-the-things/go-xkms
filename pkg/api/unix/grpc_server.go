@@ -24,13 +24,14 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
-	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/peercred"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -103,6 +104,15 @@ type GRPCConfig struct {
 	// (NewExclusivePeerCredentialPolicy). Start refuses an exclusive
 	// configuration with both allowlists empty, since it could admit no one.
 	ExclusivePeers bool
+
+	// PeerAdmission is the qrdbsdk.Authorizer this listener asks
+	// PeerAdmissionResource:PeerAdmissionAction for every accepted
+	// connection, on the peer's identity (subject "uid:<uid>", auth method
+	// PeerAuthMethod). Nil builds a PeerCredentialPolicy from AllowedUIDs,
+	// AllowedGIDs and ExclusivePeers; a non-nil PeerAdmission is the only
+	// admission decision, and Start refuses it alongside AllowedUIDs,
+	// AllowedGIDs or ExclusivePeers, which it would silently override.
+	PeerAdmission qrdbsdk.Authorizer
 
 	// UnaryInterceptors run after the peer-identity and tenant interceptors
 	// on every unary RPC, so they see the peer's unix-peer identity. An
@@ -235,8 +245,9 @@ func (s *GRPCServer) Start() error {
 	if err := peercred.CheckSupport(); err != nil {
 		return &errs.Wrapped{Msg: "peer credential support required for Unix socket listener", Err: err}
 	}
-	if s.config.ExclusivePeers && len(s.config.AllowedUIDs) == 0 && len(s.config.AllowedGIDs) == 0 {
-		return ErrNoAdmittedPeers
+	admission, err := s.peerAdmission()
+	if err != nil {
+		return err
 	}
 
 	// An existing socket directory must already be privately owned by this
@@ -279,10 +290,6 @@ func (s *GRPCServer) Start() error {
 	// one by default (#1406). The tenant interceptors that follow are the same
 	// constructors the network gRPC server uses (see
 	// pkg/api/grpc/interceptor_tenant.go).
-	peerPolicy := NewPeerCredentialPolicy(s.config.AllowedUIDs, s.config.AllowedGIDs)
-	if s.config.ExclusivePeers {
-		peerPolicy = NewExclusivePeerCredentialPolicy(s.config.AllowedUIDs, s.config.AllowedGIDs)
-	}
 	unary := append([]grpc.UnaryServerInterceptor{
 		peerIdentityUnaryInterceptor,
 		grpcinternal.TenantUnaryInterceptor(s.config.BarrierRegistry, s.logger),
@@ -296,11 +303,12 @@ func (s *GRPCServer) Start() error {
 		grpc.MaxSendMsgSize(s.config.MaxSendMsgSize),
 		grpc.ConnectionTimeout(s.config.ConnectionTimeout),
 		grpc.MaxConcurrentStreams(s.config.MaxConcurrentStreams),
-		// Refuses any peer whose kernel-verified uid/gid is not the daemon's
-		// own, root, or configured (AllowedUIDs/AllowedGIDs) -- at accept
-		// time, before this listener's WithLocalTrust (RBAC off) keystore
-		// service would otherwise trust the connection on file mode alone.
-		grpc.Creds(newPeerCredentialTransport(peerPolicy)),
+		// Refuses any peer the admission Authorizer does not admit on its
+		// kernel-verified uid/gid (PeerAdmission, or by default the daemon's
+		// own uid, root, or AllowedUIDs/AllowedGIDs) -- at accept time, before
+		// this listener's WithLocalTrust (RBAC off) keystore service would
+		// otherwise trust the connection on file mode alone.
+		grpc.Creds(newPeerCredentialTransport(admission)),
 		grpc.ChainUnaryInterceptor(unary...),
 		grpc.ChainStreamInterceptor(stream...),
 		// Tracks this listener's active connections (go-xkms#720): the unix
@@ -335,7 +343,7 @@ func (s *GRPCServer) Start() error {
 	service.SetSSHClient(s.config.SSHClient)
 	service.SetCA(s.config.CA)
 	service.SetCABundler(s.config.CABundler)
-	pb.RegisterKeystoreServiceServer(s.server, service)
+	keystoredesc.Register(s.server, service)
 	s.mu.Unlock()
 
 	s.logger.Info("Starting gRPC Unix socket server", slog.String("socket", s.config.SocketPath))
@@ -346,6 +354,26 @@ func (s *GRPCServer) Start() error {
 	}
 
 	return nil
+}
+
+// peerAdmission returns the qrdbsdk.Authorizer that admits this listener's
+// peers: GRPCConfig.PeerAdmission when set, else the PeerCredentialPolicy
+// AllowedUIDs, AllowedGIDs and ExclusivePeers describe.
+func (s *GRPCServer) peerAdmission() (qrdbsdk.Authorizer, error) {
+	listed := len(s.config.AllowedUIDs) > 0 || len(s.config.AllowedGIDs) > 0
+	if s.config.PeerAdmission != nil {
+		if listed || s.config.ExclusivePeers {
+			return nil, ErrPeerAdmissionConflict
+		}
+		return s.config.PeerAdmission, nil
+	}
+	if s.config.ExclusivePeers {
+		if !listed {
+			return nil, ErrNoAdmittedPeers
+		}
+		return NewExclusivePeerCredentialPolicy(s.config.AllowedUIDs, s.config.AllowedGIDs), nil
+	}
+	return NewPeerCredentialPolicy(s.config.AllowedUIDs, s.config.AllowedGIDs), nil
 }
 
 // Stop gracefully stops the gRPC Unix socket server

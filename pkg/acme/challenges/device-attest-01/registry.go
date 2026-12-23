@@ -18,9 +18,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -77,8 +77,9 @@ var (
 	ErrProvisioningRecordInvalid = errors.New("device-attest-01: the provisioning record is invalid")
 
 	// ErrAttestedKeyMismatch is returned when the alias certificate's key is
-	// not the provisioned DeviceID key, or when the provisioned key changed
-	// between the challenge and finalization.
+	// neither the provisioned DeviceID key nor a key that DeviceID key
+	// signed the alias for, or when the provisioned key changed between the
+	// challenge and finalization.
 	ErrAttestedKeyMismatch = errors.New("device-attest-01: the attested key is not the provisioned DeviceID key")
 
 	// ErrAliasSignatureInvalid is returned when the alias certificate's
@@ -89,6 +90,14 @@ var (
 	// certificate does not endorse the alias certificate: it names another
 	// UEID, or [alias, DeviceID certificate] does not anchor in the DICE roots.
 	ErrDeviceEndorsementInvalid = errors.New("device-attest-01: the DeviceID certificate does not endorse the alias certificate")
+
+	// ErrEATProfileNotAccepted is returned when the alias certificate's claims
+	// set names the trusted-firmware EAT profile
+	// (docs/dice-device-identity/eat-profile.md). device-attest-01 has no
+	// possession template and no finalize-time reference recheck for that
+	// claims set yet, so the profile is outside ACME: the challenge refuses
+	// it rather than reading it as version 1.
+	ErrEATProfileNotAccepted = errors.New("device-attest-01: the alias claims set names the trusted-firmware EAT profile, which device-attest-01 does not accept")
 )
 
 // RegisteredDeviceVerifier is the half of an AttestationVerifier that anchors
@@ -106,8 +115,10 @@ type RegisteredDeviceVerifier interface {
 	// ConfirmRegisteredDevice authorizes the device at finalization against
 	// record, the provisioning record the finalization read once
 	// (VerifiedAttestation.RegistrySnapshot), and refuses, under
-	// ErrDeviceNotAuthorized, a device whose key is no longer attestedSPKI or
-	// whose registered application reference the leaf's application evidence
+	// ErrDeviceNotAuthorized, a device whose record no longer vouches for
+	// attestedSPKI -- on the DeviceID certificate path, whose registered
+	// DeviceID certificate did not issue leaf -- or whose registered
+	// application reference the leaf's application evidence
 	// no longer matches. A nil record re-queries the registry for ueid.
 	ConfirmRegisteredDevice(ctx context.Context, record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error
 
@@ -162,7 +173,7 @@ func (v *TrustAnchorVerifier) ConfirmRegisteredDevice(ctx context.Context, recor
 		}
 		record = resolved
 	}
-	return confirmRecord(record, attestedSPKI, leaf)
+	return v.confirmRecord(record, ueid, attestedSPKI, leaf)
 }
 
 // RegisteredDevice implements RegisteredDeviceVerifier: one read of the
@@ -179,11 +190,13 @@ func (v *TrustAnchorVerifier) RegisteredDevice(ctx context.Context, ueid string)
 	}, nil
 }
 
-// confirmRecord refuses a record whose key is no longer attestedSPKI, or
+// confirmRecord refuses a record that no longer vouches for attestedSPKI, or
 // whose registered application reference leaf's application evidence does
-// not match.
-func confirmRecord(record *ProvisionedDevice, attestedSPKI []byte, leaf *x509.Certificate) error {
-	current, err := record.deviceIDSPKI()
+// not match. The record is held to the checks of its own path at the
+// challenge: a DeviceID certificate to the endorsement checks, a raw key to
+// the alias signature under it, whichever path validated the challenge.
+func (v *TrustAnchorVerifier) confirmRecord(record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error {
+	current, err := v.vouchedSPKI(record, ueid, leaf)
 	if err != nil {
 		return notAuthorized(err)
 	}
@@ -258,59 +271,52 @@ func recordApplicationReference(record *ProvisionedDevice) ([]byte, error) {
 // verifyRawKeyDevice is the raw-key path: the leaf must carry the provisioned
 // key and be signed by it before its claims are checked.
 func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record *ProvisionedDevice, keyAuthorization string) (*VerifiedAttestation, error) {
-	deviceIDKey := record.DeviceIDKey
-	key, err := provisionedKey(deviceIDKey)
+	attested, key, err := rawKeyAnchor(leaf, record.DeviceIDKey)
 	if err != nil {
 		return nil, notAuthorized(err)
 	}
-	if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, deviceIDKey) {
-		return nil, notAuthorized(ErrAttestedKeyMismatch)
-	}
-	if err := verifyAliasSignature(leaf, key); err != nil {
-		return nil, notAuthorized(err)
-	}
-	// No roots: the signature check above is the anchor. It is not a trusted
-	// root, so the root type reads unreported (CA m452); only the endorsed
-	// DeviceID path below reports one.
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, keyAuthorization, record.ApplicationReference)
+	// No roots: rawKeyAnchor's signature check is the anchor. dice.Verify runs
+	// the same check (LeafSignerKey) so that it reads a version-2 claims
+	// set here; rawKeyAnchor runs first so that a foreign signer is
+	// refused as ErrAliasSignatureInvalid or ErrAttestedKeyMismatch, not as
+	// a DICE policy failure. It is not a trusted root, so the root type
+	// reads unreported (CA m452); only the endorsed DeviceID path below
+	// reports one.
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, key, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceIDKey), RootType: rootType}, nil
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: attested, RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyEndorsedDevice is the endorsement path: the provisioned DeviceID
-// certificate must name the leaf's UEID, and the two must anchor in the DICE
-// roots together.
+// certificate must name the leaf's UEID and be the leaf's issuer, and the two
+// must anchor in the DICE roots together.
 func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, record *ProvisionedDevice, ueid, keyAuthorization string) (*VerifiedAttestation, error) {
-	deviceIDDER := record.DeviceIDCertificate
-	if v.dicePool == nil {
-		return nil, notAuthorized(&errs.Detail{Err: ErrNoTrustAnchors, Detail: "a DeviceID certificate anchors in the DICE roots, and none is configured"})
-	}
-	deviceID, err := x509.ParseCertificate(deviceIDDER)
+	deviceID, _, err := v.endorsingDeviceID(record.DeviceIDCertificate, ueid, leaf)
 	if err != nil {
-		return nil, notAuthorized(&errs.Joined{Lead: ErrProvisioningRecordInvalid, Detail: "the DeviceID certificate does not parse", Cause: err})
+		if errors.Is(err, ErrCertificateChainInvalid) {
+			return nil, err
+		}
+		return nil, notAuthorized(err)
 	}
-	endorsed, err := diceDeviceIdentity(deviceID)
-	if err != nil {
-		return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err})
-	}
-	if endorsed != ueid {
-		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid})
-	}
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, keyAuthorization, record.ApplicationReference)
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		if errors.Is(err, dice.ErrChainVerificationFailed) {
 			return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err})
 		}
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType}, nil
+	// The DeviceID key vouches for the alias key by signing the alias, and
+	// the alias key is the one the CSR carries (eat-profile.md §6.3.9).
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(leaf.RawSubjectPublicKeyInfo), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyDICEClaims runs dice.Verify over chain with the configured DICE policy
 // and the nonce derived from keyAuthorization, and returns the root type the
-// chain's DiceTcbInfo declares.
+// chain's DiceTcbInfo declares. signer is the raw-key path's provisioned
+// DeviceID key, the leaf's anchor when roots is nil; the endorsed path passes
+// nil.
 //
 // The device echoes SHA-256 of the key authorization, not the string (see
 // DICENonce). EAT bounds eat_nonce at 8-64 bytes, and a key authorization is
@@ -318,11 +324,52 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 // base64url characters -- so the raw form cannot be carried by a conforming
 // UCCS claims set at all. Hashing is what Apple's device-attest-01 profile
 // does, for the same reason.
-func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, keyAuthorization string, applicationReference []byte) (dice.RootType, error) {
+// pathsCarryDeviceID anchors [leaf, deviceID] in roots, returns the verified
+// paths, and refuses, under
+// ErrDeviceEndorsementInvalid, a verified path on which deviceID is not the
+// alias's issuer. A configured certificate with the DeviceID certificate's
+// subject and key anchors the alias on its own; the registered certificate,
+// which names the device's UEID, would then be read without being anchored.
+func pathsCarryDeviceID(leaf, deviceID *x509.Certificate, roots *x509.CertPool) ([][]*x509.Certificate, error) {
+	paths, err := dice.VerifyChain([]*x509.Certificate{leaf, deviceID}, roots, time.Time{})
+	if err != nil {
+		// The alias's own critical DICE evidence that does not decode is a
+		// malformed attestation, not a fault in the registration. VerifyChain
+		// decodes the leaf first, so a leaf read alone tells the two apart.
+		if errors.Is(err, dice.ErrCriticalEvidenceUnreadable) {
+			if _, leafErr := dice.VerifyChain([]*x509.Certificate{leaf}, x509.NewCertPool(), time.Time{}); errors.Is(leafErr, dice.ErrCriticalEvidenceUnreadable) {
+				return nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the alias certificate's critical DICE evidence does not decode", Cause: leafErr}
+			}
+		}
+		return nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err}
+	}
+	for _, path := range paths {
+		if len(path) < 2 || !bytes.Equal(path[1].Raw, deviceID.Raw) {
+			return nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "a path from the alias certificate to a configured DICE root leaves out the registered DeviceID certificate"}
+		}
+	}
+	return paths, nil
+}
+
+func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, signer *ecdsa.PublicKey, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
+	// The profile is refused before dice.Verify appraises the record's
+	// application reference, so a trusted-firmware alias is reported as an
+	// unaccepted profile on every path, never as a firmware mismatch.
+	// Claims that do not decode fall through to dice.Verify, whose reason
+	// names the defect.
+	if len(chain) > 0 && chain[0] != nil {
+		if claims, err := dice.UccsFromCertificate(chain[0]); err == nil {
+			if version, err := dice.ClaimsSetProfile(claims); err == nil && (version == dice.ProfileTrustedFirmware || version == dice.ProfileTrustedFirmware2) {
+				return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
+			}
+		}
+	}
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
 		ApplicationReference: applicationReference,
 		TrustedRoots:         roots,
+		// The raw-key path's anchor, the provisioned DeviceID key.
+		LeafSignerKey: signer,
 		// The identity is read from the Ueid, so it is not optional.
 		RequireUeid:             true,
 		ExpectedNonce:           DICENonce(keyAuthorization),
@@ -332,22 +379,87 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 		PermittedFlags:          v.dice.PermittedFlags,
 	})
 	if err != nil {
-		return dice.RootTypeUnreported, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
+		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
 	}
-	return evidence.RootType, nil
+	if evidence.ClaimsTrustedFirmware != nil {
+		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
+	}
+	return evidence.RootType, evidence.ClaimsV2, nil
 }
 
-// deviceIDSPKI is the DER SubjectPublicKeyInfo the record vouches for: the
-// provisioned key, or the DeviceID certificate's key.
-func (d *ProvisionedDevice) deviceIDSPKI() ([]byte, error) {
-	if len(d.DeviceIDKey) > 0 {
-		return d.DeviceIDKey, nil
+// vouchedSPKI is the DER SubjectPublicKeyInfo record vouches for: the
+// provisioned key, which must carry and have signed the alias leaf, as on
+// the raw-key path; or, on the DeviceID certificate path, the key of the
+// alias leaf the registered DeviceID certificate endorses under
+// endorsingDeviceID. A leaf of nil leaves a provisioned key's signature
+// unchecked; a DeviceID certificate has nothing to endorse without one.
+func (v *TrustAnchorVerifier) vouchedSPKI(record *ProvisionedDevice, ueid string, leaf *x509.Certificate) ([]byte, error) {
+	if len(record.DeviceIDKey) > 0 {
+		if leaf == nil {
+			return record.DeviceIDKey, nil
+		}
+		attested, _, err := rawKeyAnchor(leaf, record.DeviceIDKey)
+		if err != nil {
+			return nil, err
+		}
+		return attested, nil
 	}
-	deviceID, err := x509.ParseCertificate(d.DeviceIDCertificate)
+	_, paths, err := v.endorsingDeviceID(record.DeviceIDCertificate, ueid, leaf)
 	if err != nil {
-		return nil, &errs.Joined{Lead: ErrProvisioningRecordInvalid, Detail: "the DeviceID certificate does not parse", Cause: err}
+		return nil, err
 	}
-	return deviceID.RawSubjectPublicKeyInfo, nil
+	// The record may hold another DeviceID certificate than the one the
+	// challenge validated: its paths are held to the challenge's root-type
+	// policy, as dice.Verify held the challenge's.
+	rootType, err := dice.RootTypeFromPaths(paths)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err}
+	}
+	if rootType == dice.RootTypeSoftware && !v.dice.PermittedFlags.NotSecure {
+		return nil, &errs.Detail{Err: dice.ErrOperationalStateNotPermitted, Detail: "the registered DeviceID certificate's chain declares a software root of trust (notSecure)"}
+	}
+	return leaf.RawSubjectPublicKeyInfo, nil
+}
+
+// endorsingDeviceID parses deviceIDDER, a registered DeviceID certificate,
+// and returns it, with the verified paths from leaf to a configured DICE
+// root, once it endorses leaf for ueid: it names ueid, is the leaf's issuer
+// and signed it, and every one of those paths runs through it. The challenge and the finalization's
+// confirmation run the same checks, so a record replaced between the two is
+// held to them too.
+func (v *TrustAnchorVerifier) endorsingDeviceID(deviceIDDER []byte, ueid string, leaf *x509.Certificate) (*x509.Certificate, [][]*x509.Certificate, error) {
+	deviceID, err := x509.ParseCertificate(deviceIDDER)
+	if err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrProvisioningRecordInvalid, Detail: "the DeviceID certificate does not parse", Cause: err}
+	}
+	if v.dicePool == nil {
+		return nil, nil, &errs.Detail{Err: ErrNoTrustAnchors, Detail: "a DeviceID certificate anchors in the DICE roots, and none is configured"}
+	}
+	if leaf == nil {
+		return nil, nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "no alias certificate to confirm the DeviceID certificate's endorsement of"}
+	}
+	endorsed, err := diceDeviceIdentity(deviceID)
+	if err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err}
+	}
+	if endorsed != ueid {
+		return nil, nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid}
+	}
+	// The registered DeviceID certificate is the alias's issuer: its key
+	// signed the alias. A path from the alias to a configured root that
+	// leaves it out would anchor the alias without showing that the
+	// registered device signed it.
+	if !bytes.Equal(leaf.RawIssuer, deviceID.RawSubject) {
+		return nil, nil, &errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the alias certificate's issuer is not the registered DeviceID certificate's subject"}
+	}
+	if err := leaf.CheckSignatureFrom(deviceID); err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrDeviceEndorsementInvalid, Detail: "the registered DeviceID certificate did not issue the alias certificate", Cause: err}
+	}
+	paths, err := pathsCarryDeviceID(leaf, deviceID, v.dicePool)
+	if err != nil {
+		return nil, nil, err
+	}
+	return deviceID, paths, nil
 }
 
 // provisionedKey parses a provisioned DeviceID key, which must be ECDSA P-256:
@@ -364,16 +476,75 @@ func provisionedKey(spki []byte) (*ecdsa.PublicKey, error) {
 	return key, nil
 }
 
+// rawKeyAnchor anchors leaf in a raw DeviceIDKey record and returns the key
+// the record vouches for, the attested SPKI, with the provisioned key. The
+// leaf is anchored when the provisioned DeviceID key signed it (ECDSA with
+// SHA-256), along one of two shapes (issue #2673):
+//
+//   - the leaf carries the DeviceID key itself (a self-signed alias): the
+//     attested SPKI is the provisioned key;
+//   - the leaf carries another ECDSA P-256 key, the alias key the DeviceID
+//     key certified (the DICE two-tier chain, CN=DeviceID over CN=Alias):
+//     the attested SPKI is the alias key, the one the possession CSR
+//     carries.
+//
+// A leaf carrying the provisioned key but signed by another is
+// ErrAliasSignatureInvalid; a leaf for another key the DeviceID key did not
+// sign is ErrAttestedKeyMismatch (joined with the signature failure).
+func rawKeyAnchor(leaf *x509.Certificate, deviceIDKey []byte) ([]byte, *ecdsa.PublicKey, error) {
+	key, err := provisionedKey(deviceIDKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	if bytes.Equal(leaf.RawSubjectPublicKeyInfo, deviceIDKey) {
+		if err := verifyAliasSignature(leaf, key); err != nil {
+			return nil, nil, err
+		}
+		return bytes.Clone(deviceIDKey), key, nil
+	}
+	if err := verifyAliasSignature(leaf, key); err != nil {
+		return nil, nil, &errs.Joined{Lead: ErrAttestedKeyMismatch, Detail: "the alias carries another key, and the provisioned DeviceID key did not sign it", Cause: err}
+	}
+	alias, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || alias.Curve != elliptic.P256() {
+		return nil, nil, &errs.Detail{Err: ErrAttestedKeyMismatch, Detail: "the alias the provisioned DeviceID key signed does not carry an ECDSA P-256 key"}
+	}
+	return bytes.Clone(leaf.RawSubjectPublicKeyInfo), key, nil
+}
+
 // verifyAliasSignature verifies the alias certificate's signature over its
 // TBSCertificate with the provisioned key, under the ECDSA with SHA-256
-// algorithm the device signs with.
+// algorithm the device signs with. The check is dice.VerifyLeafSignature,
+// the one dice.Verify runs for LeafSignerKey; a refusal leads with
+// ErrAliasSignatureInvalid.
 func verifyAliasSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
-	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
-		return &errs.Detail{Err: ErrAliasSignatureInvalid, Detail: "the alias certificate is signed with " + leaf.SignatureAlgorithm.String() + ", not ECDSA with SHA-256"}
+	if err := dice.VerifyLeafSignature(leaf, key); err != nil {
+		return &errs.Joined{Lead: ErrAliasSignatureInvalid, Cause: err}
 	}
-	digest := sha256.Sum256(leaf.RawTBSCertificate)
-	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
-		return ErrAliasSignatureInvalid
+	return nil
+}
+
+// refuseUnacceptedProfile refuses, under ErrEATProfileNotAccepted, an alias
+// whose claims set names the trusted-firmware EAT profile. verifyDICEAttestation
+// runs it before any registry verifier, so the refusal holds for an injected
+// RegisteredDeviceVerifier too and comes before any appraisal of the claims
+// set (a populated application reference would otherwise refuse the
+// profile's measurements for their shape). An alias whose claims set or
+// eat_profile cannot be read is refused here too, as evidence that does not
+// satisfy the DICE policy: an injected registry verifier need not read the
+// claims set, so nothing the gate could not place reaches it. A refusal
+// needs no anchor, so nothing here is believed.
+func refuseUnacceptedProfile(leaf *x509.Certificate) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the alias claims set could not be read", Cause: err}
+	}
+	version, err := dice.ClaimsSetProfile(claims)
+	if err != nil {
+		return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the alias eat_profile could not be read", Cause: err}
+	}
+	if version == dice.ProfileTrustedFirmware || version == dice.ProfileTrustedFirmware2 {
+		return &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the eat_profile is outside ACME", Cause: ErrEATProfileNotAccepted}
 	}
 	return nil
 }

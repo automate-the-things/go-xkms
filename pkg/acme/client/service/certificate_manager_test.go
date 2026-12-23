@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net/http"
@@ -32,7 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 )
 
 func testCertSpec(accountName string) *CertificateSpec {
@@ -294,6 +295,31 @@ func newCertTestManager(t *testing.T, cfg *Config) CertificateManager {
 // an in-process fake ACME directory offering http-01, proving the manager,
 // CSR generation and client.RequestCertificate compose to produce a managed
 // certificate that Show and a later Revoke can act on.
+// A server that issues the leaf with an intermediate has Request keep both:
+// the result names the leaf, and CertPEM carries the leaf, then the
+// intermediate, so the deployed file lets a relying party build the path.
+func TestCertificateManager_Request_KeepsIntermediates(t *testing.T) {
+	leaf, _ := selfSignedCert(t, "example.com", 24*time.Hour)
+	inter, _ := selfSignedCert(t, "intermediate.example", 24*time.Hour)
+	server := testutil.NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{leaf.Raw, inter.Raw})
+	cm := newCertTestManager(t, certTestAccountAndSpec(server.DirectoryURL()))
+
+	result, err := cm.Request(context.Background(), "web")
+	require.NoError(t, err)
+	assert.Equal(t, leaf.Raw, result.Certificate.Raw)
+
+	var got [][]byte
+	for rest := result.CertPEM; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		got = append(got, block.Bytes)
+	}
+	assert.Equal(t, [][]byte{leaf.Raw, inter.Raw}, got)
+}
+
 func TestCertificateManager_Request_Success(t *testing.T) {
 	fakeCert, _ := selfSignedCert(t, "example.com", 24*time.Hour)
 	server := testutil.NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{fakeCert.Raw})
