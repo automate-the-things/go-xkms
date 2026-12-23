@@ -358,13 +358,13 @@ type CA struct {
 	// ready to use.
 	pendingAKActivations pendingEnrollmentStore
 
-	// pendingEKActivations holds the EK credential challenges
-	// BeginEKActivation sent, and ekActivations the activations
-	// CompleteEKActivation verified, each spent by one IssueEKCertificate
-	// (#2875). newEKChallenge builds the challenge; tests replace it to learn
+	// EK credential challenges BeginEKActivation sent, and the activations
+	// CompleteEKActivation verified (each spent by one IssueEKCertificate),
+	// live in revocationStore, shared by every replica (#2875); a CA built
+	// without one keeps them in ekActivationMemory. newEKChallenge builds the challenge; tests replace it to learn
 	// the secret a TPM would recover. Nil means tpm2.NewCredentialChallenge.
-	pendingEKActivations pendingEnrollmentStore
-	ekActivations        ekActivationStore
+	ekActivationMemory     storage.Backend
+	ekActivationMemoryOnce sync.Once
 	newEKChallenge       func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 
 	// clock is the time source CRL generation and staleness detection use
