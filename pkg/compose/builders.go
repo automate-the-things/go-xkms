@@ -151,7 +151,9 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // wired into (SetAttestationAppraiser), is its repository signing-key
 // source: without it every repository-signed CoRIM fails as a ConfigError.
 // issuer, when non-nil, signs the per-layer attestation results each
-// appraisal issues; nil issues none.
+// appraisal issues; nil issues none. Every result is kept in the same
+// database under its own identifier, and the latest result of each
+// attestation key is recorded beside it (appraisal.Results).
 func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
@@ -160,7 +162,15 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	var opts []appraisal.Option
+	resultStore, err := appraisal.NewDAOResultStore(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	results, err := appraisal.NewResults(resultStore)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
 		opts = append(opts, appraisal.WithSigningKeySource(svc))
 	}
@@ -298,8 +308,9 @@ type CAParams struct {
 }
 
 // BuildCA builds the Certificate Authority and brings it to a usable state:
-// it loads the persisted hierarchy, or initializes a new one when no root
-// has ever been persisted. Any other load failure fails closed rather than
+// it loads the persisted hierarchy, or initializes a new one when the store
+// is empty (no configured certificate has ever been persisted). A partly
+// stored hierarchy, or any other load failure, fails closed rather than
 // minting a second root over existing state.
 func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	if p.Config == nil {
@@ -362,10 +373,14 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		}
 	}
 
-	// Only ca.ErrCertificateNotFound — a root or intermediate simply absent —
-	// means "never initialized". Any other load failure is a problem with
-	// existing state and must not be papered over with a new root
-	// (go-xkms#793).
+	// Only ca.ErrCertificateNotFound means "never initialized": the store is
+	// empty (the root certificate is absent and no other configured
+	// certificate is stored). Any other load failure is a problem with
+	// existing state and stops start-up: ca.ErrCAIncomplete when only part
+	// of the CA is stored (go-xkms#3225), a distinct error when a record is
+	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
+	// over any stored certificate or root key, so a new root is never
+	// created over existing state.
 	if err := trustedCA.Load(ctx); err != nil {
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}

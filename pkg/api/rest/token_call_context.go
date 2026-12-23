@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
@@ -77,22 +78,34 @@ func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject
 	return b.inner.RevokeBySubject(c, tenant, subject)
 }
 
-// boundUserResolver runs every lookup of the wrapped resolver on the bound context.
+// errRefreshUserBinderRequired is returned by a refresh's user re-check
+// when the issuer has a qrdb client but no TokenIssuerParams.UserCallContext:
+// the refresh is refused rather than read on the request's context.
+var errRefreshUserBinderRequired = errors.New("rest: refresh user re-check has no call context")
+
+// boundUserResolver runs every lookup of the wrapped resolver on the context
+// bind derives for the refresh token's own tenant.
 type boundUserResolver struct {
-	inner token.UserResolver
-	bind  CallContextFunc
+	inner        token.UserResolver
+	bind         func(ctx context.Context, tenantID string) (context.Context, error)
+	systemTenant string
 }
 
-// bindUserResolver wraps resolver so its lookups run on bind's context; nil bind returns resolver.
-func bindUserResolver(resolver token.UserResolver, bind CallContextFunc) token.UserResolver {
-	if bind == nil {
-		return resolver
-	}
-	return &boundUserResolver{inner: resolver, bind: bind}
+// bindUserResolver wraps resolver so its lookups run on bind's context for the
+// token's tenant (an empty one is systemTenant); nil bind refuses every lookup.
+func bindUserResolver(resolver token.UserResolver, bind func(context.Context, string) (context.Context, error), systemTenant string) token.UserResolver {
+	return &boundUserResolver{inner: resolver, bind: bind, systemTenant: systemTenant}
 }
 
 func (b *boundUserResolver) ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error) {
-	c, err := b.bind(ctx)
+	if b.bind == nil {
+		return nil, errRefreshUserBinderRequired
+	}
+	tenant := b.systemTenant
+	if id != nil && id.TenantID != "" {
+		tenant = id.TenantID
+	}
+	c, err := b.bind(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}

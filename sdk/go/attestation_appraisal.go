@@ -68,6 +68,11 @@ type AttestationResultIssuer = appraisal.ResultIssuer
 // attestation results after each quote appraisal.
 var WithAttestationResultIssuer = appraisal.WithResultIssuer
 
+// WithAttestationLaunchRegisters names the registers a container runtime
+// extends at launch; a quote appraisal replays a submitted launch log to
+// each, and without them a submitted log proves no launch.
+var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
@@ -348,6 +353,17 @@ type (
 	AttestationQuoteClock        = appraisal.QuoteClock
 	AttestationResultStore       = appraisal.ResultStore
 	AttestationAtomicResultStore = appraisal.AtomicResultStore
+	AttestationDAOResultStore    = appraisal.DAOResultStore
+	AttestationLaunchEntry       = appraisal.LaunchEntry
+	AttestationPolicyException   = appraisal.PolicyException
+)
+
+// The result format this code writes, the platform class of a TPM quote
+// appraisal and the policy exception of an allow-unsigned launch.
+const (
+	AttestationResultFormatVersion          = appraisal.ResultFormatVersion
+	AttestationPlatformClassTPM             = appraisal.PlatformClassTPM
+	AttestationPolicyExceptionAllowUnsigned = appraisal.PolicyExceptionAllowUnsigned
 )
 
 // Attestation results constructors and the appraiser option recording them.
@@ -355,6 +371,8 @@ var (
 	NewAttestationResults  = appraisal.NewResults
 	WithAttestationResults = appraisal.WithResults
 	AttestationSubject     = appraisal.AttestationSubject
+
+	NewAttestationDAOResultStore = appraisal.NewDAOResultStore
 )
 
 // Measurement log and results sentinel errors.
@@ -362,4 +380,6 @@ var (
 	ErrAttestationResultsConfig               = appraisal.ErrResultsConfig
 	ErrAttestationResultContended             = appraisal.ErrResultContended
 	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
+	ErrAttestationResultExists                = appraisal.ErrResultExists
+	ErrAttestationResultKeepNotAtomic         = appraisal.ErrResultKeepNotAtomic
 )
