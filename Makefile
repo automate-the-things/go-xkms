@@ -910,6 +910,11 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-module-sbom
+## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
+test-release-module-sbom:
+	@python3 test/scripts/release-module-sbom.test.py
+
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
 # These need no Docker daemon: they drive the scripts against a fake `docker`
@@ -923,6 +928,7 @@ test-scripts:
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
 	@bash test/scripts/release-assets.test.sh
+	@$(MAKE) test-release-module-sbom
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
