@@ -699,7 +699,9 @@ var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
 	if carriesComponents(manifest) {
-		return nil, &ReferenceValuesRejectedError{Reason: reasonComponentsUnsupported}
+		if err := judgeableComponents(manifest); err != nil {
+			return nil, &ReferenceValuesRejectedError{Reason: err.Error(), Cause: err}
+		}
 	}
 	indices := map[uint32]bool{}
 	for _, hash := range referenceBanks {
@@ -732,10 +734,6 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 	}, nil
 }
 
-// reasonComponentsUnsupported is the reason a CoRIM carrying component
-// measurements is refused: quote appraisal compares final PCR values and
-// does not replay component events, so the components would go unchecked.
-const reasonComponentsUnsupported = "the CoRIM carries component measurements, which quote appraisal does not replay"
 
 // carriesComponents reports whether the manifest holds any component
 // measurement (a reference value whose environment carries an index).
@@ -849,9 +847,10 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		}
 	}
 
-	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
+	eventLogCheck, replay := appraiseEventLog(req.EventLog, quote, proven, launchPCRs)
+	result.Checks = append(result.Checks, eventLogCheck)
 
-	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
+	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), replay, result)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1014,23 +1013,28 @@ func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
-// PCRs: every quoted register except launchPCRs.
-func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32) AppraisalCheck {
+// PCRs: every quoted register except launchPCRs. When the replay reproduces
+// them it also returns the replay, against which a stage table's events are
+// compared; otherwise the replay is nil.
+func appraiseEventLog(eventLog []byte, quote *evidence.Quote, proven map[int][]byte, launchPCRs []uint32) (AppraisalCheck, *bootReplay) {
 	if len(eventLog) == 0 {
-		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no event log in evidence"}
+		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no event log in evidence"}, nil
 	}
 	if quote == nil {
-		return absentCheck(AppraisalCheckEventLog, "not evaluated: the quote did not verify")
+		return absentCheck(AppraisalCheckEventLog, "not evaluated: the quote did not verify"), nil
 	}
 	log, err := evidence.ParseEventLog(eventLog)
 	if err != nil {
-		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: err.Error()}
+		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalForged, Reason: err.Error()}, nil
 	}
 	boot := bootPCRs(proven, launchPCRs)
 	if len(boot) == 0 {
-		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no quoted register is one the boot event log records"}
+		return AppraisalCheck{Name: AppraisalCheckEventLog, Outcome: AppraisalSkipped, Reason: "no quoted register is one the boot event log records"}, nil
 	}
-	return evidenceCheck(AppraisalCheckEventLog, evidence.VerifyEventLog(log, quote.Bank, boot))
+	if err := evidence.VerifyEventLog(log, quote.Bank, boot); err != nil {
+		return evidenceCheck(AppraisalCheckEventLog, err), nil
+	}
+	return evidenceCheck(AppraisalCheckEventLog, nil), &bootReplay{log: log, bank: quote.Bank, registers: boot}
 }
 
 // bootPCRs is proven without the launch registers: the registers the boot
@@ -1051,7 +1055,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, replay *bootReplay, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -1085,11 +1089,18 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, nil
 	}
-	// Quote appraisal compares final PCR values only. A record stored before
-	// component measurements were refused at upload is never a passing
-	// baseline: its components would go unchecked.
+	// A stage table's components are compared with the events the replayed
+	// log holds at their positions, before the final values: an event that
+	// differs is reported by its stage. The final values are still compared
+	// after them, so components only ever add to what refuses a quote.
 	if carriesComponents(manifest) {
-		return absentCheck(AppraisalCheckBaseline, reasonComponentsUnsupported), nil, nil
+		components, err := manifest.ComponentDigests(bankHash)
+		if err != nil {
+			return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
+		}
+		if check := compareComponents(components, replay); check.Outcome != AppraisalPass {
+			return check, nil, nil
+		}
 	}
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {
