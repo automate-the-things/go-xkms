@@ -303,7 +303,7 @@ caller permits stay its own policy:
 | Claim | Value |
 |-------|-------|
 | `executables` | 3, only approved executables were loaded during boot: every layer matched the model's references. Not 2, which also covers what ran after boot. |
-| `instance-identity` | 2 when `VerifyOptions.ExpectedUeid` was set and matched (`Evidence.UeidMatched`); omitted otherwise, when the `ueid` is only the device's own statement. |
+| `instance-identity` | 2 when the `ueid` the leaf states equals the expected one (`VerifyOptions.ExpectedUeid`) under a chain the caller anchored (`Evidence.UeidMatched`), and it means exactly that; omitted when no `ueid` was expected. |
 | `hardware` | `Evidence.Hardware`'s. It is present exactly when `go-xkms.crypto-tier` is; one without the other is `results.ErrInvalidResult`, on issue and on verification. |
 
 `ear.verifier-id` names the go-xkms version: the one given with
@@ -318,13 +318,15 @@ version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
 verifier id, and compares it with what the relying party expects
 (`results.EARExpected`): the issuer and the tenant, both required, and the
 nonce it sent, the device's UEID, or both. At least one of the two is
-required. The `dice` submodule must be present, and every submodule must match
-them. When the relying party expects a
-UEID, each submodule must also affirm `instance-identity`, so an EAR issued
+required. The `dice` submodule must be present, and every submodule must
+match the nonce and the UEID expected. When the relying party expects a UEID,
+every submodule must also affirm `instance-identity`, so an EAR issued
 without `VerifyOptions.ExpectedUeid` is refused; when it expects only the
-nonce, that claim is not required. Each submodule's status must be its vector's worst claim
-and its tier one the Verifier knows. A layer result (`ar+jwt`) is not an EAR,
-and an EAR is not a layer result.
+nonce, that claim is not required. Every submodule's status must be its
+vector's worst claim and its tier one the Verifier knows. A status other than
+the worst claim is refused, a lower one too, which is stricter than the
+draft. A layer result (`ar+jwt`) is not an EAR, and an EAR is not a layer
+result.
 
 ## 5. Profile checklist (RFC 9711 §6.3)
 

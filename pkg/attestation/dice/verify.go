@@ -184,9 +184,9 @@ type Evidence struct {
 	// the leaf stated none and the options did not require one.
 	Ueid []byte
 
-	// UeidMatched is true when VerifyOptions.ExpectedUeid was set and Ueid
-	// equals it: the device is the one the caller enrolled. When it is false,
-	// Ueid is only what the device said of itself.
+	// UeidMatched is true when VerifyOptions.ExpectedUeid was set and Ueid,
+	// the ueid the leaf states, equals it, under a chain the caller anchored.
+	// When it is false, Ueid was compared with nothing.
 	UeidMatched bool
 
 	// Flags are the operational states the leaf declared. An absent flags

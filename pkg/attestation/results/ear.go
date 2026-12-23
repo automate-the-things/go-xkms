@@ -128,8 +128,8 @@ func earBytes(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) 
 // caller holds for the leaf's issuer) and every layer matched the
 // references of the model the device is registered as, so the vector's
 // executables claim is that approved executables were loaded at boot. It
-// affirms instance-identity only when Verify matched the ueid the caller
-// expected (ev.UeidMatched); its hardware claim is ev.Hardware's, and the
+// affirms instance-identity only when the ueid the leaf states equals the
+// one the caller expected (ev.UeidMatched); its hardware claim is ev.Hardware's, and the
 // endorsed tier travels beside it. Nothing else is claimed: the operational
 // flags a caller permitted are its own policy. The appraisal names the
 // device's ueid and the nonce it answered.
@@ -161,6 +161,8 @@ func DICEAppraisal(ev *dice.Evidence) (EARAppraisal, error) {
 	}
 	v := TrustVector{Executables: valueExecutablesBoot, Hardware: hardware}
 	if ev.UeidMatched {
+		// Affirming means that the ueid the leaf states equals the expected
+		// one, under a chain the caller anchored.
 		v.InstanceIdentity = ValueAffirming
 	}
 	a := EARAppraisal{
@@ -270,13 +272,15 @@ func xkmsVersion(bi *debug.BuildInfo) string {
 
 // VerifyEAR checks token as VerifyWithKeys does, as an EAR: of type
 // EARMediaType, with a kid, the EAR profile, an iat after 1970, an exp after
-// the iat, a verifier id, the issuer and tenant want names, the EARSubmodDICE submodule and, in every submodule, the nonce and ueid
-// want names, an affirming instance-identity claim when want names a ueid, a
+// the iat, a verifier id, the issuer and tenant want names, the
+// EARSubmodDICE submodule and, in every submodule, the nonce and ueid want
+// names, an affirming instance-identity claim when want names a ueid, a
 // status that is its vector's worst claim, and a crypto tier the Verifier
-// knows exactly when it makes a hardware claim. A want without
-// an issuer, without a tenant or with neither a nonce nor a ueid is
-// ErrInvalidResult, as is every mismatch. A layer result is not an EAR and
-// is refused, as an EAR is by VerifyWithKeys.
+// knows exactly when it makes a hardware claim. Any status other than the
+// worst claim is refused, a lower one too, which is stricter than the draft.
+// A want without an issuer, without a tenant or with neither a nonce nor a
+// ueid is ErrInvalidResult, as is every mismatch. A layer result is not an
+// EAR and is refused, as an EAR is by VerifyWithKeys.
 func VerifyEAR(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time, want EARExpected) (*EAR, error) {
 	if want.Issuer == "" || want.Tenant == "" {
 		return nil, fmt.Errorf("%w: no expected issuer or tenant", ErrInvalidResult)
