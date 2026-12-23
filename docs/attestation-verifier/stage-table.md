@@ -114,6 +114,45 @@ stage or is unlisted, separators included. Write an entry for each event
 your firmware extends, or expect the layer to warn and the quote not to
 verify.
 
+## PC and UEFI platforms need no table
+
+A log with a separator in a firmware register (PCR 0 to 7), or with a unified
+kernel image's section names in PCR 11, also makes named claims by itself, in
+`uefi_firmware` and `uefi_boot`:
+
+| Claim | Layer | From |
+|---|---|---|
+| `first-measurement`, `firmware` | firmware | PCR 0 |
+| `option-rom` | firmware | PCR 2 |
+| `secure-boot`, `secure-boot-pk`, `secure-boot-kek`, `secure-boot-db`, `secure-boot-dbx`, `secure-boot-configuration`, `secure-boot-authority` | firmware | PCR 7 |
+| `unified-kernel-image` | boot | PCR 4 |
+| `uki.<section>` (such as `uki.linux`), `pcr-policy-signer` | boot | PCR 11 |
+| `kernel`, `initrd` | boot | PCR 9 |
+| `command-line` | boot | PCR 12 |
+
+- Each claim names its register, position and digest. An event is placed by
+  its register, its position around the register's separator, and data that
+  hashes to its digest, never by its event type: the quote does not vouch for
+  the type.
+- A claim carries `contents` (the Secure Boot variable, a key list, the
+  command line, the policy key) only when they hash to the proven digest in
+  every bank the log carries.
+- A variable event that does not parse, data its digest does not bind, and an
+  event type that disagrees with the event's place each make the baseline
+  `forged`, naming the register and position. Such a log makes no claim.
+- An event these facts do not place is `unclassified`, by register and
+  position. Its layer's signed result warns. It does not change `verified`: a
+  caller that admits on `verified` alone must read the signed results too, or
+  use a stage table. A boot with several images in PCR 4 (shim and GRUB, or a
+  separate boot manager) has such events.
+- The other registers make no claim here; the final register values and the
+  stage table cover them.
+- Past 1024 claims or 512 KiB of contents, the remaining events are
+  `unclassified`.
+
+The signed results list these claims under `basis.uefi`. Firmware claims make
+the signed `firmware` result with no stage table.
+
 ## When not to use a stage table
 
 - **A log that changes its order between boots cannot use a stage table.**

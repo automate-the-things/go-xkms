@@ -171,7 +171,9 @@ func malformedVariables(replay *bootReplay) []string {
 		switch {
 		case !variableDataParses(ev.Data):
 			out = append(out, place+" does not parse")
-		case !variableDataBound(ev.Data, ev.Digests[replay.bank], replay.bank):
+		case bindingOf(ev, replay.bank, func(digest []byte, bank tpm2.TPMAlgID) bool {
+			return variableDataBound(ev.Data, digest, bank)
+		}) != bound:
 			out = append(out, place+" does not match its recorded digest")
 		}
 	}
@@ -206,10 +208,6 @@ func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
 	return subtle.ConstantTimeCompare(sum(data[uint64(len(data))-dataLen:]), digest) == 1
 }
 
-// variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
-// a 16-byte vendor GUID, the name's length in UTF-16 characters and the
-// data's length in bytes (both little-endian uint64), a non-empty name, then
-// the data, with nothing after it.
 // variableType reports whether eventType is an EFI variable event type.
 func variableType(eventType uint32) bool {
 	switch eventType {
@@ -254,6 +252,10 @@ func bootOptionVariable(data []byte) bool {
 	return true
 }
 
+// variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
+// a 16-byte vendor GUID, the name's length in UTF-16 characters and the
+// data's length in bytes (both little-endian uint64), a non-empty name, then
+// the data, with nothing after it.
 func variableDataParses(data []byte) bool {
 	const header = 16 + 8 + 8
 	if len(data) < header {
@@ -511,6 +513,13 @@ type StageClaim struct {
 	Algorithm string  `json:"algorithm,omitempty"`
 	Digest    []byte  `json:"digest,omitempty"`
 	Report    string  `json:"report,omitempty"`
+	// Contents are the bytes measured, for a PC or UEFI claim that reports
+	// them: the value of a Secure Boot variable or authority, the command
+	// line (UTF-16 with its terminating zero, except a unified kernel
+	// image's own section) or the PCR policy signer's public key. They hash
+	// to the event's digest, alone or as part of the variable. SecureBoot,
+	// PK, KEK, db or dbx claimed without contents was measured empty.
+	Contents []byte `json:"contents,omitempty"`
 }
 
 // StageList is the stages of one layer: the ones the hardware root vouches

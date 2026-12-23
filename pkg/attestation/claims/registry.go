@@ -72,7 +72,8 @@ const (
 	TypeStringList Type = "string_list"
 	// TypeStageList is a list of boot stages, each with its stage name, the
 	// register and position of its event (none for a stage the hardware
-	// root vouches for), and the digest with its algorithm.
+	// root vouches for), and the digest with its algorithm. A PC or UEFI
+	// claim may also carry the contents that were measured.
 	TypeStageList Type = "stage_list"
 )
 
