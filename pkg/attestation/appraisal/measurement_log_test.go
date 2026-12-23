@@ -176,6 +176,41 @@ func TestMeasurementLog_Record(t *testing.T) {
 		}
 	})
 
+	t.Run("EntryTheReplayRefusesIsNotExtended", func(t *testing.T) {
+		alter := map[string]func(*MeasurementLogEntry){
+			"NoImageDigest":       func(e *MeasurementLogEntry) { e.ImageDigest = "" },
+			"NoConfigDigest":      func(e *MeasurementLogEntry) { e.ConfigDigest = "" },
+			"OtherPolicyDigest":   func(e *MeasurementLogEntry) { e.PolicyDigest = e.ConfigDigest },
+			"ControlInTrustLabel": func(e *MeasurementLogEntry) { e.TrustLabel = "a\x00b" },
+			"OtherMeasurement":    func(e *MeasurementLogEntry) { e.Measurement = []byte("other") },
+			"OtherRegister":       func(e *MeasurementLogEntry) { e.PCR = 17 },
+			"UnknownBank":         func(e *MeasurementLogEntry) { e.Bank = "sha1" },
+		}
+		for name, change := range alter {
+			t.Run(name, func(t *testing.T) {
+				entry := measuredEntry("a", "")
+				change(&entry)
+				log := NewMeasurementLog()
+				if _, err := log.Record(entry, zero, func() error { t.Fatal("extended an entry the replay refuses"); return nil }); err == nil {
+					t.Fatal("Record accepted an entry the replay refuses")
+				}
+				if n := len(log.Entries()); n != 0 {
+					t.Fatalf("log holds %d entries, want none", n)
+				}
+			})
+		}
+	})
+
+	t.Run("BaseOfAnotherBankIsNotExtended", func(t *testing.T) {
+		log := NewMeasurementLog()
+		var refused *MeasurementLogError
+		_, err := log.Record(measuredEntry("a", ""), func() ([]byte, error) { return make([]byte, 48), nil },
+			func() error { t.Fatal("extended on a base the replay refuses"); return nil })
+		if !errors.As(err, &refused) || len(log.Entries()) != 0 {
+			t.Fatalf("Record = %v with %d entries, want a *MeasurementLogError and none", err, len(log.Entries()))
+		}
+	})
+
 	t.Run("FailedExtendLeavesNoEntry", func(t *testing.T) {
 		log := NewMeasurementLog()
 		failed := errors.New("extend failed")

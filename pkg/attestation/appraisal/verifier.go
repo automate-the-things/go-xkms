@@ -559,8 +559,10 @@ func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) O
 // launch. AppraiseQuote replays a submitted launch log to each of them: one
 // the log records nothing for, or the quote does not cover, leaves the
 // appraisal absent, so an omitted register never yields launches stated as
-// proven. Without it a submitted log is still replayed but proves no
-// launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+// proven. A register only the submitted log names is not a launch register:
+// the log never adds to this set, and a launch it records on another quoted
+// register leaves every launch unproven. Without this option a submitted log
+// is still replayed but proves no launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
 func WithLaunchRegisters(indices ...uint32) Option {
 	return func(a *Appraiser) {
 		registers := slices.Clone(indices)
@@ -624,16 +626,19 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithResults records the result of every appraised quote that verified as
-// the latest of its attestation key in results. A result that cannot be
-// recorded fails the appraisal.
+// WithResults keeps every result in results by its identifier, and records
+// the result of an appraised quote that verified as the latest of its
+// attestation key. A result that cannot be kept or recorded fails the
+// appraisal. The store of results must be an AtomicResultStore.
 func WithResults(results *Results) Option {
 	return func(a *Appraiser) {
 		a.results = results
 	}
 }
 
-// NewAppraiser returns an Appraiser over store.
+// NewAppraiser returns an Appraiser over store. A results store without
+// conditional writes (WithResults) is a *ConfigError wrapping
+// ErrResultKeepNotAtomic.
 func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	if store == nil {
 		return nil, &ConfigError{Field: "store", Reason: "is required"}
@@ -641,6 +646,11 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	a := &Appraiser{store: store, now: time.Now}
 	for _, opt := range opts {
 		opt(a)
+	}
+	// Every appraisal keeps its result, so a store that cannot is refused
+	// here and not by each appraisal.
+	if a.results != nil && !a.results.keeps() {
+		return nil, &ConfigError{Field: "results", Reason: "store cannot keep a result", Cause: ErrResultKeepNotAtomic}
 	}
 	return a, nil
 }
@@ -1160,6 +1170,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			}
 			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
 		}
+		// A submitted launch log is answered too: a client reads a result
+		// without the launch-log check as one of a server that never read
+		// the log, and would discard this verdict.
+		if host != nil && host.LaunchLog != nil {
+			result.Checks = append(result.Checks, absentCheck(AppraisalCheckLaunchLog, reasonLaunchLogNoQuote))
+		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
 	}
@@ -1217,7 +1233,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
 		if quote == nil {
-			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, reasonLaunchLogNoQuote
 		} else if failure := appraiseLaunchLog(host, quote.Selected); failure != nil {
 			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason
@@ -2348,17 +2364,17 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	return true
 }
 
-// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
-// read off its log, so the replay judges each configured register whether
-// or not the submitted log records it. Without configured registers ev
-// keeps only what its log names, and proves no launch.
+// withLaunchRegisters replaces the registers ev read off its log with the
+// Appraiser's launch registers, so the replay judges exactly the configured
+// ones: one the log omits is still judged, and one only the log names is an
+// ordinary register, compared with its signed value and never read as
+// launches. Without configured registers ev keeps only what its log names,
+// and proves no launch.
 func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
 	if ev == nil || len(a.launchRegisters) == 0 {
 		return ev
 	}
-	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
-	slices.Sort(registers)
-	ev.LaunchPCRs = slices.Compact(registers)
+	ev.LaunchPCRs = slices.Clone(a.launchRegisters)
 	ev.launchPCRsFromLog = false
 	return ev
 }
@@ -2417,6 +2433,10 @@ func comparePCRs(proven map[int][]byte, reference map[int][][]byte, provenFirst 
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
 }
+
+// reasonLaunchLogNoQuote is the launch-log check's reason when no quote
+// verified: its registers vouch for nothing the log could be replayed to.
+const reasonLaunchLogNoQuote = "not evaluated: no verified quote"
 
 // reasonNothingToCompare is the baseline's reason when the signed reference
 // values and the quote cover only register 10 and the IMA list judges it.
