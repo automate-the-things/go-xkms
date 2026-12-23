@@ -69,6 +69,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/kmip" // registers the "kmip" escrow agent factory
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/xkms" // registers the "xkms" escrow agent factory
@@ -3020,6 +3021,10 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		retired = true
 	}
 
+	if err := s.refuseUnrecordedTLSServerKey(serverCN, keystoreType); err != nil {
+		return err
+	}
+
 	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
 
 	sanIPs := make([]string, 0, len(ipAddrs))
@@ -3102,12 +3107,13 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 // service keeps that key through a wipe of the data directory and issuance
 // finds it there by name, but the TLS certificate is loaded through the
 // record: without it the server would present its bootstrap certificate for
-// good (go-xkms#3061). It reports whether the key has a record now: it has
-// none when the backend cannot adopt keys or the key service holds no such
-// key, and neither is an error.
+// good (go-xkms#3061). It reports whether the key has a record now: it was
+// not adopted when the CA's key is not in external custody, the backend
+// cannot adopt keys or the key service holds no such key, and none of these
+// is an error.
 func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
 	adopter, ok := s.backends[string(keystoreType)].(types.KeyAdopter)
-	if !ok || attrs == nil {
+	if !ok || attrs == nil || !s.takesOverKeys() {
 		return false, nil
 	}
 	err := adopter.AdoptKey(s.ctx, attrs)
@@ -3118,6 +3124,45 @@ func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType type
 		return false, nil
 	default:
 		return false, &ErrTLSCertOp{Operation: "adopt TLS server key", Err: err}
+	}
+}
+
+// takesOverKeys reports whether the selected CA identity keeps its key in
+// external custody. Only then does the server take over a key it has no
+// record of: two deployments in one cloud account would share it otherwise.
+func (s *Server) takesOverKeys() bool {
+	keys := s.config.CA.Identity[s.config.CA.SelectedCA].Keys
+	return len(keys) > 0 && keys[0] != nil && keys[0].Custody.IsExternal()
+}
+
+// refuseUnrecordedTLSServerKey fails when the key service holds a key under
+// the TLS server's name that this deployment has no record of and may not
+// take over. Issuance would find that key by its name and publish a
+// certificate for it which the server can never load.
+func (s *Server) refuseUnrecordedTLSServerKey(serverCN string, keystoreType types.StoreType) error {
+	backend := s.backends[string(keystoreType)]
+	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
+		return nil
+	}
+	if _, err := backend.GetKey(s.ctx, tlsServerKeyAttributes(serverCN)); !errors.Is(err, backendpkg.ErrKeyNotFound) {
+		// The key has a record, or issuance reports what is wrong with it.
+		return nil
+	}
+	_, err := backend.Signer(s.ctx, tlsServerKeyAttributes(serverCN))
+	switch {
+	case errors.Is(err, backendpkg.ErrKeyNotFound):
+		return nil
+	case err != nil:
+		return &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(serverCN), Err: err}
+	default:
+		return &ErrTLSCertOp{
+			Operation: "use TLS server key " + strconv.Quote(serverCN),
+			Err: &errs.Detail{
+				Err: backendpkg.ErrKeyAlreadyExists,
+				Detail: "the key service holds this key but this deployment has no record of it; " +
+					"set custody: external on the key of the selected CA identity to take it over, or set another tls.server_cn",
+			},
+		}
 	}
 }
 

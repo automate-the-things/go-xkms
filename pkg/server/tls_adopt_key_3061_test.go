@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"testing"
@@ -89,6 +90,7 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 				TLS: config.TLSConfig{Enabled: true, ServerCN: "test-cn"},
 				CA: &ca.MultiIdentityCAConfig{Identity: []ca.Identity{{
 					Subject: ca.Subject{CommonName: "Test CA"},
+					Keys:    []*types.KeyConfig{{Custody: types.KeyCustodyModeExternal}},
 				}}},
 			})
 			s.ctx = t.Context()
@@ -115,6 +117,7 @@ type remoteKeyBackend struct {
 	record   bool              // whether the local record of it exists
 	cert     *x509.Certificate // the backend's copy of the certificate
 	adoptErr error             // what the next AdoptKey fails with, once
+	signErr  error             // what Signer fails with
 }
 
 func (b *remoteKeyBackend) SaveCert(_ context.Context, _ string, cert *x509.Certificate) error {
@@ -135,6 +138,9 @@ func (b *remoteKeyBackend) GetKey(context.Context, *types.KeyAttributes) (crypto
 }
 
 func (b *remoteKeyBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	if b.signErr != nil {
+		return nil, b.signErr
+	}
 	if b.key == nil {
 		return nil, backendpkg.ErrKeyNotFound
 	}
@@ -351,6 +357,57 @@ func TestEnsureTLSServerCert_StoredCertificateWithoutItsKey(t *testing.T) {
 			requireServes(t, issuer)
 			require.Equal(t, tc.kept, stored.Equal(issuer.stored), "whether the stored certificate is kept")
 		})
+	}
+}
+
+// TestEnsureTLSServerCert_Custody requires the server to take over a key it
+// has no record of only when the CA identity is in external custody, and to
+// refuse it otherwise before a certificate is published for it.
+func TestEnsureTLSServerCert_Custody(t *testing.T) {
+	for _, custody := range []types.KeyCustodyMode{"", types.KeyCustodyModeLocal, types.KeyCustodyModeExternal} {
+		for _, stored := range []bool{false, true} {
+			t.Run(fmt.Sprintf("custody %q, certificate stored %t", custody, stored), func(t *testing.T) {
+				s, issuer := newRemoteKeyServer(t)
+				s.config.CA.Identity[0].Keys[0].Custody = custody
+				if stored {
+					issuer.stored = storedCert3061(t, s, issuer.backend.key)
+				}
+				before := issuer.stored
+
+				err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+				if custody.IsExternal() {
+					require.NoError(t, err)
+					requireServes(t, issuer)
+					return
+				}
+				var op *ErrTLSCertOp
+				require.ErrorAs(t, err, &op)
+				require.ErrorIs(t, err, backendpkg.ErrKeyAlreadyExists)
+				require.ErrorContains(t, err, `"test-cn"`)
+				require.ErrorContains(t, err, "custody: external")
+				require.Same(t, before, issuer.stored, "no certificate is published")
+				require.False(t, issuer.backend.record, "the key is not taken over")
+			})
+		}
+	}
+}
+
+// TestEnsureTLSServerCert_LocalCustodyOwnKey requires a deployment in local
+// custody to issue for a new key of its own, to start again with it, and to
+// report a key service it cannot ask.
+func TestEnsureTLSServerCert_LocalCustodyOwnKey(t *testing.T) {
+	s, issuer := newRemoteKeyServer(t)
+	s.config.CA.Identity[0].Keys[0].Custody = types.KeyCustodyModeLocal
+	issuer.backend.key = nil
+	issuer.backend.signErr = errors.New("key service unreachable")
+
+	require.ErrorIs(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS), issuer.backend.signErr)
+	require.Nil(t, issuer.stored)
+
+	issuer.backend.signErr = nil
+	for range 2 {
+		require.NoError(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS))
+		requireServes(t, issuer)
 	}
 }
 
