@@ -101,3 +101,56 @@ func TestNoPhoneOnlyErrorNames(t *testing.T) {
 		}
 	}
 }
+
+// usbSpecRowNames are the names the pairingproto-usb-export SPEC row
+// (#3669) adds to the SDK, and the only names usb.go may export.
+var usbSpecRowNames = []string{
+	"USBTransport", "USBTransportConfig", "DefaultUSBTransportConfig", "NewUSBTransport",
+	"ErrUSBUnavailable",
+	"XKeyAOAManufacturer", "XKeyAOAModel", "XKeyAOADescription", "XKeyAOAVersion",
+}
+
+// TestUSBExports_AreTheSpecRowNames pins that usb.go exports exactly the
+// names of the pairingproto-usb-export row: none missing, none extra.
+func TestUSBExports_AreTheSpecRowNames(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "usb.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse usb.go: %v", err)
+	}
+	exported := make(map[string]bool)
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name.IsExported() {
+				exported[d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch sp := spec.(type) {
+				case *ast.ValueSpec:
+					for _, name := range sp.Names {
+						if name.IsExported() {
+							exported[name.Name] = true
+						}
+					}
+				case *ast.TypeSpec:
+					if sp.Name.IsExported() {
+						exported[sp.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	want := make(map[string]bool, len(usbSpecRowNames))
+	for _, name := range usbSpecRowNames {
+		want[name] = true
+		if !exported[name] {
+			t.Errorf("usb.go does not export %s", name)
+		}
+	}
+	for name := range exported {
+		if !want[name] {
+			t.Errorf("usb.go exports %s, which the pairingproto-usb-export row does not name", name)
+		}
+	}
+}
