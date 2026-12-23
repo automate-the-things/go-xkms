@@ -34,7 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 )
 
@@ -90,7 +90,7 @@ func TestBuild_AppraiserAppliesTenantEndorsementRecords(t *testing.T) {
 	records := &endorsementRecords{intermediate: intermediate.Certificate}
 	svc.SetTenantRecords(records)
 
-	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: daotestutil.NewGuardedMemoryDAOFactory(t)})
 	require.NoError(t, err)
 	require.NotNil(t, st.AttestationAppraiser, "%v", st.Disabled)
 
