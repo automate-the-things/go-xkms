@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -618,10 +619,11 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	return out
 }
 
-// A release condition decodes as any struct does: the condition has no
-// decode of its own, so a stored record whose condition carries a member a
-// later version adds still loads, and an omitted, null or repeated member
-// is decoded as the decoder decodes it for a struct without methods.
+// A release condition decodes as any struct does: a stored record whose
+// condition carries a member a later version adds still loads, and an
+// omitted, null or repeated member is decoded as the decoder decodes it for
+// a struct without methods. The later member is kept, and the condition
+// releases nothing.
 func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	type plain ReleaseCondition
 	populated := func() *ReleaseCondition {
@@ -651,6 +653,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 			want := plain(*fromBody())
 			require.NoError(t, json.Unmarshal([]byte(body), &want))
 			require.NoError(t, json.Unmarshal([]byte(body), got))
+			if strings.Contains(body, "a_later_field") {
+				want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+				requireInvalidCondition(t, got)
+			}
 			assert.Equal(t, ReleaseCondition(want), *got)
 		})
 	}
@@ -679,7 +685,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	got, found, err := s.Load(context.Background(), "acme", "software", "k")
 	require.NoError(t, err, "a record a later version wrote still loads")
 	require.True(t, found)
-	assert.Equal(t, validCondition(), got.Policy.Release)
+	want := validCondition()
+	want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+	assert.True(t, want.equal(got.Policy.Release), "the condition loaded is the one stored: %+v", got.Policy.Release)
+	requireInvalidCondition(t, got.Policy.Release)
 }
 
 // legacyEntity writes a key-policy record as the store wrote it before
@@ -863,6 +872,18 @@ func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
 	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
 }
 
+// A stored zero evidence age encodes back beside a TCB component that has
+// the field's name.
+func TestReleaseCondition_ZeroAgeLeavesATCBComponentOfItsName(t *testing.T) {
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
+		`"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0,"min_root_class":"virtual"}`), &c))
+	enc, err := json.Marshal(c)
+	require.NoError(t, err)
+	assert.Contains(t, string(enc), `"min_tcb":{"tpm":{"max_evidence_age_seconds":1}}`)
+	assert.Contains(t, string(enc), `,"max_evidence_age_seconds":0`)
+}
+
 // A condition stored with an explicit zero age, with or without launch
 // measurements, encodes back to the bytes it was read from; one read
 // without the field, or whose age changed, does not carry it.
@@ -937,7 +958,8 @@ func TestStoreUpdatesAnOldFormRecordInAnyMemberOrder(t *testing.T) {
 		`"reference_values":["golden"],"launch_measurements":[{"name":"kernel","digest":"AQID"}]}`), &c))
 	out, err := json.Marshal(&c)
 	require.NoError(t, err)
-	assert.NotContains(t, string(out), "exception", "an old form with an unknown member is not written back")
+	assert.Contains(t, string(out), `"allow_exceptions":true`, "an old form keeps a member this build does not know")
+	require.Error(t, c.Validate(), "and releases nothing for it")
 }
 
 // A condition stored in the old form could name one digest twice, under
