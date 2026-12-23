@@ -21,9 +21,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 )
 
-// TestSoftHSMRootSurvivesWipe holds the root key in a PKCS#11 token. The
-// wipe loses xkmsd's record of the key; with custody: external the new
-// xkmsd takes the key in the token back.
+// TestSoftHSMRootSurvivesWipe holds the root key in a PKCS#11 token. The new
+// xkmsd finds the key by its name on the token, so the identity needs no
+// custody setting.
 func TestSoftHSMRootSurvivesWipe(t *testing.T) {
 	// Provision sets SOFTHSM2_CONF for this process; every xkmsd started
 	// below inherits it and so sees the same token.
@@ -35,7 +35,6 @@ func TestSoftHSMRootSurvivesWipe(t *testing.T) {
 	proveContinuity(t, rootCA(`        - algorithm: "ECDSA"
           key-type: "CA"
           store: "pkcs11"
-          custody: "external"
           ecc:
             curve: "P-256"
 `), fmt.Sprintf(`  pkcs11:
