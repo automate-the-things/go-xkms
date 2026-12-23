@@ -19,6 +19,9 @@ protocols:
   quic: false
   mcp: false
 
+rest:
+  http3: true  # false: REST port is TCP only (no UDP socket, no Alt-Svc)
+
 unix:
   socket_path: "xkms-data/xkms.sock"
 
