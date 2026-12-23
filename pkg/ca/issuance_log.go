@@ -7,12 +7,13 @@ import (
 	"errors"
 	"math/big"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // EntryKindCertIssued is the kind of the transparency log entry a CA writes
 // for every certificate it issues (SPEC row transparency-log).
-const EntryKindCertIssued = "cert-issued"
+const EntryKindCertIssued = tlog.KindCertIssued
 
 var (
 	// ErrIssuanceLogRequired refuses an issuance on a CA that has no
@@ -47,24 +48,12 @@ type issuancePolicyCA interface {
 func (ca *CA) issuancePolicy() *CA { return ca }
 
 // IssuedEntry is the cert-issued transparency log entry for one
-// certificate.
-type IssuedEntry struct {
-	// Kind is EntryKindCertIssued.
-	Kind string
+// certificate. It is defined in pkg/ca/tlog, which the CA imports, so the
+// go-qrdb issuance log there (tlog.IssuanceLog) implements IssuanceLog.
+type IssuedEntry = tlog.IssuedEntry
 
-	// CertificateSHA256 is the SHA-256 digest of the certificate's DER.
-	CertificateSHA256 [sha256.Size]byte
-
-	// Serial is the certificate's serial number.
-	Serial *big.Int
-
-	// Profile is the name of the issuance profile, empty when the
-	// issuance named none.
-	Profile string
-
-	// TenantID is the issuing tenant, empty for a tenantless issuance.
-	TenantID string
-}
+// The go-qrdb issuance log is a CA IssuanceLog.
+var _ IssuanceLog = (*tlog.IssuanceLog)(nil)
 
 // IssuanceLog appends the cert-issued entry of every certificate a CA
 // issues to the transparency log, an RFC 6962 §3.1 precertificate included.

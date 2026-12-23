@@ -28,11 +28,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 )
 
@@ -152,9 +154,16 @@ func mintAlias(t *testing.T, subject *ecdsa.PublicKey, signer *ecdsa.PrivateKey,
 // issued by parent; a nil parent makes it self-signed.
 func mintAliasWithTcbInfo(t *testing.T, subject *ecdsa.PublicKey, parent *x509.Certificate, signer *ecdsa.PrivateKey, algorithm x509.SignatureAlgorithm, info *dice.TcbInfo) *x509.Certificate {
 	t.Helper()
+	return mintSignedAliasWithClaims(t, subject, parent, signer, algorithm, info, &dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+}
+
+// mintSignedAliasWithClaims is mintAliasWithTcbInfo with claims as the alias's UCCS
+// claims set.
+func mintSignedAliasWithClaims(t *testing.T, subject *ecdsa.PublicKey, parent *x509.Certificate, signer *ecdsa.PrivateKey, algorithm x509.SignatureAlgorithm, info *dice.TcbInfo, claims *dice.ClaimsSet) *x509.Certificate {
+	t.Helper()
 	tcbInfo, err := dice.CreateTcbInfoExtension(info)
 	require.NoError(t, err)
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 
 	template := &x509.Certificate{
@@ -344,6 +353,78 @@ func TestVerifyRegisteredDeviceRawKeyAlias(t *testing.T) {
 		_, err = verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
 		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
 		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+}
+
+// TestFinalizeRawKeyTwoTierAlias drives a two-tier alias on a raw DeviceIDKey
+// record through finalization (issue #2673): the alias carries the possession
+// claims (eat_nonce 10, ueid 256, measurements 273) and the record the
+// application reference docs/SPEC.md's acme-issuance row requires. A
+// possession request the alias key signed is accepted; one for the DeviceID
+// key is refused, and so is a record without an application reference.
+func TestFinalizeRawKeyTwoTierAlias(t *testing.T) {
+	ctx := context.Background()
+	deviceKey := newP256Key(t)
+	aliasKey := newP256Key(t)
+	deviceID := mintDeviceIDCertificate(t, deviceKey)
+	registered := bytes.Repeat([]byte{0xa5}, ApplicationReferenceSize)
+
+	// The vector's claims, naming the registered device (diceUeid) in claim
+	// 256 as its tcg-dice-Ueid extension does.
+	ueidClaim, err := cbor.Marshal(diceUeid)
+	require.NoError(t, err)
+	deviceClaims := func() *dice.ClaimsSet {
+		claims := claimsWithEvidence(t, registered)
+		claims.Other[256] = ueidClaim
+		return claims
+	}
+	aliasClaims := deviceClaims()
+	aliasClaims.Nonce = DICENonce(diceKeyAuth)
+	require.NotEmpty(t, aliasClaims.Nonce, "the alias fixture carries eat_nonce (10)")
+	for _, claim := range []int64{256, dice.ClaimMeasurements} {
+		require.Containsf(t, aliasClaims.Other, claim, "the alias fixture carries claim %d", claim)
+	}
+	leaf := mintSignedAliasWithClaims(t, &aliasKey.PublicKey, deviceID, deviceKey, x509.ECDSAWithSHA256, &dice.TcbInfo{
+		Vendor: "Automate The Things",
+		FWIDs:  []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}},
+	}, aliasClaims)
+	require.Equal(t, deviceID.RawSubject, leaf.RawIssuer, "the alias is issued under the DeviceID")
+
+	verifier := referencedFor(t, deviceKey, registered)
+	validated, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	require.NoError(t, err)
+	require.Equal(t, spkiOf(t, aliasKey), validated.AttestedSPKI, "the attested key is the alias key")
+	verified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leaf.Raw, AttestedSPKI: validated.AttestedSPKI}
+	order := []entities.ACMEIdentifier{{Type: common.AuthzTypePermanentIdentifier, Value: hex.EncodeToString(diceUeid)}}
+
+	record, err := verified.RegistrySnapshot(ctx, verifier)
+	require.NoError(t, err)
+	reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
+	require.NoError(t, err)
+	require.Equal(t, registered, reference)
+
+	t.Run("a possession request the alias key signed is accepted", func(t *testing.T) {
+		csr := possessionRequest(t, aliasKey, deviceClaims(), diceKeyAuth)
+		require.NoError(t, verified.VerifyPossessionCSR(csr, order, reference))
+		require.NoError(t, verified.BindCSRKey(csr))
+		require.NoError(t, verified.ConfirmRegistration(ctx, verifier, record))
+	})
+
+	t.Run("a possession request for the DeviceID key is refused", func(t *testing.T) {
+		csr := possessionRequest(t, deviceKey, deviceClaims(), diceKeyAuth)
+		assert.ErrorIs(t, verified.VerifyPossessionCSR(csr, order, reference), ErrPossessionKeyMismatch)
+		assert.ErrorIs(t, verified.BindCSRKey(csr), attestation.ErrKeyNotBound)
+	})
+
+	t.Run("a record without an application reference is refused at finalization", func(t *testing.T) {
+		bare := provisionedFor(t, deviceKey)
+		validated, err := bare.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err, "the challenge alone does not read the reference")
+		bareVerified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leaf.Raw, AttestedSPKI: validated.AttestedSPKI}
+		record, err := bareVerified.RegistrySnapshot(ctx, bare)
+		require.NoError(t, err)
+		_, err = bareVerified.ApplicationReferenceIn(ctx, bare, record)
+		assert.ErrorIs(t, err, ErrPossessionApplicationEvidenceMismatch)
 	})
 }
 
