@@ -770,6 +770,7 @@ func TestVerifyUeidHandling(t *testing.T) {
 		evidence, err := Verify(chain.certs(), defaultOptions(chain))
 		require.NoError(t, err)
 		assert.Equal(t, testUeid, evidence.Ueid)
+		assert.False(t, evidence.UeidMatched, "no ueid was expected")
 	})
 
 	t.Run("reports no ueid when none is carried or required", func(t *testing.T) {
@@ -821,6 +822,7 @@ func TestVerifyUeidHandling(t *testing.T) {
 		evidence, err := Verify(chain.certs(), options)
 		require.NoError(t, err)
 		assert.Equal(t, testUeid, evidence.Ueid)
+		assert.True(t, evidence.UeidMatched)
 	})
 
 	t.Run("refuses a different device", func(t *testing.T) {
