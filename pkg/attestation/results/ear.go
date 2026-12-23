@@ -15,6 +15,7 @@ package results
 
 import (
 	"crypto"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,8 +30,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
-// EARProfile is the eat_profile of an EAT Attestation Result
-// (draft-ietf-rats-ear).
+// EARProfile is the eat_profile of an EAT Attestation Result. The EARs of
+// this package follow draft-ietf-rats-ear-00; this constant and the json tags
+// of EAR, EARAppraisal and EARVerifierID are the only places that spell the
+// revision's profile and claim names.
 const EARProfile = "tag:github.com,2023:veraison/ear"
 
 // EARMediaType is the JWS "typ" of a signed EAR, the JWT form of an EAT
@@ -54,6 +57,15 @@ const EARSubmodDICE = "dice"
 // an EAR.
 var ErrNoDICEAppraisal = errors.New("results: the DICE evidence carries no appraised trusted-firmware claims set")
 
+// xkmsModule is the module path of go-xkms, which the build info is searched
+// for.
+const xkmsModule = "github.com/jeremyhahn/go-xkms"
+
+// valueExecutablesBoot is the AR4SI executables claim that only approved
+// executables were loaded during boot. ValueAffirming would extend that to
+// what ran after boot, which DICE's layer measurements do not cover.
+const valueExecutablesBoot Value = 3
+
 // EARVerifierID is an EAR's ear.verifier-id: who wrote the Verifier and
 // which build of it appraised the evidence.
 type EARVerifierID struct {
@@ -63,6 +75,12 @@ type EARVerifierID struct {
 
 // EARAppraisal is the appraisal of one submodule of an EAR.
 type EARAppraisal struct {
+	// Nonce is the challenge the appraised evidence answered, and Ueid the
+	// UEID that evidence states (type byte included), each as unpadded
+	// base64url, the JSON form of these claims (RFC 9711 sections 4.1 and
+	// 4.2.1). They tie the appraisal to one device and one challenge.
+	Nonce string `json:"eat_nonce"`
+	Ueid  string `json:"ueid"`
 	// Status is the worst tier of the vector's claims (ear.status).
 	Status Tier `json:"ear.status"`
 	// TrustVector is the trustworthiness vector
@@ -87,19 +105,47 @@ type EAR struct {
 	Submods    map[string]EARAppraisal `json:"submods"`
 }
 
+// EARExpected is what a relying party expects of an EAR it verifies.
+type EARExpected struct {
+	// Issuer and Tenant are the EAR's iss and tenant. Both are required.
+	Issuer string
+	Tenant string
+	// Nonce is the challenge sent to the device and Ueid the device's UEID,
+	// type byte included. At least one is required, since without either the
+	// EAR of one device passes for another's; each one set must match every
+	// submodule.
+	Nonce []byte
+	Ueid  []byte
+}
+
+// earBytes is the JSON form of an EAR's binary claim.
+func earBytes(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
 // DICEAppraisal is the EAR appraisal of ev, the evidence dice.Verify
 // returned for a trusted-firmware claims set. Verify returns such evidence
 // only when the chain is anchored (to a configured root, or by the key the
 // caller holds for the leaf's issuer) and every layer matched the
-// references of the model the device is registered as, so the vector
-// affirms instance-identity and executables; its hardware claim is
-// ev.Hardware's, and the endorsed tier travels beside it. Nothing else is
-// claimed: the operational flags a caller permitted are its own policy.
-// Evidence without a trusted-firmware claims set is ErrNoDICEAppraisal, and
-// a hardware claim AppraiseHardware never makes is ErrInvalidResult.
+// references of the model the device is registered as, so the vector's
+// executables claim is that approved executables were loaded at boot. It
+// affirms instance-identity only when Verify matched the ueid the caller
+// expected (ev.UeidMatched); its hardware claim is ev.Hardware's, and the
+// endorsed tier travels beside it. Nothing else is claimed: the operational
+// flags a caller permitted are its own policy. The appraisal names the
+// device's ueid and the nonce it answered.
+//
+// Evidence without a trusted-firmware claims set is ErrNoDICEAppraisal.
+// Evidence without a nonce or a ueid, a hardware claim AppraiseHardware never
+// makes, a hardware claim without an endorsement and an endorsement without
+// a hardware claim are ErrInvalidResult.
 func DICEAppraisal(ev *dice.Evidence) (EARAppraisal, error) {
 	if ev == nil || ev.ClaimsTrustedFirmware == nil {
 		return EARAppraisal{}, ErrNoDICEAppraisal
+	}
+	if ev.Claims == nil || len(ev.Claims.Nonce) == 0 {
+		return EARAppraisal{}, fmt.Errorf("%w: the DICE evidence has no nonce", ErrInvalidResult)
+	}
+	if len(ev.ClaimsTrustedFirmware.Ueid) == 0 {
+		return EARAppraisal{}, fmt.Errorf("%w: the DICE evidence has no ueid", ErrInvalidResult)
 	}
 	var hardware Value
 	switch ev.Hardware.Claim {
@@ -112,16 +158,41 @@ func DICEAppraisal(ev *dice.Evidence) (EARAppraisal, error) {
 	default:
 		return EARAppraisal{}, fmt.Errorf("%w: unknown DICE hardware claim %d", ErrInvalidResult, ev.Hardware.Claim)
 	}
-	v := TrustVector{InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Hardware: hardware}
-	a := EARAppraisal{Status: v.Status(), TrustVector: v}
+	v := TrustVector{Executables: valueExecutablesBoot, Hardware: hardware}
+	if ev.UeidMatched {
+		v.InstanceIdentity = ValueAffirming
+	}
+	a := EARAppraisal{
+		Nonce:       earBytes(ev.Claims.Nonce),
+		Ueid:        earBytes(ev.ClaimsTrustedFirmware.Ueid),
+		Status:      v.Status(),
+		TrustVector: v,
+	}
 	if ev.Hardware.Endorsed {
-		if _, known := ev.Hardware.Tier.RootType(); !known {
-			return EARAppraisal{}, fmt.Errorf("%w: %w: %s", ErrInvalidResult, dice.ErrUnknownCryptoTier, ev.Hardware.Tier)
-		}
 		tier := ev.Hardware.Tier
 		a.CryptoTier = &tier
 	}
+	if err := a.checkHardware(); err != nil {
+		return EARAppraisal{}, err
+	}
 	return a, nil
+}
+
+// checkHardware holds the hardware claim and the endorsed tier to each other:
+// AppraiseHardware makes a claim exactly when an endorsement covered the
+// model, so one without the other contradicts itself, and the tier is one
+// the Verifier knows.
+func (a EARAppraisal) checkHardware() error {
+	if (a.TrustVector.Hardware != ValueNoClaim) != (a.CryptoTier != nil) {
+		return fmt.Errorf("%w: hardware claim %d and crypto tier endorsed %t contradict each other",
+			ErrInvalidResult, a.TrustVector.Hardware, a.CryptoTier != nil)
+	}
+	if a.CryptoTier != nil {
+		if _, known := a.CryptoTier.RootType(); !known {
+			return fmt.Errorf("%w: %w: %s", ErrInvalidResult, dice.ErrUnknownCryptoTier, a.CryptoTier)
+		}
+	}
+	return nil
 }
 
 // IssueDICE signs the EAR of ev, the evidence dice.Verify returned, for
@@ -148,7 +219,7 @@ func (i *Issuer) IssueDICE(tenant string, ev *dice.Evidence) (*EAR, string, erro
 		Tenant:     tenant,
 		IssuedAt:   now.Unix(),
 		ExpiresAt:  now.Add(i.lifetime).Unix(),
-		VerifierID: EARVerifierID{Build: verifierBuild(), Developer: EARDeveloper},
+		VerifierID: EARVerifierID{Build: i.verifierBuild(), Developer: EARDeveloper},
 		Submods:    map[string]EARAppraisal{EARSubmodDICE: a},
 	}
 	payload, err := json.Marshal(ear)
@@ -162,28 +233,61 @@ func (i *Issuer) IssueDICE(tenant string, ev *dice.Evidence) (*EAR, string, erro
 	return ear, token, nil
 }
 
-// verifierBuild names the build of go-xkms that runs, from the main
-// module's version.
-func verifierBuild() string {
-	version := "(unknown)"
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-		version = bi.Main.Version
+// verifierBuild names the build of go-xkms that appraised the evidence: the
+// issuer's configured version, else the go-xkms module's in the build info.
+func (i *Issuer) verifierBuild() string {
+	version := i.verifierVersion
+	if version == "" {
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			version = xkmsVersion(bi)
+		}
+	}
+	if version == "" {
+		version = "(unknown)"
 	}
 	return "go-xkms " + version
 }
 
+// xkmsVersion is the version of the go-xkms module in bi, as the main module
+// or as a dependency of a host program, whose own version it never returns.
+// It is empty when bi names no version of go-xkms.
+func xkmsVersion(bi *debug.BuildInfo) string {
+	if bi.Main.Path == xkmsModule {
+		return bi.Main.Version
+	}
+	for _, dep := range bi.Deps {
+		if dep.Path != xkmsModule {
+			continue
+		}
+		if dep.Replace != nil {
+			return dep.Replace.Version
+		}
+		return dep.Version
+	}
+	return ""
+}
+
 // VerifyEAR checks token as VerifyWithKeys does, as an EAR: of type
-// EARMediaType, with the EAR profile, a verifier id, a tenant, at least one
-// submodule and, in each, a status that is its vector's worst claim and a
-// crypto tier the Verifier knows. A layer result is not an EAR and is
-// refused, as an EAR is by VerifyWithKeys.
-func VerifyEAR(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time) (*EAR, error) {
+// EARMediaType, with a kid, the EAR profile, a verifier id, the issuer and
+// tenant want names, at least one submodule and, in each, the nonce and ueid
+// want names, a status that is its vector's worst claim, and a crypto tier
+// the Verifier knows exactly when it makes a hardware claim. A want without
+// an issuer, without a tenant or with neither a nonce nor a ueid is
+// ErrInvalidResult, as is every mismatch. A layer result is not an EAR and
+// is refused, as an EAR is by VerifyWithKeys.
+func VerifyEAR(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time, want EARExpected) (*EAR, error) {
+	if want.Issuer == "" || want.Tenant == "" {
+		return nil, fmt.Errorf("%w: no expected issuer or tenant", ErrInvalidResult)
+	}
+	if len(want.Nonce) == 0 && len(want.Ueid) == 0 {
+		return nil, fmt.Errorf("%w: no expected nonce or ueid", ErrInvalidResult)
+	}
 	return verifyWithKeys(token, keys, sig, EARMediaType, func(obj *jose.JSONWebSignature, pub crypto.PublicKey) (*EAR, error) {
-		return verifyEAR(obj, pub, now)
+		return verifyEAR(obj, pub, now, want)
 	})
 }
 
-func verifyEAR(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time) (*EAR, error) {
+func verifyEAR(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time, want EARExpected) (*EAR, error) {
 	payload, err := obj.Verify(pub)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
@@ -205,21 +309,36 @@ func verifyEAR(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time) 
 	if ear.VerifierID.Build == "" || ear.VerifierID.Developer == "" {
 		return nil, fmt.Errorf("%w: no verifier id", ErrInvalidResult)
 	}
-	if ear.Tenant == "" {
-		return nil, fmt.Errorf("%w: no tenant", ErrInvalidResult)
+	if ear.Issuer != want.Issuer {
+		return nil, fmt.Errorf("%w: issuer %q is not %q", ErrInvalidResult, ear.Issuer, want.Issuer)
+	}
+	if ear.Tenant != want.Tenant {
+		return nil, fmt.Errorf("%w: tenant %q is not %q", ErrInvalidResult, ear.Tenant, want.Tenant)
 	}
 	if len(ear.Submods) == 0 {
 		return nil, fmt.Errorf("%w: no submodule", ErrInvalidResult)
 	}
 	for name, a := range ear.Submods {
-		if a.Status != a.TrustVector.Status() {
-			return nil, fmt.Errorf("%w: submodule %q: status does not match the trust vector", ErrInvalidResult, name)
-		}
-		if a.CryptoTier != nil {
-			if _, known := a.CryptoTier.RootType(); !known {
-				return nil, fmt.Errorf("%w: submodule %q: %w: %s", ErrInvalidResult, name, dice.ErrUnknownCryptoTier, a.CryptoTier)
-			}
+		if err := a.verify(want); err != nil {
+			return nil, fmt.Errorf("submodule %q: %w", name, err)
 		}
 	}
 	return &ear, nil
+}
+
+// verify checks one submodule of a signed EAR against want.
+func (a EARAppraisal) verify(want EARExpected) error {
+	if a.Nonce == "" || a.Ueid == "" {
+		return fmt.Errorf("%w: no nonce or no ueid", ErrInvalidResult)
+	}
+	if len(want.Nonce) > 0 && a.Nonce != earBytes(want.Nonce) {
+		return fmt.Errorf("%w: the nonce is not the expected one", ErrInvalidResult)
+	}
+	if len(want.Ueid) > 0 && a.Ueid != earBytes(want.Ueid) {
+		return fmt.Errorf("%w: ueid %q is not the expected device's", ErrInvalidResult, a.Ueid)
+	}
+	if a.Status != a.TrustVector.Status() {
+		return fmt.Errorf("%w: status does not match the trust vector", ErrInvalidResult)
+	}
+	return a.checkHardware()
 }

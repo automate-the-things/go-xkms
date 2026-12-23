@@ -94,6 +94,16 @@ func WithIssuerClock(now func() time.Time) IssuerOption {
 	}
 }
 
+// WithVerifierVersion sets the go-xkms version the ear.verifier-id of each
+// EAR names: the version a go-xkms binary was linked with (main.Version).
+// Without it, or with an empty version, the version is the go-xkms module's
+// in the running program's build info.
+func WithVerifierVersion(version string) IssuerOption {
+	return func(i *Issuer) {
+		i.verifierVersion = version
+	}
+}
+
 // Issuer signs per-layer attestation results with the Verifier's key. It
 // satisfies appraisal.ResultIssuer.
 type Issuer struct {
@@ -102,6 +112,9 @@ type Issuer struct {
 	alg      jose.SignatureAlgorithm
 	lifetime time.Duration
 	now      func() time.Time
+	// verifierVersion is the go-xkms version an EAR's ear.verifier-id
+	// names; empty reads it from the build info.
+	verifierVersion string
 	// random is the source of each result's ID: crypto/rand outside
 	// tests, a fixed stream in the wire-format golden.
 	random io.Reader
@@ -379,7 +392,8 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 
 // verifyWithKeys parses token as a compact JWS of type typ under sig and
 // checks it with check under the one of keys its "kid" header names, as
-// VerifyWithKeys describes; VerifyEAR shares it.
+// VerifyWithKeys describes. VerifyEAR shares it, except that a token of type
+// EARMediaType without a kid is ErrInvalidResult.
 func verifyWithKeys[T any](token string, keys []crypto.PublicKey, sig cryptoagility.Name, typ string, check func(*jose.JSONWebSignature, crypto.PublicKey) (*T, error)) (*T, error) {
 	alg, err := joseAlgorithm(sig)
 	if err != nil {
@@ -401,6 +415,11 @@ func verifyWithKeys[T any](token string, keys []crypto.PublicKey, sig cryptoagil
 			// No SPKI key id is empty: a present, empty kid names no key
 			// and never falls back to trying every trusted key.
 			return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
+		}
+		if typ == EARMediaType {
+			// Every EAR was issued with a kid; only layer results were
+			// ever signed without one.
+			return nil, fmt.Errorf("%w: no %q header", ErrInvalidResult, headerKeyID)
 		}
 		lastErr := fmt.Errorf("%w: %w", ErrInvalidResult, ErrUnknownKey)
 		for _, pub := range keys {
