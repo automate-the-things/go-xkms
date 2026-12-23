@@ -193,6 +193,8 @@ func TestInitializeCA_ClusterKeyStrategyRoutesKeystore(t *testing.T) {
 
 	require.NoError(t, s.initializeCA())
 	require.NotNil(t, s.ca)
+	require.Positive(t, s.caIssuanceLogOverride.(*memoryIssuanceLog).count(),
+		"the CA's own certificates must be logged before it hands them out (#2661)")
 }
 
 // TestResolveClusterCARuntimeBackend_StorageCreateFails proves that when the

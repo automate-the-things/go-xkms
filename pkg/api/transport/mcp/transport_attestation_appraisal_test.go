@@ -131,6 +131,44 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	assert.True(t, appraised.Load())
 }
 
+// TestAttestationAppraisal_IMALogRefusedBeforeTheCall: the MCP tool is the
+// one go-qrdb derives from the KeystoreService RPC, whose request has no
+// field for an IMA measurement list, so a request carrying one, empty or
+// not, is refused before it is sent rather than judged without the list
+// (plan 3213: the gRPC request carries it from slice 4).
+func TestAttestationAppraisal_IMALogRefusedBeforeTheCall(t *testing.T) {
+	var appraised atomic.Bool
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		appraised.Store(true)
+		return jsonrpcResponse{Result: []byte(`{"verified":true}`)}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	for name, list := range map[string][]byte{"present": {1}, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", IMALog: list}
+			res, err := tr.AppraiseAttestationQuote(context.Background(), req)
+			assert.ErrorIs(t, err, errors.ErrUnsupported)
+			assert.ErrorContains(t, err, "IMA measurement list")
+			assert.Nil(t, res, "no verdict is returned for a list that was never sent")
+		})
+	}
+	assert.False(t, appraised.Load(), "a request carrying an IMA list never reaches the server")
+
+	// Without the list the same request is sent and answered.
+	res, err := tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
+	assert.NoError(t, err)
+	if assert.NotNil(t, res) {
+		assert.True(t, res.Verified)
+	}
+	assert.True(t, appraised.Load())
+}
+
 // Evidence the server refuses reaches the caller
 // as appraisal.ErrEvidenceRefused, as on the REST and QUIC transports.
 func TestAttestationAppraisal_EvidenceRefusal(t *testing.T) {

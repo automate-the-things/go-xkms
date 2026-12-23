@@ -85,6 +85,13 @@ func storedResultFixture() *appraisal.AttestationResult {
 		PolicyExceptions: []appraisal.PolicyException{
 			{Kind: "allow-unsigned", Grant: "golden-grant", ImageDigest: "sha256:01"},
 		},
+		IMAMeasurements: &appraisal.IMAMeasurements{
+			Class: "measured", Unanchored: true, Entries: 9, Proven: 8, Unjudged: 1, OtherRegister: 1,
+			Matched: 2, Excused: 1, BootAggregate: "matched",
+			Forged: []string{"/usr/bin/forged"}, Unknown: []string{"/usr/bin/unknown"}, Uncompared: []string{"/usr/bin/uncompared"},
+			Violations: 1, ViolationPathsListed: []string{"/var/log/violated"}, Omitted: 1, UnsupportedTemplate: "ima-buf",
+		},
+		IMAPolicyExceptions: []string{"/var/lib/data/"},
 	}
 }
 

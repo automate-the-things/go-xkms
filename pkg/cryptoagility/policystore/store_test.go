@@ -16,6 +16,7 @@ package policystore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -199,6 +200,112 @@ func TestWithin(t *testing.T) {
 	}
 }
 
+// TestWithin_RSANamesUnderAMinimumModulus: a tenant allow-list of RSA
+// signature names is within an operator policy that sets a minimum RSA
+// modulus, since keys that meet it exist; the modulus is judged per call
+// on the real key (cryptoagility.RSAModulusPermitted).
+func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
+	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinRSAModulus: 3072},
+	}}
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
+	}}
+	assert.NoError(t, Within(tenant, operator))
+}
+
+// TestWithin_RSANamesUnderAMinimumStrength: an operator strength minimum
+// does not refuse a tenant allow-list of RSA names a supported modulus
+// brings to it (a 3072-bit key reaches 128 bits), while a name its digest
+// keeps below the minimum stays refused.
+func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
+	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, MinStrength: 128},
+	}}
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
+	}}
+	assert.NoError(t, Within(tenant, operator))
+	operator.Uses[0].MinStrength = 192
+	assert.ErrorIs(t, Within(tenant, operator), ErrWiderThanOperator)
+}
+
+// TestWithin_VerificationOnlyTokenName: a tenant allow-list naming RS256
+// and PS256 for service-account tokens, which FetchKeys needs to keep a
+// historical PS256 version published, is within an operator policy that
+// permits everything, though the token signer never produces PS256; an
+// operator allow-list without PS256, or a retirement of it with no grace
+// period, still refuses it, and RS256 is still judged by the signer's
+// filter (finding 7 of #3319 round 13).
+func TestWithin_VerificationOnlyTokenName(t *testing.T) {
+	rs256 := cryptoagility.Name(types.SigSHA256WithRSA)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256, ps256}},
+	}}
+	assert.NoError(t, Within(tenant, nil))
+	assert.NoError(t, Within(tenant, &cryptoagility.Policy{}))
+	grace := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.NoError(t, Within(tenant, grace))
+	listed := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Allowed: []cryptoagility.Name{rs256}}}}
+	assert.ErrorIs(t, Within(tenant, listed), ErrWiderThanOperator)
+	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256}}}}}
+	assert.ErrorIs(t, Within(tenant, retired), ErrWiderThanOperator)
+	noRS256 := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: rs256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.ErrorIs(t, Within(tenant, noRS256), ErrWiderThanOperator)
+}
+
+// TestWithin_VerificationOnlyNameUnderOperatorRules: a tenant
+// service-account-token allow-list naming PS256 is refused once the
+// operator's grace period for it is over, and when the operator requires a
+// class or minimum that excludes it, as FetchKeys would then withhold the
+// key (finding 7 of #3319 round 14).
+func TestWithin_VerificationOnlyNameUnderOperatorRules(t *testing.T) {
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{ps256}},
+	}}
+	expired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(-time.Hour)}}}}}
+	assert.ErrorIs(t, Within(tenant, expired), ErrWiderThanOperator)
+	ahead := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: time.Now().Add(time.Hour)}}}}}
+	assert.NoError(t, Within(tenant, ahead))
+	class := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		RequiredClass: cryptoagility.ClassPostQuantum}}}
+	assert.ErrorIs(t, Within(tenant, class), ErrWiderThanOperator)
+	hash := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinHashOutput: 384}}}
+	assert.ErrorIs(t, Within(tenant, hash), ErrWiderThanOperator)
+}
+
+// TestWithin_VerificationOnlyRSANameAtTheAchievableStrength: under a
+// 128-bit operator minimum, a tenant allow-list of RS256 and the
+// historical PS256 is within the operator policy: the keyless PS256 name
+// is rated at what a supported RSA modulus reaches, as every keyless RSA
+// check rates it, not at the smallest modulus (112 bits); the published
+// key's actual modulus is held to the minimum when it is published
+// (finding 7 of #3319 round 15).
+func TestWithin_VerificationOnlyRSANameAtTheAchievableStrength(t *testing.T) {
+	rs256 := cryptoagility.Name(types.SigSHA256WithRSA)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256, ps256}},
+	}}
+	minimum := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinStrength: 128}}}
+	assert.NoError(t, Within(tenant, minimum))
+	beyond := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseServiceAccountToken,
+		MinStrength: 192}}}
+	assert.ErrorIs(t, Within(tenant, beyond), ErrWiderThanOperator, "no supported modulus reaches 192 bits")
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
@@ -331,4 +438,41 @@ func TestStore_PutTenantFenceFirstWriteUndone(t *testing.T) {
 	got, err := store.Tenant(ctx, "tenant-a")
 	require.NoError(t, err)
 	assert.Empty(t, got.Policy.Uses)
+}
+
+// TestStore_InterruptedOperatorWriteRecoveredByTheNextOne: an operator write
+// that stops after staging (a crash between stage and commit) is never
+// visible, refuses tenant writes with ErrRevisionConflict naming the staged
+// operator write and its recovery, and is replaced by the next operator write
+// at the committed revision, after which tenant writes succeed.
+func TestStore_InterruptedOperatorWriteRecoveredByTheNextOne(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, digests(sha256, sha384, sha512))
+	require.NoError(t, err)
+
+	// The crash: stage an operator write and never commit it.
+	_, _, err = store.stage(ctx, operatorName, 1, digests(sha512))
+	require.NoError(t, err)
+
+	got, err := store.Operator(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Revision, "the staged write is not visible")
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, []cryptoagility.Name{sha256, sha384, sha512}, got.Policy.Uses[0].Allowed)
+
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha384))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+	assert.Contains(t, err.Error(), "operator policy write is staged over revision 1")
+	assert.Contains(t, err.Error(), "rewrite the operator policy at revision 1")
+	tenant, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Zero(t, tenant.Revision, "the refused tenant write committed nothing")
+
+	rec, err := store.PutOperator(ctx, 1, digests(sha384, sha512))
+	require.NoError(t, err, "the next operator write replaces the staged one")
+	assert.Equal(t, uint64(2), rec.Revision)
+
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha384))
+	require.NoError(t, err, "tenant writes succeed once the staged write is replaced")
 }
