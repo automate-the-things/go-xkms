@@ -122,3 +122,20 @@ One suite (**new**) runs every contract that cites this page over every algorith
 ## 8. Not parameters
 
 Interfaces that are not cryptographic choices stay fixed and are not negotiated: the workload identity directory and file names, the default-deny rule of network policy, the SPIFFE name form, the envelope a standard fixes for its own use.
+
+## crypto-agility
+
+The detail behind the `crypto-agility` row of [SPEC.md](../SPEC.md).
+
+- Retiring an algorithm is a policy change; existing material is rewrapped or re-signed through `key-management`, `kms-dek-lifecycle`, `image-key-wrap`, `luks-key-release` and certificate renewal, with a report of what still depends on it.
+- The operator policy may require a class per use (classical, post-quantum, hybrid); "post-quantum required" refuses a classical-only peer, key or document for that use.
+- A classical-only deployment exists only by explicit operator policy, never by default, and its manifest says so.
+- The attestation manifest's properties layer states, per signature, the algorithm, the class, the key backend and whether the key is hardware-rooted, and per transport the negotiated group, hardware-rooted classical evidence included.
+
+## device-policy-document
+
+The detail behind the `device-policy-document` row of [SPEC.md](../SPEC.md).
+
+- The statement carries the tenant, a serial that only rises, the issue time, the policy and the signature algorithm's name, all inside the signature, and is returned as the exact bytes that were signed.
+- Its key is created in the tenant's configured key backend on the first write, has that one use and is never exported; `DeviceSharePolicyKey` returns the public key, which a host pins.
+- The default algorithm is Ed25519, named and limited per `crypto-agility`.

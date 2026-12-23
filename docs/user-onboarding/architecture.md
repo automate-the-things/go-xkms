@@ -54,7 +54,7 @@ redeem the invitation, in that fixed order — see "Ordering" below.
 public entry point browsers and the CLI call directly. It now refuses
 **every** account that existed before the call, whatever its credential
 count: an account with a credential needs `BeginAddCredential` and a session
-(go-xkms#1294, the original ruling); an account with none needs
+(go-xkms#1294, the original decision); an account with none needs
 `BeginInviteRegistration`. The only account `BeginRegistration` may still
 enroll a credential for is one it creates itself, inline, when open
 self-registration is configured (`Config.AllowPublicRegistration`) — the

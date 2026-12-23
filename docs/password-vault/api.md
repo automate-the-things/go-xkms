@@ -24,8 +24,8 @@ refused), which the service enforces whatever the route permission
 
 `POST /api/v1/passwords/access-mode` used to be the one route in this family
 served to any authenticated session (`RouteAuthSession`) with no RBAC
-permission of its own; go-xkms#1249 closed that gap (the owner's 2026-09-29
-ruling that the password vault is not a login feature) by gating it on
+permission of its own; go-xkms#1249 closed that gap (the password vault
+is not a login feature) by gating it on
 `passwords:write`, the same permission its other mutating siblings already
 required.
 

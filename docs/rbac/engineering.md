@@ -374,7 +374,7 @@ specific permission before assuming a non-Admin role holds it.
   no longer touches `enabled` at all. A third violation, `POST
   /api/v1/passwords/access-mode` serving under session-only auth with no
   RBAC permission where gRPC/MCP required `passwords:write`, was left open
-  pending a product decision until the owner ruled (2026-09-29) that the
+  pending a product decision until it was decided that the
   password vault is not a login feature; REST now gates it on
   `passwords:write` too. No violations remain allowlisted.
 - **A tenant named in a request is never the target tenant.** The gate

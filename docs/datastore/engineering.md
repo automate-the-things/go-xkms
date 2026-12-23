@@ -633,8 +633,8 @@ go-xkms#1323's audit of hand-rolled file writes also found a second category,
 distinct from "genuinely pre-datastore material" above: material whose job
 *is* to leave the server as a file, for a consumer that is never xkms itself.
 Moving these into the datastore would not close a gap — it would strand the
-consumer, since nothing would still write the file the consumer needs. Per
-the owner's 2026-09-30 ruling, these stay files and will move onto
+consumer, since nothing would still write the file the consumer needs.
+These stay files and will move onto
 go-qrdb's exported atomic-write helper once it ships, same as every other
 file write in this repository; they do not become datastore entities.
 
@@ -654,7 +654,7 @@ seal-strategy-protected KV (`go-xkey/docs/seal/architecture.md`), which several
 services (`SealService`, `OIDCService`) already route through when a barrier
 is open, falling back to a plaintext file only when no barrier was ever
 initialized on the host (`go-xkey/docs/seal/architecture.md`'s "sealed-blob
-store" section, and the `device_barrier_shared.go` #42 ruling for the Noise
+store" section, and the `device_barrier_shared.go` #42 decision for the Noise
 pairing key in `devices.yaml`). `go-xkey/cmd/xkey/cmd/device_enroll.go`'s
 agent mTLS enrollment material is a further pre-reach exception of its own:
 it is the credential xkey needs to reach the remote server at all, so it

@@ -38,7 +38,7 @@ only carry the coarser `users:update` for both), and gated
 `POST /api/v1/passwords/access-mode` on `passwords:write` to match gRPC's
 `PasswordStoreSetAccessMode` and MCP's `password.setAccessMode` (it used to
 be session-authenticated on REST with no RBAC permission at all — closed by
-the owner's 2026-09-29 ruling that the password vault is not a login
+the decision that the password vault is not a login
 feature). No exceptions remain allowlisted in the consistency golden.
 
 ## User lifecycle — REST

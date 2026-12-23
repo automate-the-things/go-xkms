@@ -98,3 +98,11 @@ SHA-384, a StartupLocality event, post-code and separator events) and replay
 is checked against hand-computed values. Every malformed-log rule has a case.
 Run with `make test-pkg`-style invocations or
 `go test ./pkg/attestation/evidence/`.
+
+## device-security-event-evidence
+
+The detail behind the `device-security-event-evidence` row of [SPEC.md](../SPEC.md); the design is [architecture.md](architecture.md#device-security-event-record).
+
+- EAT registers no security-event claim, so the submodule's claim key is go-xkms's own until one is registered.
+- A CMW wrapper (RFC 9999 §3.1, §3.3) adds no protection of its own (§8.1).
+- Once a UCCS leaves the Secure Channel it is unprotected data, and when it is forwarded it counts as originating at the forwarder (RFC 9781 §4).

@@ -246,7 +246,7 @@ exclusivity entirely, exactly the case a verifier most needs to tell apart.
 `types.AttestLevel` (`pkg/types`, alongside `KeyOrigin`) is that second axis:
 `AttestLevelHardware`, `AttestLevelSoftware`, or `AttestLevelUnattested`. It
 is the one vocabulary shared with go-quicbaas's `AttestLevel`
-(go-quicbaas#379) — the ownership ruling on #220 put xkms in charge of the
+(go-quicbaas#379) — the ownership decision on #220 put xkms in charge of the
 spelling, so a composed node never translates between two enumerations that
 mean the same fact.
 

@@ -151,3 +151,14 @@ profile (draft-aaron-acme-profiles).
 | `pkg/acme/linter/linter_test.go` | The `SVID` admission excludes only the URI-SAN lints |
 | `pkg/acme/server/handlers/order_svid_test.go` | `x509-svid` through ACME: directory profile, an SVID with the tenant URI and OU[0] signed by the tenant CA, each refusal above, finalize CSR and lost-CA refusals |
 | `pkg/acme/admin/tenant_ca_trust_domain_test.go` | Tenant root and intermediate CAs carry the tenant as their permitted URI domain, refuse another tenant's SPIFFE ID, and refuse a non-trust-domain or cluster-trust-domain tenant ID |
+
+## Tenant isolation rules
+
+- A tenant ID is a trust-domain name: lowercase letters, digits, `.`, `-` and `_`.
+- A compromised tenant CA stays inside its own tenant.
+- A tenant CA's URI constraint excludes the tenant's subdomains.
+- Alpha has no migration: a tenant CA created before the URI constraint was added carries none.
+
+### Planned: calls between tenants
+
+A call from one tenant to another needs explicit SPIFFE federation. go-xkms has no federation support yet.

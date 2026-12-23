@@ -6,7 +6,7 @@
 
 An infrastructure decision — which host a listener binds, which port, what
 address is advertised — must come from configuration, never from a literal in
-the code. The company ruling of 2026-08-26 (handbook
+the code. The company convention (handbook
 `software/conventions/configuration.md` §3) makes every such value settable
 through the configuration file, the environment and command-line flags,
 resolved by viper under one precedence order, with a literal allowed only as
@@ -80,7 +80,7 @@ contest to resolve.
 ## Rejected alternatives
 
 - **A mutation-guard test around the literal.** Detecting a reintroduced
-  literal is a fence, not a fix; the ruling requires the configuration path
+  literal is a fence, not a fix; the convention requires the configuration path
   to be correct.
 - **`BindPFlag`.** A bound flag's zero value is indistinguishable from unset,
   so `--host ""` could not be expressed. `Changed()` semantics can.

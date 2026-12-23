@@ -124,7 +124,7 @@ a `dice` record without one was never anchored in a registry and its finalize is
 DiceTcbInfo — hardware, software, or unreported
 ([architecture.md](architecture.md#the-root-of-trust-is-hardware-or-software-and-the-chain-says-which)) —
 and is persisted with it too (`entities.DeviceAttestation.RootType`, stored as
-its number: 0 unreported, 1 hardware, 2 software). Under CA m452 it is read
+its number: 0 unreported, 1 hardware, 2 software). It is read
 only from the certificates on the path that verified to a configured trusted
 root, so a raw DeviceIDKey record, whose leaf no root authenticates, reports
 unreported; only the DeviceIDCertificate path reports hardware or software. A

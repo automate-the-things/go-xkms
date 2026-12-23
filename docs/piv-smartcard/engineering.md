@@ -109,7 +109,7 @@ type PIVAttestLevelReporter interface {
 `types.ErrUnknownAttestLevel` on an unrecognized value, JSON/YAML tags
 `attest_level`). `types.KeyAttributes.AttestLevel` sits next to `KeyOrigin`
 on the same struct — see [`architecture.md`](architecture.md) for why they
-are siblings, not one field, and #220 for the ownership ruling that put xkms
+are siblings, not one field, and #220 for the ownership decision that put xkms
 in charge of this vocabulary for go-quicbaas#379 as well.
 
 `rest.PIVLoginOptions.RecordedLevel` (`pkg/api/rest`) is the resolver the PIV

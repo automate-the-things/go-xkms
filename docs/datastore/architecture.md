@@ -288,8 +288,8 @@ backend name anymore — there is nothing left to switch on. An invalid
   engineering.md's "Genuinely pre-datastore material" section.
 - **It does not absorb secrets whose job is to leave the server as a file**
   (`--output` exports, ACME client cert/key deploy to a web-server path, the
-  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323,
-  2026-09-30 ruling. See engineering.md's "Secrets that intentionally leave
+  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323.
+  See engineering.md's "Secrets that intentionally leave
   the server" section.
 - **The SDK/library composition path (`pkg/xkms/register_*.go`,
   `pkg/xkms/auto.go`) is unified onto the same shared datastore as of

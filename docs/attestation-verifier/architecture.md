@@ -111,7 +111,7 @@ lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
   `NewVerifier` option (`verifier.go:79`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
-  certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
+  certificate revocation status list. `VerifyAndroidAttestation`
   refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:175`)
   and checks every certificate of the presented and the verified chain, the
   pool anchor included (`purpose.go:213`); a listed certificate fails with
@@ -149,7 +149,7 @@ hardware-held device key against an `AndroidDeviceTrust`, which holds the
 roots, an `android.ApplicationMatcher` and the `Revocation` status list
 source. It also moved out of xkey in go-xkms#1548. A trust without a
 `Revocation` source is refused with `ErrNoRevocationSource`
-(`android_device.go:86`, ruling 180). In order it calls:
+(`android_device.go:86`). In order it calls:
 
 - `ParseDERChain` (`android_device.go:124`);
 - `android.VerifyKeyAttestation` with `android.DeviceVerifyOptions`
@@ -412,7 +412,7 @@ v0.49.0-alpha, which predates the move).
 A tenant's images and signed CoRIM verify under its release key,
 `appraisal.ReleaseSigningKeyID` (`"release-signing"`,
 `pkg/attestation/appraisal/signing_keys.go:31`), unless a binding names
-another tenant key for the repository (#1697, owner ruling 134). The
+another tenant key for the repository (#1697). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
@@ -478,7 +478,7 @@ A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
 publishes each verdict (docs/SPEC.md:81). The composing product runs the
 engine in process; no transport serves a verdict verb. A remote re-attest
-verb is withheld pending a scope ruling, and reading stored verdicts back
+verb is withheld pending a scope decision, and reading stored verdicts back
 is a library call.
 
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)

@@ -677,8 +677,8 @@ under version 2, and both signatures verify against their own version.
 **Sign.** `SignOTAImage` signs with the current version. The hash is
 SHA-256, and with `DataIsDigest` the data is already the image's SHA-256
 digest (`ota_image_keys.go:114-121`). The response's `KeyVersion` names the
-version that signed (`:98-99`). The signature is the OTA_AUTH encoding of
-ruling 136: RFC 9053 §2.1 fixed-width `r || s`
+version that signed (`:98-99`). The signature is the OTA_AUTH encoding:
+RFC 9053 §2.1 fixed-width `r || s`
 ([rfc-9053.txt](../references/rfc-9053.txt)), each integer big-endian and
 left-padded with zeros to the curve's byte width, so 64 bytes for ES256. The
 trusted-firmware 328P and 32U4 boards carry no DER parser. `SignOTAImage`

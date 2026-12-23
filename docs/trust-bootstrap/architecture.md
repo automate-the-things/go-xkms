@@ -200,7 +200,7 @@ before it, the Noise bootstrap sent a bare Noise message 1. Upstream lists
 "strip the header and speak the old wire" among the downgrade attacks it
 deliberately defends against, so there is no silent fallback and an
 un-upgraded peer is refused. Adding a shim here to accept the old wire would
-reintroduce exactly the downgrade upstream closed. Owner-ruled: clean
+reintroduce exactly the downgrade upstream closed. Decided: clean
 integration, both bootstrap ends move together.
 
 ## Reporting the listener's own identity is a separate, reversed-trust capability (go-xkms#632)
