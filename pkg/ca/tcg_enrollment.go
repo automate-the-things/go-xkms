@@ -243,10 +243,6 @@ type pendingEnrollment struct {
 	// buffer: a caller reusing that buffer after Begin returns cannot
 	// change the EK the issued AK certificate names (#3523).
 	akEK *verifiedEK
-
-	// ekDigest is the SHA-256 of the SubjectPublicKeyInfo of the EK a
-	// pending EK activation (BeginEKActivation) challenged.
-	ekDigest [sha256.Size]byte
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
