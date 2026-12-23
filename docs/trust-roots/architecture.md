@@ -16,15 +16,18 @@ The store is xkey's truststore, moved with its history to
 `pkg/attestation/truststore`, and persisted through go-qrdb's DAO layer
 (`go-qrdb/sdk/go` only).
 
-- **Purpose taxonomy** (`types.go:22-58`): `general`, `tpm-manufacturer`,
+- **Purpose taxonomy** (`types.go:22-64`): `general`, `tpm-manufacturer`,
   `android-hardware`, `user-ca`, `bootstrap-ca`, `idevid-issuer`,
-  `image-signer`, and `synced`, the quarantine.
-- **Classification** (`ClassifyCertificate`, `classify.go:61`) files a
+  `image-signer`, `vm-vendor`, and `synced`, the quarantine.
+- **Classification** (`ClassifyCertificate`, `classify.go:62`) files a
   certificate the caller did not classify. `android-hardware` is granted only to
   a certificate byte-identical to the embedded Google root (`config.go:31`),
-  never on issuer names or extensions a minter controls.
+  never on issuer names or extensions a minter controls. `vm-vendor`
+  (`isVMVendorRoot`, `classify.go:115`) is a self-signed CA named as AMD's ARK
+  or Intel's SGX Root CA, tested before the TPM manufacturer names so that the
+  Intel root never files as `tpm-manufacturer`.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
-  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:83`), and
+  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:90`), and
   `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:365-367`).
 - **Persistence** is `DAOStore` (`dao_store.go:41`) over the `trust_roots`
   database, entity type `trust_certs` (`dao_store.go:31`, `:34`). The entity ID
@@ -33,9 +36,10 @@ The store is xkey's truststore, moved with its history to
   `removed` rather than erasing it, so a root an operator removed is not
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
-  recorded `config_seeded` (`entity.go`); adopting a root already held does so
-  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:277`),
-  which ends with `ErrConfigSeedConflict` instead of spinning. Both fields are
+  recorded `config_seeded` (`entity.go`); the seed commits all its records in
+  one guarded batch against the records it read (`SeedConfig`), retried a
+  bounded number of times, ending with `ErrConfigSeedConflict` instead of
+  spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
 - **Verbs**: list, get, import, quarantine and remove, served by
   `XKMSService` (`pkg/xkms/servicer_trust_roots.go`) on every transport. See
@@ -105,16 +109,60 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
 | go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
+| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:95` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:121`) |
 
 Not readers of this store:
 
 - **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:74-78`) build a
   file truststore from the CA's own `trust-anchors` configuration.
-- **VM attestation** reading the store is that row's work; it is outstanding.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them. A root removed from the store is a tombstone it no longer
-lists, so only quarantine withdraws an endorsement.
+only withdraws them (`platformRootSnapshot` in `dao_store.go`, read through
+`rootsnapshot.Read`). The appraiser
+judges only by a store that reads its quarantine, removals and list positions
+as one snapshot; a store that answers them apart fails the appraisal, since a
+root moving between quarantine and removal on every read would be missed by
+each pair of reads. A root is withdrawn when:
+
+- the `tpm-manufacturer` list drops it; only a
+  newer list of that purpose restores it. A list of another purpose (for
+  example `image-signer`) neither withdraws nor restores a root for this
+  judgement: an authority's list speaks for its own purpose;
+- it is quarantined (a `synced` record or a root of the quarantine list),
+  whatever list carries it: a list grant never lifts a quarantine, only the
+  operator does;
+- it is removed (a tombstone) or dropped by the quarantine list, and the
+  current `tpm-manufacturer` list does not carry it.
+
+A quarantine is never refused: it withdraws the root by its fingerprint from
+every purpose, the roots a held list of any purpose carries included, so the
+list's grant does not keep a quarantined root anchoring. The removal of a
+quarantined root a held list of any purpose carries is refused (a failed
+precondition, `errRootListManaged`): its tombstone would not withdraw a root
+a list carries, so the removal would lift the quarantine and give the list's
+grant back. The
+snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
+only, the lists its withdrawals are judged by.
+
+The snapshot reads the lists again after the individual records and repeats
+the whole read when a list was applied in between, so an older list is never
+paired with a newer removal. A held list one of whose roots no longer parses
+cannot be replaced (storage-read error), and the quarantine read fails when a
+quarantined record's certificate no longer parses.
+
+`RemovedFingerprints` stays store-wide: it reports every signed list's
+withdrawals, whatever the purpose, and the tombstones of roots the
+`tpm-manufacturer` list does not carry, so a caller holding its own copy of a
+root learns it was withdrawn. A list of another purpose carrying a removed
+root never hides its tombstone: that list speaks for its own purpose only.
+Each service the composed stores are wired into appraises against its own
+trust-root store.
+
+An appraisal with no store wired fails with store-unavailable rather than
+reading no withdrawals; once a composed appraiser is served, it reads only the
+service's store and never falls back to the store first composed. Writes to the store (add, reclassify, remove, seed,
+list apply) hold one store-wide write guard, so an ownership check and a
+racing list apply cannot interleave.
 
 The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every

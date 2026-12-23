@@ -158,7 +158,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
@@ -261,21 +261,25 @@ jobs:
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
+            suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
           - shard: 2
-            suites: integration-test-pkcs11-module integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+            suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
           - shard: 3
-            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
+            suites: integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
           - shard: 4
-            suites: integration-test-challenges
+            suites: integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
           - shard: 5
-            suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+            suites: integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
           - shard: 6
-            suites: integration-test-cli integration-test-api-ssh
+            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
           - shard: 7
-            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
+            suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+          - shard: 9
+            suites: integration-test-cli
+          - shard: 10
+            suites: integration-test-kubernetes
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
@@ -404,41 +408,6 @@ jobs:
         if: always()
         run: make devcontainer-clean IT_PROJECT="$IT_PROJECT"
 
-  # xkey/pkg/pkcs11's unit suite, on the nightly cadence rather than on every
-  # PR (#147). It is pure Go over the IPC transport and needs nothing from the
-  # host, but it is the one xkey unit package expensive enough to argue about:
-  # 92 CPU-s (268 under -race) for 34 tests, 37% of the cost of the module's
-  # whole dark set and 1.7x the other forty packages combined. ci.yml's "xkey
-  # unit suites" step names it as excluded and points here, so the package is
-  # still executed by a gate, just not by the one on the PR path.
-  #
-  # -tags codec_json for the same reason as ci.yml's xkey steps: the
-  # DAO-backed tests fail on "codec json is not supported in this build"
-  # without it, which is a failure of the invocation and not of the code.
-  xkey-pkcs11-unit:
-    name: xkey pkcs11 unit tests
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: ${{ runner.environment != 'self-hosted' }}
-
-      # Same cgo deps ci.yml's nested-module-test job installs, for the same
-      # reason: libicu-dev and libusb-1.0-0-dev are unconditional deps of the
-      # xkey module graph once CGO_ENABLED is 1, which -race requires.
-      - name: Install cgo dependencies
-        run: sudo .github/scripts/apt-deps.sh libicu-dev libusb-1.0-0-dev
-
-      - name: xkey pkcs11 unit suite
-        working-directory: xkey
-        run: go test -race -tags codec_json -count=1 -timeout 30m ./pkg/pkcs11/...
-
   # v1.13: the reusable scans.yml (the nightly security scan and its ONE
   # `security` issue). A called workflow sees this run's event and ref, so
   # its own main-only guards hold. CUSTOMIZE (go-xkms): scans.yml has no
@@ -457,7 +426,7 @@ jobs:
   # never on a pull request.
   failure-issue:
     name: Failure issue
-    needs: [trivy, integration-test, xkey-pkcs11-unit, scans]
+    needs: [trivy, integration-test, scans]
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write

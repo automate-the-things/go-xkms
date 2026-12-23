@@ -82,6 +82,21 @@ type (
 	// envelopes.
 	ImageTimestamper = image.Timestamper
 
+	// ImageTransparencyLog receives every signed attestation before its
+	// push (ImageSignerConfig.TransparencyLog; nil means no append). No
+	// appender ships yet: it waits for SPEC row transparency-log (#1601).
+	ImageTransparencyLog = image.TransparencyLog
+
+	// ImageKMSSigner is a crypto.Signer whose go-xkms backend vouches for
+	// the store holding its key (KMSKey); an ImageSigner signs only with
+	// one whose store is a TPM, PKCS#11 or cloud KMS (IsImageKMSStore), and
+	// signs through the backend's own signer. KMSKey returns a type internal
+	// to go-xkms, so only go-xkms's own signers implement it: the backend
+	// signers and XKMSSigner, whose Key names a KMS store only over the
+	// SDK's own transports (see XKMSSigner.KMSKey). A signer written outside
+	// go-xkms cannot sign images.
+	ImageKMSSigner = image.KMSSigner
+
 	// ImageTimestampInfo is a verified RFC 3161 timestamp.
 	ImageTimestampInfo = image.TimestampInfo
 
@@ -118,6 +133,10 @@ var (
 	// NewImageSigner returns an ImageSigner for an ImageSignerConfig.
 	NewImageSigner = image.NewSigner
 
+	// IsImageKMSStore reports whether an ImageSigner signs with a key of
+	// the store: TPM, PKCS#11 or a cloud KMS.
+	IsImageKMSStore = image.IsKMSStore
+
 	// NewRepositoryImageSigner returns an ImageSigner that signs with the
 	// repository's key (the release key by default) when the config sets
 	// no signer.
@@ -151,6 +170,7 @@ var (
 	ErrImageInvalidDigest             = image.ErrInvalidDigest
 	ErrImageDigestRequired            = image.ErrDigestRequired
 	ErrImageSignerRequired            = image.ErrSignerRequired
+	ErrImageSoftwareKey               = image.ErrSoftwareKey
 	ErrImageRepositoryRequired        = image.ErrRepositoryRequired
 	ErrImageCertificateRequired       = image.ErrCertificateRequired
 	ErrImageRegistryRequired          = image.ErrRegistryRequired
@@ -163,6 +183,7 @@ var (
 	ErrImageCSRFailed                 = image.ErrCSRFailed
 	ErrImageCertificateRequestFailed  = image.ErrCertificateRequestFailed
 	ErrImageSigningFailed             = image.ErrSigningFailed
+	ErrImageTransparencyLogFailed     = image.ErrTransparencyLogFailed
 	ErrImageEncodingFailed            = image.ErrEncodingFailed
 	ErrImageRegistryRequest           = image.ErrRegistryRequest
 	ErrImageRegistryUnavailable       = image.ErrRegistryUnavailable

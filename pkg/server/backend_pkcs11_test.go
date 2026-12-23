@@ -110,3 +110,14 @@ func TestInitPKCS11Backend_EmptyPinMeansNotConfigured(t *testing.T) {
 	assert.False(t, errors.As(err, &refErr),
 		"an unconfigured PIN must never surface as an unresolved reference")
 }
+
+// configurePINPolicyPKCS11 gives cfg an enabled PKCS#11 backend whose PIN
+// the backend-PIN policy acts on.
+func configurePINPolicyPKCS11(cfg *config.Config, pin *types.SecretValue) {
+	cfg.Backends.PKCS11 = &config.PKCS11Config{
+		Enabled: true,
+		Library: "/usr/lib/softhsm/libsofthsm2.so",
+		Token:   "test",
+		Pin:     pin,
+	}
+}

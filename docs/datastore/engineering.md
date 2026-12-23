@@ -211,10 +211,26 @@ mode; `datastore.Open` binds its own embedded node's `ServiceContext` the
 same way. In remote mode the dialed client already runs as xkms's own mTLS
 identity.
 
-A request-scoped call keeps the request's identity: the REST host's refresh
-store, user resolver and WebAuthn user lookups run on the request's context
-and are never bound to the principal, so the principal cannot widen what a
-caller can do. A feature DAO is xkms persisting what it has already
+A request-scoped call keeps the request's identity unless the embedder binds
+it. A REST host that sets `HostConfig.ServiceCallContext` binds more than the
+refresh: the system relying party's WebAuthn user calls run on it, and so do
+a tenant relying party's when the host has no `CeremonyUserService`. A host
+without `ServiceCallContext` keeps the request's context for those WebAuthn
+lookups. A session refresh has two binders (`TokenIssuerParams`):
+`StoreCallContext` for the refresh records, which are system-owned storage,
+and `UserCallContext` for the re-check of the token's user, bound to the
+tenant on the refresh token, never the request's. The user binder wraps the
+whole lookup, a tenant's own user client included; tenant admission runs on
+the request's context. The record binder never reads a user. xkmsd binds the
+re-check to the embedded node's service context in the token's tenant; on a
+remote go-qrdb it has no binder and refuses every refresh with
+`rest.ErrRefreshUserBinderRequired`. A REST host takes
+`HostConfig.UserCallContext`, which binds only the refresh re-check, else its
+`ServiceCallContext` with the token's tenant; a host that wants only the
+re-check bound sets `UserCallContext` and leaves `ServiceCallContext` unset.
+With neither, with or without a qrdb client, every refresh is refused with
+`rest.ErrRefreshUserBinderRequired`; it never falls back to the request's
+context. A feature DAO is xkms persisting what it has already
 authorized, exactly as the storage backend is, so it runs bound. `Node.ServiceContext` on a node built without the option
 returns `qrdbnode.ErrNoServicePrincipal`.
 
@@ -624,7 +640,7 @@ file write in this repository; they do not become datastore entities.
 
 | What | Where | Who reads the file |
 |---|---|---|
-| `--output` exports (a Shamir share, a CA/key/cert PEM, a decrypted key) | `cmd/xkmsctl/{init,ca,cert,key,platform}.go`, `xkey/cmd/xkey/cmd/{share,ca,seal_store}.go`, `xkey/pkg/gui/services/key_service.go` | The operator who explicitly asked for the file with `--output`; the datastore already holds the canonical copy (where one exists) |
+| `--output` exports (a Shamir share, a CA/key/cert PEM, a decrypted key) | `cmd/xkmsctl/{init,ca,cert,key,platform}.go`, `go-xkey/cmd/xkey/cmd/{share,ca,seal_store}.go`, `go-xkey/pkg/gui/services/key_service.go` | The operator who explicitly asked for the file with `--output`; the datastore already holds the canonical copy (where one exists) |
 | ACME client certificate/key deploy | `pkg/acme/client/service/deploy.go` | A third-party web server (nginx, Apache, ...) that `TLSConfig.Certificates` or an equivalent loads certificates from a filesystem path, not from xkms |
 | First-boot administrator credential | `pkg/server/firstboot.go` `PersistAdminCredential` | The bootstrap operator, by the same generate-and-distribute contract qrdbd uses: once issued, the private key is handed over and must not also persist server-side — a server that retained a copy of the admin's own authentication key would defeat the credential's purpose. (This item is also genuinely pre-datastore in the timing sense documented above: `xkmsd init` persists it before `xkmsd run` ever opens the datastore for API traffic.) |
 
@@ -634,12 +650,12 @@ client; see `CLAUDE.md`'s SDK boundary) and, where it talks to one, it is the
 *remote* `xkmsd` server's datastore, reached over the wire — not a local
 store xkey could write "internal state" into unilaterally. xkey's own
 offline-capable analogue is `pkg/gui/services.BarrierService`'s local,
-seal-strategy-protected KV (`xkey/docs/seal/architecture.md`), which several
+seal-strategy-protected KV (`go-xkey/docs/seal/architecture.md`), which several
 services (`SealService`, `OIDCService`) already route through when a barrier
 is open, falling back to a plaintext file only when no barrier was ever
-initialized on the host (`xkey/docs/seal/architecture.md`'s "sealed-blob
+initialized on the host (`go-xkey/docs/seal/architecture.md`'s "sealed-blob
 store" section, and the `device_barrier_shared.go` #42 ruling for the Noise
-pairing key in `devices.yaml`). `xkey/cmd/xkey/cmd/device_enroll.go`'s
+pairing key in `devices.yaml`). `go-xkey/cmd/xkey/cmd/device_enroll.go`'s
 agent mTLS enrollment material is a further pre-reach exception of its own:
 it is the credential xkey needs to reach the remote server at all, so it
 cannot itself live behind that server's datastore.
@@ -735,7 +751,7 @@ datastore an `xkmsd`-hosted deployment uses without importing `pkg/config`/
 `pkg/datastore` directly, and feeds `AutoConfig.Datastore` from
 `DatastoreStorage(ds.DAOFactory())`.
 
-xkey's `initLocalKeyStore` (`xkey/pkg/gui/app.go`) sources every backend's
+xkey's `initLocalKeyStore` (`go-xkey/pkg/gui/app.go`) sources every backend's
 key storage from the same barrier-backed `storage.Backend`
 (`barrierService.GetBackend()`, under `"keys/"`) every other xkey subsystem
 already used (oath, FIDO2, static-password, trust store, OIDC, shares,
@@ -749,7 +765,7 @@ otherwise — never a dataDir file path either way, so there is no
 unencrypted-on-disk fallback anywhere in this function.
 
 The `xkey fido2` CLI's software backend under `--storage barrier`
-(`createFIDO2XKMSSoftwareKeyBackend`, `xkey/cmd/xkey/cmd/fido2.go`) opens
+(`createFIDO2XKMSSoftwareKeyBackend`, `go-xkey/cmd/xkey/cmd/fido2.go`) opens
 the SAME barrier via `openBarrierBackend` (`barrier_store.go`) — the one
 low-level unseal every barrier-aware CLI command shares (`oath`, `backup`,
 `device oath-sync`, `xkey fido2 ... --storage barrier` itself for its

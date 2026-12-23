@@ -121,4 +121,4 @@ public (`pkg/api/rest/routes.go:124-128`).
 - [api-specifications.md](./api-specifications.md)
 - [host-embedding](../host-embedding/engineering.md)
 - [Build toggles](../crypto-backends/engineering.md#build-toggles)
-- [Getting started](../../xkey/docs/usage/getting-started.md)
+- [Getting started](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md)

@@ -26,7 +26,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
@@ -86,13 +89,14 @@ func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 	return Deps{
 		Service:            svc,
 		Storage:            memoryStorage(t),
-		DAOs:               testutil.NewMemoryDAOFactory(),
+		DAOs:               daotestutil.NewGuardedMemoryDAOFactory(t),
 		BarrierRegistry:    hostdeps.NewBarrierRegistry(t),
 		TenantStores:       testutil.NewTenantStores(),
 		PIN:                hostdeps.NewPINBackend(t, "so-pin-123456", "user-pin-654321"),
 		PlatformSealer:     &PlatformSealer{Strategy: "passphrase", Sealer: hostdeps.NewSealer(t)},
 		CredentialStrategy: "barrier",
 		CA:                 hostdeps.NewCAConfig("Compose Test Root"),
+		CAUnloggedIssuance: true,
 		Leases:             leases,
 	}
 }
@@ -163,6 +167,29 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 	assert.NotNil(t, st.SSH, "SSH records persist through DAOs, not storage")
 }
 
+// TestWire_CryptoPolicyBuildFailureRefuses: a crypto-policy store that was
+// configured but failed to build leaves the service refusing policy reads
+// (and so every governed key verb) with ErrNotConfigured wrapping why, while
+// a feature left off for a missing dependency records no build fault: the
+// service refuses with the bare ErrNotConfigured, as with no store wired, and
+// never reads the missing store as an empty policy.
+func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
+	failed := hostdeps.NewService(t)
+	st := &Stores{Disabled: []error{&FeatureBuildError{Feature: FeatureCryptoPolicies, Err: errStorageDown}}}
+	st.Wire(failed)
+	_, _, err := failed.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorIs(t, err, errStorageDown)
+
+	storeless := hostdeps.NewService(t)
+	st = &Stores{Disabled: []error{&FeatureDisabledError{Feature: FeatureCryptoPolicies, Missing: "DAO factory"}}}
+	st.Wire(storeless)
+	op, tn, err := storeless.CryptoPolicies(context.Background())
+	assert.Equal(t, xkms.ErrNotConfigured, err, "a disabled feature is not a build fault")
+	assert.Nil(t, op)
+	assert.Nil(t, tn)
+}
+
 // TestBuildCA_ReloadsPersistedRoot proves a second CA over the same DAO
 // factory and storage loads the persisted root instead of minting a new one
 // (go-xkms#793).
@@ -173,6 +200,8 @@ func TestBuildCA_ReloadsPersistedRoot(t *testing.T) {
 		DAOs:            testutil.NewMemoryDAOFactory(),
 		Storage:         memoryStorage(t),
 		BackendForStore: backendForStore(svc),
+
+		UnloggedIssuance: true,
 	}
 	first, err := BuildCA(context.Background(), params)
 	require.NoError(t, err)
@@ -196,6 +225,8 @@ func TestBuildCA_StoresCertificatesInTheCADatabase(t *testing.T) {
 		DAOs:            daos,
 		Storage:         memoryStorage(t),
 		BackendForStore: backendForStore(hostdeps.NewService(t)),
+
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	root, err := trustedCA.CACertificate()
@@ -335,7 +366,7 @@ func TestBuilders_RejectNilDependencies(t *testing.T) {
 // feature's other dependency — the CA's for a CA configuration, the TPM policy
 // registry's for a TPM2 backend.
 func TestDatabases_FollowTheSuppliedDependencies(t *testing.T) {
-	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, appraisal.DatabaseName}
+	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	assert.Equal(t, always, Databases(Deps{}))
 	assert.Equal(t, append(always, certstore.DatabaseName), Databases(Deps{CA: hostdeps.NewCAConfig("Root")}))
 	assert.Equal(t, append(always, tpmpolicy.DatabaseName, tpmstore.DatabaseName), Databases(Deps{TPMBackend: &tpm2backend.Backend{}}))
@@ -471,7 +502,7 @@ func TestBuildKeyPolicyStore(t *testing.T) {
 }
 
 func TestBuildTrustRootStore(t *testing.T) {
-	store, err := BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	require.NotNil(t, store)
 
@@ -486,4 +517,21 @@ func TestBuildTrustRootStore(t *testing.T) {
 	assert.Equal(t, FeatureTrustRoots, buildErr.Feature)
 	var unavailable *dao.DatabaseUnavailableError
 	assert.ErrorAs(t, err, &unavailable)
+}
+
+func TestBuildDeviceRegistry(t *testing.T) {
+	reg, err := BuildDeviceRegistry(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NotNil(t, reg)
+
+	_, err = BuildDeviceRegistry(nil)
+	var nilDep *NilDependencyError
+	require.ErrorAs(t, err, &nilDep)
+	assert.Equal(t, FeatureDevices, nilDep.Feature)
+
+	_, err = BuildDeviceRegistry(dao.NewStoreFactory(nil))
+	var buildErr *FeatureBuildError
+	require.ErrorAs(t, err, &buildErr)
+	assert.Equal(t, FeatureDevices, buildErr.Feature)
+	assert.ErrorIs(t, err, devicereg.ErrInvalidConfig)
 }

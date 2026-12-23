@@ -16,6 +16,8 @@ package server
 import (
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // Sentinel errors for static conditions.
@@ -37,6 +39,10 @@ var (
 	// holds no datastore: users and credentials have nowhere to live.
 	ErrWebAuthnNoDatastore = errors.New("server: webauthn requires an initialized datastore")
 
+	// ErrWebAuthnNoTenantStores indicates a tenant relying party was asked
+	// for without the node's tenant store resolver its credentials live in.
+	ErrWebAuthnNoTenantStores = errors.New("server: tenant webauthn requires the tenant store resolver")
+
 	// ErrNoDatastore indicates a feature asked for its database before the
 	// server opened its datastore or after Shutdown closed it.
 	ErrNoDatastore = errors.New("server: the datastore is not open")
@@ -49,7 +55,9 @@ var (
 
 	// ErrQRDBNodeNotServing is returned by a certificate lookup made before
 	// the embedded qrdb node has completed boot (a sealed node, for example).
-	ErrQRDBNodeNotServing = errors.New("server: the embedded qrdb node has not completed boot")
+	// It is the shared node store's error (auth.NewNodeServiceUserStore),
+	// the same one a module host's certificate lookup returns.
+	ErrQRDBNodeNotServing = auth.ErrNodeUserServiceNotServing
 
 	// ErrBootstrapCABundleUnavailable is returned by the GET /v1/ca/bootstrap
 	// provider before Start has computed the CA bundle.
@@ -60,6 +68,14 @@ var (
 	ErrPINTPMUnavailable = errors.New("server: the tpm2 PIN strategy needs backends.tpm2 enabled")
 
 	ErrPhoneConfigNil = errors.New("server: phone backend configuration is not set")
+
+	// ErrBackendPINTPMCustody is matched by every *BackendPINTPMCustodyError.
+	ErrBackendPINTPMCustody = errors.New("server: the backend PIN cannot move into TPM custody")
+
+	// ErrBackendPINNodeKeyBeforeUnseal refuses a Raft transport key on the
+	// PKCS#11 token with a backend PIN strategy other than tpm2: the token
+	// opens before unseal, and only tpm2 releases the PIN then.
+	ErrBackendPINNodeKeyBeforeUnseal = errors.New("server: a Raft key on the PKCS#11 token needs the tpm2 backend PIN strategy")
 
 	// ErrPhoneDeviceRefused indicates the phone has no active device-registry
 	// record bound to its key (unpaired, revoked, or a different key), so
@@ -176,6 +192,27 @@ func (e *ErrAdaptiveRemoved) Error() string {
 }
 
 // ErrBackendInit represents a failure to initialize a specific backend.
+// BackendPINTPMCustodyError refuses a tpm2 backend PIN the server cannot
+// move into TPM custody (#2262): tpm2 is never reported while a copy of
+// the PIN outside the TPM recovers it. It matches ErrBackendPINTPMCustody.
+type BackendPINTPMCustodyError struct {
+	Field  string
+	Reason string
+	Err    error
+}
+
+func (e *BackendPINTPMCustodyError) Error() string {
+	msg := fmt.Sprintf("server: backend PIN %s cannot move into TPM custody: %s", e.Field, e.Reason)
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *BackendPINTPMCustodyError) Is(target error) bool { return target == ErrBackendPINTPMCustody }
+
+func (e *BackendPINTPMCustodyError) Unwrap() error { return e.Err }
+
 type ErrBackendInit struct {
 	Backend string
 	Err     error
@@ -209,7 +246,8 @@ type QRDBNodeError struct {
 	Err   error
 	// Resealed is set only for StageBootAfterSealedWindow: true when qrdb
 	// re-sealed the barrier on the boot-completion failure (go-qrdb
-	// v0.51.0-alpha's completeClusteredBoot calls SealWholeNode).
+	// v0.51.0-alpha's completeClusteredBoot calls SealWholeNode; since v0.59 the
+	// standalone boot re-seals too).
 	Resealed bool
 	// node is the opened qrdb node a boot-completion failure hands to ServeBootFailure.
 	node *ownedNode

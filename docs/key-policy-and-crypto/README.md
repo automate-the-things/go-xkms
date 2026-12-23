@@ -67,7 +67,7 @@ go-qrdb DAO entity (`pkg/keypolicy/store.go:57`).
 | SetKeyRotationPolicy | keys:rotate | `PUT /api/v1/keys/{id}/rotation-policy` | Sets the rotation interval and next rotation; with rotation required, the key is refused once that time passes (`servicer_keymgmt.go:380`). |
 | GetKeyRotationPolicy | keys:get | `GET /api/v1/keys/{id}/rotation-policy` | The rotation policy, nil when none (`servicer_keymgmt.go:431`). |
 | DeleteKeyRotationPolicy | keys:delete | `DELETE /api/v1/keys/{id}/rotation-policy` | Removes the rotation policy (`servicer_keymgmt.go:447`). |
-| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4 (`servicer_keymgmt.go:457`). |
+| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4; `rotate_at_percent` marks an `auto_rotate` key due for rotation (`servicer_keymgmt.go:457`). |
 | ClearKeySafety | keys:rotate | `DELETE /api/v1/keys/{id}/safety` | Removes the usage limits (`servicer_keymgmt.go:494`). |
 | SafetyCheck | keys:get | `GET /api/v1/safety/check` | The tenant's keys at or past their warning threshold (`servicer_keymgmt.go:518`). |
 | SafetyReport | keys:get | `GET /api/v1/safety/report` | Usage of every key with limits, with warning and critical counts (`servicer_keymgmt.go:539`). |
@@ -99,6 +99,54 @@ counts toward its usage limits. GetKey and AttestKey release no key material
 and stay readable for a revoked key. GetPublicKey falls back to the backend's
 signer or decrypter for a key whose private key never leaves its KMS
 (`pkg/xkms/servicer_keymgmt.go:161`).
+
+### Scheduled rotation
+
+A rotation policy with `auto_rotate` set asks xkmsd to rotate the key once its
+`next_rotation` time has passed, with no caller (`RunKeyRotation`,
+`pkg/xkms/servicer_key_rotation.go`). `auto_rotate` needs an enabled policy
+with an interval, and a key type that cannot be rotated is refused when the
+policy is set. A policy without `auto_rotate`, as every policy stored before
+the scheduler, is never rotated by it. A disabled, revoked or pending-deletion
+key is skipped. On several nodes a due key is rotated once. Each tick rotates
+at most 100 keys per tenant and leaves the rest to the next tick.
+
+A key with usage limits also rotates because of use (`kms-rotate-on-limit`).
+`rotate_at_percent`, set with the limits by `SetKeySafety`, is the usage
+percentage at which a key whose rotation policy sets `auto_rotate` is marked
+due; 0, the default, is the critical level (95). The encryption that crosses
+it sets `next_rotation` to now, once, in the same write that counts it; the
+next tick rotates the key, and its counters restart at the new version. No
+rotation runs inside the encryption. Until the tick the key encrypts up to its
+limit, then refuses encrypt and wrap; decrypt keeps working. With
+`rotation_required`, the key is refused at the time its schedule had set, not
+at the earlier time a use marked it due. A key without `auto_rotate` is not
+marked: its limit refuses it at 100%, as before. A host that embeds the
+service may set `SetOnSafetyLevel(func(key, level))`, called once for each
+rise of a key's level (`warning`, `critical`, `exceeded`) after the use is
+recorded, for metrics and alerts.
+
+A cloud KMS backend charges for each key version it keeps, so every scheduled
+rotation adds to the bill.
+
+`retain_versions` (with `auto_rotate` only; without it the policy is refused
+as unenforceable, and a negative value as invalid) keeps the newest N
+versions, counted back from the current one, enabled after each scheduled
+rotation. The enabled versions older than those are **disabled, never
+retired**: their key material is kept, and `EnableKeyVersion` makes them
+usable again. 0, the default, keeps every
+version. A disabled version can no longer decrypt or verify, so **rewrap or
+re-encrypt the data under a retained version before** you set
+`retain_versions`. A version you enable again stays enabled until the next
+scheduled rotation applies the policy. A manual `RotateKey` disables nothing.
+
+Every scheduled rotation, its failure, and the versions it disables are
+written to the audit log with the actor `scheduler`, the actions
+`keys:rotate:scheduled` and `keys:versions:retain`, and the key's tenant as
+`target_tenant`; a failure is recorded with the outcome `deny` and its error.
+The gauge `xkms_keys_rotation_overdue` is the number of due keys the last tick
+did not rotate: those whose rotation failed, and those past the per-tenant
+limit.
 
 ## Crypto utilities
 

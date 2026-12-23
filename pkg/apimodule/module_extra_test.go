@@ -21,69 +21,23 @@ import (
 	"testing/fstest"
 
 	"github.com/go-chi/chi/v5"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
-// TestModule_MCPToolPermissions proves every module MCP tool declares a
-// permission qrdb's MCP authorization path can enforce: a permission-mapped
-// method's tool carries its exact "resource:action" pair, and every other
-// method (public or handler-gated) carries the identity-gated sentinel —
-// never an empty permission, which the unified server's MCP registry would
-// otherwise have to interpret as default-deny or, worse, default-allow.
-func TestModule_MCPToolPermissions(t *testing.T) {
-	m, err := NewModule(func() *xkms.XKMSService { return nil })
-	require.NoError(t, err)
-
-	specs := xkmsmcp.ModuleMethods()
-	require.NotEmpty(t, specs, "the module MCP method table must not be empty")
-
-	perms := m.MCPToolPermissions()
-	require.Len(t, perms, len(specs), "one permission entry per distinct tool")
-
-	var sawPermissionMapped, sawIdentityGated bool
-	for _, spec := range specs {
-		perm, ok := perms[spec.Tool]
-		require.True(t, ok, "tool %q missing from MCPToolPermissions", spec.Tool)
-		assert.NotEmpty(t, string(perm), "tool %q must never carry an empty permission", spec.Tool)
-
-		if !spec.Public {
-			assert.Equal(t, spec.Permission, perm,
-				"tool %q must carry its exact resource:action pair", spec.Tool)
-			sawPermissionMapped = true
-			continue
-		}
-		assert.Equal(t, qrdbsdk.PermissionIdentityGated, perm,
-			"public/handler-gated tool %q must carry the identity-gated sentinel", spec.Tool)
-		sawIdentityGated = true
-	}
-	assert.True(t, sawPermissionMapped, "expected at least one permission-mapped tool in the fixture")
-	assert.True(t, sawIdentityGated, "expected at least one identity-gated tool in the fixture")
-}
-
-// TestModule_PublicGRPCMethods pins the exact set of KeystoreService RPCs
-// admitted into qrdb's unified-server gRPC interceptor without
-// authentication. xkms.proto leaves Health and Algorithms unannotated with
-// (qrdb.v1.permission), so a regression that drops an entry here silently
-// DEFAULT-DENYs that RPC instead of failing a test — the doc comment on
-// PublicGRPCMethods spells out exactly this failure mode.
+// TestModule_PublicGRPCMethods pins that no KeystoreService RPC is admitted
+// into qrdb's unified-server gRPC interceptor without authentication: every
+// RPC carries a (qrdb.v1.permission) option instead.
 func TestModule_PublicGRPCMethods(t *testing.T) {
 	m, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	got := m.PublicGRPCMethods()
-	want := []string{
-		"/xkms.v1.KeystoreService/Health",
-		"/xkms.v1.KeystoreService/Algorithms",
-	}
-	assert.Equal(t, want, got)
+	assert.Empty(t, m.PublicGRPCMethods(), "the keystore plane admits no unauthenticated RPC")
 }
 
 // TestModule_WithSessionOptionsAndPIVLogin_Plumbed proves WithSessionOptions

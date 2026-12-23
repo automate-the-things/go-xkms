@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
@@ -167,11 +168,16 @@ func (s *XKMSService) GetPublicKey(ctx context.Context, req *transport.GetPublic
 // GetKey for a non-extractable key.
 func versionPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
 	priv, err := b.GetKey(ctx, attrs)
+	// A cloud KMS provider returns no private key for a non-extractable key,
+	// which the composite backend reports as ErrPublicKeyExtraction: the
+	// public key is then read through the key's signer or decrypter, and a
+	// key neither reaches is still an error.
+	var noKey *ErrPublicKeyExtraction
+	if errors.As(err, &noKey) || (err == nil && priv == nil) {
+		return backendPublicKey(ctx, b, attrs)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if priv == nil {
-		return backendPublicKey(ctx, b, attrs)
 	}
 	return publicKeyOf(priv)
 }
@@ -517,6 +523,13 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	if err != nil {
 		return nil, err
 	}
+	// A key the scheduler could never rotate is refused now, not at every
+	// tick.
+	if req.Policy.AutoRotate {
+		if err := checkRotatable(k.representative()); err != nil {
+			return nil, err
+		}
+	}
 	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
 		next := req.Policy.NextRotation
 		if req.Policy.Enabled && next == 0 {
@@ -526,6 +539,8 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			Enabled:         req.Policy.Enabled,
 			IntervalSeconds: req.Policy.IntervalSeconds,
 			NextRotation:    next,
+			AutoRotate:      req.Policy.AutoRotate,
+			RetainVersions:  req.Policy.RetainVersions,
 		}
 		return nil
 	})
@@ -536,15 +551,18 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 }
 
 // checkRotationPolicy refuses a rotation policy the service cannot store or
-// enforce. Rotation happens through RotateKey: the service runs no rotation
-// scheduler and retires no versions by itself, so a policy asking for
-// either is refused rather than stored and ignored.
+// enforce. auto_rotate asks the rotation scheduler (RunKeyRotation) to rotate
+// the key once its next rotation time passes, so it needs an enabled policy.
+// retain_versions is applied only after a scheduled rotation, so without
+// auto_rotate it is refused rather than stored and ignored.
 func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 	switch {
-	case p.AutoRotate:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "auto_rotate", Reason: "the service runs no rotation scheduler; rotate with RotateKey"}
-	case p.RetainVersions != 0:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
+	case p.AutoRotate && !p.Enabled:
+		return &InvalidKeyPolicyError{Field: "auto_rotate", Reason: "automatic rotation needs an enabled policy"}
+	case p.RetainVersions < 0:
+		return &InvalidKeyPolicyError{Field: "retain_versions", Reason: "negative"}
+	case p.RetainVersions > 0 && !p.AutoRotate:
+		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "versions are disabled only after a scheduled rotation; set auto_rotate, or disable them with DisableKeyVersion"}
 	case p.IntervalSeconds < 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
 	case p.Enabled && p.IntervalSeconds == 0:
@@ -582,7 +600,10 @@ func (s *XKMSService) DeleteKeyRotationPolicy(ctx context.Context, req *transpor
 // the usage percentage it is reported at. NIST SP 800-38D §8.3 caps an
 // AES-GCM key at 2^32 invocations with random IVs, so a higher operation
 // limit is refused; RFC 8439 §4 bounds ChaCha20-Poly1305 far above any
-// practical limit. Setting limits starts counting from zero.
+// practical limit. Setting limits starts counting from zero. A key whose
+// rotation policy sets auto_rotate is marked due for the rotation scheduler
+// when its usage crosses RotateAtPercent (the critical level when 0), so it
+// rotates before the limit refuses it (keypolicy.Record.Crossed).
 func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySafetyRequest) (*transport.KeyManagementResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key safety request"}
@@ -592,6 +613,8 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, &InvalidKeyPolicyError{Field: "max_operations", Reason: "set max_operations, max_bytes or both"}
 	case req.WarningPercent < 0 || req.WarningPercent > 100:
 		return nil, &InvalidKeyPolicyError{Field: "warning_percent", Reason: "want 0 to 100"}
+	case req.RotateAtPercent < 0 || req.RotateAtPercent > 100:
+		return nil, &InvalidKeyPolicyError{Field: "rotate_at_percent", Reason: "want 0 to 100"}
 	}
 	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
@@ -605,7 +628,12 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, &InvalidKeyPolicyError{Field: "max_operations", Reason: "over the 2^32 AES-GCM invocations NIST SP 800-38D §8.3 allows"}
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		rec.Safety = &keypolicy.Safety{MaxOperations: req.MaxOperations, MaxBytes: req.MaxBytes, WarningPercent: req.WarningPercent}
+		rec.Safety = &keypolicy.Safety{
+			MaxOperations:   req.MaxOperations,
+			MaxBytes:        req.MaxBytes,
+			WarningPercent:  req.WarningPercent,
+			RotateAtPercent: req.RotateAtPercent,
+		}
 		rec.Usage.RestartSafety()
 		return nil
 	}); err != nil {
@@ -664,7 +692,8 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 // SafetyReport returns the usage of every key of the caller's tenant with
 // usage limits, and how many are at warning and critical. It only reads.
 // With a DEK status source wired, TotalDEKs counts the caller's live (not
-// retired) data-encryption keyring versions, kept by go-qrdb; a source error
+// retired) data-encryption keyring versions, kept by go-qrdb; a caller go-qrdb
+// denies dek:status gets the report with no DEKs, and any other source error
 // fails the report. DEKsAtWarning and DEKsAtCritical stay zero: the keyring
 // has no usage limits.
 func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyReportRequest) (*transport.SafetyReportResponse, error) {
@@ -689,7 +718,13 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 	}
 	if src := s.dekStatus.load(); src != nil {
 		status, err := src.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{})
-		if err != nil {
+		var denied *qrdbsdk.PermissionDeniedError
+		switch {
+		case errors.As(err, &denied):
+			// The caller may read its keys but not its keyring
+			// (go-qrdb grants dek:status to Operator and Admin).
+			return resp, nil
+		case err != nil:
 			return nil, fmt.Errorf("safety report: dek status: %w", err)
 		}
 		for _, v := range status.Versions {
@@ -969,6 +1004,8 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
 	if rec.Rotation != nil && rec.Rotation.Enabled {
 		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
+		rec.Rotation.SkippedUntil = 0
+		rec.Rotation.Deadline = 0
 	}
 }
 
@@ -985,6 +1022,208 @@ func versionCreatedAt(k *versionedKey, now time.Time) time.Time {
 		return now
 	}
 	return v.CreatedAt
+}
+
+// errRotationNotDue refuses a scheduled rotation of a key that is no longer
+// due when it is judged under the key's claim.
+var errRotationNotDue = errors.New("keystore: key rotation not due")
+
+// rotationDue reports whether rec asks the rotation scheduler to rotate its
+// key at now: an enabled key whose enabled policy sets auto_rotate and whose
+// next rotation time has passed, unless the scheduler skipped it and its
+// time to be judged again (SkippedUntil) has not come. A policy without
+// auto_rotate, as every
+// policy stored before the scheduler, is never rotated by it.
+func rotationDue(rec *keypolicy.Record, now time.Time) bool {
+	r := rec.Rotation
+	return r != nil && r.Enabled && r.AutoRotate && r.NextRotation <= now.Unix() && r.SkippedUntil <= now.Unix() &&
+		rec.EffectiveStatus() == keypolicy.StatusEnabled
+}
+
+// rotationBookkeepingOpen reports whether the bookkeeping of k's last
+// rotation is still to do: the usage counters, and with them the rotation
+// schedule, have not moved to the current version. keyRotated logs such a
+// failure and leaves it to the next use (admitKey); a key never used is
+// open only once it is past version 1, as admitKey judges it.
+func rotationBookkeepingOpen(rec *keypolicy.Record, k *versionedKey) bool {
+	counted := rec.Usage.Version
+	return counted < k.record.Current && (counted != 0 || k.record.Current > 1)
+}
+
+// settleRotation finishes the bookkeeping k's last rotation left open, then
+// reports whether k is due for a scheduled rotation at now. Without the
+// first step a rotation whose bookkeeping failed would leave the next
+// rotation time in the past, and every tick would rotate the key again.
+// keyRotated is safe to repeat: it moves nothing a use or another node has
+// already moved.
+// settleRotation finishes the bookkeeping k's last rotation left open, then
+// reports whether k is due for a scheduled rotation at now, with the policy
+// record it judged. Without the first step a rotation whose bookkeeping
+// failed would leave the next rotation time in the past, and every tick
+// would rotate the key again. keyRotated is safe to repeat: it moves
+// nothing a use or another node has already moved.
+func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now time.Time) (*keypolicy.Record, bool, error) {
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return nil, false, err
+	}
+	if rotationBookkeepingOpen(rec, k) {
+		if err := s.keyRotated(ctx, k); err != nil {
+			return nil, false, err
+		}
+		if rec, err = s.loadPolicyRecord(ctx, k); err != nil {
+			return nil, false, err
+		}
+	}
+	return rec, rotationDue(rec, now), nil
+}
+
+// rotateIfDue rotates keyID in tenant on backendName if its policy asks for a
+// scheduled rotation at now, and reports whether it did. It reads the key
+// again, finishes any open bookkeeping and judges the key; then rotateKey
+// judges it once more while it holds the key's claim, so a node that
+// rotated the key in between, here or elsewhere, is seen and the key is not
+// rotated twice for one due date.
+func (s *XKMSService) rotateIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (bool, error) {
+	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
+	return done.version != 0, err
+}
+
+// scheduledRotation is the outcome of one due key's scheduled rotation.
+type scheduledRotation struct {
+	// version is the version the rotation created, 0 when it rotated
+	// nothing.
+	version uint32
+
+	// disabled are the versions the rotation's policy no longer retains,
+	// disabled in the same write that committed version.
+	disabled []uint32
+
+	// skipped is the reason the key was skipped and not rotated (see
+	// RotateScopeKeys), "" when it was not.
+	skipped string
+}
+
+// skipScheduledRotation sets the time the scheduler judges k again, a due
+// key it skips, one interval from now, so the key is not judged on every
+// tick. Its next rotation time is left as it is: it is the deadline that
+// rotation_required enforces (keypolicy.Record), and a skip must not make
+// an overdue key usable again or move its deadline on (#3383). It reports
+// whether it set it: a key no longer due, skipped or rotated elsewhere, is
+// left as it is.
+func (s *XKMSService) skipScheduledRotation(ctx context.Context, k *versionedKey, now time.Time) (bool, error) {
+	_, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
+		if !rotationDue(rec, now) {
+			return errRotationNotDue
+		}
+		rec.Rotation.SkippedUntil = now.Unix() + rec.Rotation.IntervalSeconds
+		return nil
+	})
+	if errors.Is(err, errRotationNotDue) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// rotateVersionIfDue is rotateIfDue, returning the version the rotation
+// created and the versions it disabled. The versions beyond the policy's
+// retain_versions are disabled in the write that commits the new version,
+// by the policy the key was judged due under: the window is the one this
+// rotation made, whatever rotation follows, and it is never left half
+// applied.
+func (s *XKMSService) rotateVersionIfDue(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledRotation, error) {
+	var done scheduledRotation
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
+	if err != nil {
+		return done, err
+	}
+	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, recordTenant(tenant))
+	if err != nil {
+		return done, err
+	}
+	_, due, err := s.settleRotation(ctx, k, now)
+	if err != nil || !due {
+		return done, err
+	}
+	// A key another subsystem names exactly, or one with a certificate,
+	// which stays on the version it certifies, is skipped with the reason
+	// RotateScopeKeys gives: a new version would not be used, and retention
+	// could disable the version the certificate holds. The certificates are
+	// read before the rotation, so a failure to read them leaves the key
+	// unrotated.
+	reason, skip := pinnedKeyReason(b, keyID)
+	if !skip {
+		certified, err := certifiedKeys(ctx, b)
+		if err != nil {
+			return done, err
+		}
+		if _, ok := certified[keyID]; ok {
+			reason, skip = SkipReasonCertificate, true
+		}
+	}
+	if skip {
+		skipped, err := s.skipScheduledRotation(ctx, k, now)
+		if err != nil || !skipped {
+			return done, err
+		}
+		done.skipped = reason
+		return done, nil
+	}
+	// policy is the rotation policy the key was judged due under, while the
+	// rotation holds the key's claim; retain applies it to the record the
+	// rotation commits.
+	var policy *keypolicy.Rotation
+	when := func(ctx context.Context, k *versionedKey) error {
+		rec, due, err := s.settleRotation(ctx, k, now)
+		if err != nil {
+			return err
+		}
+		if !due {
+			return errRotationNotDue
+		}
+		policy = rec.Rotation
+		return nil
+	}
+	//
+	// The rotation and the versions it disables are audited before the
+	// write that commits them, and a failure to record either aborts the
+	// write: the change is made only once its audit is recorded, so no
+	// committed rotation or disable is left without one for a later tick
+	// that would see the moved schedule and nothing to retry (#3383). A
+	// write that then fails is recorded too: by rotateScheduled's failure
+	// event, or, when another rotation recorded first, by a failure event
+	// here.
+	gated := false
+	retain := func(rec *keyversion.Record, next uint32) error {
+		done.disabled = versionsBeyond(rec, policy, next)
+		for _, n := range done.disabled {
+			if _, err := rec.SetState(n, keyversion.StateDisabled); err != nil {
+				return err
+			}
+		}
+		if err := s.auditScheduledRotation(ctx, tenant, backendName, keyID, next, done.disabled); err != nil {
+			return err
+		}
+		gated = true
+		return nil
+	}
+	rotated, err := s.rotateKeyAmending(ctx, b, resolvedName, keyID, when, retain)
+	// Not due under the claim, a rotation elsewhere holding the claim or
+	// recording first, or a key disabled since it was judged: another node
+	// or a person has acted, which is not a failure of this one.
+	var conflict *keyversion.VersionConflictError
+	var unavailable *keypolicy.KeyUnavailableError
+	if errors.Is(err, errRotationNotDue) || errors.As(err, &conflict) || errors.As(err, &unavailable) {
+		if gated {
+			return scheduledRotation{}, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil)
+		}
+		return scheduledRotation{}, nil
+	}
+	if err != nil {
+		return scheduledRotation{}, err
+	}
+	done.version = rotated.version
+	return done, nil
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
@@ -1061,6 +1300,8 @@ func rotationPolicyOf(r *keypolicy.Rotation) *transport.RotationPolicy {
 		Enabled:         r.Enabled,
 		IntervalSeconds: r.IntervalSeconds,
 		NextRotation:    r.NextRotation,
+		AutoRotate:      r.AutoRotate,
+		RetainVersions:  r.RetainVersions,
 	}
 }
 

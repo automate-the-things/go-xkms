@@ -77,6 +77,8 @@ services:
     build:
       context: ../../../..
       dockerfile: test/integration/pkcs11/module/Dockerfile
+      secrets:
+        - apt_proxy
     image: go-xkms-pkcs11-test-pkcs11-test:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       xkms-server:
@@ -160,6 +162,8 @@ services:
     build:
       context: ../../../..
       dockerfile: test/integration/pkcs11/module/Dockerfile
+      secrets:
+        - apt_proxy
     image: go-xkms-pkcs11-test-pkcs11-compat-test:${XKMS_IMAGE_TAG:-latest}
     profiles:
       - compat

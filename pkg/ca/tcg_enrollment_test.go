@@ -50,7 +50,8 @@ var placeholderSignature = []byte{0xDE, 0xAD, 0xBE, 0xEF}
 func enrollmentTestCA(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	ca.initialized.Store(true)
 	return ca
@@ -60,7 +61,8 @@ func enrollmentTestCA(t *testing.T) *CA {
 func uninitializedEnrollmentTestCA(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	return ca
 }
@@ -526,11 +528,8 @@ func TestEnrollmentErrorWrapping(t *testing.T) {
 
 func TestTCGEnrollmentResult_Fields(t *testing.T) {
 	result := &TCGEnrollmentResult{
-		IAKCertDER:      []byte("iak-cert"),
-		IDevIDCertDER:   []byte("idevid-cert"),
-		CredentialBlob:  []byte("cred-blob"),
-		EncryptedSecret: []byte("enc-secret"),
-		PlainSecret:     []byte("plain-secret"),
+		IAKCertDER:    []byte("iak-cert"),
+		IDevIDCertDER: []byte("idevid-cert"),
 	}
 
 	if string(result.IAKCertDER) != "iak-cert" {
@@ -539,14 +538,20 @@ func TestTCGEnrollmentResult_Fields(t *testing.T) {
 	if string(result.IDevIDCertDER) != "idevid-cert" {
 		t.Errorf("IDevIDCertDER = %q, want %q", result.IDevIDCertDER, "idevid-cert")
 	}
-	if string(result.CredentialBlob) != "cred-blob" {
-		t.Errorf("CredentialBlob = %q, want %q", result.CredentialBlob, "cred-blob")
+
+	challenge := &TCGEnrollmentChallenge{
+		EnrollmentID:    "enrollment-id",
+		CredentialBlob:  []byte("cred-blob"),
+		EncryptedSecret: []byte("enc-secret"),
 	}
-	if string(result.EncryptedSecret) != "enc-secret" {
-		t.Errorf("EncryptedSecret = %q, want %q", result.EncryptedSecret, "enc-secret")
+	if challenge.EnrollmentID != "enrollment-id" {
+		t.Errorf("EnrollmentID = %q, want %q", challenge.EnrollmentID, "enrollment-id")
 	}
-	if string(result.PlainSecret) != "plain-secret" {
-		t.Errorf("PlainSecret = %q, want %q", result.PlainSecret, "plain-secret")
+	if string(challenge.CredentialBlob) != "cred-blob" {
+		t.Errorf("CredentialBlob = %q, want %q", challenge.CredentialBlob, "cred-blob")
+	}
+	if string(challenge.EncryptedSecret) != "enc-secret" {
+		t.Errorf("EncryptedSecret = %q, want %q", challenge.EncryptedSecret, "enc-secret")
 	}
 }
 
@@ -559,14 +564,13 @@ func TestTCGEnrollmentResult_NilFields(t *testing.T) {
 	if result.IDevIDCertDER != nil {
 		t.Error("IDevIDCertDER should be nil by default")
 	}
-	if result.CredentialBlob != nil {
+
+	challenge := &TCGEnrollmentChallenge{}
+	if challenge.CredentialBlob != nil {
 		t.Error("CredentialBlob should be nil by default")
 	}
-	if result.EncryptedSecret != nil {
+	if challenge.EncryptedSecret != nil {
 		t.Error("EncryptedSecret should be nil by default")
-	}
-	if result.PlainSecret != nil {
-		t.Error("PlainSecret should be nil by default")
 	}
 }
 

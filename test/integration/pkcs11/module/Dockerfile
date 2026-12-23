@@ -16,7 +16,10 @@ ENV GOTOOLCHAIN=auto
 ENV CGO_ENABLED=1
 
 # Install build dependencies
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     build-essential \
     gcc \
     g++ \
@@ -31,7 +34,6 @@ WORKDIR /build
 # Note: SDK directory must be copied before go mod download due to replace directive
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
 RUN go mod download || true
 
 # Copy source code
@@ -49,7 +51,10 @@ RUN mkdir -p /build/lib && \
 # tag mismatch with the ambiguous CKR_GENERAL_ERROR so PKCS#11 tamper could not
 # be classified as types.ErrSealedDataAuthentication (go-xkms#1418).
 FROM golang:1.27.5-bookworm AS softhsm
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     autoconf automake libtool libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
@@ -66,7 +71,10 @@ ENV CGO_ENABLED=1
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install test dependencies
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     # Build tools for CGO
     build-essential \
     gcc \
@@ -136,7 +144,6 @@ WORKDIR /app
 # Note: SDK directory must be copied before go mod download due to replace directive
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
 RUN go mod download || true
 
 # Copy test files and source

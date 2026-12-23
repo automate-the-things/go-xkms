@@ -27,7 +27,7 @@ Full verb and flag detail: [`../fido2-ctap2/cli.md`](../fido2-ctap2/cli.md).
 
 `xkey auth register` / `xkey auth login` run the same ceremonies with no browser
 and no human, which is how agents and CI authenticate. See
-[`../../xkey/docs/headless-webauthn/cli.md`](../../xkey/docs/headless-webauthn/cli.md).
+[`go-xkey/docs/headless-webauthn/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/headless-webauthn/cli.md).
 
 ## Logging in from `xkmsctl`
 
@@ -37,7 +37,7 @@ PIN set refuses it unless the request carries the PIN, resolved by
 `resolvePINInput` (`cmd/xkmsctl/pin_input.go:70-72,80-109`), in the same
 precedence order as the `xkey auth` verbs (`xkey`'s equivalent has no
 `--pin` flag; see
-[`../../xkey/docs/headless-webauthn/cli.md`](../../xkey/docs/headless-webauthn/cli.md)):
+[`go-xkey/docs/headless-webauthn/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/headless-webauthn/cli.md)):
 
 | Source | Precedence | Notes |
 |---|---|---|
