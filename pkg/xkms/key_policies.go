@@ -448,29 +448,47 @@ const (
 // denial.
 func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, sizes ...uint64) error {
 	if mode == meterLate {
-		store := s.keyPolicies.load()
-		if store == nil {
-			return nil
-		}
-		// The use's allow event was written under meterCheck. A late
-		// charge that is refused withholds the use's output, so the
-		// refusal is recorded as the use's final event: the trail never
-		// ends on an allow for a use whose result was not returned.
-		refuse := s.supersedeKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{{}}) }, nil)
-		charge := func(decision error) (bool, error) {
-			if decision != nil {
-				return false, refuse(decision)
-			}
-			return true, nil
-		}
-		level, err := s.admitKeyDecision(ctx, store, k, op, mode, charge, refuse, nil, sizes...)
-		// A late charge raises the level too; the host hears of it outside
-		// the key's lock.
-		s.reportSafetyLevel(k, level)
-		return err
+		return s.meterLateAt(ctx, k, op, 0, sizes...)
 	}
 	use := keyUse{}
 	return s.gateKeyMetered(ctx, k, op, mode, func() string { return keyUseVersions(k, []keyUse{use}) }, &use, nil, nil, sizes...)
+}
+
+// meterLateAt is the late AEAD charge of a use that ran on version (0: the
+// key's current version). The use's allow event was written under
+// meterCheck. A late charge that is refused withholds the use's output, so
+// the refusal is recorded as the use's final event: the trail never ends on
+// an allow for a use whose result was not returned. A key rotated since the
+// use ran is refused rather than charged: the counters are the current
+// version's, and the version that ran is no longer the one they count, so
+// charging them would bill the new version for the old one's invocation.
+// Both the refusal and the charge name the version that ran.
+func (s *XKMSService) meterLateAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, version uint32, sizes ...uint64) error {
+	store := s.keyPolicies.load()
+	if store == nil {
+		return nil
+	}
+	selected := func() string {
+		if version != 0 {
+			return keyVersionList(version)
+		}
+		return keyUseVersions(k, []keyUse{{}})
+	}
+	refuse := s.supersedeKeyUse(ctx, k, op, selected, nil)
+	charge := func(decision error) (bool, error) {
+		if decision == nil && version != 0 && k.record != nil && k.record.Current != version {
+			decision = &KeyVersionMissingError{KeyID: k.keyID, Version: version}
+		}
+		if decision != nil {
+			return false, refuse(decision)
+		}
+		return true, nil
+	}
+	level, err := s.admitKeyDecision(ctx, store, k, op, meterLate, charge, refuse, nil, sizes...)
+	// A late charge raises the level too; the host hears of it outside
+	// the key's lock.
+	s.reportSafetyLevel(k, level)
+	return err
 }
 
 // admitKeyAt is admitKey for a caller bound to one version of the key. A

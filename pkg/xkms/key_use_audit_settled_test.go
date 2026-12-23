@@ -206,3 +206,44 @@ func TestKeyUseAudit_RefusedLateAEADChargeEndsOnADenial(t *testing.T) {
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: assert.AnError})
 	require.ErrorIs(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, 1), assert.AnError)
 }
+
+// TestKeyUseAudit_LateAEADChargeAfterRotationIsRefused is finding 11 of the
+// Codex round-3 review on #2462: a late AEAD charge of an encryption that
+// ran on version 1, landing after the key was rotated to version 2, is
+// refused and recorded against version 1, never charged to version 2.
+func TestKeyUseAudit_LateAEADChargeAfterRotationIsRefused(t *testing.T) {
+	ctx := context.Background()
+	svc := keyManagementService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 10})
+	require.NoError(t, err)
+	k, err := svc.resolveKeyIn(ctx, "software", "aead")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterCheck, 1))
+	ran := k.record.Current
+	require.Equal(t, uint32(1), ran)
+	require.Equal(t, uint32(2), rotate(t, svc, "", "aead"))
+	rotated, _, err := svc.KeyPolicyStore().Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+	before := len(keyUseEvents(rec, "aead"))
+
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, svc.meterLateAt(ctx, k, keypolicy.OpEncrypt, ran, 1), &missing)
+	events := keyUseEvents(rec, "aead")[before:]
+	require.Len(t, events, 1, "the refused late charge is the use's final event")
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+	assert.Equal(t, "1", events[0].Details["version"], "the event names the version that encrypted")
+
+	after, _, err := svc.KeyPolicyStore().Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+	assert.Equal(t, rotated.Usage, after.Usage, "the new version is charged nothing for the old one's invocation")
+
+	// A late charge of the current version is still accepted silently.
+	k2, err := svc.resolveKeyIn(ctx, "software", "aead")
+	require.NoError(t, err)
+	require.NoError(t, svc.meterLateAt(ctx, k2, keypolicy.OpEncrypt, 2, 1))
+	require.Len(t, keyUseEvents(rec, "aead"), before+1)
+}

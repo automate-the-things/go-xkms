@@ -995,7 +995,7 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, err
 	}
 	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
-		if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, uint64(len(req.Plaintext))); err != nil {
+		if err := s.meterLateAt(ctx, k, keypolicy.OpEncrypt, cur.number, uint64(len(req.Plaintext))); err != nil {
 			return nil, err
 		}
 	}

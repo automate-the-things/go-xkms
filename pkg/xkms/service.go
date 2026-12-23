@@ -2251,6 +2251,8 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		sealed *types.EncryptedData
 		key    *versionedKey
 		mode   meterMode
+		// ranVersion is the version the gate selected, the one that encrypted.
+		ranVersion uint32
 	)
 	var cipherMode string
 	if opts != nil {
@@ -2269,6 +2271,10 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		if err != nil {
 			return &ErrOperationWrap{Sentinel: ErrEncryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
 		}
+		ranVersion = 1
+		if base, n, ok := keyversion.Parse(attrs.CN); ok && key != nil && base == key.keyID {
+			ranVersion = n
+		}
 		sealed, err = encrypter.Encrypt(data, opts)
 		return err
 	}, uint64(len(data)))
@@ -2280,7 +2286,9 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		if err != nil {
 			return nil, err
 		}
-		if err := svc.meterKeyUse(auth.WithLocalCaller(ctx), key, keypolicy.OpEncrypt, meterLate, uint64(len(data))); err != nil {
+		// The charge is of the version that encrypted, the one the gate
+		// selected; a rotation since then refuses it.
+		if err := svc.meterLateAt(auth.WithLocalCaller(ctx), key, keypolicy.OpEncrypt, ranVersion, uint64(len(data))); err != nil {
 			return nil, err
 		}
 	}
