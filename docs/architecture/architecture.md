@@ -35,20 +35,20 @@ Earlier documents in this directory were folded into feature folders
 ## Transports at a glance
 
 `xkmsd` binds every network listener on `server.host`
-(`ServerConfig`, `pkg/config/config.go:310`); each transport is switched on under
-`protocols:` (`config.go:351-358`). The shipped `configs/xkmsd.yaml` uses:
+(`ServerConfig`, `pkg/config/config.go:318`); each transport is switched on under
+`protocols:` (`ProtocolsConfig`, `config.go:359`). The shipped `configs/xkmsd.yaml` uses:
 
 | Transport | Port key | Shipped value | Notes |
 |---|---|---|---|
 | Unix socket | `unix.*` | — | On by default for local IPC |
 | REST (HTTP/1.1, HTTP/2) | `server.rest_port` | 8443 | |
-| QUIC (HTTP/3) | — | rest port | HTTP/3 is served on `rest_port` (`pkg/server/server.go:2433`) |
+| QUIC (HTTP/3) | — | rest port | HTTP/3 is served on `rest_port` (`pkg/server/server.go:3252`) |
 | gRPC | `server.grpc_port` | 9443 | |
-| MCP | `server.mcp_port` | 9444 (default `DefaultMCPPort`; the SDK dials `localhost:9444`) | Served by the embedded qrdb node (`pkg/server/qrdb_node.go:85-86`) |
+| MCP | `server.mcp_port` | 9444 (default `DefaultMCPPort`; the SDK dials `localhost:9444`) | Served by the embedded qrdb node (`pkg/server/qrdb_node.go:96`) |
 | Metrics | `metrics.port` | 9090 | Path `/metrics` |
 
 Health routes are public on REST: `/health`, `/health/live`,
-`/health/ready`, `/health/startup` (`pkg/api/rest/routes.go:124-128`).
+`/health/ready`, `/health/startup` (`pkg/api/rest/routes.go:155-159`).
 
 ## Repository layout
 
@@ -93,13 +93,13 @@ targets follow `test-<pkg>`, `integration-test-<pkg>`, `bench-<pkg>` and
 
 - Every transport converts its wire format and calls the one
   `transport.XKMSServicer` interface (`pkg/api/transport/servicer.go:36`).
-- `XKMSService` (`pkg/xkms/service.go:68`) implements it. Each capability
+- `XKMSService` (`pkg/xkms/service.go:85`) implements it. Each capability
   lives in its own `servicer_<capability>.go` file in `pkg/xkms`.
 - Subsystems that are built after the service are injected with setters, for
-  example `SetPINManager` (`service.go:259`) and `SetCA` (`service.go:371`).
+  example `SetPINManager` (`service.go:342`) and `SetCA` (`service.go:711`).
   A subsystem that was never set returns `ErrNotConfigured`
-  (`pkg/xkms/errors.go:337`).
-- `sdk.NewEmbedded(service)` (`sdk/go/xkms.go:250`) runs the SDK in-process
+  (`pkg/xkms/errors.go:387`).
+- `sdk.NewEmbedded(service)` (`sdk/go/xkms.go:251`) runs the SDK in-process
   against the same servicer, with no network hop.
 
 Barrier, bootstrap and the user model are consumed from go-qrdb; see
@@ -110,26 +110,26 @@ Barrier, bootstrap and the user model are consumed from go-qrdb; see
 
 A **backend** implements the full `xkms.Backend` contract
 (`pkg/xkms/keystore.go:39`). A **key provider** implements the narrower
-`types.KeyProvider` (`pkg/types/types.go:1826`) and is composed into a backend.
+`types.KeyProvider` (`pkg/types/types.go:1878`) and is composed into a backend.
 
 Backends are registered in `pkg/xkms/registry.go` (`RegisterBackend`,
-line 132; `RegisterBackendFactory`, line 198), with `register_<name>.go` files beside it; the cloud, Vault and PKCS#11
+line 128; `RegisterBackendFactory`, line 183), with `register_<name>.go` files beside it; the cloud, Vault and PKCS#11
 registrations carry the build tags below. The phone backend is not in the
 registry.
 
 | Backend | Package | Build tag | `SecurityLevel` |
 |---|---|---|---|
 | Software | `pkg/backend/software` | none | Low (`software.go:223`) |
-| TPM 2.0 | `pkg/backend/tpm2` | none | VeryHigh (`backend.go:270`) |
-| PKCS#11 | `pkg/backend/pkcs11` | `pkcs11` | High (`pkcs11.go:213`) |
-| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:581`) |
-| GCP KMS | `pkg/backend/gcpkms` | `gcpkms` | Medium (`gcpkms.go:255`) |
-| Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | Medium (`azurekv.go:330`) |
+| TPM 2.0 | `pkg/backend/tpm2` | none | VeryHigh (`backend.go:235`) |
+| PKCS#11 | `pkg/backend/pkcs11` | `pkcs11` | High (`pkcs11.go:236`) |
+| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:1281`) |
+| GCP KMS | `pkg/backend/gcpkms` | `gcpkms` | Medium (`gcpkms.go:276`) |
+| Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | Medium (`azurekv.go:333`) |
 | HashiCorp Vault | `pkg/backend/vault` | `vault` | Medium (`vault.go:175`) |
-| Phone | `pkg/backend/phone` | none | High (`backend.go:204`) |
+| Phone | `pkg/backend/phone` | none | High (`backend.go:232`) |
 
-`SecurityLevel` runs from 0 (Low) to 3 (VeryHigh) (`pkg/types/types.go:1583-1603`)
-and is read with `Capabilities.GetSecurityLevel()` (`types.go:1760`).
+`SecurityLevel` runs from 0 (Low) to 3 (VeryHigh) (`pkg/types/types.go:1605-1623`)
+and is read with `Capabilities.GetSecurityLevel()` (`types.go:1812`).
 
 Key providers live in `pkg/keyprovider`: `pkcs8`, `symmetric`, `quantum` and
 `frost`.
@@ -140,7 +140,7 @@ detail.
 ### Build toggles
 
 Every optional feature is compiled in by default. Pass `WITH_<X>=0` to drop
-it (Makefile lines 16-48): `WITH_PKCS8`, `WITH_TPM2`, `WITH_AWS_KMS`,
+it (Makefile lines 31-66): `WITH_PKCS8`, `WITH_TPM2`, `WITH_AWS_KMS`,
 `WITH_GCP_KMS`, `WITH_AZURE_KV`, `WITH_VAULT`, `WITH_PKCS11`, `WITH_FROST`,
 and the object-storage toggles `WITH_AWS_S3`, `WITH_MINIO`,
 `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER`, `WITH_AZURE_ARCHIVE`.
