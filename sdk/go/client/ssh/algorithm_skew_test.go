@@ -72,8 +72,8 @@ func algorithmIgnoringSigners(t *testing.T) map[string]gossh.Signer {
 	})
 
 	ms := newFakeMCPServer(t)
-	ms.ok("ssh.keys.export", map[string]interface{}{"line": line, "algorithm": pub.Type()})
-	ms.ok("ssh.keys.sign", map[string]interface{}{"format": sig.Format, "blob": sig.Blob})
+	ms.ok("SSHExportPublic", map[string]interface{}{"line": line, "algorithm": pub.Type()})
+	ms.ok("SSHSign", map[string]interface{}{"format": sig.Format, "blob": sig.Blob})
 	mc := newMCPFixture(t, ms)
 
 	for name, c := range map[string]sdkssh.Client{"rest": rc, "grpc": gc, "mcp": mc} {
