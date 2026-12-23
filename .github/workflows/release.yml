@@ -766,7 +766,9 @@ jobs:
     name: Build Docker Server Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
     env:
       IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
       IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
@@ -1000,7 +1002,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1059,13 +1061,15 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   build-docker-cli:
     name: Build Docker CLI Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
     env:
       IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
       IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
@@ -1152,7 +1156,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1212,7 +1216,7 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   # Runs whenever the release exists, not only when every matrix leg went
   # green in THIS run (#447): it checks the release for the complete asset
