@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/veraison/swid"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
@@ -374,6 +376,35 @@ func TestComponents_EntryItCannotPlaceIsNotSkipped(t *testing.T) {
 	replay := &bootReplay{log: &evidence.EventLog{}, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{}}
 	if got := judgeComponents(manifest, crypto.SHA256, replay); got.Outcome != AppraisalAbsent || !strings.Contains(got.Reason, "neither a register") {
 		t.Fatalf("judgeComponents = %+v, want absent naming the key", got)
+	}
+}
+
+
+// A stored stage table is held to upload's digest rules in every bank at
+// appraisal: one written past PutReferenceValues with valid SHA-256 entries
+// and two SHA-384 digests for one measurement does not verify a SHA-256
+// quote, though its SHA-256 entries match the log.
+func TestComponents_StoredTableWithMalformedDigestInAnotherBank(t *testing.T) {
+	whole := variableData(10, []byte{1})
+	sum := sha256.Sum256(whole)
+	replay := func() *bootReplay { return variableReplay(evEFIVariableDriverConfig, sum[:], whole) }
+	valid := []refvalue.ReferenceValue{stageEntry("secure-boot", 7, 0, sum[:])}
+	if got := judgeComponents(&refvalue.Manifest{ReferenceValues: valid}, crypto.SHA256, replay()); got.Outcome != AppraisalPass {
+		t.Fatalf("judgeComponents of the well-formed table = %+v, want pass", got)
+	}
+	a, b := sha512.Sum384([]byte("a")), sha512.Sum384([]byte("b"))
+	for name, extra := range map[string][]refvalue.Digest{
+		"TwoOfOneHash": {{Algorithm: swid.Sha384, Value: a[:]}, {Algorithm: swid.Sha384, Value: b[:]}},
+		"WrongLength":  {{Algorithm: swid.Sha384, Value: []byte{1, 2, 3}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry := stageEntry("secure-boot", 7, 0, sum[:])
+			entry.Measurements[0].Digests = append(entry.Measurements[0].Digests, extra...)
+			manifest := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{entry}}
+			if got := judgeComponents(manifest, crypto.SHA256, replay()); got.Outcome != AppraisalAbsent {
+				t.Fatalf("judgeComponents = %+v, want absent: upload refuses this table", got)
+			}
+		})
 	}
 }
 
