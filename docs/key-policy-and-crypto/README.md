@@ -107,11 +107,13 @@ signer or decrypter for a key whose private key never leaves its KMS
 A rotation policy with `auto_rotate` set asks xkmsd to rotate the key once its
 `next_rotation` time has passed, with no caller (`RunKeyRotation`,
 `pkg/xkms/servicer_key_rotation.go`). `auto_rotate` needs an enabled policy
-with an interval, and a key type that cannot be rotated is refused when the
-policy is set. A policy without `auto_rotate`, as every policy stored before
+with an interval, and a key type that cannot be rotated, a key its consumers
+resolve by exact name (as the barrier's seal wrapping key) and a service
+without a key-version store are refused when the policy is set. A policy without `auto_rotate`, as every policy stored before
 the scheduler, is never rotated by it. A disabled, revoked or pending-deletion
-key is skipped. On several nodes a due key is rotated once. Each tick rotates
-at most 100 keys per tenant and leaves the rest to the next tick.
+key is skipped, and so is a key whose whole-key deletion is unresolved. On several nodes a due key is rotated once. Each tick rotates
+at most 100 keys per tenant, oldest due date first, and leaves the rest to the
+next tick.
 
 A key with usage limits also rotates because of use (`kms-rotate-on-limit`).
 `rotate_at_percent`, set with the limits by `SetKeySafety`, is the usage
