@@ -1,1 +1,0 @@
-- **`@go-xkms/sdk` keeps building:** a unit test now fails on any re-export from `./errors.js` of a name `errors.ts` does not define (#2935).

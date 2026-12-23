@@ -168,22 +168,44 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 }
 
 // mapSignCSRError maps a SignCSR refusal to its gRPC status: a malformed
-// request or SPIFFE kind is InvalidArgument, a SPIFFE kind the caller may not
-// issue is PermissionDenied, a foreign tenant reads as NotFound, and anything
+// request or SPIFFE kind, or a profile's refusal of the request, is
+// InvalidArgument, a SPIFFE kind the caller may not
+// issue or an AK profile (owner ruling 2026, #3140) is PermissionDenied, a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
 	var validation *xkms.ErrValidation
 	switch {
 	case errors.As(err, &validation):
 		return status.Error(codes.InvalidArgument, validationMessage(validation))
-	case errors.Is(err, xkms.ErrSPIFFEKindForbidden):
+	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), errors.Is(err, ca.ErrAKProfileRefused), isPublisherRefusal(err):
 		return status.Error(codes.PermissionDenied, err.Error())
-	case errors.Is(err, ca.ErrFleetAgentClaimRequested):
+	case errors.Is(err, ca.ErrFleetAgentClaimRequested), ca.IsProfileRefusal(err):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		return status.Error(codes.NotFound, err.Error())
 	}
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
+}
+
+// isPublisherRefusal reports whether err is the CA refusing the publisher
+// profile on a generic issuance path, a permanent policy refusal.
+func isPublisherRefusal(err error) bool {
+	return errors.Is(err, ca.ErrPublisherProfileRefused)
+}
+
+// mapIssueCertificateError maps an IssueCertificate failure to its gRPC
+// status: generic issuance refusing an AK profile is a permanent policy
+// refusal, PermissionDenied (owner ruling 2026, #3140); anything else is the
+// CA failure it always was.
+func mapIssueCertificateError(err error) error {
+	if errors.Is(err, ca.ErrAKProfileRefused) || isPublisherRefusal(err) {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	// A profile's refusal of the request is the caller's error (api.md).
+	if ca.IsProfileRefusal(err) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	return status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
 }
 
 // IssueCertificate issues a new certificate with the specified parameters.
@@ -215,7 +237,7 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		Algorithm:    req.GetAlgorithm(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
+		return nil, mapIssueCertificateError(err)
 	}
 
 	return &pb.IssueCertificateResponse{
@@ -224,6 +246,14 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		PrivateKeyPem:  resp.PrivateKeyPEM,
 		SerialNumber:   resp.SerialNumber,
 	}, nil
+}
+
+// validRevocationReason reports whether reason is one RFC 5280 §5.3.1
+// assigns. The CA refuses any other; the handler refuses it first, as the
+// caller's error, so it never reaches the client as an internal failure.
+// (A package-level helper: RevokeCertificate shadows the ca package.)
+func validRevocationReason(reason int) bool {
+	return ca.IsValidRevocationReason(reason)
 }
 
 // RevokeCertificate revokes a certificate by its serial number.
@@ -248,6 +278,9 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 
 	if _, err := parseCASerialHex(req.GetSerialNumber()); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	if !validRevocationReason(int(req.GetReason())) {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.GetReason())
 	}
 
 	resp, err := revoker.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{

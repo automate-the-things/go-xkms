@@ -32,6 +32,11 @@ var (
 	// ErrKeyIDRequired is returned by New without the name of the signing key.
 	ErrKeyIDRequired = errors.New("tokensigner: key name is required")
 
+	// ErrBackendRequired is returned by New when Config.Backend is empty and
+	// the key service does not resolve its default backend through the
+	// client's transport.
+	ErrBackendRequired = errors.New("tokensigner: key service backend is required")
+
 	// ErrMaxTokenLifetime is returned by New when the maximum token lifetime
 	// is not a whole number of seconds of at least MinTokenLifetime.
 	ErrMaxTokenLifetime = errors.New("tokensigner: maximum token lifetime out of bounds")
@@ -39,6 +44,11 @@ var (
 	// ErrAlgorithmUnsupported is returned when the key signs with an
 	// algorithm the API server does not accept for service-account tokens.
 	ErrAlgorithmUnsupported = errors.New("tokensigner: key algorithm is not accepted by the API server")
+
+	// ErrAlgorithmNotAllowed is returned by Sign when the operator or tenant
+	// cryptographic agility policy does not allow the current version's
+	// algorithm for service-account tokens.
+	ErrAlgorithmNotAllowed = errors.New("tokensigner: the algorithm policy does not allow the key's algorithm for service-account tokens")
 
 	// ErrNoCurrentVersion is returned when the key's current version is not
 	// enabled, so no version may sign.
@@ -56,6 +66,12 @@ var (
 	// does not report which version signed: the header could name the
 	// wrong key.
 	ErrSigningVersionUnreported = errors.New("tokensigner: the key service did not report the signing version")
+
+	// ErrSignatureMismatch is returned when a signature from the key service
+	// does not verify, as the header's algorithm, under the public key read
+	// with the version: the key was replaced under the same name and
+	// version, or it signs with a scheme its listing does not show.
+	ErrSignatureMismatch = errors.New("tokensigner: the signature does not verify under the published key")
 )
 
 // Error carries the gRPC status code the API server receives for err.

@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -64,8 +65,14 @@ var tcgNotAfter = func() time.Time {
 // the CA's TPM endorsement intermediate signs it, never the TLS issuer: a CA
 // without one refuses with ErrEndorsementIssuerNotConfigured.
 func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// The CA's endorsement issuer is held to its own chain's expiry, never
+	// to the selected TLS issuer's (#3413); a tenant signer has its own.
+	issuerCN := ""
+	if request == nil || request.Signer == nil {
+		issuerCN = ca.endorsementIssuerCN()
+	}
+	if err := ca.resumeAwaitingFor(ctx, true, issuerCN); err != nil {
+		return nil, err
 	}
 	if ekPubKey == nil {
 		return nil, ErrTCGInvalidPublicKey
@@ -85,6 +92,11 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
+
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
@@ -229,11 +241,25 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
 	return cert, nil
+}
+
+// endorsementIssuerCN is the common name of the configured TPM endorsement
+// issuer, "" when none is configured.
+func (ca *CA) endorsementIssuerCN() string {
+	if ca.config == nil {
+		return ""
+	}
+	for i := range ca.config.Identity {
+		if ca.config.Identity[i].IsEndorsementIssuer() {
+			return ca.config.Identity[i].Subject.CommonName
+		}
+	}
+	return ""
 }
 
 // validateEKTPMIdentity refuses an EK certificate request that does not name
@@ -306,6 +332,37 @@ func (ca *CA) IssueAKCertificate(_ context.Context, _ *CertificateRequest, _ cry
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
 func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+	return ca.issueAKCertificateNamingEK(ctx, request, pubKey, nil)
+}
+
+// verifiedEK is what an AK certificate records of the EK certificate the CA
+// verified for it: the TCG permanent identifier of that certificate. It is
+// computed when the EK is verified and owns its value, so nothing the
+// caller does with its input afterwards changes it.
+type verifiedEK struct {
+	// permanentID is the hex SHA-256 of the EK certificate's DER.
+	permanentID string
+}
+
+// newVerifiedEK records the EK certificate the CA has just verified; nil
+// records none.
+func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
+	if ekCert == nil {
+		return nil
+	}
+	digest := sha256.Sum256(ekCert.Raw)
+	return &verifiedEK{permanentID: hex.EncodeToString(digest[:])}
+}
+
+// issueAKCertificateNamingEK issues the AK certificate as
+// issueAKCertificate does and, when ek records the EK certificate the CA
+// verified for this AK, names it: an RFC 4043 permanentIdentifier otherName
+// whose value is the hex SHA-256 of the EK certificate under the
+// tcg-on-ekPermIdSha256 assigner. That assigner asserts the value is an EK
+// certificate digest, so it is written only for an EK the CA itself
+// verified, never from a caller-supplied identifier. An appraiser ties the
+// AK to that EK, and so reads the EK's root class, through it.
+func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
@@ -327,6 +384,11 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
+
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
@@ -353,6 +415,15 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
+	var otherNames []OtherName
+	if ek != nil {
+		permID, err := MarshalPermanentIdentifier(ek.permanentID, OIDTCGOnEKPermIdSha256)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrTCGMandatoryExtension, Detail: "EK permanent identifier", Cause: err}
+		}
+		otherNames = append(otherNames, OtherName{TypeID: OIDPermanentIdentifier, Value: permID})
+	}
+
 	cert, err := ca.issueTCGCertificate(ctx, signer, signingCert, &CertificateSpec{
 		Serial:             serial,
 		Subject:            akSubject,
@@ -363,13 +434,14 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 		Profile:            profile,
 		Request:            request,
 		SANS:               request.SANS,
+		OtherNames:         otherNames,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -541,6 +613,11 @@ func (ca *CA) SignTCGCSRIDevID(
 		return nil, nil, err
 	}
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, nil, err
+	}
+
 	// Generate IAK serial number
 	iakSerial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
@@ -641,10 +718,10 @@ func (ca *CA) SignTCGCSRIDevID(
 	// post-signing storage call (ca.go:1349). The two subjects differ (see
 	// iakSubject above), so the second store does not replace the first.
 	if ca.certStore != nil {
-		if storeErr := ca.certStore.StoreCertificate(iakCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, iakCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store iak: %v", storeErr)}
 		}
-		if storeErr := ca.certStore.StoreCertificate(idevidCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, idevidCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store idevid: %v", storeErr)}
 		}
 	}
@@ -673,6 +750,11 @@ func (ca *CA) resolveTCGSigner(ctx context.Context, request *CertificateRequest,
 	// by the TLS issuer: a CA without one refuses.
 	if purpose == tcgPurposeEndorsement {
 		return ca.resolveEndorsementSigner(ctx)
+	}
+
+	// The CA's own issuer is held to its offline chain's expiry (#3339).
+	if err := ca.resumeAwaitingFor(ctx, true, ""); err != nil {
+		return nil, nil, "", err
 	}
 
 	// Use internal CA signer
@@ -812,12 +894,25 @@ func (ca *CA) issueTCGCertificate(
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
-	if !ownSigner {
-		return cert, nil
-	}
 	tenantID := ""
 	if spec.Request != nil {
 		tenantID = spec.Request.TenantID
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned, whichever signer issued it: a certificate whose entry could
+	// not be written is refused.
+	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
+		return nil, err
+	}
+	if !ownSigner {
+		return cert, nil
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err
@@ -1012,7 +1107,7 @@ func (ca *CA) ImportEndorsementKeyCertificate(cert *x509.Certificate) error {
 			"cn", cert.Subject.CommonName)
 	}
 
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(context.Background(), cert); err != nil {
 		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("failed to store EK certificate: %v", err)}
 	}
 

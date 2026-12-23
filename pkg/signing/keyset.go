@@ -26,10 +26,13 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwk"
-	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// keyStatusEnabled is the listing's KeyStatus of a key whose versions may
+// sign and verify (keypolicy.StatusEnabled).
+const keyStatusEnabled = "enabled"
 
 // KeyVersionLister is the one read a key set needs: the ListKeyVersions verb
 // every transport client and the service itself serve.
@@ -62,11 +65,6 @@ type PublicKeySet struct {
 	// Key is the key's identifier as the service resolved it.
 	Key string
 
-	// Backend is the backend holding the key, as the service resolved it:
-	// the default backend when the lister was given none. A Sign of this key
-	// names it, as a transport that requires a backend refuses an empty one.
-	Backend string
-
 	// Current is the KeyID of the version Sign uses; empty when that version
 	// is not enabled.
 	Current string
@@ -98,23 +96,32 @@ func (e *KeyVersionError) Unwrap() error {
 	return e.Err
 }
 
-// VersionKeyID is the key identifier of version of key: "<key>/<version>".
-func VersionKeyID(key string, version uint32) string {
+// versionKeyID is the key identifier of version of key: "<key>/<version>".
+// Callers read it from PublishedKey.KeyID.
+func versionKeyID(key string, version uint32) string {
 	return key + "/" + strconv.FormatUint(uint64(version), 10)
 }
 
-// KeySet returns the public-key set of the key named keyID: every enabled
-// version with its key identifier, public key and JOSE algorithm. A disabled
-// or retired version is left out. An enabled version whose public key cannot
-// be read is an error, never left out: tokens it signed would fail to verify.
-func KeySet(ctx context.Context, versions KeyVersionLister, keyID string) (*PublicKeySet, error) {
+// KeySet returns the public-key set of the key named keyID in the backend
+// named backend -- the backend the key signs in, which every transport
+// needs to find the same key -- with every enabled version's key
+// identifier, public key and JOSE algorithm. A disabled or retired version
+// is left out, and so is every version of a key that is itself not enabled
+// (revoked, disabled or pending deletion): the service verifies nothing with
+// such a key, so the set is empty. An enabled version whose public key
+// cannot be read, or whose signing scheme has no JOSE algorithm for its key,
+// is an error, never left out: tokens it signed would fail to verify.
+func KeySet(ctx context.Context, versions KeyVersionLister, backend, keyID string) (*PublicKeySet, error) {
 	if versions == nil {
 		return nil, ErrKeyVersionListerRequired
+	}
+	if backend == "" {
+		return nil, ErrBackendRequired
 	}
 	if keyID == "" {
 		return nil, ErrKeyIDRequired
 	}
-	listed, err := versions.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{KeyID: keyID})
+	listed, err := versions.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: backend, KeyID: keyID})
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +129,16 @@ func KeySet(ctx context.Context, versions KeyVersionLister, keyID string) (*Publ
 	if name == "" {
 		name = keyID
 	}
-	set := &PublicKeySet{Key: name, Backend: listed.Backend, Keys: make([]PublishedKey, 0, len(listed.Versions))}
+	set := &PublicKeySet{Key: name, Keys: make([]PublishedKey, 0, len(listed.Versions))}
+	switch listed.KeyStatus {
+	case keyStatusEnabled:
+	case "":
+		// A listing that does not say whether the key is usable cannot
+		// show that a revoked key's versions are no longer trusted.
+		return nil, ErrKeyStatusMissing
+	default:
+		return set, nil
+	}
 	for _, v := range listed.Versions {
 		if v.State != transport.KeyVersionEnabled {
 			continue
@@ -155,21 +171,41 @@ func publish(key string, v transport.KeyVersionInfo) (PublishedKey, error) {
 	if err != nil {
 		return fail(fmt.Errorf("%w: %v", ErrPublicKeyUnreadable, err))
 	}
-	alg, err := joseAlgorithm(pub)
+	alg, err := joseAlgorithm(pub, v.SignatureAlgorithm)
 	if err != nil {
 		return fail(err)
 	}
-	if v.SignatureAlgorithm != "" {
-		if alg, err = schemeAlgorithm(v.SignatureAlgorithm, alg); err != nil {
-			return fail(err)
-		}
-	}
-	return PublishedKey{KeyID: VersionKeyID(key, v.Version), Version: v.Version, PublicKey: pub, Algorithm: alg}, nil
+	return PublishedKey{KeyID: versionKeyID(key, v.Version), Version: v.Version, PublicKey: pub, Algorithm: alg}, nil
 }
 
 // joseAlgorithm maps a public key to the JOSE signature algorithm it signs
 // with (RFC 7518 Section 3.1, RFC 8037 Section 3.1).
-func joseAlgorithm(pub crypto.PublicKey) (string, error) {
+func joseAlgorithm(pub crypto.PublicKey, scheme string) (string, error) {
+	if scheme != "" {
+		// The key fixes its scheme: the JOSE name is the registry's for that
+		// scheme, and the scheme must be one the key can sign with, as JOSE
+		// binds each ES* name to one curve.
+		alg, err := cryptoagility.ToRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, cryptoagility.Name(scheme))
+		if err != nil {
+			return "", fmt.Errorf("%w: signature algorithm %q: %v", ErrKeyAlgorithmUnsupported, scheme, err)
+		}
+		keyAlg, err := keyJOSEFamily(pub)
+		if err != nil {
+			return "", err
+		}
+		if !signsWith(keyAlg, alg) {
+			return "", fmt.Errorf("%w: %w: signature algorithm %q for a %T key", ErrKeyAlgorithmUnsupported, ErrSignatureSchemeMismatch, scheme, pub)
+		}
+		return alg, nil
+	}
+	// No recorded scheme: the signer takes it per operation, so the key's
+	// own default is published (RFC 7518 Section 3.1, RFC 8037 Section 3.1).
+	return keyJOSEFamily(pub)
+}
+
+// keyJOSEFamily returns the default JOSE algorithm of a public key: the one
+// ES* name of its curve, EdDSA, or RS256 for an RSA key.
+func keyJOSEFamily(pub crypto.PublicKey) (string, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		return "RS256", nil
@@ -189,52 +225,18 @@ func joseAlgorithm(pub crypto.PublicKey) (string, error) {
 	return "", fmt.Errorf("%w: %T", ErrKeyAlgorithmUnsupported, pub)
 }
 
-// signatureSchemes are the signature schemes a listed version may be bound
-// to that have a JOSE name, keyed by their crypto/x509 spelling, the form
-// the listing carries.
-var signatureSchemes = func() map[string]x509.SignatureAlgorithm {
-	out := make(map[string]x509.SignatureAlgorithm)
-	for _, a := range []x509.SignatureAlgorithm{
-		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
-		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
-		x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512,
-		x509.PureEd25519,
-	} {
-		out[a.String()] = a
-	}
-	return out
-}()
-
-// schemeAlgorithm returns the JOSE algorithm of a version bound to scheme,
-// given keyAlg, the algorithm its public key alone implies. An RSA key
-// signs with whichever padding and hash its scheme names (RS256, PS256 and
-// so on), which the public key cannot tell. An elliptic-curve key keeps its
-// curve's algorithm (RFC 7518 Section 3.4 ties each ES algorithm to one
-// curve), as does an Ed25519 key; for both the scheme need only be of the
-// key's family. A scheme with no JOSE name, or of another family, is an
-// error: publishing the key under the wrong algorithm would make every
-// token it signs fail to verify.
-func schemeAlgorithm(scheme, keyAlg string) (string, error) {
-	a, ok := signatureSchemes[scheme]
-	if !ok {
-		return "", fmt.Errorf("%w: signature scheme %q", ErrKeyAlgorithmUnsupported, scheme)
-	}
-	alg, err := jwt.AlgorithmFromKeyAttributes(&types.KeyAttributes{SignatureAlgorithm: a})
-	if err != nil {
-		return "", fmt.Errorf("%w: signature scheme %q", ErrKeyAlgorithmUnsupported, scheme)
-	}
-	family := func(s string) string { return s[:2] }
-	switch family(keyAlg) {
-	case "RS":
-		if f := family(alg); f == "RS" || f == "PS" {
-			return alg, nil
+// signsWith reports whether a key whose default JOSE algorithm is keyAlg
+// can sign under the JOSE algorithm alg: an RSA key under any RS* or PS*
+// name, an ECDSA or EdDSA key only under its own.
+func signsWith(keyAlg, alg string) bool {
+	if keyAlg == "RS256" {
+		switch alg {
+		case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512":
+			return true
 		}
-	case "ES", "Ed":
-		if family(alg) == family(keyAlg) {
-			return keyAlg, nil
-		}
+		return false
 	}
-	return "", fmt.Errorf("%w: scheme %s on a %s key", ErrSignatureSchemeMismatch, scheme, keyAlg)
+	return keyAlg == alg
 }
 
 // JWKS returns the set as a JSON Web Key Set: one public signing JWK per

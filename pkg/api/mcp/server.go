@@ -387,13 +387,15 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.generatePIVCSR":       handlePermission(qrdbsdk.PermissionPIVUse, (*Server).handleGeneratePIVCSR),
 
 	// Certificate authority -- pkg/api/grpc/service_ca.go.
-	"xkms.ca.bundle":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCABundle),
-	"xkms.ca.certificate": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCACertificate),
-	"xkms.ca.sign-csr":    handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignCSR),
-	"xkms.ca.issue":       handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueCertificate),
-	"xkms.ca.revoke":      handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleRevokeCertificate),
-	"xkms.ca.crl":         handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGenerateCRL),
-	"xkms.ca.is-revoked":  handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
+	"xkms.ca.bundle":           handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCABundle),
+	"xkms.ca.certificate":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCACertificate),
+	"xkms.ca.sign-csr":         handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignCSR),
+	"xkms.ca.issue":            handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueCertificate),
+	"xkms.ca.revoke":           handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleRevokeCertificate),
+	"xkms.ca.crl":              handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGenerateCRL),
+	"xkms.ca.offline-requests": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleOfflineSigningRequests),
+	"xkms.ca.offline-import":   handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleImportIssuedCA),
+	"xkms.ca.is-revoked":       handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
 	"xkms.ca.tcg.issue-ek": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
@@ -531,6 +533,11 @@ var rpcMethods = map[string]rpcMethod{
 	"trust.root.import":     handle(auth.ResourceTrustRoots, auth.ActionImport, (*Server).handleTrustRootImport),
 	"trust.root.quarantine": handle(auth.ResourceTrustRoots, auth.ActionUpdate, (*Server).handleTrustRootQuarantine),
 	"trust.root.remove":     handle(auth.ResourceTrustRoots, auth.ActionDelete, (*Server).handleTrustRootRemove),
+
+	// Crypto policies (pkg/cryptoagility/policystore), matching the
+	// gRPC/REST/Unix CryptoPolicy* handlers.
+	"crypto.policy.get": handle(auth.ResourceCryptoPolicy, auth.ActionGet, (*Server).handleCryptoPolicyGet),
+	"crypto.policy.set": handle(auth.ResourceCryptoPolicy, auth.ActionUpdate, (*Server).handleCryptoPolicySet),
 
 	// Server-side OIDC credentials (pkg/oidc/credential) --
 	// pkg/auth.ResourceOIDCCredentials, an xkms-owned resource family scoped

@@ -14,12 +14,16 @@
 package keyrelease
 
 import (
+	"crypto"
+	_ "crypto/sha256" // registers SHA-256 for the quote carrier
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash"
 	"math"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 // Domain strings of the binding digests (section 3), ASCII with no
@@ -27,6 +31,8 @@ import (
 const (
 	bindingDomainRelease = "xkms-key-release-v1"
 	bindingDomainVTPM    = "xkms-vtpm-binding-v1"
+	// infoDomain labels the HPKE info, apart from the binding digests.
+	infoDomain = "xkms-key-release-info-v1"
 )
 
 // ReportDataSize is the size of the report-data field a confidential VM
@@ -39,7 +45,9 @@ const DefaultBindingHash = "SHA-512"
 
 // ErrNoAllowedAlgorithm is returned when no offered suite, or the binding
 // hash, is in the allowed set (section 10, decision step 6).
-var ErrNoAllowedAlgorithm = errors.New("keyrelease: no allowed algorithm")
+// It is the cryptographic agility package's error, so negotiation and
+// release report one name.
+var ErrNoAllowedAlgorithm = cryptoagility.ErrNoAllowedAlgorithm
 
 // bindingHashes are the binding hashes this build computes, by their
 // canonical names (docs/crypto-agility/engineering.md).
@@ -95,10 +103,40 @@ func BindingDigest(p Params, nonce, spki []byte) ([]byte, error) {
 }
 
 // VTPMBindingDigest returns H("xkms-vtpm-binding-v1" ‖ P ‖ nonce ‖ spki),
-// the report data that binds a guest's vTPM attestation key (spki), padded
-// as BindingDigest is.
+// the binding digest of a vTPM attestation key (spki, DER
+// SubjectPublicKeyInfo), right-padded with zeros to ReportDataSize. It is
+// the one vTPM binding digest and the padded 64 bytes are its only form
+// (section 3). It has two carriers: SNP and TDX report data carry the 64
+// bytes; a host TPM's binding quote carries VTPMQuoteQualifyingData of
+// them.
 func VTPMBindingDigest(p Params, nonce, spki []byte) ([]byte, error) {
 	return bindingDigest(bindingDomainVTPM, p, nonce, spki)
+}
+
+// quotedBankHashes are the register bank hashes a TPM quote may select: those
+// pkg/attestation/evidence accepts (SHA-1 is not evidence of state).
+var quotedBankHashes = map[crypto.Hash]bool{
+	crypto.SHA256: true,
+	crypto.SHA384: true,
+	crypto.SHA512: true,
+}
+
+// VTPMQuoteQualifyingData returns the qualifying data a host TPM's binding
+// quote carries: the hash, with bank, the hash of the quoted register
+// bank, of the 64-byte VTPMBindingDigest. A TPM bounds qualifying data by
+// its largest digest, so the 64 bytes may not fit; their hash in the
+// quoted bank always does. A digest that is not ReportDataSize bytes is
+// refused, and a bank a quote may not select returns ErrNoAllowedAlgorithm.
+func VTPMQuoteQualifyingData(digest []byte, bank crypto.Hash) ([]byte, error) {
+	if !quotedBankHashes[bank] {
+		return nil, fmt.Errorf("%w: register bank %v", ErrNoAllowedAlgorithm, bank)
+	}
+	if len(digest) != ReportDataSize {
+		return nil, fmt.Errorf("keyrelease: vTPM binding digest is %d bytes, want %d", len(digest), ReportDataSize)
+	}
+	h := bank.New()
+	h.Write(digest)
+	return h.Sum(nil), nil
 }
 
 func bindingDigest(domain string, p Params, nonce, spki []byte) ([]byte, error) {
@@ -123,5 +161,26 @@ func bindingDigest(domain string, p Params, nonce, spki []byte) ([]byte, error) 
 	h.Write(spki)
 	out := make([]byte, ReportDataSize)
 	copy(out, h.Sum(nil))
+	return out, nil
+}
+
+// ErrInvalidInfo is returned by Info for a blank or over-long suite, result
+// identifier or key identifier.
+var ErrInvalidInfo = errors.New("keyrelease: invalid release info")
+
+// Info returns the HPKE info a release is sealed with (section 8):
+// "xkms-key-release-info-v1" ‖ suite ‖ resultID ‖ keyID, each name preceded by
+// its 16-bit big-endian length as in the parameters' encoding P, so no two
+// releases share an info. The domain string is ASCII with no terminator. A
+// release opened with another suite, result or key fails to decrypt.
+func Info(suite Suite, resultID, keyID string) ([]byte, error) {
+	out := []byte(infoDomain)
+	for _, f := range []struct{ what, v string }{{"suite", string(suite)}, {"result identifier", resultID}, {"key identifier", keyID}} {
+		if f.v == "" || len(f.v) > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: %s of %d bytes", ErrInvalidInfo, f.what, len(f.v))
+		}
+		out = binary.BigEndian.AppendUint16(out, uint16(len(f.v)))
+		out = append(out, f.v...)
+	}
 	return out, nil
 }

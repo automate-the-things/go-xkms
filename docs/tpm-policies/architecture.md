@@ -443,7 +443,11 @@ inside its own container.
     two modes: `server` (a command socket; swtpm initializes the TPM) or
     `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
     chardev connects to; QEMU initializes the TPM). Starting a running
-    instance in the other mode is refused with `ErrModeConflict`.
+    instance in the other mode is refused with `ErrModeConflict`. QEMU runs
+    as the instance's user, so a `qemu` start is refused with
+    `ErrSocketUnreachable` unless that user can search every directory from
+    `/` down to `<RunDir>/:instances`; a RunDir the manager creates is
+    0711.
   - State files and sockets are created 0600.
   - **Generations (named instances):** every exit of a named instance's
     process, a stop or a crash, parks the state directory and records the
@@ -453,11 +457,15 @@ inside its own container.
     file, synced, renamed, then the directory synced), authenticated by an HMAC-SHA256
     under a key derived from the instance's state key, which is sealed under
     `vtpm-state`. The instance ID stays held until that record is written,
-    and a start after a failed restart reports the failure. An exit whose
-    record could not be written leaves an `<id>.unrecorded` marker (kept in
-    memory if that write fails too), and every later start is refused with
-    `*StateMismatchError` (`Unrecorded`) until an operator resolves it.
-    `Close` waits for every stop in flight to release its instance. The
+    and a start after a failed restart reports the failure. Every start
+    durably writes an `<id>.unrecorded` marker before the state is handed
+    to swtpm, and refuses to start if it cannot. The marker is removed only
+    once the exit is recorded, so an exit whose record could not be written,
+    or a manager that died while the instance ran, leaves it (kept in memory
+    as well if it cannot be written again). Every later start is then
+    refused with `*StateMismatchError` (`Unrecorded`) until an operator
+    resolves it. `Close` waits for every stop in flight to release its
+    instance and reports that stop's failure. The
     digest
     refuses a link or other non-regular entry in the state directory and a
     state file over 16 MiB. Tenant vTPMs keep no record, so state written
@@ -500,11 +508,14 @@ inside its own container.
     contains `/`, `\`, `,` or `:`. `:` is new; `_instance-<name>` and
     `_generations` are ordinary tenant IDs again. At start the manager logs
     an error (`vTPM state directory collides`) naming every entry of the
-    state directory whose ID is now refused or that the old layout used
-    (`_generations`, `_instance-*`); move or remove those by hand, since the
-    manager cannot tell whose state they hold.
-  - Every tenant vTPM, not only named instances, runs with an environment
-    of `PATH` and `TZ` only.
+    state directory whose ID is now refused; move or remove those by hand,
+    since the manager cannot tell whose state they hold. An entry the old
+    layout used (`_generations`, `_instance-*`) is not named: it is read as
+    that tenant's state, so move any the old release left before a tenant
+    takes the ID.
+  - A named instance's swtpm runs with an environment of `PATH` and `TZ`
+    only; a tenant vTPM runs as the manager and inherits its environment,
+    as before.
   - `Start` on a supervised tenant whose restart failed returns that
     failure instead of reporting success.
   - Policy: a scope named `instance:<name>` is refused with
@@ -517,8 +528,12 @@ inside its own container.
     directory 0700, files 0600) and `<RunDir>/:instances/<name>` (0700,
     sockets 0600); records and markers live in the 0700
     `<StateDir>/:generations` (`<id>.json`, `<id>.uid`,
-    `<id>.unrecorded`); the manager lock is
-    `<StateDir>/:instances/:manager.lock` (0600).
+    `<id>.unrecorded`); the manager locks are
+    `<StateDir>/:instances/:manager.lock` and
+    `<RunDir>/:instances/:manager.lock` (0600). A second manager on either
+    directory is refused with `ErrManagerLocked`. Every named instance's
+    swtpm inherits both locks, so they stay held while it runs, also after
+    the manager that started it has exited.
 - **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
   SRK, the tenant's authority and the counter.
 - **Tests:**
@@ -631,8 +646,8 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
   (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
-- **Branch.** A branch is updated by name (`Policy.branch`,
-  `pkg/tpm2/policy/types.go:254`). Every branch has one: a create names it in
+- **Branch.** A branch is updated by name (`Policy.branchIndex`,
+  `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
@@ -656,7 +671,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:199`): the CoRIM's id, profile, signer
+  `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented and every policy
   re-signed at the new epoch, as for a re-capture (`reference.go:71-75`).
   A live re-capture (`UpdatePolicy`, `service.go:431`) drops every reference
