@@ -41,9 +41,9 @@ package auth
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
 // is go-qrdb's own. Every users:* and roles:* gate (REST, gRPC, MCP and the
 // ACME admin tenant routes) names qrdbsdk.PermissionUsers*/PermissionRoles*,
-// and every pin:* and piv:* gate (REST, gRPC and MCP) names
-// qrdbsdk.PermissionPIN*/PermissionPIV*, so this file declares no users,
-// roles, pin or piv resource.
+// and every pin:*, piv:* and ssh:* gate (REST, gRPC and MCP) names
+// qrdbsdk.PermissionPIN*/PermissionPIV*/PermissionSSH*, so this file
+// declares no users, roles, pin, piv or ssh resource.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
@@ -74,10 +74,10 @@ const (
 
 	// Vault resources. Each is its own qrdb resource family so a
 	// deployment can mint a role that reaches, for example, the SSH vault
-	// without also reaching the password vault. The pin:* and piv:* gates
-	// name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV* constants, so
-	// this file declares no pin or piv resource.
-	ResourceSSH       = "ssh"
+	// without also reaching the password vault. The pin:*, piv:* and ssh:*
+	// gates name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV*/
+	// PermissionSSH* constants, so this file declares no pin, piv or ssh
+	// resource; pkg/ssh/tenancy declares the xkms-owned ssh:service.
 	ResourcePasswords = "passwords"
 
 	// ResourceTenantBarrier is a single tenant's own barrier, distinct from
@@ -238,17 +238,8 @@ const (
 	ActionToken = "token"
 
 	// ActionWrite is the coarse mutating action of the resource families that
-	// do not model create/update separately (piv:write, ssh:write,
-	// passwords:write).
+	// do not model create/update separately (passwords:write).
 	ActionWrite = "write"
-
-	// ActionService is the explicit permission to address service-scoped
-	// objects (pkg/scope Service): workload-owned assets that no user owns,
-	// so owner == caller cannot authorize them (ssh:service). It is checked
-	// below the transport gate, in addition to the verb's own permission
-	// (ssh:read, ssh:write, ssh:delete). qrdb does not know the name; xkms
-	// owns it and declares its scope (pkg/apimodule/module_scopes.go).
-	ActionService = "service"
 
 	// ActionIssueService is the explicit permission to issue a certificate
 	// whose SPIFFE URI SAN names the svc (service) kind (certs:issue_service,
