@@ -208,6 +208,7 @@ go-xkms-$V.cdx.json.sig
 go-xkms-sdk-go-$V.cdx.json
 go-xkms-sdk-go-$V.cdx.json.sig" "$("$SCRIPT" sboms "$V" modules)"
 false_ "unknown SBOM scope refused" "$SCRIPT" sboms "$V" unknown
+eq "usage prints the whole header" "# every other root is a Gitea (uploads under RELEASE_API)." "$("$SCRIPT" sboms "$V" unknown 2>&1 | tail -n 1)"
 mapfile -t sbom_names <<<"$SBOMS"
 printf '%s\n' master > "$ASSETS/checksums.txt"
 for n in "${sbom_names[@]}"; do printf '%s\n' "$n" > "$ASSETS/$n"; done
