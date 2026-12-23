@@ -276,7 +276,6 @@ func TestComponents_BothBanks(t *testing.T) {
 	})
 }
 
-
 // u32 returns a pointer to v.
 func u32(v uint32) *uint32 { return &v }
 
