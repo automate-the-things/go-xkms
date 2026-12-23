@@ -15,8 +15,11 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -25,8 +28,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -132,6 +138,20 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 	return store, nil
 }
 
+// BuildCryptoPolicyStore builds the cryptographic agility policy store over
+// the policystore.DatabaseName database daos serves. The XKMSService it is
+// wired into (SetCryptoPolicyStore) serves it as the crypto_policy verbs.
+func BuildCryptoPolicyStore(daos *qrdbsdk.DAOFactory) (*policystore.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureCryptoPolicies, Dependency: "DAO factory"}
+	}
+	store, err := policystore.New(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureCryptoPolicies, Err: err}
+	}
+	return store, nil
+}
+
 // BuildDeviceRegistry builds the paired-device registry over the
 // devicereg.DatabaseName database daos serves. The XKMSService it is wired
 // into (SetDeviceRegistry) serves it as the device:* verbs.
@@ -153,8 +173,29 @@ func BuildDeviceRegistry(daos *qrdbsdk.DAOFactory) (*devicereg.Registry, error) 
 // issuer, when non-nil, signs the per-layer attestation results each
 // appraisal issues; nil issues none. Every result is kept in the same
 // database under its own identifier, and the latest result of each
-// attestation key is recorded beside it (appraisal.Results).
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer) (*appraisal.Appraiser, error) {
+// attestation key is recorded beside it (appraisal.Results). The platform
+// trust-root store svc serves (SetTrustRootStore), the store the trust-root
+// verbs and signed root lists act on, is resolved on each appraisal: a root
+// it quarantines, removes or a signed list withdraws chains no attestation
+// key, a store wired in place of another is the one read, and each
+// appraisal reports the list positions it judged by (docs/SPEC.md
+// trust-root-list-sync). While svc serves no trust-root store, or svc is
+// nil, an appraisal that reads the platform roots fails with
+// appraisal.ErrStoreUnavailable.
+//
+// extra are further appraisal options, applied after these: a host that
+// passes appraisal.WithPlatformRoots this way replaces the served store
+// above with its own, and a root that store has withdrawn anchors nothing
+// the Appraiser judges.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, extra ...appraisal.Option) (*appraisal.Appraiser, error) {
+	return buildAttestationAppraiser(daos, svc, issuer, nil, nil, extra...)
+}
+
+// buildAttestationAppraiser is BuildAttestationAppraiser whose appraiser
+// reads composed until Wire hands it to a service: Build passes the store
+// it composed, so its appraiser judges by that store, never by a store svc
+// served before.
+func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, issuer appraisal.ResultIssuer, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService], extra ...appraisal.Option) (*appraisal.Appraiser, error) {
 	if daos == nil {
 		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
@@ -172,17 +213,101 @@ func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	}
 	opts := []appraisal.Option{appraisal.WithResults(results)}
 	if svc != nil {
-		opts = append(opts, appraisal.WithSigningKeySource(svc))
+		// The tenant records' TPM endorsement intermediates, read at each
+		// appraisal: xkmsd and Build both compose through here, so an EK
+		// under a tenant intermediate classes by that record's current
+		// status, and one under a revoked intermediate gets no root class.
+		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {
 		opts = append(opts, appraisal.WithResultIssuer(issuer))
 	}
+	opts = append(opts, appraisal.WithPlatformRoots(appraiserPlatformRoots(svc, composed, served)))
+	opts = append(opts, extra...)
 	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
 }
+
+// appraiserPlatformRoots returns the platform trust-root store an appraiser
+// built over svc, composed and served reads. It is never nil: with neither
+// a service nor a composed store every read fails with
+// appraisal.ErrStoreUnavailable, so the appraiser never judges as though no
+// root were withdrawn.
+func appraiserPlatformRoots(svc *xkms.XKMSService, composed *truststore.DAOStore, served *atomic.Pointer[xkms.XKMSService]) truststore.PlatformRootLister {
+	return activeTrustRoots{svc: svc, composed: composed, served: served}
+}
+
+// activeTrustRoots is the platform trust-root store an appraisal judges by,
+// resolved on each read. Once Stores.Wire has handed the composed store to
+// a service (served), that service's store is the only one read: a store
+// wired in its place is read from the next appraisal on, and with none
+// wired every read fails with appraisal.ErrStoreUnavailable, never falling
+// back to the store first composed. Before that, composed is read, and
+// only without one (BuildAttestationAppraiser) the store svc serves. An appraiser that cannot read the store cannot tell
+// whether a root was withdrawn, so it never judges as though none was.
+type activeTrustRoots struct {
+	svc      *xkms.XKMSService
+	composed *truststore.DAOStore
+	served   *atomic.Pointer[xkms.XKMSService]
+}
+
+func (r activeTrustRoots) store() *truststore.DAOStore {
+	if r.served != nil {
+		if svc := r.served.Load(); svc != nil {
+			return svc.TrustRootStore()
+		}
+	}
+	// Build's appraiser judges by the store Build composed until Wire
+	// hands that store to a service: the store the service served before
+	// (a previous composition's) is never read in its place.
+	if r.composed != nil {
+		return r.composed
+	}
+	if r.svc != nil {
+		return r.svc.TrustRootStore()
+	}
+	return nil
+}
+
+// CertificatesByPurpose returns the active store's roots of purpose.
+func (r activeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	store := r.store()
+	if store == nil {
+		return nil, errTrustRootsUnwired
+	}
+	return store.CertificatesByPurpose(purpose)
+}
+
+// RemovedFingerprints returns the active store's removed fingerprints.
+func (r activeTrustRoots) RemovedFingerprints() ([]string, error) {
+	store := r.store()
+	if store == nil {
+		return nil, errTrustRootsUnwired
+	}
+	return store.RemovedFingerprints()
+}
+
+// PlatformRootSnapshot reads the active store once, so one appraisal judges
+// by one store.
+func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	store := r.store()
+	if store == nil {
+		return nil, nil, nil, errTrustRootsUnwired
+	}
+	snap, err := rootsnapshot.Read[truststore.RootListPosition](ctx, store)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return snap.Quarantined, snap.Removed, snap.Positions, nil
+}
+
+// errTrustRootsUnwired is the error of a read of activeTrustRoots while no
+// trust-root store is wired.
+var errTrustRootsUnwired = fmt.Errorf("platform trust-root store not wired: %w", appraisal.ErrStoreUnavailable)
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:
 // tenant-scoped entries go to the tenant's own go-qrdb store, which stores
@@ -297,6 +422,10 @@ type CAParams struct {
 	// AuditLogger records CA lifecycle events. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
 
+	// TransparencyLog receives the CA's cert-issued and revoked entries.
+	// Optional: nil appends nothing.
+	TransparencyLog tlog.Appender
+
 	// AdoptCertStore runs against the CA's certificate store after the CA is
 	// constructed and before it loads, so a caller can stage certificates
 	// the load must find (xkmsd's cluster-ACME first-node material).
@@ -305,7 +434,23 @@ type CAParams struct {
 
 	// Logger receives construction diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// IssuanceLog receives the cert-issued transparency log entry of every
+	// certificate the CA issues (ca.MultiIdentityParams.IssuanceLog).
+	// Exclusive with UnloggedIssuance. Optional.
+	IssuanceLog ca.IssuanceLog
+
+	// UnloggedIssuance is the CA's internal opt-out from the transparency
+	// log (ca.MultiIdentityParams.UnloggedIssuance), chosen by the caller,
+	// never from configuration. With neither it nor IssuanceLog the CA
+	// refuses to issue. Set, BuildCA warns on Logger that the CA issues
+	// without a log entry. Optional.
+	UnloggedIssuance bool
 }
+
+// unloggedIssuanceWarning is the line BuildCA logs for a CA built with
+// CAParams.UnloggedIssuance.
+const unloggedIssuanceWarning = "ca: certificates are issued without a transparency log entry until the verifiable log is connected"
 
 // BuildCA builds the Certificate Authority and brings it to a usable state:
 // it loads the persisted hierarchy, or initializes a new one when the store
@@ -334,6 +479,13 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		return nil, &CANoIdentitiesError{}
 	}
 	root := p.Config.Identity[0]
+	if root.IsOfflineRoot() {
+		// An offline root has no key here (go-xkms#3061): the CA's own
+		// keystore is the issuing identity's.
+		if issuing := p.Config.IssuingIdentity(); issuing != nil {
+			root = *issuing
+		}
+	}
 	keyStore, err := p.BackendForStore(root.Subject.CommonName, root.GetStoreType())
 	if err != nil {
 		return nil, &CAOperationError{Operation: "resolve keystore", Err: err}
@@ -355,16 +507,24 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
-		Config:          p.Config,
-		KeyStore:        keyStore,
-		CertStore:       certStore,
-		SerialGen:       ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
-		RevocationStore: revocationStore,
-		BackendForStore: p.BackendForStore,
-		AuditLogger:     p.AuditLogger,
+		Config:           p.Config,
+		KeyStore:         keyStore,
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewBackendStorage(serialStore)),
+		RevocationStore:  revocationStore,
+		BackendForStore:  p.BackendForStore,
+		AuditLogger:      p.AuditLogger,
+		IssuanceLog:      p.IssuanceLog,
+		TransparencyLog:  p.TransparencyLog,
+		UnloggedIssuance: p.UnloggedIssuance,
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}
+	}
+	// A CA that issues without a transparency log entry says so, on every
+	// path that builds one here: the node's and an embedding host's.
+	if p.UnloggedIssuance {
+		logger.Warn(unloggedIssuanceWarning, "spec_row", "transparency-log")
 	}
 
 	if p.AdoptCertStore != nil {
@@ -381,12 +541,25 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
 	// created over existing state.
+	//
+	// Under an offline root, ca.ErrAwaitingIssuedCA from Load or Init is a
+	// state, not a failed start (go-xkms#3061): the CA is returned and
+	// refuses issuance until `xkmsctl ca import` brings the certificates
+	// the offline root signed for the requests `xkmsctl ca requests` gives.
 	if err := trustedCA.Load(ctx); err != nil {
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+			return trustedCA, nil
+		}
 		if !errors.Is(err, ca.ErrCertificateNotFound) {
 			return nil, &CAOperationError{Operation: "load existing CA", Err: err}
 		}
 		logger.Info("No existing CA found, initializing new CA", "reason", err.Error())
 		if err := trustedCA.Init(ctx); err != nil {
+			if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+				logger.Warn("CA waits for the certificates its offline root issues", "reason", err.Error())
+				return trustedCA, nil
+			}
 			return nil, &CAOperationError{Operation: "initialize new CA", Err: err}
 		}
 	}

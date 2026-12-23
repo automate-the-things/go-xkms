@@ -17,9 +17,12 @@ package tokensigner_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"sort"
 	"strings"
@@ -35,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -235,6 +239,7 @@ func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
 		client := &rotatingClient{Client: newKeyService(t), t: t}
 		generateECDSA(t, client.Client, "sa-signer", "P-256")
 		svc := newSigner(t, client, "sa-signer")
+		client.signs.Store(0) // New signs once to prove the key signs
 
 		client.rotations.Store(1)
 		payload := claims(t)
@@ -251,6 +256,7 @@ func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
 		client := &rotatingClient{Client: newKeyService(t), t: t}
 		generateECDSA(t, client.Client, "sa-signer", "P-256")
 		svc := newSigner(t, client, "sa-signer")
+		client.signs.Store(0)
 
 		client.rotations.Store(100)
 		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
@@ -299,12 +305,103 @@ func TestSign_HeaderFields(t *testing.T) {
 	if err != nil || len(sig) != 96 {
 		t.Fatalf("ES384 signature is %d bytes (err %v), want the 96-byte r||s form", len(sig), err)
 	}
+}
 
-	for _, bad := range []string{"", "not base64!", claims(t) + "=", "a.b"} {
+// TestSign_InvalidClaimsRefused covers claims that are no compact JWS
+// segment, including line breaks the base64url decoder would skip (#3375):
+// each is refused before the backend signs.
+func TestSign_InvalidClaimsRefused(t *testing.T) {
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	client := &rotatingClient{Client: inner, t: t}
+	svc := newSigner(t, client, "sa-signer")
+	client.signs.Store(0) // New signs once to prove the key signs
+	payload := claims(t)
+	for _, bad := range []string{
+		"", "not base64!", payload + "=", "a.b",
+		"\n", "\r\n", "\n\n\n\n",
+		payload[:8] + "\n" + payload[8:], payload[:8] + "\r" + payload[8:], payload + "\n", " " + payload,
+	} {
 		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: bad})
 		if !errors.Is(err, tokensigner.ErrClaimsInvalid) || status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("claims %q: error %v (code %v), want ErrClaimsInvalid InvalidArgument", bad, err, status.Code(err))
 		}
+	}
+	if got := client.signs.Load(); got != 0 {
+		t.Fatalf("%d backend signatures for invalid claims, want none", got)
+	}
+}
+
+// TestSign_AlgorithmPolicyDenies pins that the operator and tenant
+// cryptographic agility policies for service-account tokens apply before
+// every signature (#3375): a denied algorithm signs nothing on the backend,
+// and an allowed one signs.
+func TestSign_AlgorithmPolicyDenies(t *testing.T) {
+	name := func(alg string) cryptoagility.Name {
+		n, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	policy := func(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		up.Use = cryptoagility.UseServiceAccountToken
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	rsaKey := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	rsa4096Key := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 4096}
+	ecKey := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
+	for _, tc := range []struct {
+		name             string
+		key              transport.GenerateKeyRequest
+		operator, tenant *cryptoagility.Policy
+		denied           bool
+	}{
+		{name: "tenant retires SHA256-RSA", key: rsaKey,
+			tenant: policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("RS256")}}}), denied: true},
+		{name: "operator allows only ECDSA", key: rsaKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}}), denied: true},
+		{name: "tenant retires ES256, operator allows it", key: ecKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}}),
+			tenant:   policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("ES256")}}}), denied: true},
+		{name: "allowed", key: ecKey,
+			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}})},
+		{name: "2048-bit RSA key under a 3072-bit minimum modulus", key: rsaKey,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072}), denied: true},
+		{name: "4096-bit RSA key under a 3072-bit minimum modulus", key: rsa4096Key,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newKeyService(t)
+			req := tc.key
+			req.KeyID = "sa-signer"
+			generateKey(t, inner, &req)
+			client := &rotatingClient{Client: inner, t: t}
+			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+				Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
+				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			_, err = svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+			if !tc.denied {
+				if err != nil {
+					t.Fatalf("Sign: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) || status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("Sign error %v (code %v), want ErrAlgorithmNotAllowed FailedPrecondition", err, status.Code(err))
+			}
+			// The shared sentinel stays matchable beside the signer's own.
+			if !errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) {
+				t.Fatalf("Sign error %v does not wrap cryptoagility.ErrNoAllowedAlgorithm", err)
+			}
+			if got := client.signs.Load(); got != 0 {
+				t.Fatalf("%d backend signatures under a denying policy, want none", got)
+			}
+		})
 	}
 }
 
@@ -344,6 +441,95 @@ func TestFetchKeys_DisabledVersionGone(t *testing.T) {
 	newToken := signToken(t, svc, payload)
 	if kid := verifyWithFetchedKeys(t, svc, newToken, payload); kid != "sa-signer/2" {
 		t.Fatalf("kid %q, want sa-signer/2", kid)
+	}
+}
+
+// A disabled key is paused, not revoked: FetchKeys keeps publishing its
+// enabled versions, so tokens already issued still verify, while Sign
+// refuses to sign with it.
+func TestFetchKeys_DisabledKeyKeepsEnabledVersions(t *testing.T) {
+	ctx := context.Background()
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	rotateKey(t, inner, "sa-signer")
+	status := string(transport.KeyStatusEnabled)
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		resp.KeyStatus = status
+	}}
+	svc := newSigner(t, client, "sa-signer")
+	payload := claims(t)
+	token := signToken(t, svc, payload)
+
+	status = string(transport.KeyStatusDisabled)
+	if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "sa-signer/1,sa-signer/2" {
+		t.Fatalf("with the key disabled FetchKeys %v, want both enabled versions", got)
+	}
+	verifyWithFetchedKeys(t, svc, token, payload)
+	if _, err := svc.Sign(ctx, &externaljwtv1.SignJWTRequest{Claims: payload}); err == nil {
+		t.Fatal("Sign with the key disabled succeeded, want a refusal")
+	}
+
+	for _, revoked := range []transport.KeyStatus{transport.KeyStatusCompromised, transport.KeyStatusPendingDeletion, transport.KeyStatusDeleted} {
+		status = string(revoked)
+		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
+			t.Fatalf("with the key %s FetchKeys %v, want none", revoked, got)
+		}
+	}
+}
+
+// TestFetchKeys_KeyParametersAgainstMinimums: FetchKeys publishes a
+// version only while its own key parameters meet the policies' minimums:
+// an RSA key below the minimum modulus or strength is withheld and one
+// above is published, and an ECDSA key is held to a minimum strength by
+// its curve, not by the algorithm name alone.
+func TestFetchKeys_KeyParametersAgainstMinimums(t *testing.T) {
+	policy := func(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		up.Use = cryptoagility.UseServiceAccountToken
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	rsa2048 := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	rsa4096 := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 4096}
+	p256 := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
+	p384 := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-384"}
+	for _, tc := range []struct {
+		name             string
+		key              transport.GenerateKeyRequest
+		operator, tenant *cryptoagility.Policy
+		published        bool
+	}{
+		{name: "2048-bit RSA key under a 3072-bit minimum modulus", key: rsa2048,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072})},
+		{name: "4096-bit RSA key under a 3072-bit minimum modulus", key: rsa4096,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072}), published: true},
+		{name: "2048-bit RSA key under a 128-bit minimum strength", key: rsa2048,
+			tenant: policy(cryptoagility.UsePolicy{MinStrength: 128})},
+		{name: "4096-bit RSA key under a 128-bit minimum strength", key: rsa4096,
+			tenant: policy(cryptoagility.UsePolicy{MinStrength: 128}), published: true},
+		{name: "P-256 key under a 192-bit minimum strength", key: p256,
+			operator: policy(cryptoagility.UsePolicy{MinStrength: 192})},
+		{name: "P-384 key under a 192-bit minimum strength", key: p384,
+			operator: policy(cryptoagility.UsePolicy{MinStrength: 192}), published: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newKeyService(t)
+			req := tc.key
+			req.KeyID = "sa-signer"
+			generateKey(t, inner, &req)
+			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+				Client: inner, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
+				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			got := fetchedKeyIDs(t, svc)
+			if tc.published && strings.Join(got, ",") != "sa-signer/1" {
+				t.Fatalf("FetchKeys %v, want sa-signer/1 published", got)
+			}
+			if !tc.published && len(got) != 0 {
+				t.Fatalf("FetchKeys %v, want the version withheld", got)
+			}
+		})
 	}
 }
 
@@ -424,7 +610,7 @@ func (p pssLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVe
 		return nil, err
 	}
 	for i := range resp.Versions {
-		resp.Versions[i].SignatureAlgorithm = "SHA256-RSAPSS"
+		resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
 	}
 	return resp, nil
 }
@@ -439,5 +625,80 @@ func TestNew_RSAPSSKeyRefused(t *testing.T) {
 	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: pssLister{client}, Backend: "software", KeyID: "pss", MaxTokenLifetime: time.Hour})
 	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) {
 		t.Fatalf("RSA-PSS key: error %v, want ErrAlgorithmUnsupported", err)
+	}
+}
+
+// editLister edits each version listing with edit, when set.
+type editLister struct {
+	transport.Client
+	edit func(*transport.ListKeyVersionsResponse)
+}
+
+func (e *editLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	resp, err := e.Client.ListKeyVersions(ctx, req)
+	if err == nil && e.edit != nil {
+		e.edit(resp)
+	}
+	return resp, err
+}
+
+// TestNew_HistoricalPSSVersionAccepted pins that the signing restriction
+// applies to the current version only (#3375): an older enabled RSA version
+// bound to PSS signs no token, so the signer starts, signs RS256 with the
+// current version and publishes both public keys.
+func TestNew_HistoricalPSSVersionAccepted(t *testing.T) {
+	inner := newKeyService(t)
+	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	rotateKey(t, inner, "rsa")
+	client := &editLister{Client: inner, edit: func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].SignatureAlgorithm = "SHA256-RSA-PSS"
+			}
+		}
+	}}
+	svc := newSigner(t, client, "rsa")
+	payload := claims(t)
+	token := signToken(t, svc, payload)
+	if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "rsa/2" {
+		t.Fatalf("kid %q, want rsa/2", kid)
+	}
+	if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "rsa/1,rsa/2" {
+		t.Fatalf("FetchKeys %v, want both versions", got)
+	}
+}
+
+// TestFetchKeys_UnsupportedKeyTypeRefused pins that FetchKeys checks the
+// public-key type of every version on every read, after startup too (#3375):
+// a version whose key the API server cannot verify with fails the read.
+func TestFetchKeys_UnsupportedKeyTypeRefused(t *testing.T) {
+	inner := newKeyService(t)
+	generateECDSA(t, inner, "sa-signer", "P-256")
+	rotateKey(t, inner, "sa-signer")
+	client := &editLister{Client: inner}
+	svc := newSigner(t, client, "sa-signer")
+	if got := fetchedKeyIDs(t, svc); len(got) != 2 {
+		t.Fatalf("FetchKeys %v, want two versions", got)
+	}
+
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(edPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	client.edit = func(resp *transport.ListKeyVersionsResponse) {
+		for i := range resp.Versions {
+			if resp.Versions[i].Version == 1 {
+				resp.Versions[i].PublicKeyPEM = edPEM
+			}
+		}
+	}
+	_, err = svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("FetchKeys with an Ed25519 version: error %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
 	}
 }

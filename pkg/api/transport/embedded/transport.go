@@ -595,6 +595,28 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 	return t.service.GenerateCRL(ctx, req)
 }
 
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, through the in-process
+// service.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.OfflineSigningRequests(ctx, req)
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed,
+// through the in-process service.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	return t.service.ImportIssuedCA(ctx, req)
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if !t.connected {
@@ -613,12 +635,13 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	return t.service.IssueEKCertificate(ctx, req)
 }
 
-// IssueAKCertificate issues an Attestation Key certificate.
-func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-	return t.service.IssueAKCertificate(ctx, req)
+// IssueAKCertificate is disabled by owner ruling 2026 (#3013): the standalone
+// AK certificate command issues without TPM-residency proof. It answers
+// transport.ErrMethodNotFound at this boundary, whatever servicer is attached,
+// so an injected XKMSServicer that still implements the method is never
+// reached (#3140).
+func (t *Transport) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	return nil, transport.ErrMethodNotFound
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID.

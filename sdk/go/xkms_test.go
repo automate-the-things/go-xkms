@@ -1019,6 +1019,14 @@ func (m *mockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, nil
 }
 
+func (m *mockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -1306,6 +1314,12 @@ func (*mockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 	return nil, nil
 }
 func (*mockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
+	return nil, nil
+}
+func (*mockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
 	return nil, nil
 }
 func (*mockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {

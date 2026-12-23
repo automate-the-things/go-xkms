@@ -38,6 +38,7 @@ func TestNewCA_PinnedRootRefusesAnotherKey(t *testing.T) {
 			KeyStore:         keys,
 			BackendForStore:  singleBackendFactory(keys),
 			RevocationStore:  storage.NewMemory(),
+			UnloggedIssuance: true,
 			CertStore:        newInMemoryCertStore(t),
 			ExpectedRootSPKI: pin,
 		}

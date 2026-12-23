@@ -47,6 +47,7 @@ type defaultProfileRegistry struct {
 // Built-in profiles include:
 //   - server: TLS server authentication
 //   - client: TLS client authentication
+//   - tls-peer: TLS server and client authentication in one certificate, never a CA
 //   - code-signing: Code signing operations
 //   - email: S/MIME email protection
 //   - ocsp-responder: OCSP response signing
@@ -74,7 +75,9 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 	profiles := []ProfileProvider{
 		NewServerProfile(),
 		NewClientProfile(),
+		NewTLSPeerProfile(),
 		NewCodeSigningProfile(),
+		NewPublisherProfile(),
 		NewEmailProfile(),
 		NewOCSPResponderProfile(),
 		NewTimestampingProfile(),

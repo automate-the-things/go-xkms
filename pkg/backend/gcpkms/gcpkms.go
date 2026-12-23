@@ -858,6 +858,12 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// is rotated later.
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		// A key with no enabled version is told apart as Delete tells it:
+		// backend.ErrKeyDestroyed when every version is destroyed or
+		// scheduled for destruction, the original error otherwise.
+		if errors.Is(err, ErrNoUsableVersion) {
+			return nil, b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return nil, err
 	}
 
@@ -874,6 +880,9 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
+	}
+	if pubKey == nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: attrs.CN + ": no public key"}
 	}
 
 	// Parse the PEM-encoded public key
@@ -975,7 +984,8 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if len(signature) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"}
+		// An empty signature verifies under no key: a rejection, not a fault.
+		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
 	}
 
 	// Get the public key
@@ -1012,11 +1022,14 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
 		// RSA verification
-		return rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature)
+		if err := rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	case *ecdsa.PublicKey:
 		// ECDSA verification
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"}
+			return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"})
 		}
 		return nil
 	default:
@@ -1312,12 +1325,26 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// v1.5 or PSS) and hash. It is the algorithm of the exact version
 		// Signer pins, read from that version's public key: the template
 		// names only what a future version gets, and the active version may
-		// use another padding. The listed primary stands in when the pinned
-		// version cannot be read.
+		// use another padding. Every GCP signing key fixes its scheme, so it
+		// is never guessed from the primary or the template, and never left
+		// empty (empty means "chosen per operation"). A key Cloud KMS
+		// reports has no usable pinned version (destroyed, no longer
+		// enabled), or whose scheme x509 has no name for, is listed as
+		// types.UnsupportedSignatureAlgorithm: callers refuse that key, and
+		// the rest of the ring stays usable. A read of the version or its
+		// public key that fails (a permission this caller lacks on one key,
+		// throttling) is confined to that key the same way: the key is
+		// listed as types.UnsupportedSignatureAlgorithm, never with an
+		// unread scheme, and its siblings stay usable. The read error is not
+		// lost: Signer reads the key's version itself, so a use of the key
+		// returns it (#3468).
 		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
-			attrs.SignatureAlgorithm = b.pinnedSignatureAlgorithm(ctx, keyID)
-		}
-		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.Primary != nil {
+			alg, err := b.pinnedSignatureAlgorithm(ctx, keyID)
+			if err != nil {
+				alg = types.UnsupportedSignatureAlgorithm
+			}
+			attrs.SignatureAlgorithm = alg
+		} else if key.Primary != nil {
 			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
 
@@ -1541,18 +1568,46 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 }
 
 // pinnedSignatureAlgorithm returns the signature algorithm of the version
-// Signer pins for keyID, read from that version's public key, or
-// x509.UnknownSignatureAlgorithm when the version cannot be read.
-func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x509.SignatureAlgorithm {
+// Signer pins for the signing key keyID, read from that version's public
+// key. It returns types.UnsupportedSignatureAlgorithm only on what Cloud KMS
+// states about the key: no enabled version, a version no longer enabled or
+// gone (NotFound, FailedPrecondition), or an algorithm x509 has no name for.
+// That failure is confined to this key, and the key is never reported as
+// one whose scheme is chosen per operation. A read that fails for any other
+// reason (a transport fault, throttling, an authorization denial, an empty
+// reply, a version name Cloud KMS reports malformed) says nothing about the key: it is returned as
+// ErrKeyRetrievalFailed, never turned into an algorithm.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) (x509.SignatureAlgorithm, error) {
 	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
-	if err != nil {
-		return x509.UnknownSignatureAlgorithm
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrKeyRetrievalFailed):
+		return x509.UnknownSignatureAlgorithm, err
+	case errors.Is(err, backend.ErrKeyNotFound), errors.Is(err, ErrNoUsableVersion), errors.Is(err, ErrNoPrimaryVersion):
+		// What Cloud KMS states about the key: gone, or no enabled version.
+		return types.UnsupportedSignatureAlgorithm, nil
+	default:
+		// Anything else (a version name Cloud KMS reports malformed,
+		// ErrInvalidVersionName) is metadata that could not be read, not a
+		// statement that the key is unusable.
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
 	}
 	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
-	if err != nil || pub == nil {
-		return x509.UnknownSignatureAlgorithm
+	if err != nil {
+		switch status.Code(err) {
+		case codes.NotFound, codes.FailedPrecondition:
+			return types.UnsupportedSignatureAlgorithm, nil
+		}
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", versionName, err)}
 	}
-	return signatureAlgorithm(pub.Algorithm)
+	if pub == nil {
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: versionName + ": no public key"}
+	}
+	alg := signatureAlgorithm(pub.Algorithm)
+	if alg == x509.UnknownSignatureAlgorithm {
+		return types.UnsupportedSignatureAlgorithm, nil
+	}
+	return alg, nil
 }
 
 // initialVersionStates are the states a newly created key's first version

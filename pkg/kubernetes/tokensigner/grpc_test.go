@@ -103,3 +103,25 @@ func TestSign_DefaultBackendOverGRPC(t *testing.T) {
 		t.Fatalf("kid %q, want sa-signer/1", kid)
 	}
 }
+
+// TestSign_RotationBetweenHeaderAndSignatureOverGRPC rotates the key
+// between the version listing and Sign over the gRPC transport: the
+// service's version conflict reaches the signer as
+// keyversion.ErrVersionConflict, so the token is signed again with the new
+// version instead of the first refusal being returned.
+func TestSign_RotationBetweenHeaderAndSignatureOverGRPC(t *testing.T) {
+	client := &rotatingClient{Client: newGRPCKeyService(t), t: t}
+	generateECDSA(t, client.Client, "sa-signer", "P-256")
+	svc := newSigner(t, client, "sa-signer")
+	client.signs.Store(0)
+
+	client.rotations.Store(1)
+	payload := claims(t)
+	token := signToken(t, svc, payload)
+	if kid := verifyWithFetchedKeys(t, svc, token, payload); kid != "sa-signer/2" {
+		t.Fatalf("kid %q, want sa-signer/2: the version the rotation made current signed", kid)
+	}
+	if got := client.signs.Load(); got != 2 {
+		t.Fatalf("%d signatures, want 2: one refused for naming the old version, one kept", got)
+	}
+}

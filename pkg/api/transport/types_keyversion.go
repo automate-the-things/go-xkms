@@ -50,10 +50,10 @@ type KeyVersionInfo struct {
 	// that has not been retired.
 	PublicKeyPEM string `json:"public_key_pem,omitempty"`
 
-	// SignatureAlgorithm is the signature scheme the version's key is bound
-	// to, in Go crypto/x509 spelling ("SHA256-RSA", "SHA256-RSAPSS",
-	// "ECDSA-SHA256", "Ed25519"); empty when the backend records none. An
-	// RSA key's public key alone cannot tell PKCS #1 v1.5 from PSS.
+	// SignatureAlgorithm is the signing scheme the version's key records,
+	// as a cryptographic agility signature name (types.SigSHA384WithRSAPSS
+	// and the like); empty when the key fixes none and the signer chooses
+	// it per operation.
 	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
@@ -70,6 +70,10 @@ type ListKeyVersionsResponse struct {
 	// CurrentVersion is the version sign and encrypt use.
 	CurrentVersion uint32           `json:"current_version"`
 	Versions       []KeyVersionInfo `json:"versions"`
+	// KeyStatus is the status of the key as a whole: "enabled", "disabled",
+	// "revoked" or "pending_deletion". No version of a key that is not
+	// enabled signs or verifies, whatever its own state.
+	KeyStatus string `json:"key_status,omitempty"`
 }
 
 // KeyVersionRequest names one version of a key, for EnableKeyVersion,

@@ -412,14 +412,16 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 	// ECDSA. Reimplementing any of that here would let the transports drift
 	// apart from each other and from the PKCS#11 module.
 	resp, err := h.xkmsService.Sign(r.Context(), &transport.SignRequest{
-		Backend:      backendID,
-		KeyID:        keyID,
-		Data:         req.Data,
-		Hash:         req.Hash,
-		Padding:      req.Padding,
-		SaltLength:   req.SaltLength,
-		DataIsDigest: req.DataIsDigest,
-		KeyStore:     req.KeyStore,
+		Backend:            backendID,
+		KeyID:              keyID,
+		Data:               req.Data,
+		Hash:               req.Hash,
+		Padding:            req.Padding,
+		SaltLength:         req.SaltLength,
+		DataIsDigest:       req.DataIsDigest,
+		KeyStore:           req.KeyStore,
+		KeyVersion:         req.KeyVersion,
+		SignatureAlgorithm: req.SignatureAlgorithm,
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -430,6 +432,7 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, http.StatusOK)
 }
 
@@ -1349,6 +1352,7 @@ func (h *HandlerContext) ExportKeyHandler(w http.ResponseWriter, r *http.Request
 		WrappedKey:  resp.WrappedKeyMaterial,
 		Algorithm:   resp.Algorithm,
 		ImportToken: resp.ImportToken,
+		Metadata:    resp.Metadata,
 	}, http.StatusOK)
 }
 
