@@ -1,6 +1,6 @@
 # Key Management — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-18
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 This is the file an implementing agent works from. Every identifier below was
 grepped in this repository.
@@ -11,7 +11,8 @@ grepped in this repository.
 
 The client surface is defined in `pkg/api/transport/client.go` and re-exported
 by `sdk/go/transport/client.go` as type aliases. Two interfaces carry this
-feature:
+feature, and `KeyVersionService` (see [api.md](api.md#key-versioning)) carries
+its key versions:
 
 ```go
 type KeyService interface {
@@ -22,6 +23,10 @@ type KeyService interface {
 	ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportKeyResponse, error)
 	ExportKey(ctx context.Context, req *ExportKeyRequest) (*ExportKeyResponse, error)
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
+	CreateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*GenerateKeyResponse, error)
+	RotateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*RotateKeyResponse, error)
+	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
+	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
 	GetImportParameters(ctx context.Context, req *GetImportParametersRequest) (*GetImportParametersResponse, error)
 	CopyKey(ctx context.Context, req *CopyKeyRequest) (*CopyKeyResponse, error)
 	ExportKeyMaterial(ctx context.Context, req *ExportKeyMaterialRequest) (*ExportKeyMaterialResponse, error)
@@ -93,19 +98,19 @@ algorithm is left to the Go standard library (`keyid.go:288-293`).
 rules; `ValidateKeyID` (`keyid.go:254`) runs `ParseKeyID` and discards the
 result. Neither checks that the key exists.
 
-`ParseKeyIDToAttributes` (`keyid.go:557`) turns an ID into `KeyAttributes`:
+`ParseKeyIDToAttributes` (`keyid.go:561`) turns an ID into `KeyAttributes`:
 the keyname becomes `CN`; a backend sets both `StoreType` and `Backend` to the
-store-type keyword (`keyid.go:574-580`); RSA gets a 2048-bit default
-(`keyid.go:537-538`) and ECDSA its curve. Its algorithm mapping covers only
+store-type keyword (`keyid.go:583-584`); RSA gets a 2048-bit default
+(`keyid.go:541-542`) and ECDSA its curve. Its algorithm mapping covers only
 RSA, ECDSA, Ed25519 and the symmetric AEADs, so an ID with `ed448`, `x25519`,
 ML-DSA, ML-KEM, HMAC or FROST passes `ParseKeyID` but fails here with
-`*ErrUnsupportedAlgorithm` (`keyid.go:448-470`).
+`*ErrUnsupportedAlgorithm` (`keyid.go:449-471`).
 
 Errors (`keyid.go:55-67`): `ErrInvalidKeyIDFormat` (wrong shape, bad type or
 algo), `ErrInvalidBackendType`, `ErrInvalidKeyName`, `ErrKeyIDTooLong`, and
 `ErrBackendMismatch`. Segment and keyname failures come back as
-`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:424,
-438`), so `errors.Is` matches either form.
+`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:507,
+515`), so `errors.Is` matches either form.
 
 The `Backend` interface resolves IDs through `GetKeyByID`, `GetSignerByID`
 and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
@@ -169,24 +174,24 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
 - **Wrap/unwrap by ID never materialises plaintext outside the service.**
   `WrapKeyByID` reads the KEK and the target inside the process and returns
   only ciphertext.
-- **`WrapKeyByID` wraps two kinds of target** (`pkg/xkms/servicer_key.go:1067`):
+- **`WrapKeyByID` wraps two kinds of target** (`pkg/xkms/servicer_key.go:1204`):
   a stored exportable symmetric key (`KeyTypeSecret` with a
   `SymmetricAlgorithm`, created `Exportable`), or caller-supplied
   `TargetKeyMaterial`. Any other stored key is refused before the backend is
-  asked to export (`pkg/xkms/servicer_key.go:1198`) with `*ErrWrapTarget`,
+  asked to export (`pkg/xkms/servicer_key.go:1421`, `:1443`) with `*ErrWrapTarget`,
   which matches `ErrWrapTargetNotSymmetric`
-  (`pkg/xkms/errors_keyops.go:55-61`): invalid-argument on gRPC and MCP, 400
+  (`pkg/xkms/errors_keyops.go:59-80`): invalid-argument on gRPC and MCP, 400
   on REST. Every symmetric create path (`GenerateKey`, `ImportKey`,
   `RotateKey`), with or without a tenant and a partition, stores keys it
   accepts; the symmetric backend lists a key ID from its last four segments
-  (`pkg/keyprovider/symmetric/backend.go:257`) (go-xkms#1634).
+  (`pkg/keyprovider/symmetric/backend.go:265`) (go-xkms#1634).
 - **An unwrap under the wrong key matches `ErrUnwrapCiphertextRejected` for
   every mechanism.** The authenticated ones (AES-KW, AES-KWP, AES-GCM) return
-  `*ErrUnwrapAuthenticationFailed` (`pkg/xkms/servicer_wrapkey.go:66`), which
+  `*ErrUnwrapAuthenticationFailed` (`pkg/xkms/servicer_wrapkey.go:67`), which
   matches it and keeps the mechanism's cause. The unauthenticated ones
   discard the cause (go-xkms#1634).
 - **`KeyAttributes.String()` never renders `Password` or `SealData`,
-  regardless of `Debug`.** (`pkg/types/types.go:1223-1256`). Before the
+  regardless of `Debug`.** (`pkg/types/types.go:1337-1363`). Before the
   2026-09-28 crypto audit a `Debug`-gated "Secrets" block printed both
   verbatim; `Debug` also defaulted to `true` for TPM2 EK/IAK/IDevID/SSRK
   keys (`pkg/tpm2/config.go`, see `docs/tpm2/engineering.md`
