@@ -291,7 +291,6 @@ func TestPackageSeal_MatchesTheCallersPartition(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // TestPackageSeal_RootPartitionIsMatchedExactly covers finding 15: the root
 // partition is the empty string, and a package seal naming it selects only
 // a root key, while a KID selector, which cannot name a partition, still
