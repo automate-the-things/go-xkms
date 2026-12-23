@@ -28,6 +28,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -207,16 +209,25 @@ type SignedPolicy struct {
 
 // VerifyPolicy checks signed with the tenant's pinned policy key pub and
 // returns its statement. It refuses a signature that does not verify, an
-// algorithm other than PolicyAlgorithmEd25519 or a key that is not an
-// Ed25519 key, a statement of another tenant, and a serial lower than
-// minSerial, the highest serial the host has accepted (ErrPolicyRollback).
-func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, minSerial uint64) (*Statement, error) {
+// algorithm outside allowed, the verifier's allowed set for signed documents
+// (cryptoagility.UseSignedDocument; nil is the default set, Ed25519 alone),
+// even when the signature would verify, an algorithm other than
+// PolicyAlgorithmEd25519 or a key that is not an Ed25519 key, a statement of
+// another tenant, and a serial lower than minSerial, the highest serial the
+// host has accepted (ErrPolicyRollback).
+func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, minSerial uint64, allowed cryptoagility.Set) (*Statement, error) {
 	if signed == nil || len(signed.Statement) == 0 || len(signed.Signature) == 0 {
 		return nil, fmt.Errorf("%w: no signed statement", ErrPolicySignature)
 	}
 	st, err := DecodeStatement(signed.Statement)
 	if err != nil {
 		return nil, err
+	}
+	if allowed == nil {
+		allowed = cryptoagility.NewSet(cryptoagility.Name(PolicyAlgorithmEd25519))
+	}
+	if !allowed.Contains(cryptoagility.Name(st.Algorithm)) {
+		return nil, fmt.Errorf("%w: algorithm %q is outside the verifier's allowed set", ErrPolicySignature, st.Algorithm)
 	}
 	if st.Algorithm != PolicyAlgorithmEd25519 {
 		return nil, fmt.Errorf("%w: algorithm %q", ErrPolicySignature, st.Algorithm)
@@ -294,17 +305,23 @@ func policyKeyRecordKey(tenant string) (string, error) {
 	return prefix + policyFeature + "/" + policyKeyRecordName, nil
 }
 
-// RecordPolicyKey records key as tenant's provisioned policy key. The record
-// is written once: a tenant that has one is refused with ErrPolicyConflict
-// and the record is unchanged. A record without a backend or key ID, or
-// whose public key is not an Ed25519 key, is refused with ErrInvalidPolicy.
-func (r *Registry) RecordPolicyKey(ctx context.Context, tenant string, key *PolicyKey) error {
+// RecordPolicyKey records key as tenant's provisioned policy key. Only the
+// service's provisioning path records one: a call without its grant is
+// refused with ErrInvalidPolicy. The record is written once: a tenant
+// that has one is refused with ErrPolicyConflict and the record is
+// unchanged. A record without a backend, whose key ID is not the reserved
+// policy key name, or whose public key is not an Ed25519 key, is refused
+// with ErrInvalidPolicy.
+func (r *Registry) RecordPolicyKey(ctx context.Context, grant devicepolicykey.Grant, tenant string, key *PolicyKey) error {
+	if !grant.Granted() {
+		return fmt.Errorf("%w: only the service's provisioning path records a policy key", ErrInvalidPolicy)
+	}
 	natural, err := policyKeyRecordKey(tenant)
 	if err != nil {
 		return err
 	}
-	if key == nil || key.Backend == "" || key.KeyID == "" {
-		return fmt.Errorf("%w: a policy key record needs a backend and a key ID", ErrInvalidPolicy)
+	if key == nil || key.Backend == "" || !devicepolicykey.IsKeyName(key.KeyID) {
+		return fmt.Errorf("%w: a policy key record needs a backend and the reserved policy key name", ErrInvalidPolicy)
 	}
 	if _, err := key.ed25519Key(); err != nil {
 		return err
@@ -436,7 +453,7 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 	if st.Tenant != tenant || st.Serial <= prev {
 		return nil, fmt.Errorf("%w: statement of tenant %q serial %d does not follow serial %d of %q", ErrInvalidPolicy, st.Tenant, st.Serial, prev, tenant)
 	}
-	if _, err := VerifyPolicy(pub, signed, tenant, prev+1); err != nil {
+	if _, err := VerifyPolicy(pub, signed, tenant, prev+1, nil); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPolicyKeyMismatch, err)
 	}
 	next := &policyEntity{
