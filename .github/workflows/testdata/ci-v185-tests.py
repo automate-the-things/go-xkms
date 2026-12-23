@@ -674,16 +674,19 @@ if INTC:   # v1.86.0: data script_paths
     for klass in ("main", "mq", "pr"):
         rc, log, err, d = run_intc("bridge", CI_CACHE_CLASS=klass)
         mounts = " ".join(l for l in log if l.startswith("docker run") or l.startswith("docker create"))
-        vols = re.findall(r"-v (r-ci-cache-[a-z]+-[a-z]+):(\S+)", mounts)
+        vols = re.findall(r"-v (r-ci-cache-[a-z]+(?:-u[0-9]+)?-[a-z]+):(\S+)", mounts)
         writable = {v for v, t in vols if not t.endswith(":ro")}
         readonly = {v for v, t in vols if t.endswith(":ro")}
         check(rc == 0 and writable and all(v.startswith(f"r-ci-cache-{klass}-") for v in writable),
               f"C2 a {klass} stage writes only its own class's volumes: {sorted(writable)}")
+        # v9 (#3356): no stage mounts another class's volumes, main's included.
+        check(bool(vols) and not readonly, f"C2 a {klass} stage mounts no volume read-only: {sorted(readonly)}")
         if klass == "main":
-            check(not readonly, "C2 a main stage mounts no other class")
+            check(bool(vols) and not any(re.search(r"-u[0-9]+-", v) for v, _ in vols),
+                  f"C2 a main stage's volumes carry no user part: {sorted(v for v, _ in vols)}")
         else:
-            check(readonly and all(v.startswith("r-ci-cache-main-") for v in readonly),
-                  f"C2 a {klass} stage reads main's volumes read-only, never another class: {sorted(readonly)}")
+            check(bool(vols) and all(re.match(rf"r-ci-cache-{klass}-u[0-9]+-[a-z]+$", v) for v, _ in vols),
+                  f"C2 every {klass} volume name carries the job uid (-u<uid>-): {sorted(v for v, _ in vols)}")
         check(not any("r-ci-cache-pr-" in v for v, _ in vols) or klass == "pr", f"C2 a {klass} stage never mounts a pr volume")
     rc, log, err, d = run_intc(CI_CACHE_CLASS="other")
     check(rc != 0, "C2 an unknown class is refused")
