@@ -56,6 +56,26 @@ import (
 // androidPINEnv is the variable every Java tool reads the token PIN from.
 const androidPINEnv = "XKMS_ANDROID_SIGNING_PIN"
 
+// androidSunPKCS11Config is the runbook's SunPKCS11 configuration. The
+// module defaults every key usage attribute to false, so the generate
+// template names the ones a signing key needs, and keeps the private key
+// sensitive and unextractable.
+const androidSunPKCS11Config = `name = xkms
+library = %s
+slot = %s
+attributes(generate, CKO_PRIVATE_KEY, CKK_RSA) = {
+  CKA_TOKEN = true
+  CKA_PRIVATE = true
+  CKA_SENSITIVE = true
+  CKA_EXTRACTABLE = false
+  CKA_SIGN = true
+}
+attributes(generate, CKO_PUBLIC_KEY, CKK_RSA) = {
+  CKA_TOKEN = true
+  CKA_VERIFY = true
+}
+`
+
 // androidSigner is one token key pair and certificate, created by keytool,
 // and the SunPKCS11 configuration that reaches it.
 type androidSigner struct {
@@ -97,8 +117,8 @@ func newAndroidSigner(t *testing.T, aliasPrefix string) *androidSigner {
 
 	dir := t.TempDir()
 	sunConfig := filepath.Join(dir, "xkms-pkcs11.cfg")
-	require.NoError(t, os.WriteFile(sunConfig, []byte(fmt.Sprintf(
-		"name = xkms\nlibrary = %s\nslot = %s\n", modulePath, p11.SlotID)), 0o600))
+	require.NoError(t, os.WriteFile(sunConfig, []byte(fmt.Sprintf(androidSunPKCS11Config,
+		modulePath, p11.SlotID)), 0o600))
 
 	s := &androidSigner{
 		p11:       p11,
@@ -230,11 +250,14 @@ func TestAndroidSigning_KeytoolGeneratesAndLists(t *testing.T) {
 	require.NoError(t, cert.CheckSignatureFrom(cert),
 		"the self-signed certificate must verify under its own key, which signed it in the token")
 
+	// SunPKCS11 labels only the certificate; the key carries the alias as
+	// its CKA_ID.
 	objects, stderr, err := runPKCS11ToolCommand(t, s.p11,
 		"--login", "--pin", s.p11.PIN, "--slot", s.p11.SlotID,
-		"--list-objects", "--type", "privkey", "--label", s.alias)
+		"--list-objects", "--type", "privkey", "--id", hex.EncodeToString([]byte(s.alias)))
 	require.NoErrorf(t, err, "listing the private key failed: %s", stderr)
-	require.Contains(t, objects, s.alias, "the key keytool made must be a token object")
+	require.Contains(t, objects, "Private Key Object", "the key keytool made must be a token object")
+	require.Contains(t, objects, "sign", "the stored key must keep CKA_SIGN:\n%s", objects)
 	require.Contains(t, objects, "sensitive", "the signing key must be CKA_SENSITIVE:\n%s", objects)
 	require.Contains(t, objects, "never extractable", "the signing key must never have been extractable:\n%s", objects)
 
