@@ -401,6 +401,35 @@ func TestComponents_BothBanks(t *testing.T) {
 	})
 }
 
+
+// A table that covers every stage in SHA-256 and only some in SHA-384 is
+// judged in SHA-384 by the stages it covers: an event that differs from its
+// signed SHA-384 digest is forged and named, though another stage has no
+// SHA-384 digest and the final values admit the quoted registers.
+func TestComponents_MissingDigestDoesNotHideMismatch(t *testing.T) {
+	both := []crypto.Hash{crypto.SHA256, crypto.SHA384}
+	w := newHostWorld(t)
+	entries := stageEntries(both, genuineBoot)
+	delete(entries[0].Digests, crypto.SHA384)
+	altered := withStage(genuineBoot, "kernel", &bootStage{name: "kernel", layer: 1, pcr: 4, fill: 0xEE})
+	w.putStageTableOf(t, "partial", both, altered, entries)
+
+	result := w.appraiseBoot(t, crypto.SHA384, altered, "partial")
+	assertStageRefused(t, result, "kernel")
+	if !result.CryptographicFailure {
+		t.Fatalf("result = %+v, want a cryptographic failure", result.Checks)
+	}
+
+	t.Run("UncoveredStageAloneIsAbsent", func(t *testing.T) {
+		w.putStageTableOf(t, "partial-genuine", both, genuineBoot, entries)
+		result := w.appraiseBoot(t, crypto.SHA384, genuineBoot, "partial-genuine")
+		baseline := checkOf(t, result, AppraisalCheckBaseline)
+		if result.Verified || baseline.Outcome != AppraisalAbsent || !strings.Contains(baseline.Reason, "boot-rom-loader") {
+			t.Fatalf("baseline = %+v, want absent naming the uncovered stage", baseline)
+		}
+	})
+}
+
 // u32 returns a pointer to v.
 func u32(v uint32) *uint32 { return &v }
 
