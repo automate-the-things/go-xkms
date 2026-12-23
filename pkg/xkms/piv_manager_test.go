@@ -1804,7 +1804,6 @@ func TestSelfSignExistingPIVKey_Success(t *testing.T) {
 	assert.Equal(t, "My Existing Key", stored.Subject.CommonName)
 }
 
-
 // TestSelfSignExistingPIVKey_SigningIsAGatedKeyUse covers finding 8:
 // self-signing an existing slot signs with the slot key through the
 // key-use gate, so a failing audit sink refuses it before any certificate
