@@ -12,8 +12,9 @@ set a conforming device sends, so it may be named in `eat_profile`.
 `pkg/attestation/dice` reads and appraises claims sets of this profile
 (`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`) and appraises a
 device's hardware against the tier endorsements the caller gives it
-(`AppraiseHardware`, §4.4); reading the endorsement from a CoRIM is a later
-slice of the same row. ACME's device-attest-01
+(`AppraiseHardware`, §4.4), and `pkg/attestation/results` signs the
+appraisal as an EAR (`IssueDICE`, §4.4); reading the endorsement from a
+CoRIM is a later slice of the same row. ACME's device-attest-01
 does not accept this profile yet (see [Migration](#migration)).
 
 ## 1. Identifier
@@ -284,6 +285,23 @@ every trusted-firmware claims set, binding the device to the model of
 and returns the result in `Evidence.Hardware`; `sdk/go` re-exports it
 (`DICEAppraiseHardware`, `DICETierEndorsement`, `DICEHardwareAppraisal`).
 
+`results.Issuer.IssueDICE` (`pkg/attestation/results/ear.go`) signs the
+EAR of that evidence for a tenant: a JWT of type `eat+jwt`, signed with the
+Verifier's results key like a layer result, whose `eat_profile` is
+`tag:github.com,2023:veraison/ear` and whose one submodule, `dice`, carries
+`ear.status`, `ear.trustworthiness-vector` and, when an endorsement covered
+the model, the endorsed tier as `go-xkms.crypto-tier` (the §4.1 number;
+tier 0 is carried, not omitted). The vector affirms `instance-identity`
+(the chain is anchored) and `executables` (every layer matched the model's
+references), and its `hardware` claim is `Evidence.Hardware`'s; it claims
+nothing else, so the operational flags a caller permits stay its own
+policy. Only a trusted-firmware claims set has an EAR: evidence of a
+version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
+`results.VerifyEAR` checks an EAR under the Verifier's keys by `kid`, its
+type, profile, validity, verifier id, tenant, and that each submodule's
+status is its vector's worst claim and its tier one the Verifier knows; a
+layer result (`ar+jwt`) is not an EAR, and an EAR is not a layer result.
+
 ## 5. Profile checklist (RFC 9711 §6.3)
 
 | Item | This profile |
@@ -495,9 +513,9 @@ through ACME keeps sending version 1 or 2 until then.
   trusted-firmware's, and an owner question there.
 - **Verifier** — the appraisal of §4.4 ships (`AppraiseHardware`). Still to
   come: the reader that takes the tier endorsement out of a CoRIM verified
-  under the endorser trusted for the model, the EAR that carries the
-  `hardware` claim and the tier, and the provisioning record's (`oemid`,
-  `hwmodel`) field. The reader waits on a format question: the CoRIM library
+  under the endorser trusted for the model, the provisioning record's
+  (`oemid`, `hwmodel`) field, and a caller that issues the EAR
+  (`IssueDICE`) to a relying party. The reader waits on a format question: the CoRIM library
   go-xkms uses (veraison/corim v1.1.2) drops key -1 from a
   `measurement-values-map` and then refuses the endorsed triple as carrying
   no value, and refuses a `profile` written as a tagged OID (§4.3), so
