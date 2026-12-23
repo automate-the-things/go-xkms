@@ -128,6 +128,31 @@ func TestACMEGUI_RefusesBeforeConnecting(t *testing.T) {
 	}
 }
 
+// TestACMEGUIClient_GRPC pins that "xkmsctl acme gui" connects to a gRPC
+// address (grpcs://, and a bare host:port under the default --acme-transport
+// grpc) as "xkmsctl acme status" does: the GUI's handlers use the admin API
+// alone, which xkmsd serves as the gRPC AdminService. The dial is lazy, so
+// nothing needs to listen at the address.
+func TestACMEGUIClient_GRPC(t *testing.T) {
+	for _, server := range []string{"grpcs://127.0.0.1:9443", "127.0.0.1:9443"} {
+		t.Run(server, func(t *testing.T) {
+			resetACMEConnectionFlags(t)
+			acmeServerFlag = server
+
+			client, err := newACMEClient(getConfig())
+			if err != nil {
+				t.Fatalf("newACMEClient(%q) = %v, want a client serving the admin API", server, err)
+			}
+			if client.Admin() == nil {
+				t.Fatal("Admin() is nil")
+			}
+			if err := client.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		})
+	}
+}
+
 func TestACMEGUICmd_Registered(t *testing.T) {
 	cmd, _, err := acmeCmd.Find([]string{"gui"})
 	if err != nil || cmd != acmeGUICmd {

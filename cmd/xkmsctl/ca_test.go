@@ -49,6 +49,13 @@ type mockCAClient struct {
 	isRevokedResp *transport.IsRevokedResponse
 	isRevokedErr  error
 
+	// Offline root operations
+	offlineResp   *transport.OfflineSigningRequestsResponse
+	offlineErr    error
+	importResp    *transport.ImportIssuedCAResponse
+	importErr     error
+	gotImportCert []byte
+
 	// TCG CA operations
 	issueEKResp *transport.IssueEKCertificateResponse
 	issueEKErr  error
@@ -58,6 +65,10 @@ type mockCAClient struct {
 	signTCGErr  error
 	enrollResp  *transport.EnrollDeviceResponse
 	enrollErr   error
+
+	completeReq  *transport.CompleteDeviceEnrollmentRequest
+	completeResp *transport.CompleteDeviceEnrollmentResponse
+	completeErr  error
 
 	issueLAKResp *transport.IssueLAKCertificateResponse
 	issueLAKErr  error
@@ -260,6 +271,21 @@ func (m *mockCAClient) GenerateCRL(_ context.Context, _ *transport.GenerateCRLRe
 	}
 	return m.crlResp, nil
 }
+
+func (m *mockCAClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if m.offlineErr != nil {
+		return nil, m.offlineErr
+	}
+	return m.offlineResp, nil
+}
+
+func (m *mockCAClient) ImportIssuedCA(_ context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	m.gotImportCert = req.CertificatePEM
+	if m.importErr != nil {
+		return nil, m.importErr
+	}
+	return m.importResp, nil
+}
 func (m *mockCAClient) IsRevoked(_ context.Context, _ *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if m.isRevokedErr != nil {
 		return nil, m.isRevokedErr
@@ -291,6 +317,14 @@ func (m *mockCAClient) EnrollDevice(_ context.Context, _ *transport.EnrollDevice
 		return nil, m.enrollErr
 	}
 	return m.enrollResp, nil
+}
+
+func (m *mockCAClient) CompleteDeviceEnrollment(_ context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	m.completeReq = req
+	if m.completeErr != nil {
+		return nil, m.completeErr
+	}
+	return m.completeResp, nil
 }
 
 func (m *mockCAClient) IssueLAKCertificate(_ context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -525,6 +559,12 @@ func (*mockCAClient) OIDCCredentialGet(context.Context, *transport.OIDCCredentia
 func (*mockCAClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockCAClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockCAClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockCAClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }
@@ -608,6 +648,23 @@ func (m *mockCAClient) ListTenants(_ context.Context) (*transport.ListTenantsRes
 	return nil, nil
 }
 func (m *mockCAClient) DeleteTenant(_ context.Context, _ string) error { return nil }
+
+func (m *mockCAClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCAClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockCAClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCAClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCAClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 
 func (m *mockCAClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return nil, nil

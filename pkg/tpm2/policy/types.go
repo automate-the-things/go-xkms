@@ -129,6 +129,17 @@ type Scope struct {
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// revokeEpoch is the counter value a revoke of a policy of the scope
+	// moves it to, stored before the revoke stores the policy: reopening
+	// the scope finishes a revoke recorded above the counter. Zero when
+	// none.
+	revokeEpoch uint64
+
+	// revokePolicy names the policy whose revoke revokeEpoch records, so
+	// reopening the scope stores that policy revoked before it moves the
+	// counter.
+	revokePolicy string
 }
 
 // Approval is the authority's signed approval of one policy branch, with
@@ -239,8 +250,8 @@ type Policy struct {
 	PolicyRef []byte `json:"policy_ref"`
 
 	// Approvals are the current approvals, index-aligned with Branches. A
-	// nil entry is a revoked branch; a revoke clears every entry until the
-	// next update.
+	// nil entry is a revoked branch; a revoke clears every entry, and an
+	// update restores only the branches it names.
 	Approvals []*Approval `json:"approvals,omitempty"`
 
 	// AutoUnseal marks the policy barrier auto-unseal uses; at most one
@@ -249,32 +260,74 @@ type Policy struct {
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// revokeEpoch is the scope counter's value a revoke of this policy
+	// moves it to, stored with the revocation: a retried revoke moves the
+	// counter only while it is below, finishing an interrupted revoke and
+	// leaving a completed one alone. Zero when unknown.
+	revokeEpoch uint64
+
+	// indeterminate marks a policy read as revoked because its stored
+	// approvals could not be trusted: approvals of it may have been
+	// exported, so a revoke of it moves the counter. Never stored.
+	indeterminate bool
 }
 
-// branch returns the branch of p named name, or nil when p has none.
-func (p *Policy) branch(name string) *Branch {
+// branchIndex returns the position of p's branch named name, or -1 when p
+// has none.
+func (p *Policy) branchIndex(name string) int {
 	for i := range p.Branches {
 		if p.Branches[i].Name == name {
-			return &p.Branches[i]
+			return i
 		}
 	}
-	return nil
+	return -1
 }
 
-// approved reports whether every branch holds an approval. Approvals are
-// written and revoked for every branch at once, so a policy is either
-// approved in full or revoked.
-func (p *Policy) approved() bool {
-	if len(p.Branches) == 0 || len(p.Approvals) != len(p.Branches) {
-		return false
-	}
-	for _, a := range p.Approvals {
-		if a == nil {
-			return false
+// nameBranches gives each unnamed branch of p, as records written before
+// branches had names hold, the default name validateBranches gives it:
+// "branch-<n>" by position, counted from 1.
+func (p *Policy) nameBranches() {
+	for i := range p.Branches {
+		if p.Branches[i].Name == "" {
+			p.Branches[i].Name = defaultBranchName(i)
 		}
 	}
-	return true
 }
+
+// approved reports whether any branch holds an approval. A revoke clears
+// every branch, and updating one branch of a revoked policy restores that
+// branch alone, so a policy may be approved in part.
+func (p *Policy) approved() bool {
+	for i := range p.Branches {
+		if p.approvedAt(i) {
+			return true
+		}
+	}
+	return false
+}
+
+// approvedAt reports whether branch i holds an approval.
+func (p *Policy) approvedAt(i int) bool {
+	return len(p.Approvals) == len(p.Branches) && i < len(p.Approvals) && p.Approvals[i] != nil
+}
+
+// partial reports whether p is approved in part: some branch holds an
+// approval and another does not.
+func (p *Policy) partial() bool {
+	if !p.approved() {
+		return false
+	}
+	for i := range p.Branches {
+		if !p.approvedAt(i) {
+			return true
+		}
+	}
+	return false
+}
+
+// allBranches selects every branch of a policy for approval.
+func allBranches(int) bool { return true }
 
 // revoke clears every branch's approval.
 func (p *Policy) revoke() {

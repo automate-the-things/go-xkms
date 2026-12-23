@@ -150,8 +150,9 @@ descriptions".
   replaces one without touching approvals or the counter.
 - **API mapping** (`pkg/xkms/tenant_tpm_policies.go`): `tpmPolicyToTransport`
   reports branches with hex values and each branch's `approved`, the policy's
-  `approved` (every branch approved) and the first approval's epoch and
-  generation; `tpmBranchesFromTransport` refuses supplied `pcr_values` or
+  `approved` (every branch approved) and the epoch and generation of the
+  first approved branch, so a policy approved in part reports
+  `approved: false` with a non-zero epoch, and a revoked one epoch 0; `tpmBranchesFromTransport` refuses supplied `pcr_values` or
   `pcr_digest` before the service sees them. The request shape is branches
   only: there is no bank/PCRs shortcut on the wire.
   `transport.TPMPolicyPCRBranch`, `ParseTPMPolicyBranch` and
@@ -335,3 +336,8 @@ documented `ErrConnectionLost` retry-once contract (`transport.go`).
   `pkg/api/grpc/pbconv`, `pkg/api/rest/wire`: binding, system scope, error
   mapping and wire mapping over a TPM-less service
   (`pkg/testutil/tpmpolicytest.NewOffline`).
+- Integration: the row has no `integration-test-tpm-policies` target. The
+  xkey CLI tests in `go-xkey/test/integration/tpm_policy_test.go`
+  (`TestCLI_TPMPolicy_Lifecycle`, `TestCLI_TPMPolicy_CreateRequiresPCRs`,
+  `TestCLI_TPMPolicy_BarrierAutoUnseal`) run under `make integration-test-cli`
+  in `go-xkey/` (`./test/integration/`, tags `integration linux tpm_simulator`).

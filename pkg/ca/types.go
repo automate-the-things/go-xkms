@@ -352,6 +352,16 @@ type CertificateRequest struct {
 	TPMModel           string `yaml:"tpm-model" json:"tpm_model" mapstructure:"tpm-model"`
 	TPMFirmwareVersion string `yaml:"tpm-firmware-version" json:"tpm_firmware_version" mapstructure:"tpm-firmware-version"`
 
+	// TPMSpecification is the TPM specification (family, level, revision)
+	// the TPM implements, as TPM2_GetCapability reports it
+	// (TPM_PT_FAMILY_INDICATOR, TPM_PT_LEVEL, TPM_PT_REVISION).
+	// IssueEKCertificate records it in the tcg-at-tpmSpecification attribute
+	// and refuses a request without it (ErrTCGEKTPMSpecificationRequired); it
+	// is never defaulted. IssueEKCertificate likewise requires TPMManufacturer,
+	// TPMModel and TPMFirmwareVersion (ErrTCGEKTPMIdentityRequired).
+	// Runtime-only; not serialized.
+	TPMSpecification *TCGTPMSpecification `yaml:"-" json:"-"`
+
 	// IssuerKeyStoreType indicates the CA's keystore backend type for TCG extensions.
 	// When set, adds a tp-issuerKeyStore extension. Common values: "TPM2", "PKCS8", "PKCS11".
 	IssuerKeyStoreType string `yaml:"issuer-keystore-type" json:"issuer_keystore_type" mapstructure:"issuer-keystore-type"`
@@ -470,15 +480,24 @@ type IssuedCertificate struct {
 	NotAfter time.Time
 }
 
-// TCGEnrollmentResult contains the output of a TCG-CSR-IDEVID enrollment.
-// After receiving this result, the caller must complete the ActivateCredential
-// challenge/response before delivering the certificates to the device.
+// TCGEnrollmentResult contains the certificates a completed TCG-CSR-IDEVID
+// enrollment issues: only after the device returned the activated secret.
 type TCGEnrollmentResult struct {
-	// IAKCertDER is the DER-encoded IAK certificate (issued after CSR verification).
+	// IAKCertDER is the DER-encoded IAK certificate.
 	IAKCertDER []byte
 
 	// IDevIDCertDER is the DER-encoded IDevID certificate.
 	IDevIDCertDER []byte
+}
+
+// TCGEnrollmentChallenge is the first step of TCG device enrollment: the
+// TPM2_MakeCredential challenge bound to the device's EK and IAK. The
+// device runs TPM2_ActivateCredential on CredentialBlob and EncryptedSecret
+// and returns the recovered secret with EnrollmentID to complete the
+// enrollment. The CA keeps the secret; it is never returned.
+type TCGEnrollmentChallenge struct {
+	// EnrollmentID names the pending enrollment on completion.
+	EnrollmentID string
 
 	// CredentialBlob is the TPM2B_ID_OBJECT for the ActivateCredential challenge.
 	CredentialBlob []byte
@@ -486,10 +505,8 @@ type TCGEnrollmentResult struct {
 	// EncryptedSecret is the TPM2B_ENCRYPTED_SECRET for ActivateCredential.
 	EncryptedSecret []byte
 
-	// PlainSecret is the original secret for verification after ActivateCredential.
-	// Compare this with the secret returned by the device's ActivateCredential
-	// to prove EK possession.
-	PlainSecret []byte
+	// ExpiresAt is the deadline for completing the enrollment.
+	ExpiresAt time.Time
 }
 
 // SignOptions contains optional parameters for certificate signing operations,
@@ -628,4 +645,15 @@ type SignOptions struct {
 	// key's algorithm, passes it to Linter, and signs with the issuing key
 	// only when Linter returns nil.
 	Linter Linter
+
+	// issuedKey names the keystore key the CA generated or resolved for
+	// this issuance (IssueCertificateWithProfile). The publication step
+	// records it, with authority to delete the key on revocation, before
+	// the certificate becomes visible under its name.
+	issuedKey *types.KeyAttributes
+
+	// resolvedProfile is the provider IssueCertificateWithProfile resolved
+	// and checked for Profile before generating the key; signing applies it
+	// rather than looking Profile up a second time.
+	resolvedProfile ProfileProvider
 }

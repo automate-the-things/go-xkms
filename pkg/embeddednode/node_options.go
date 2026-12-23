@@ -15,6 +15,7 @@ package embeddednode
 
 import (
 	"context"
+	"crypto/hpke"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -38,6 +39,34 @@ const DefaultTrustDomain = "xkms.cluster"
 // cannot satisfy the request must return an error rather than nil material —
 // the Raft QUIC transport mandates mTLS for multi-node clusters.
 type RaftMTLSResolver func(ctx context.Context, members map[uint64]string) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error)
+
+// KeyDeliveryResolver returns the decrypter a clustered node opens the tenant
+// keys its peers deliver with (go-qrdb's WithKeyDeliveryDecrypter), given the
+// Raft mTLS material the RaftMTLSResolver returned: peers seal each delivery
+// to the Raft certificate key, so the decrypter must be that key. It is
+// consulted once, at node construction, right after the RaftMTLSResolver.
+//
+// A nil decrypter passes no option: go-qrdb then derives the software
+// decrypter from the WithRaftMTLS PEM key itself. An error fails node
+// construction.
+type KeyDeliveryResolver func(ctx context.Context, mtls *qrdbnode.RaftMTLSConfig) (hpke.PrivateKey, error)
+
+// keyDeliveryOptions resolves the key delivery decrypter for the Raft mTLS
+// material and returns the node option that injects it: none when there is
+// no resolver or it returns no decrypter.
+func keyDeliveryOptions(ctx context.Context, resolve KeyDeliveryResolver, mtls *qrdbnode.RaftMTLSConfig) ([]qrdbnode.NodeOption, error) {
+	if resolve == nil {
+		return nil, nil
+	}
+	dec, err := resolve(ctx, mtls)
+	if err != nil {
+		return nil, err
+	}
+	if dec == nil {
+		return nil, nil
+	}
+	return []qrdbnode.NodeOption{qrdbnode.WithKeyDeliveryDecrypter(dec)}, nil
+}
 
 // ClusterOptions describes the clustered topology. The zero value is a valid
 // standalone configuration.
@@ -125,6 +154,11 @@ type NodeOptions struct {
 	// clusters. Required when the membership holds more than one node
 	// ([ErrNilRaftMTLSResolver]); unused for a standalone node.
 	RaftMTLSResolver RaftMTLSResolver
+
+	// KeyDeliveryResolver supplies the key delivery decrypter over the
+	// Raft certificate key for multi-node clusters. Optional; unused for a
+	// standalone node.
+	KeyDeliveryResolver KeyDeliveryResolver
 }
 
 // NodeResult carries the constructed node and any cluster-enrollment advertiser

@@ -94,10 +94,27 @@ a tenant with `ca.ErrTenantRequired`. See
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
 | Issue EK certificate | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | **MISSING — docs/13** | `IssueEKCertificate` | `certs:generate` |
-| Issue AK certificate | `POST /api/v1/ca/tcg/ak` | `IssueAKCertificate` | same as REST | **MISSING — docs/13** | `IssueAKCertificate` | `certs:generate` |
+| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (owner ruling 2026, go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
+| Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | `BeginAKActivation`, then `CompleteAKActivation` | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | **MISSING — docs/13** | `SignTCGCSR` | `certs:generate` |
-| Enroll device | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
+| Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
+| Complete device enrollment (verifies the activated secret, then issues IAK and IDevID) | `POST /api/v1/ca/tcg/enroll/complete` | `CompleteDeviceEnrollment` | same as REST | `xkms.ca.tcg.enroll-complete` | `CompleteDeviceEnrollment` | `certs:issue` |
 | Issue LAK certificate (go-xkms#715) | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** | `certs:generate` (planned) |
+
+A generic issuance request (`IssueCertificate`, `SignCSR` and their REST,
+gRPC and MCP forms) that selects the `tcg-ak` or `tcg-iak` profile, by name
+or by any registry alias for either, is refused with 403 / `PermissionDenied`
+/ `ca.ErrAKProfileRefused` before any key is generated: AK and IAK
+certificates are issued only by device enrollment.
+
+Device enrollment takes two calls. `EnrollDevice` returns `enrollment_id`,
+`credential_blob` and `encrypted_secret` (TPM2_MakeCredential output) and
+issues no certificate. The device runs TPM2_ActivateCredential and sends the
+recovered secret with the `enrollment_id` to `CompleteDeviceEnrollment`, which
+returns `iak_cert_der` and `idevid_cert_der`. A pending enrollment is single
+use and expires after five minutes; a wrong secret is refused with 403, an
+unknown or expired id with 404. `SignTCGCSR` refuses raw IDevID CSRs with 403
+(`ca.ErrTCGActivationRequired`): IDevID issuance goes through enrollment.
 
 ### Certificate storage (`CertService`)
 

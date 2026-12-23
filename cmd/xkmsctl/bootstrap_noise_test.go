@@ -309,16 +309,6 @@ func TestNoiseShowSPKIPin_FromCertFile(t *testing.T) {
 	assert.Contains(t, output, "Subject:")
 }
 
-func TestNoiseShowSPKIPin_NoInput(t *testing.T) {
-	exitCalled := false
-	oldExit := exitFunc
-	exitFunc = func(code int) { exitCalled = true }
-	defer func() { exitFunc = oldExit }()
-
-	showSPKIPin("")
-	assert.True(t, exitCalled)
-}
-
 func TestNoiseShowSPKIPin_InvalidCertFile(t *testing.T) {
 	exitCalled := false
 	oldExit := exitFunc

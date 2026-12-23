@@ -58,8 +58,15 @@ func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.Crede
 
 // GetCredentialStrategy returns the configured credential strategy.
 // Returns ErrNotConfigured if the credential service is not wired.
+//
+// The seal and credential strategy is platform-global state, so like
+// SubmitCredential it is platform-scoped (#3387): a tenant-scoped caller is
+// refused with a *TenantBindingError that reads as not-found.
 func (s *XKMSService) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
 	credentialService := s.credentialService.load()
+	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
+		return nil, refuseTenant(ctx, "get credential strategy", "")
+	}
 	if credentialService == nil {
 		return nil, ErrNotConfigured
 	}
@@ -67,7 +74,19 @@ func (s *XKMSService) GetCredentialStrategy(ctx context.Context) (*transport.Cre
 	return &transport.CredentialStrategyResponse{
 		Strategy:   credentialService.Strategy(),
 		AutoUnseal: credentialService.AutoUnsealAvailable(),
+		BackendPINStrategy: func() string {
+			if source := s.backendPINStrategy.load(); source != nil {
+				return source()
+			}
+			return ""
+		}(),
 	}, nil
+}
+
+// SetBackendPINStrategy sets the source of the resolved PKCS#11 backend PIN
+// strategy reported by GetCredentialStrategy (#2262).
+func (s *XKMSService) SetBackendPINStrategy(source func() string) {
+	s.backendPINStrategy.store(source)
 }
 
 // ListCredentials returns the names of the platform's stored backend

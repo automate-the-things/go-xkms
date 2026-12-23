@@ -7,7 +7,7 @@
 This folder documents `go-xkms` library packages, not an end-user tool by
 itself. If you are an operator who wants to connect to a host with an
 xkey-managed SSH key, use the `xkey` CLI or desktop GUI — see
-[`../../xkey/docs/ssh/user.md`](../../xkey/docs/ssh/user.md) for the
+[`go-xkey/docs/ssh/user.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/ssh/user.md) for the
 task-oriented walkthrough (`xkey ssh connect`, `xkey ssh console`, saved
 profiles, and local `ssh_config`/agent discovery).
 

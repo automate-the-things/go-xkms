@@ -35,10 +35,10 @@ with its needs' results substituted.
 
 go-xkms copy: the handbook's suite with local changes, each marked
 `go-xkms`: S0 accepts any CODE_PATTERN value (the repository narrows it);
-the code jobs are image-build, coverage and coverage-total (no
+the code jobs are image, coverage and coverage-total (no
 template-harness job), and Integration reads the scope through
 integration_paths, which the C and F cases check; the build-tag assertion
-is image-build's step; the diff step reads the ci:full label as
+is image's step; the diff step reads the ci:full label as
 CI_FULL_TIER; the gate cases use go-xkms's code jobs.
 
 Run: python3 -I .github/workflows/testdata/ci-v184-tests.py [ci.yml]
@@ -88,10 +88,10 @@ check(re.search(r"\n  CODE_PATTERN: '[^'\n]+'\n", TEXT) is not None, "S0 CODE_PA
 pre = job_block("preflight")
 check("      code_paths: ${{ steps.diff.outputs.code_paths }}" in pre, "S0 preflight exports code_paths")
 check("MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}" in pre, "S0 the diff step reads CI_MERGE_QUEUE")
-for job in ("image-build", "coverage", "coverage-total"):  # go-xkms
+for job in ("image", "coverage", "coverage-total"):  # go-xkms
     check("needs.preflight.outputs.code_paths != 'false'" in job_if(job), f"S0 {job} skips on code_paths false")
 lint = job_block("lint")
-build = job_block("image-build")  # go-xkms: the build-tag assertion is image-build's
+build = job_block("image")  # go-xkms: the build-tag assertion is image's
 m = re.search(r"- name: Releasability test \(docs-only PR\)\n        if: \$\{\{(.*)\}\}", lint)
 check(m is not None and "needs.preflight.outputs.code_paths == 'false'" in m.group(1),
       "S0 the releasability test runs on code_paths false")
@@ -190,13 +190,13 @@ def run_gate(results, event, **kw):
 
 
 base = {"soak": "skipped", "integration": "skipped"}
-CODE = {"image-build": "skipped", "coverage": "skipped", "coverage-total": "skipped"}  # go-xkms
+CODE = {"image": "skipped", "coverage": "skipped", "coverage-total": "skipped"}  # go-xkms
 rc, log = run_gate(dict(base, **CODE), "pull_request", CODE_SEL="false")
-check(rc == 0 and "SKIP image-build (no changed file matches CODE_PATTERN" in log, "G1 PR, CODE_SEL false: skipped code jobs pass")
+check(rc == 0 and "SKIP image (no changed file matches CODE_PATTERN" in log, "G1 PR, CODE_SEL false: skipped code jobs pass")
 rc, log = run_gate(dict(base, lint="skipped", **CODE), "pull_request", CODE_SEL="false")
 check(rc != 0 and "FAIL lint (skipped)" in log, "G2 PR, CODE_SEL false: a skipped pr job fails")
 rc, log = run_gate(dict(base, **CODE), "merge_group", FULL_TIER="true", CODE_SEL="false")
-check(rc != 0 and "FAIL image-build (skipped)" in log, "G3 merge_group: CODE_SEL proves nothing")
+check(rc != 0 and "FAIL image (skipped)" in log, "G3 merge_group: CODE_SEL proves nothing")
 rc, log = run_gate(dict(base, **dict(CODE, **{"integration-images": "skipped", "lint-gates": "skipped"})), "pull_request",
                    FULL_TIER="true", DOCS_ONLY="true", LINT_GATES_SEL="false", INTEGRATION_SEL="false")
 check(rc == 0 and "SKIP integration (no changed file matches INTEGRATION_PATTERN" in log,
