@@ -1744,9 +1744,21 @@ jobs:
           fi
           .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}" "${sboms[@]}"
 
+      - name: Log in to Container Registry
+        if: github.server_url == 'https://github.com'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A signature vouches for the bytes of an SBOM, not for its name, so
+      # each document must also describe the module or image it is named for,
+      # and the image ones the digest the registry serves for this version.
       - name: Verify the published SBOM signatures
         if: github.server_url == 'https://github.com'
         env:
+          IMAGE_OWNER: ${{ needs.create-release.outputs.image_owner }}
           RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
@@ -1761,7 +1773,14 @@ jobs:
               files+=("$sbom_dir/$name")
             fi
           done <<<"$names"
-          python3 .release-tools/scripts/release-sbom-sign.py verify "${files[@]}"
+          digests=()
+          for image in xkms-server xkms-cli; do
+            digest=$(.release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+              docker buildx imagetools inspect --format '{{.Manifest.Digest}}' \
+              "${REGISTRY}/${IMAGE_OWNER}/${image}:${V}")
+            digests+=("--image-digest=${image}=${digest}")
+          done
+          python3 .release-tools/scripts/release-sbom-sign.py verify --release "$V" "${digests[@]}" "${files[@]}"
 
       # What the console project pins by SHA-256 (handbook gui-projects.md
       # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each

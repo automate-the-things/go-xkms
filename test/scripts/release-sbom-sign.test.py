@@ -71,6 +71,82 @@ class SigningTests(unittest.TestCase):
         result = self.run_signer("verify", self.bom, public=self.keys[0])
         self.assertNotEqual(result.returncode, 0)
 
+    def release_sboms(self):
+        """The six signed SBOMs of release 1.2.3, by file name."""
+        digests = {image: "sha256:" + digit * 64
+                   for image, digit in (("xkms-server", "a"), ("xkms-cli", "b"))}
+        module = "github.com/jeremyhahn/go-xkms"
+        components = {
+            "go-xkms-1.2.3.cdx.json": {"name": module, "version": "v1.2.3"},
+            "go-xkms-sdk-go-1.2.3.cdx.json": {"name": module + "/sdk/go", "version": "v1.2.3"},
+        }
+        for image, digest in digests.items():
+            for arch in ("amd64", "arm64"):
+                components[f"{image}-1.2.3-linux-{arch}.cdx.json"] = {"properties": [
+                    {"name": "go-xkms:release:image-index-digest", "value": digest},
+                    {"name": "go-xkms:release:platform", "value": f"linux/{arch}"}]}
+        for name, component in components.items():
+            (self.directory / name).write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "metadata": {"component": component}, "components": []}))
+        files = {name: self.directory / name for name in components}
+        result = self.run_signer("sign", *files.values(), private=self.keys[0],
+                                 public=self.keys[0])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return files, digests
+
+    def verify_release(self, files, digests, version="1.2.3"):
+        options = [f"--image-digest={image}={digest}" for image, digest in digests.items()]
+        return self.run_signer("verify", "--release", version, *options, "--", *files,
+                               public=self.keys[0])
+
+    def test_release_sboms_describe_what_their_names_say(self):
+        files, digests = self.release_sboms()
+        result = self.verify_release(files.values(), digests)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_renamed_document_is_refused(self):
+        files, digests = self.release_sboms()
+        root, sdk = files["go-xkms-1.2.3.cdx.json"], files["go-xkms-sdk-go-1.2.3.cdx.json"]
+        server = files["xkms-server-1.2.3-linux-amd64.cdx.json"]
+        for source, target, version in (
+                (root, sdk.name, "1.2.3"),
+                (server, "xkms-server-1.2.3-linux-arm64.cdx.json", "1.2.3"),
+                (server, "xkms-cli-1.2.3-linux-amd64.cdx.json", "1.2.3"),
+                (server, root.name, "1.2.3"), (root, server.name, "1.2.3"),
+                (root, "go-xkms-1.2.4.cdx.json", "1.2.4"),
+                (root, "something-else.cdx.json", "1.2.3")):
+            with self.subTest(source=source.name, target=target):
+                renamed = self.directory / "renamed" / target
+                renamed.parent.mkdir(exist_ok=True)
+                for suffix in ("", ".sig"):
+                    Path(f"{renamed}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+                # The signature alone still holds: only the identity is wrong.
+                result = self.run_signer("verify", renamed, public=self.keys[0])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.verify_release([renamed], digests, version)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(target, result.stderr)
+
+    def test_old_or_missing_image_digest_is_refused(self):
+        files, digests = self.release_sboms()
+        server = [files["xkms-server-1.2.3-linux-amd64.cdx.json"]]
+        self.assertEqual(self.verify_release(server, digests).returncode, 0)
+        for wrong in (dict(digests, **{"xkms-server": "sha256:" + "c" * 64}),
+                      {"xkms-cli": digests["xkms-cli"]},
+                      dict(digests, **{"xkms-server": ""}),
+                      dict(digests, **{"xkms-other": digests["xkms-cli"]})):
+            with self.subTest(digests=wrong):
+                self.assertEqual(self.verify_release(server, wrong).returncode, 1)
+
+    def test_identity_options_are_for_verifying_a_release(self):
+        for arguments in (("sign", "--release", "1.2.3"), ("verify", "--release", ""),
+                          ("verify", "--image-digest", "xkms-cli=sha256:" + "a" * 64)):
+            with self.subTest(arguments=arguments):
+                result = self.run_signer(*arguments, self.bom, private=self.keys[0],
+                                         public=self.keys[0])
+                self.assertEqual(result.returncode, 2)
+
     def test_private_key_is_private_and_removed_on_a_signal(self):
         # The stand-in ssh-keygen records its arguments and the key's mode,
         # then blocks, so the signal arrives while the key file exists.
