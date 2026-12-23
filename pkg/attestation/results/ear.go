@@ -111,9 +111,10 @@ type EARExpected struct {
 	Issuer string
 	Tenant string
 	// Nonce is the challenge sent to the device and Ueid the device's UEID,
-	// type byte included. At least one is required, since without either the
-	// EAR of one device passes for another's; each one set must match every
-	// submodule.
+	// type byte included. At least one is required, and each one set must
+	// match every submodule. With Ueid set, every submodule must also affirm
+	// instance-identity, the claim that the Verifier compared the ueid. With
+	// Nonce alone, that claim is not required.
 	Nonce []byte
 	Ueid  []byte
 }
@@ -270,8 +271,9 @@ func xkmsVersion(bi *debug.BuildInfo) string {
 // VerifyEAR checks token as VerifyWithKeys does, as an EAR: of type
 // EARMediaType, with a kid, the EAR profile, a verifier id, the issuer and
 // tenant want names, at least one submodule and, in each, the nonce and ueid
-// want names, a status that is its vector's worst claim, and a crypto tier
-// the Verifier knows exactly when it makes a hardware claim. A want without
+// want names, an affirming instance-identity claim when want names a ueid, a
+// status that is its vector's worst claim, and a crypto tier the Verifier
+// knows exactly when it makes a hardware claim. A want without
 // an issuer, without a tenant or with neither a nonce nor a ueid is
 // ErrInvalidResult, as is every mismatch. A layer result is not an EAR and
 // is refused, as an EAR is by VerifyWithKeys.
@@ -334,8 +336,13 @@ func (a EARAppraisal) verify(want EARExpected) error {
 	if len(want.Nonce) > 0 && a.Nonce != earBytes(want.Nonce) {
 		return fmt.Errorf("%w: the nonce is not the expected one", ErrInvalidResult)
 	}
-	if len(want.Ueid) > 0 && a.Ueid != earBytes(want.Ueid) {
-		return fmt.Errorf("%w: ueid %q is not the expected device's", ErrInvalidResult, a.Ueid)
+	if len(want.Ueid) > 0 {
+		if a.Ueid != earBytes(want.Ueid) {
+			return fmt.Errorf("%w: ueid %q is not the expected device's", ErrInvalidResult, a.Ueid)
+		}
+		if a.TrustVector.InstanceIdentity.Tier() != TierAffirming {
+			return fmt.Errorf("%w: no affirming instance-identity claim for the expected ueid", ErrInvalidResult)
+		}
 	}
 	if a.Status != a.TrustVector.Status() {
 		return fmt.Errorf("%w: status does not match the trust vector", ErrInvalidResult)

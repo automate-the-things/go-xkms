@@ -317,8 +317,10 @@ version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
 and verifier id, and compares it with what the relying party expects
 (`results.EARExpected`): the issuer and the tenant, both required, and the
 nonce it sent, the device's UEID, or both. At least one of the two is
-required, because without either the EAR of one device passes for another's.
-Each submodule must match them, its status must be its vector's worst claim
+required. Each submodule must match them. When the relying party expects a
+UEID, each submodule must also affirm `instance-identity`, so an EAR issued
+without `VerifyOptions.ExpectedUeid` is refused; when it expects only the
+nonce, that claim is not required. Each submodule's status must be its vector's worst claim
 and its tier one the Verifier knows. A layer result (`ar+jwt`) is not an EAR,
 and an EAR is not a layer result.
 

@@ -580,7 +580,7 @@ func tfwChain(t *testing.T) []*x509.Certificate {
 
 // TestIssueDICE_FromVerifiedChain issues the EAR of what dice.Verify returns
 // for an alias chain. Only a chain verified against the expected ueid
-// affirms instance-identity.
+// affirms instance-identity, and only its EAR verifies for a wanted ueid.
 func TestIssueDICE_FromVerifiedChain(t *testing.T) {
 	chain := tfwChain(t)
 	roots := x509.NewCertPool()
@@ -594,7 +594,9 @@ func TestIssueDICE_FromVerifiedChain(t *testing.T) {
 		expected []byte
 		identity Value
 	}{
-		"ueid expected":     {earUeid, ValueAffirming},
+		"ueid expected": {earUeid, ValueAffirming},
+		// The Verifier compared no ueid: the EAR is refused where a ueid is
+		// wanted and passes where only the nonce is.
 		"ueid not expected": {nil, ValueNoClaim},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -611,7 +613,14 @@ func TestIssueDICE_FromVerifiedChain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ear, err := VerifyEAR(token, []crypto.PublicKey{&key.PublicKey}, es256, fixedAt.Add(time.Minute), earWant())
+			keys, expect := []crypto.PublicKey{&key.PublicKey}, earWant()
+			if tc.identity == ValueNoClaim {
+				if ear, err := VerifyEAR(token, keys, es256, fixedAt.Add(time.Minute), expect); ear != nil || !errors.Is(err, ErrInvalidResult) || !strings.Contains(err.Error(), "instance-identity") {
+					t.Fatalf("VerifyEAR with a wanted ueid = %+v, %v, want ErrInvalidResult for the instance-identity claim", ear, err)
+				}
+				expect.Ueid = nil
+			}
+			ear, err := VerifyEAR(token, keys, es256, fixedAt.Add(time.Minute), expect)
 			if err != nil {
 				t.Fatal(err)
 			}
