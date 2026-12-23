@@ -460,13 +460,75 @@ type rotation struct {
 	key     crypto.PrivateKey
 }
 
-// claimReleaseTimeout bounds the release of a rotation's claim, which runs
-// detached from the request's cancellation.
 // rotateCondition is a condition rotateKey checks while it holds the key's
 // claim; an error refuses the rotation.
 type rotateCondition func(ctx context.Context, k *versionedKey) error
 
+// claimReleaseTimeout bounds the release of a rotation's claim, which runs
+// detached from the request's cancellation.
 const claimReleaseTimeout = 30 * time.Second
+
+// versionClaim is the version lock and the version claim of one key, held by
+// an operation that is not a rotation while no rotation of the key, in any
+// process, may record a version (claimVersions). The zero claim, of a service
+// without a version store, holds nothing.
+type versionClaim struct {
+	store                      *keyversion.Store
+	tenant, backendName, keyID string
+	token                      string
+	unlock                     func()
+	// implicit reports that the key had no version record: the claim
+	// stored one, which goes with the claim.
+	implicit bool
+}
+
+// claimVersions takes the version lock of the key keyID, then its version
+// claim. A rotation in flight in another process holds the claim, and then a
+// *keyversion.VersionConflictError is returned. The version lock comes before
+// the policy lock.
+func (s *XKMSService) claimVersions(ctx context.Context, tenant, backendName, keyID string) (*versionClaim, error) {
+	store := s.keyVersions.load()
+	if store == nil {
+		return &versionClaim{}, nil
+	}
+	unlock := store.Lock(tenant, backendName, keyID)
+	rec, found, err := store.Load(ctx, tenant, backendName, keyID)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	var expected *keyversion.Record
+	if found {
+		expected = rec
+	}
+	token, _, err := store.Claim(ctx, tenant, backendName, keyID, expected)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return &versionClaim{
+		store: store, tenant: tenant, backendName: backendName, keyID: keyID,
+		token: token, unlock: unlock, implicit: !found,
+	}, nil
+}
+
+// Release gives the claim and the lock up, under a bounded context detached
+// from the cancellation of ctx. The version record is deleted when the claim
+// stored it, or when gone reports that the key's last material is gone: a
+// record left behind refuses a new key under the same ID (refuseRotatedKeyID).
+// Nothing else writes the record while the claim is held.
+func (c *versionClaim) Release(ctx context.Context, gone bool) error {
+	if c.store == nil {
+		return nil
+	}
+	defer c.unlock()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+	defer cancel()
+	if gone || c.implicit {
+		return c.store.Delete(rctx, c.tenant, c.backendName, c.keyID)
+	}
+	return c.store.Release(rctx, c.tenant, c.backendName, c.keyID, c.token)
+}
 
 // rotateKey creates the next version of keyID in b, the view of the backend
 // registered as backendName, and makes it current. The new version is a new

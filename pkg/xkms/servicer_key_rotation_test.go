@@ -585,6 +585,100 @@ func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
 // NewEmbeddedService allows, refuses auto_rotate rather than storing a
 // schedule every tick of which would fail; a policy without it is still
 // stored (#3266).
+// twoNodes returns two services over one backend and one pair of stores, here
+// using the backend as wrap returns it (nil for the shared one itself).
+func twoNodes(t *testing.T, wrap func(Backend) Backend) (here, elsewhere *XKMSService) {
+	t.Helper()
+	shared := setupDeriveService(t).backends["software"]
+	mine := shared
+	if wrap != nil {
+		mine = wrap(shared)
+	}
+	here, elsewhere = schedulerService(t, mine), schedulerService(t, shared)
+	versionsKV, policiesKV := qrdbsdk.NewMemoryKVStore(), qrdbsdk.NewMemoryKVStore()
+	for _, svc := range []*XKMSService{here, elsewhere} {
+		versions, err := keyversion.NewStore(dao.NewStoreFactory(versionsKV))
+		require.NoError(t, err)
+		svc.SetKeyVersionStore(versions)
+		policies, err := keypolicy.NewStore(dao.NewStoreFactory(policiesKV))
+		require.NoError(t, err)
+		svc.SetKeyPolicyStore(policies)
+	}
+	return here, elsewhere
+}
+
+// versionRecordStored reports whether the store holds a version record of
+// keyID.
+func versionRecordStored(t *testing.T, svc *XKMSService, keyID string) bool {
+	t.Helper()
+	store, err := svc.requireVersionStore()
+	require.NoError(t, err)
+	_, found, err := store.Load(context.Background(), "", "software", keyID)
+	require.NoError(t, err)
+	return found
+}
+
+// A rotation committed, here or on another node, after SetKeyRotationPolicy
+// resolved the key and before it writes the policy: the schedule is set for
+// the new version, so the next tick keeps the date asked for (#3266).
+func TestKeyRotationPolicy_RotationBeforeTheWriteKeepsTheDate(t *testing.T) {
+	for _, onAnotherNode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another node %v", onAnotherNode), func(t *testing.T) {
+			here, elsewhere := twoNodes(t, nil)
+			genKey(t, here, "", "k", "ed25519", 0)
+			rotator := here
+			if onAnotherNode {
+				rotator = elsewhere
+			}
+			here.rotationPolicyHook = func(keyID string) {
+				_, err := rotator.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID})
+				require.NoError(t, err)
+			}
+			want := time.Now().Add(72 * time.Hour).Unix()
+			_, err := here.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
+				Backend: "software", KeyID: "k",
+				Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: want},
+			})
+			require.NoError(t, err)
+
+			rotated, err := here.RotateDueKeys(context.Background(), "", time.Now())
+			require.NoError(t, err)
+			assert.Empty(t, rotated)
+			got := rotationOf(t, here, "k")
+			assert.Equal(t, want, got.NextRotation, "the date asked for holds")
+			assert.Equal(t, uint32(2), got.ScheduledVersion)
+		})
+	}
+}
+
+// While the policy is written no other node can commit a rotation, and a key
+// that had no version record has none afterwards, so its ID is not refused
+// once the key is gone (#3266).
+func TestKeyRotationPolicy_NoRotationCommitsDuringTheWrite(t *testing.T) {
+	here, elsewhere := twoNodes(t, nil)
+	genKey(t, here, "", "k", "ed25519", 0)
+	kv := &policyKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	policies, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	here.SetKeyPolicyStore(policies)
+	var during error
+	kv.onRead = func() {
+		_, during = elsewhere.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
+	}
+	kv.armed.Store(true)
+	_, err = here.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
+		Backend: "software", KeyID: "k",
+		Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600},
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, during, keyversion.ErrVersionConflict)
+	assert.Equal(t, uint32(1), rotationOf(t, here, "k").ScheduledVersion)
+	assert.False(t, versionRecordStored(t, here, "k"), "no version record is left behind")
+
+	_, err = elsewhere.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
+	require.NoError(t, err, "the claim was released")
+}
+
 func TestKeyRotationPolicy_AutoRotateNeedsVersionStore(t *testing.T) {
 	svc, _ := policyKVService(t)
 	svc.SetKeyVersionStore(nil)

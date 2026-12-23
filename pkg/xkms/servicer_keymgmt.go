@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"time"
@@ -538,6 +539,27 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 		if err := checkRotatable(k.representative()); err != nil {
 			return nil, err
 		}
+	}
+	if s.rotationPolicyHook != nil {
+		s.rotationPolicyHook(k.keyID)
+	}
+	// The version the schedule is set for is read, and the policy written,
+	// while no rotation can commit, on this node or another: a schedule
+	// stored for a version already replaced is moved on by the next tick,
+	// which drops the date asked for (rotationReconciled).
+	claim, err := s.claimVersions(ctx, k.tenant, k.backendName, k.keyID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// The policy is stored whatever follows; a claim left behind expires.
+		if err := claim.Release(ctx, false); err != nil {
+			slog.Warn("key rotation policy: version claim not released",
+				"backend", k.backendName, "key_id", k.keyID, "error", err)
+		}
+	}()
+	if k, err = s.resolveKeyIn(ctx, req.Backend, req.KeyID); err != nil {
+		return nil, err
 	}
 	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
 		next := req.Policy.NextRotation
