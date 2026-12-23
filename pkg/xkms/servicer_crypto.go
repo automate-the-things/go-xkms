@@ -1143,7 +1143,9 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	// again under the record's lock on the version admission settles on,
 	// which is the version read below.
 	permit := s.storedSecretCheck(ctx, req.Mode)
-	if err := permit(k); err != nil {
+	// Only a policy refusal is final here: any other failure (a current
+	// version with no material) is decided, and audited, by admission.
+	if err := permit(k); isPolicyRefusal(err) {
 		return nil, err
 	}
 	if testHookEncryptBeforeAdmit != nil {

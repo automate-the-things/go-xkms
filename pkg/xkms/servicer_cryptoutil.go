@@ -92,7 +92,9 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	// one Encrypt checks, judged again under the record's lock on the
 	// version admission settles on; a refused batch counts no use.
 	permit := s.storedSecretCheck(ctx, "")
-	if err := permit(k); err != nil {
+	// Only a policy refusal is final here: any other failure (a current
+	// version with no material) is decided, and audited, by admission.
+	if err := permit(k); isPolicyRefusal(err) {
 		return nil, err
 	}
 	if testHookEncryptBeforeAdmit != nil {
