@@ -269,6 +269,34 @@ func TestComponents_MissingEventIsNamed(t *testing.T) {
 	})
 }
 
+
+// A StartupLocality event after an extend of PCR 0 would let the quote vouch
+// only for the events after it: quote appraisal refuses the log as forged
+// before any stage claim is made, so the hidden event is never measured.
+func TestStages_LateStartupLocalityMakesNoClaim(t *testing.T) {
+	w := newHostWorld(t)
+	w.putStageTable(t, "stages", sha256Only, stageEntries(sha256Only, genuineBoot))
+
+	locality := uint8(3)
+	events := []appraisaltest.LogEvent{
+		{PCR: 0, Digest: stageDigest(crypto.SHA256, 0x66), Data: []byte("hidden loader")},
+		{StartupLocality: &locality},
+	}
+	for _, stage := range genuineBoot {
+		events = append(events, appraisaltest.LogEvent{PCR: stage.pcr, Digest: stageDigest(crypto.SHA256, stage.fill), Data: []byte(stage.text)})
+	}
+	eventLog, pcrs := appraisaltest.BootEventLogBank(crypto.SHA256, events)
+	result := w.appraiseLog(t, crypto.SHA256, eventLog, pcrs, "stages")
+
+	check := checkOf(t, result, AppraisalCheckEventLog)
+	if result.Verified || check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "startup locality") {
+		t.Fatalf("event log = %+v, want forged for a late startup locality", check)
+	}
+	if result.FirmwareStages != nil || result.BootStages != nil {
+		t.Fatalf("a refused log made stage claims: %+v %+v", result.FirmwareStages, result.BootStages)
+	}
+}
+
 // The component and final-value checks of one baseline are judged each on
 // its own and joined: a proven mismatch in either is forged, with both
 // reasons when both prove one.

@@ -37,6 +37,11 @@ type LogEvent struct {
 	PCR    uint32
 	Digest []byte
 	Data   []byte
+	// StartupLocality, when set, makes the event a StartupLocality
+	// EV_NO_ACTION on PCR 0 recording this locality; PCR and Digest are
+	// ignored. The PCR values returned treat it as setting PCR 0's value,
+	// wherever it stands in the log, as a forger's quote would.
+	StartupLocality *uint8
 }
 
 // BootEventLog builds a TCG PC Client crypto-agile event log with a SHA-256
@@ -72,6 +77,20 @@ func BootEventLogBank(hash crypto.Hash, events []LogEvent) ([]byte, map[uint32][
 
 	pcrs := make(map[uint32][]byte)
 	for _, ev := range events {
+		if ev.StartupLocality != nil {
+			data := append([]byte("StartupLocality\x00"), *ev.StartupLocality)
+			log = binary.LittleEndian.AppendUint32(log, 0)
+			log = binary.LittleEndian.AppendUint32(log, evNoAction)
+			log = binary.LittleEndian.AppendUint32(log, 1) // one digest, all zero
+			log = binary.LittleEndian.AppendUint16(log, alg)
+			log = append(log, make([]byte, size)...)
+			log = binary.LittleEndian.AppendUint32(log, uint32(len(data))) // #nosec G115 -- a fixed-size event
+			log = append(log, data...)
+			initial := make([]byte, hash.Size())
+			initial[len(initial)-1] = *ev.StartupLocality
+			pcrs[0] = initial
+			continue
+		}
 		data := []byte("boot component")
 		if len(ev.Data) > 0 {
 			data = ev.Data
