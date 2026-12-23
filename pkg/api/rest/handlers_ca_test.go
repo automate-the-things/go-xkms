@@ -433,7 +433,6 @@ func TestMapCAError_AllCases(t *testing.T) {
 		{"SPIFFEKindForbidden", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, http.StatusForbidden},
 		{"AKProfileRefused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, http.StatusForbidden},
 		{"PublisherProfileRefused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, http.StatusForbidden},
-		{"PublisherResidencyRequired", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherResidencyRequired}, http.StatusForbidden},
 		{"Unknown", errors.New("unknown"), http.StatusInternalServerError},
 	}
 	for _, tt := range tests {

@@ -67,7 +67,6 @@ func TestSignCSR_MapsSPIFFEKindRefusals(t *testing.T) {
 		{"foreign tenant", qrdbsdk.ErrTenantMissing, codes.NotFound},
 		{"ak profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
 		{"publisher profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, codes.PermissionDenied},
-		{"publisher residency required", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherResidencyRequired}, codes.PermissionDenied},
 		{"ca failure", errors.New("sign failed"), codes.Internal},
 	}
 	for _, tt := range tests {

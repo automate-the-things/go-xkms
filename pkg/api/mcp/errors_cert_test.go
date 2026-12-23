@@ -46,7 +46,6 @@ func TestMapCAError_DomainSentinels(t *testing.T) {
 		{"ak profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 		{"ak profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 		{"publisher profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, ErrCodeForbidden},
-		{"publisher residency required on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherResidencyRequired}, ErrCodeForbidden},
 		// A profile's refusal of the request is Invalid params (-32602).
 		{"validity exceeds profile on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrValidityExceedsProfile}, ErrCodeInvalidParams},
 		{"validity exceeds profile on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrValidityExceedsProfile}, ErrCodeInvalidParams},

@@ -81,7 +81,7 @@ func mapCAError(err error) error {
 	// generic issuance refuses the AK profiles (owner ruling 2026, #3140).
 	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
 		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) ||
-		errors.Is(err, ca.ErrPublisherProfileRefused) || errors.Is(err, ca.ErrPublisherResidencyRequired) {
+		errors.Is(err, ca.ErrPublisherProfileRefused) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}
 	if errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired) {

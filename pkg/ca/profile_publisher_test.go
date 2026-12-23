@@ -48,7 +48,7 @@ func TestPublisher_SignsConformingCSR(t *testing.T) {
 	})
 
 	cert, err := c.SignCSR(context.Background(), csr, &SignOptions{
-		TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs,
+		TenantID: testTenant, BoundKey: attrs, resolvedProfile: NewPublisherProfile(),
 	})
 	require.NoError(t, err)
 
@@ -190,11 +190,11 @@ func TestPublisher_Refusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := tt.opts
-			opts.Profile = ProfileNamePublisher
 			opts.TenantID = testTenant
-			// Each request names the name it proved: what refuses it is the
-			// profile's rule, not a mismatch with the proof.
-			opts.PublisherDNSName = tt.csr.Subject.CommonName
+			// The profile is applied as an issuance path holding the
+			// dns-01 proof would apply it: what refuses each request is
+			// the profile's own rule.
+			opts.resolvedProfile = NewPublisherProfile()
 			opts.BoundKey = attrs
 			_, err := c.SignCSR(context.Background(), codeSigningCSR(t, key, tt.csr), &opts)
 			require.ErrorIs(t, err, tt.want)
@@ -228,22 +228,22 @@ func TestPublisher_BoundKey(t *testing.T) {
 	template := &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}}
 
 	cert, err := c.SignCSR(context.Background(), codeSigningCSR(t, signer, template),
-		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs})
+		&SignOptions{TenantID: testTenant, BoundKey: attrs, resolvedProfile: NewPublisherProfile()})
 	require.NoError(t, err)
 	want, err := x509.MarshalPKIXPublicKey(signer.Public())
 	require.NoError(t, err)
 	assert.Equal(t, want, cert.RawSubjectPublicKeyInfo)
 
 	_, err = c.SignCSR(context.Background(), codeSigningCSR(t, newECKey(t, elliptic.P256()), template),
-		&SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher, PublisherDNSName: publisherName, BoundKey: attrs})
+		&SignOptions{TenantID: testTenant, BoundKey: attrs, resolvedProfile: NewPublisherProfile()})
 	require.ErrorIs(t, err, ErrBoundKeyMismatch)
 }
 
-// TestPublisher_ReservedForDNS01Proof: generic issuance never reaches the
-// publisher profile. Without the dns-01-proved name every issuance path
-// refuses it, by its name, whatever the case, and by an alias resolving to
-// it; with one, the CSR must name that name, the profile must be publisher
-// and a bound keystore key must certify the CSR.
+// TestPublisher_ReservedForDNS01Proof: no public issuance path reaches the
+// publisher profile, whatever the caller supplies: every path refuses it by
+// its name, whatever the case, and by an alias resolving to it, a bound
+// keystore key certifying a CSR that names the one name included (review
+// finding 1 of go-xkms#3629: no caller-supplied name is proof of dns-01).
 func TestPublisher_ReservedForDNS01Proof(t *testing.T) {
 	c := setupTestCA(t)
 	require.NoError(t, c.Profiles().Register("pub-alias", NewPublisherProfile()))
@@ -279,23 +279,8 @@ func TestPublisher_ReservedForDNS01Proof(t *testing.T) {
 		})
 	}
 
-	t.Run("proved name differs from the CSR", func(t *testing.T) {
-		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher,
-			PublisherDNSName: "other.example.com", BoundKey: attrs})
-		require.ErrorIs(t, err, ErrPublisherProfileRefused)
-	})
-	t.Run("proved name under another profile", func(t *testing.T) {
-		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, PublisherDNSName: publisherName, BoundKey: attrs})
-		require.ErrorIs(t, err, ErrPublisherProfileRefused)
-	})
-	t.Run("no bound key", func(t *testing.T) {
-		_, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: ProfileNamePublisher,
-			PublisherDNSName: publisherName})
-		require.ErrorIs(t, err, ErrPublisherResidencyRequired)
-	})
-	t.Run("control: proved name, bound key", func(t *testing.T) {
-		cert, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, Profile: "pub-alias",
-			PublisherDNSName: publisherName, BoundKey: attrs})
+	t.Run("control: the profile itself issues the request", func(t *testing.T) {
+		cert, err := c.SignCSR(ctx, csr, &SignOptions{TenantID: testTenant, BoundKey: attrs, resolvedProfile: NewPublisherProfile()})
 		require.NoError(t, err)
 		assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, cert.ExtKeyUsage)
 	})

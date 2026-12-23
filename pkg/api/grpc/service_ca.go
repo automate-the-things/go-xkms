@@ -187,10 +187,10 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
 }
 
-// isPublisherRefusal reports whether err is the CA reserving the publisher
-// profile for ACME issuance after dns-01, a permanent policy refusal.
+// isPublisherRefusal reports whether err is the CA refusing the publisher
+// profile on a generic issuance path, a permanent policy refusal.
 func isPublisherRefusal(err error) bool {
-	return errors.Is(err, ca.ErrPublisherProfileRefused) || errors.Is(err, ca.ErrPublisherResidencyRequired)
+	return errors.Is(err, ca.ErrPublisherProfileRefused)
 }
 
 // mapIssueCertificateError maps an IssueCertificate failure to its gRPC

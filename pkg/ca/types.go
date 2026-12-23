@@ -523,13 +523,6 @@ type SignOptions struct {
 	// holds no such key.
 	BoundKey *types.KeyAttributes
 
-	// PublisherDNSName is the DNS name an ACME dns-01 validation proved the
-	// requester controls. Only ACME finalize sets it, for a publisher order:
-	// the publisher profile is refused without it (ErrPublisherProfileRefused),
-	// with a CSR naming anything but this one DNS name, and without BoundKey
-	// (ErrPublisherResidencyRequired).
-	PublisherDNSName string
-
 	// ValidityDays overrides the default validity period.
 	// A value of 0 uses the profile or CA default.
 	ValidityDays int
