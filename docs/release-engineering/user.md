@@ -12,11 +12,22 @@ amd64 release build container. The image inventories are scanned by the
 immutable platform digests of the OCI index produced by the push step.
 
 Each `.cdx.json` asset has a detached OpenSSH `.cdx.json.sig` signature.
-Provision the release's Ed25519 private key as the GitHub Actions secret
-`RELEASE_SIGNING_KEY` and the corresponding independently configured public
-key as the repository variable `RELEASE_SIGNING_PUBLIC_KEY`. Use a key
-approved for release signing. The signing steps fail if either value is
-missing or the signature does not verify under the configured public key.
+A GitHub release needs both of these repository settings:
+
+| Setting | Kind | Value |
+|---|---|---|
+| `RELEASE_SIGNING_KEY` | Actions secret | The release's Ed25519 private key in OpenSSH format, without a passphrase |
+| `RELEASE_SIGNING_PUBLIC_KEY` | Actions variable | The matching public key, one `ssh-ed25519 ...` line, configured independently of the secret |
+
+Use a key approved for release signing. Signing is not optional and there is
+no fallback key: without either setting, or when the signature does not
+verify under the configured public key, the release stops at the signing step
+(`Sign and upload module SBOMs`, `Sign and upload server image SBOMs` or
+`Sign and upload cli image SBOMs`) and the run fails. The binaries and images
+that run already published stay published, but the release gets no
+`checksums.txt` while a module SBOM or signature is missing and is not
+announced. Correct the setting and re-run the failed jobs.
+
 The final release gate requires all six inventory/signature pairs and
 verifies the downloaded bytes under the public key.
 
