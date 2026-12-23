@@ -5708,6 +5708,12 @@ integration-test-cluster: stage-gomodauth
 		$(call compose,cluster) run --build --rm test
 	@echo "$(GREEN)✓ Cluster integration tests complete$(RESET)"
 
+.PHONY: integration-test-threshold-ca
+## integration-test-threshold-ca: Run the threshold CA suite: a quorum issues and one fewer does not, a reshared-out holder's share signs nothing, every ceremony is logged (runs in devcontainer)
+integration-test-threshold-ca:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/threshold-ca/... -timeout 10m,integration-test-threshold-ca)
+
+
 # ------------------------------------------------------------------
 # Developer backend server (xkms-server reachable from host)
 # ------------------------------------------------------------------
