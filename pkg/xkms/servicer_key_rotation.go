@@ -287,14 +287,19 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 }
 
 // RunKeyRotation rotates the due keys of every tenant on each tick until ctx
-// is done. A service without a key-policy store has no rotation policies, so
-// its ticks do nothing.
+// is done or the host closes ticks. A service without a key-policy store has
+// no rotation policies, so its ticks do nothing.
 func (s *XKMSService) RunKeyRotation(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticks:
+		case now, ok := <-ticks:
+			// A closed channel yields at once on every receive: without
+			// this the loop would scan the stores continuously.
+			if !ok {
+				return
+			}
 			rotated, err := s.RotateAllDueKeys(ctx, now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue
