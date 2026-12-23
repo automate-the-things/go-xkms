@@ -16,6 +16,7 @@ package staticpw
 import (
 	"bytes"
 	"io"
+	"math"
 	"strings"
 	"testing"
 
@@ -254,6 +255,7 @@ func TestGeneratePIN(t *testing.T) {
 		policy  PINPolicy
 		classes []string
 	}{
+		{MaxLength, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
 		{16, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
 		{12, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
 		{4, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
@@ -284,6 +286,8 @@ func TestGeneratePINInvalidPolicyOrLength(t *testing.T) {
 		{0, PINPolicyDigits},
 		{-1, PINPolicyDigits},
 		{3, PINPolicyAll},
+		{math.MaxInt, PINPolicyAll},
+		{MaxLength + 1, PINPolicyAll},
 	} {
 		pin, err := GeneratePIN(tc.length, tc.policy)
 		assert.Error(t, err)
