@@ -191,6 +191,7 @@ func setCAWithParams(t *testing.T, service *RestService, c ca.TCGCA, params *Par
 	service.issuer = issuer
 	service.deviceIssuer = deviceIssuer
 	service.svidIssuer = svidIssuer
+	service.issuerSignaturePolicy = params.IssuerSignaturePolicy
 }
 
 func (m *MockCA) ReserveSerial(_ context.Context) (*big.Int, error) {

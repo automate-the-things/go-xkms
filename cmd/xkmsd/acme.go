@@ -165,6 +165,19 @@ type acmeServer struct {
 // be closed via Shutdown before the process exits to ensure clean release of
 // filesystem handles and pending requests. When cfg.ACME is nil or disabled
 // the function returns (nil, nil) and the caller can proceed without ACME.
+// acmeIssuerSignaturePolicy is the check ACME finalization applies to the
+// CA before it signs an order's precertificate and certificate: the
+// operator and tenant crypto policies the XKMS issuance verbs apply
+// (xkms.XKMSService.PermitIssuerSignature). A server with no XKMS service
+// has no policy store, so no policy retires an issuer signature.
+func acmeIssuerSignaturePolicy(srv *server.Server) handlers.IssuerSignaturePolicy {
+	xkmsService := srv.XKMSService()
+	if xkmsService == nil {
+		return nil
+	}
+	return xkmsService.PermitIssuerSignature
+}
+
 func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger) (*acmeServer, error) {
 	if cfg.ACME == nil || !cfg.ACME.Enabled {
 		return nil, nil
@@ -408,6 +421,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		NonceLifetime:               acmeCfg.Nonce.ResolveLifetime(),
 		NonceMaxUsed:                acmeCfg.Nonce.ResolveMaxUsed(),
 		OrderPreSignHooks:           preSignHooks,
+		IssuerSignaturePolicy:       acmeIssuerSignaturePolicy(srv),
 		Policy:                      acmeCfg.Policy.PolicyConfig(),
 		StorageFactory:              storageFactory,
 		TermsOfService:              acmeCfg.TermsOfService,

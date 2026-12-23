@@ -48,6 +48,10 @@ type (
 	UsePolicy = pkgca.UsePolicy
 	// Retirement retires a name from new use.
 	Retirement = pkgca.Retirement
+	// Key is the key a call uses: its algorithm and own parameters.
+	Key = pkgca.Key
+	// DefaultSource says where a use's default comes from.
+	DefaultSource = pkgca.DefaultSource
 )
 
 // Constants.
@@ -59,6 +63,16 @@ const (
 	KindAEAD         = pkgca.KindAEAD
 	KindKeyWrap      = pkgca.KindKeyWrap
 	KindSuite        = pkgca.KindSuite
+
+	KindLUKS2Cipher    = pkgca.KindLUKS2Cipher
+	KindLUKS2KeySize   = pkgca.KindLUKS2KeySize
+	KindLUKS2KDF       = pkgca.KindLUKS2KDF
+	KindLUKS2Integrity = pkgca.KindLUKS2Integrity
+	KindOCICryptCipher = pkgca.KindOCICryptCipher
+
+	DefaultFromName   = pkgca.DefaultFromName
+	DefaultFromFormat = pkgca.DefaultFromFormat
+	DefaultFromKey    = pkgca.DefaultFromKey
 
 	ClassNone        = pkgca.ClassNone
 	ClassClassical   = pkgca.ClassClassical
@@ -83,6 +97,14 @@ const (
 	UseStateDataKey          = pkgca.UseStateDataKey
 	UseStoredSecret          = pkgca.UseStoredSecret
 	UseKeyServiceWrap        = pkgca.UseKeyServiceWrap
+
+	UseImageLayerCipher           = pkgca.UseImageLayerCipher
+	UseCertificateIssuerSignature = pkgca.UseCertificateIssuerSignature
+	UseTransparencyLogSignature   = pkgca.UseTransparencyLogSignature
+	UseLUKS2Cipher                = pkgca.UseLUKS2Cipher
+	UseLUKS2KeySize               = pkgca.UseLUKS2KeySize
+	UseLUKS2KDF                   = pkgca.UseLUKS2KDF
+	UseLUKS2Integrity             = pkgca.UseLUKS2Integrity
 
 	// MaxPolicyBits is the largest minimum a policy may set, in bits.
 	MaxPolicyBits = pkgca.MaxPolicyBits
@@ -129,6 +151,13 @@ var (
 	// RSAModulusPermitted reports whether an RSA modulus meets a use's
 	// minimum under the operator and tenant policies.
 	RSAModulusPermitted = pkgca.RSAModulusPermitted
+	// KeyFromPublic returns the Key of a public key.
+	KeyFromPublic = pkgca.KeyFromPublic
+	// LUKS2Identifiers returns the LUKS2 header values pkg/luks implements.
+	LUKS2Identifiers = pkgca.LUKS2Identifiers
+	// FormatIdentifiers returns the format values go-xkms implements: the
+	// LUKS2 header values and the ocicrypt layer ciphers.
+	FormatIdentifiers = pkgca.FormatIdentifiers
 )
 
 // Errors.
@@ -140,4 +169,6 @@ var (
 	ErrNoRegistryMapping  = pkgca.ErrNoRegistryMapping
 	ErrUnknownUse         = pkgca.ErrUnknownUse
 	ErrInvalidPolicy      = pkgca.ErrInvalidPolicy
+	ErrInvalidKey         = pkgca.ErrInvalidKey
+	ErrFormatDefault      = pkgca.ErrFormatDefault
 )
