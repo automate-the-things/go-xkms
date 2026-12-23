@@ -568,9 +568,16 @@ func (b *Backend) Close() error {
 
 // CreateKey creates a new KMS key with the specified attributes.
 // Returns the key ID of the created key.
+//
+// Capabilities declares no post-quantum parameter set, so attributes that name
+// one are refused with backend.ErrNotSupported before anything is created in
+// KMS, whatever classical KeyAlgorithm they also carry.
 func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if attrs == nil {
 		return "", backend.ErrInvalidAttributes
+	}
+	if attrs.QuantumAttributes != nil {
+		return "", &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
 	}
 
 	ctx := context.Background()

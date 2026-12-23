@@ -1099,6 +1099,9 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 // For ML-DSA the returned value implements crypto.Signer and signs on the token.
 // For ML-KEM it carries the key-encapsulation handles; signing with it is refused,
 // because C_SignInit is not defined over CKM_ML_KEM.
+//
+// A parameter set the token does not offer is refused with an error that is
+// both ErrUnsupportedKeyAlgorithm and backend.ErrNotSupported.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1115,10 +1118,10 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	family, ok := quantumFamilyForAlgorithm(algorithm)
 	if !ok {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))

@@ -315,6 +315,35 @@ func TestSoftHSM2_RefusesPostQuantumObjects(t *testing.T) {
 // is the whole point: the second was the answer before ML-DSA keys were
 // dispatchable, and it is indistinguishable from "this backend cannot do
 // post-quantum at all".
+// TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped proves a token that
+// lists no post-quantum mechanism is declared classical only, and that asking
+// it for any post-quantum parameter set is refused as an operation the backend
+// does not support, so a caller can tell the refusal from a device failure
+// without knowing this package's own sentinels.
+func TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-classical-only")
+
+	caps := b.Capabilities()
+	assert.False(t, caps.QuantumSigning)
+	assert.False(t, caps.KeyEncapsulation)
+	assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+	assert.Empty(t, caps.KeyAlgorithms.MLKEM)
+
+	for _, algorithm := range quantumTestAlgorithms {
+		t.Run(string(algorithm), func(t *testing.T) {
+			key, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+				CN:                "classical-only-key",
+				StoreType:         types.StorePKCS11,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+			})
+			require.ErrorIs(t, err, backend.ErrNotSupported)
+			assert.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm,
+				"the package's own sentinel keeps matching")
+			assert.Nil(t, key)
+		})
+	}
+}
+
 func TestBackend_Signer_QuantumKeyReachesTheToken(t *testing.T) {
 	b := newProvisionedBackend(t, "pq-signer-lookup")
 
