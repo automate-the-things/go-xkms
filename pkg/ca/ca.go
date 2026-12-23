@@ -77,6 +77,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -85,6 +86,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,6 +96,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -213,6 +216,12 @@ type Params struct {
 	// audit logging for the CA entirely (opt-in wiring) and is not itself a
 	// failure. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+
+	// TransparencyLog, when set, receives a cert-issued entry for every
+	// issued certificate and a revoked entry for every revocation
+	// (docs/SPEC.md, transparency-log). Nil appends nothing.
+	TransparencyLog tlog.Appender
+
 	// IssuanceLog receives the cert-issued transparency log entry of every
 	// certificate the CA issues through SignCSR, IssueCertificate and
 	// IssueCertificateWithProfile (SPEC row transparency-log, #2661). The
@@ -316,6 +325,16 @@ type CA struct {
 	// nil RevocationStore. There is no fallback to objectStore or to
 	// in-memory-only tracking.
 	revocationStore storage.Backend
+	// revocationLogMu serialises completion of pending revocation-log appends.
+	revocationLogMu sync.Mutex
+	// revocationLogAppended holds the claims this CA appended but has not cleared yet.
+	revocationLogAppended map[string]struct{}
+	// deferredIssuanceMu serialises writing and flushing deferred issuance entries.
+	deferredIssuanceMu sync.Mutex
+	// deferredIssuanceAppended holds the deferred issuance keys this CA
+	// appended to the log but could not delete yet: a later flush deletes
+	// them without appending them again.
+	deferredIssuanceAppended map[string]struct{}
 
 	// Serial number generator
 	serialGen SerialGenerator
@@ -385,6 +404,10 @@ type CA struct {
 	// auditLogger records CA lifecycle events (see Params.AuditLogger and
 	// pkg/ca/audit.go). nil disables audit logging for this CA instance.
 	auditLogger qrdbsdk.NodeAuditLogger
+
+	// transparencyLog receives the CA's transparency-log entries (see
+	// Params.TransparencyLog); nil appends nothing.
+	transparencyLog tlog.Appender
 
 	// issuanceLog receives the cert-issued entry of every issued
 	// certificate (see Params.IssuanceLog). nil with unloggedIssuance unset
@@ -671,6 +694,7 @@ func New(params *Params) (TrustedCA, error) {
 		revocations:      make(map[string]*RevocationInfo),
 		auditLogger:      params.AuditLogger,
 		issuanceLog:      params.IssuanceLog,
+		transparencyLog:  params.TransparencyLog,
 		unloggedIssuance: params.UnloggedIssuance,
 	}
 
@@ -736,6 +760,12 @@ type MultiIdentityParams struct {
 	// AuditLogger records CA lifecycle events. See Params.AuditLogger.
 	// Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+
+	// TransparencyLog, when set, receives a cert-issued entry for every
+	// issued certificate and a revoked entry for every revocation
+	// (docs/SPEC.md, transparency-log). Nil appends nothing.
+	TransparencyLog tlog.Appender
+
 	// IssuanceLog receives the cert-issued transparency log entry of every
 	// certificate the CA issues through SignCSR, IssueCertificate and
 	// IssueCertificateWithProfile (SPEC row transparency-log, #2661). The
@@ -850,6 +880,7 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 		RequireKeyPassword: mp.Config.RequireKeyPassword,
 		ExpectedRootSPKI:   mp.Config.ExpectedRootSPKI,
 		AuditLogger:        mp.AuditLogger,
+		TransparencyLog:    mp.TransparencyLog,
 		IssuanceLog:        mp.IssuanceLog,
 		UnloggedIssuance:   mp.UnloggedIssuance,
 	})
@@ -926,6 +957,7 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		revocations:      make(map[string]*RevocationInfo),
 		auditLogger:      mp.AuditLogger,
 		issuanceLog:      mp.IssuanceLog,
+		transparencyLog:  mp.TransparencyLog,
 		unloggedIssuance: mp.UnloggedIssuance,
 
 		identityKeystores: identityKeystores,
@@ -2125,7 +2157,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	}
 
 	ca.rootCert = cert
-	return nil
+	return ca.recordCAIssued(ctx, cert)
 }
 
 // createIntermediateCertificates generates intermediate CA certificates.
@@ -2447,6 +2479,9 @@ func (ca *CA) createSingleIntermediateCertificate(
 	if err := issuing.logIssued(ctx, cert, caProfile, ""); err != nil {
 		return nil, err
 	}
+	if err := ca.recordCAIssued(ctx, cert); err != nil {
+		return nil, err
+	}
 
 	return cert, nil
 }
@@ -2575,6 +2610,24 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 		return nil, ErrAKProfileRefused
 	}
 	return provider, nil
+}
+
+// ProfileExtKeyUsage returns the extended key usages of the profile a
+// certificate issued under name gets, resolved as issuance resolves it
+// (resolveIssuanceProfile): the registered profile's, whatever name it is
+// registered under, and for the empty name the default TLS leaf's
+// (serverAuth and clientAuth). It implements provider.ProfileUsageCA, so
+// the key service classifies the profile issuance really uses, not the
+// name a request gives.
+func (ca *CA) ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error) {
+	profile, err := ca.resolveIssuanceProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil {
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, nil
+	}
+	return slices.Clone(profile.ExtKeyUsage()), nil
 }
 
 // isAKProfileName reports whether name is the tcg-ak or tcg-iak profile name,
@@ -3040,6 +3093,20 @@ func (ca *CA) issueSignedSpec(
 		return cert, nil
 	}
 
+	// Every issued certificate is appended to the issuance transparency
+	// log (docs/SPEC.md, transparency-log); a failed append fails the
+	// issuance with an *tlog.AppendError. The append comes before the
+	// certificate is stored, so a failed append commits nothing and a retry
+	// of the same common name issues afresh instead of finding a stored
+	// certificate that was never logged.
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
+		return nil, err
+	}
+
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
@@ -3133,6 +3200,112 @@ func (ca *CA) issueSignedSpec(
 	return cert, nil
 }
 
+// recordIssued appends a cert-issued entry for cert to the issuance
+// transparency log; every issuance path calls it with its final certificate.
+func (ca *CA) recordIssued(ctx context.Context, cert *x509.Certificate, profile, tenantID string) error {
+	if err := ca.flushDeferredIssuance(ctx); err != nil {
+		return err
+	}
+	return tlog.AppendEntry(ctx, ca.transparencyLog, issuedEntry(cert, profile, tenantID))
+}
+
+// issuedEntry is the cert-issued log entry for cert.
+func issuedEntry(cert *x509.Certificate, profile, tenantID string) tlog.CertIssued {
+	sum := sha256.Sum256(cert.Raw)
+	return tlog.CertIssued{
+		SHA256:  hex.EncodeToString(sum[:]),
+		Serial:  cert.SerialNumber.Text(16),
+		Profile: profile,
+		Tenant:  tenantID,
+	}
+}
+
+// deferredIssuanceKeyPrefix keys the CA-certificate issuance entries waiting for the log.
+const deferredIssuanceKeyPrefix = "tlog-deferred/issuance/"
+
+// recordCAIssued appends the issuance of a CA certificate made while the CA
+// initializes; when the log cannot append yet, the entry is stored and appended
+// by the next flush (FlushDeferredIssuance, or the next issuance). A CA with
+// no revocation store to keep the entry in fails with the append's error.
+func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error {
+	if ca.transparencyLog == nil {
+		return nil
+	}
+	entry := issuedEntry(cert, ProfileNameCA, "")
+	appendErr := ca.flushDeferredIssuance(ctx)
+	if appendErr == nil {
+		if appendErr = tlog.AppendEntry(ctx, ca.transparencyLog, entry); appendErr == nil {
+			return nil
+		}
+	}
+	if ca.revocationStore == nil {
+		return &errs.Wrapped{Msg: "ca: append CA issuance entry (no store to defer it to)", Err: appendErr}
+	}
+	buf, err := json.Marshal(entry)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: marshal deferred issuance entry", Err: err}
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	seq := ca.now().UTC().Format("20060102T150405.000000000Z")
+	if err := ca.revocationStore.Put(ctx, deferredIssuanceKeyPrefix+seq+"-"+entry.Serial, buf); err != nil {
+		return &errs.Wrapped{Msg: "ca: persist deferred issuance entry", Err: err}
+	}
+	return nil
+}
+
+// FlushDeferredIssuance appends the CA-certificate issuance entries stored
+// while the log could not take them, so the root and intermediate are logged
+// as soon as the log is up rather than at the next issuance.
+func (ca *CA) FlushDeferredIssuance(ctx context.Context) error {
+	return ca.flushDeferredIssuance(ctx)
+}
+
+// flushDeferredIssuance appends the stored deferred issuance entries in order,
+// deleting each once appended. It scans the shared store on every call, so
+// entries another node defers later are flushed too. An entry appended but
+// not deleted is remembered and only deleted by the next flush, never
+// appended again.
+func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
+	if ca.transparencyLog == nil || ca.revocationStore == nil {
+		return nil
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	type pending struct {
+		key   string
+		entry tlog.CertIssued
+	}
+	var backlog []pending
+	if err := ca.revocationStore.Scan(ctx, deferredIssuanceKeyPrefix, func(key string, value []byte) error {
+		var e tlog.CertIssued
+		if err := json.Unmarshal(value, &e); err != nil {
+			return &errs.Wrapped{Msg: "ca: decode deferred issuance entry " + key, Err: err}
+		}
+		backlog = append(backlog, pending{key: key, entry: e})
+		return nil
+	}); err != nil {
+		return &errs.Wrapped{Msg: "ca: scan deferred issuance entries", Err: err}
+	}
+	sort.Slice(backlog, func(i, j int) bool { return backlog[i].key < backlog[j].key })
+	for _, p := range backlog {
+		if _, appended := ca.deferredIssuanceAppended[p.key]; !appended {
+			if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
+				return err
+			}
+			if ca.deferredIssuanceAppended == nil {
+				ca.deferredIssuanceAppended = make(map[string]struct{})
+			}
+			ca.deferredIssuanceAppended[p.key] = struct{}{}
+		}
+		if err := ca.revocationStore.Delete(ctx, p.key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Wrapped{Msg: "ca: delete deferred issuance entry", Err: err}
+		}
+		delete(ca.deferredIssuanceAppended, p.key)
+	}
+	return nil
+}
+
 // =============================================================================
 // Certificate Issuance
 // =============================================================================
@@ -3183,6 +3356,21 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 
 	if err := request.Validate(); err != nil {
 		return nil, err
+	}
+
+	// A request the resolved profile refuses, or a lifetime above its
+	// maximum, is refused here: CreateCSR below may generate and persist a
+	// key, and a key left behind by a refusal has no issued-key record to
+	// clean it up by.
+	if resolvedProfile != nil {
+		if validator, ok := resolvedProfile.(requestValidator); ok {
+			if err := validator.validateRequest(request); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := resolveLifetime(resolvedProfile, 0, request.Valid); err != nil {
+			return nil, err
+		}
 	}
 
 	// Hold the name and the key from the existence check until the issued
