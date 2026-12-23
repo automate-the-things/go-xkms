@@ -153,7 +153,9 @@ func TestRegistry_PersistsThroughTheDAO(t *testing.T) {
 	assert.Equal(t, uint64(3), s.Epoch)
 	p, err := second.Policy(ctx, "acme", "boot")
 	require.NoError(t, err)
-	assert.Equal(t, testPolicy("boot"), p)
+	want := testPolicy("boot")
+	want.nameBranches() // an unnamed branch is read back under its default name
+	assert.Equal(t, want, p)
 	a, err := second.PolicyOf(ctx, "acme", "sealed/s")
 	require.NoError(t, err)
 	assert.Equal(t, ObjectSealed, a.Kind)

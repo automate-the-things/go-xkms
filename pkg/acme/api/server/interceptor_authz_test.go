@@ -20,7 +20,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,9 +36,7 @@ import (
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
-	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
 // unprivilegedRole names a role that is not a canonical go-qrdb role and so
@@ -200,26 +197,13 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 // ACME admin gRPC interceptor and MCP dispatcher authorize each AdminService
 // method with exactly the permission the unified xkmsd listener does: the
 // qrdb.v1.permission option of api/proto/admin.proto, which qrdb's chain
-// reads for the unified gRPC service and apimodule.AdminModule reports for
-// the unified MCP tools. A method gated differently on one listener than on
-// the other would let a grant reach it on one and not the other.
+// reads both for the unified gRPC service and for the MCP tools go-qrdb
+// derives from it. A method gated differently on one listener than on the
+// other would let a grant reach it on one and not the other.
 func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
 	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
 	assert.Equal(t, declared, adminRPCPermissions, "the standalone gate must be the descriptor option, as on the unified listener")
-
-	unified, err := apimodule.NewAdminModule(
-		func() http.Handler { return nil },
-		[]apimodule.AdminRoute{{Method: http.MethodGet, Path: "/api/v1/status", Permission: qrdbsdk.PermissionAdminStatus}},
-		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return nil }))
-	require.NoError(t, err)
-	unifiedMCP := unified.MCPToolPermissions()
-	require.Len(t, unifiedMCP, len(declared))
-	for _, md := range adminv1.AdminService_ServiceDesc.Methods {
-		full := "/" + adminv1.AdminService_ServiceDesc.ServiceName + "/" + md.MethodName
-		tool := mcptool.ToolName("admin." + strings.ToLower(md.MethodName[:1]) + md.MethodName[1:])
-		assert.Equal(t, adminRPCPermissions[full], unifiedMCP[tool], "%s is gated differently on the unified MCP surface", md.MethodName)
-	}
 }
 
 // TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates

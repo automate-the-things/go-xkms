@@ -1,0 +1,1 @@
+- **CLI protocol matrix: acme EAB chain.** The matrix runs `xkmsctl acme eab create`, `get`, `list` and `delete` on REST in the per-transport tenant, passing the key ID `eab create` prints to the later steps; logged output masks the MAC key, and `acme account get/disable` and `cert get/revoke` skip because the stack places no ACME order.

@@ -142,7 +142,7 @@ func issueAllCAPaths(t *testing.T) []caPolicyCase {
 	// TCG endorsement and attestation key certificates.
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+	ekCert, err := issueEKActivated(t, testCA, ctx, withTestEKTPM(&CertificateRequest{
 		TenantID:    testTenant,
 		Subject:     Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
 		ProdModel:   "model-1",
@@ -223,11 +223,12 @@ func setupTestCAWithEndpoints(t *testing.T) *CA {
 	withTestEndorsementIdentity(config)
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))
@@ -269,7 +270,7 @@ func TestCertificatePolicy_EndpointsReachEveryPath(t *testing.T) {
 
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+	ekCert, err := issueEKActivated(t, testCA, ctx, withTestEKTPM(&CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "reach-ek"},
 	}), &ekKey.PublicKey)

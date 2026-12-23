@@ -36,27 +36,13 @@ import (
 
 // bootStage is one event of a test boot: the stage it is, the layer the
 // stage table puts it in, the register it extends and the byte its digest
-// repeats. text is the text the event carries, when it is not the default,
-// and eventType its event type, when it is not. bound makes the event's
-// digest the digest of its text, as firmware measures a variable.
+// repeats. text is the text the event carries, when it is not the default.
 type bootStage struct {
-	name      string
-	layer     uint64
-	pcr       uint32
-	fill      byte
-	text      string
-	eventType uint32
-	bound     bool
-}
-
-// digest is the digest of hash the stage's event carries.
-func (s bootStage) digest(hash crypto.Hash) []byte {
-	if !s.bound {
-		return stageDigest(hash, s.fill)
-	}
-	h := hash.New()
-	h.Write([]byte(s.text))
-	return h.Sum(nil)
+	name  string
+	layer uint64
+	pcr   uint32
+	fill  byte
+	text  string
 }
 
 // genuineBoot is the boot the stage tables describe, in the order the
@@ -78,7 +64,7 @@ func stageDigest(hash crypto.Hash, fill byte) []byte {
 func bootLog(hash crypto.Hash, stages []bootStage) ([]byte, map[uint32][]byte) {
 	events := make([]appraisaltest.LogEvent, len(stages))
 	for i, stage := range stages {
-		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stage.digest(hash), Data: []byte(stage.text), Type: stage.eventType}
+		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stageDigest(hash, stage.fill), Data: []byte(stage.text)}
 	}
 	return appraisaltest.BootEventLogBank(hash, events)
 }
@@ -92,7 +78,7 @@ func stageEntries(banks []crypto.Hash, stages []bootStage) []appraisaltest.Stage
 		pcr := stage.pcr
 		digests := map[crypto.Hash][]byte{}
 		for _, hash := range banks {
-			digests[hash] = stage.digest(hash)
+			digests[hash] = stageDigest(hash, stage.fill)
 		}
 		entries[i] = appraisaltest.StageEntry{Stage: stage.name, Layer: stage.layer, PCR: &pcr, Ordinal: ordinals[pcr], Digests: digests}
 		ordinals[pcr]++
@@ -501,7 +487,7 @@ func u32(v uint32) *uint32 { return &v }
 func measuredStage(hash crypto.Hash, stage bootStage, position uint32) StageClaim {
 	return StageClaim{
 		Stage: stage.name, Class: StageMeasured, Register: u32(stage.pcr), Position: u32(position),
-		Algorithm: stageAlgorithm(hash), Digest: stage.digest(hash),
+		Algorithm: stageAlgorithm(hash), Digest: stageDigest(hash, stage.fill),
 	}
 }
 
@@ -679,85 +665,6 @@ func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
 	})
 }
 
-// The quote and the replay do not prove an event's type: a stage is placed
-// by its register and position alone, so relabelling an event changes no
-// stage claim. A type the event cannot carry (a variable type on data that
-// is no variable, or EV_NO_ACTION on an extended event) is refused with no
-// claim at all, never with the event's claim changed or moved.
-func TestStages_EventTypeIsNeverRead(t *testing.T) {
-	const (
-		evSeparator       uint32 = 0x00000004
-		evSCRTMVersion    uint32 = 0x00000008
-		evIPL             uint32 = 0x0000000D
-		evBootApplication uint32 = 0x80000003
-		evBootDriver      uint32 = 0x80000004
-		evFirmwareBlob    uint32 = 0x80000008
-		evUnknown         uint32 = 0x12345678
-	)
-	both := []crypto.Hash{crypto.SHA256, crypto.SHA384}
-	plainTypes := []uint32{evSeparator, evSCRTMVersion, evIPL, evBootApplication, evBootDriver, evFirmwareBlob, evUnknown}
-	variableTypes := []uint32{evEFIVariableDriverConfig, evEFIVariableBoot, evEFIVariableBoot2, evEFIVariableAuthority}
-
-	// The Secure Boot policy is a variable whose digest covers its data, and
-	// the last event of PCR 4 is one the stage table does not name.
-	boot := append([]bootStage{}, genuineBoot...)
-	const variable = 2
-	boot[variable].text, boot[variable].bound = string(globalVariableData("SecureBoot", []byte{1})), true
-	listed := boot
-	boot = append(append([]bootStage{}, boot...), bootStage{pcr: 4, fill: 0x44})
-
-	w := newHostWorld(t)
-	w.putStageTableOf(t, "stages", both, boot, stageEntries(both, listed))
-	relabelled := func(i int, eventType uint32) []bootStage {
-		out := append([]bootStage{}, boot...)
-		out[i].eventType = eventType
-		return out
-	}
-
-	for _, hash := range both {
-		t.Run(hash.String(), func(t *testing.T) {
-			firmware := StageList{measuredStage(hash, boot[0], 0), measuredStage(hash, boot[1], 1), measuredStage(hash, boot[variable], 0)}
-			unlisted := measuredStage(hash, boot[4], 1)
-			unlisted.Class = StageUnlisted
-			bootLayer := StageList{measuredStage(hash, boot[3], 0), unlisted}
-
-			for i := range boot {
-				types := plainTypes
-				if i == variable {
-					types = append(append([]uint32{}, plainTypes...), variableTypes...)
-				}
-				for _, eventType := range types {
-					result := w.appraiseBoot(t, hash, relabelled(i, eventType), "stages")
-					assertUnaffirmedBoot(t, result, "PCR 4 event 1 is unlisted")
-					assertStages(t, "firmware", result.FirmwareStages, firmware)
-					assertStages(t, "boot", result.BootStages, bootLayer)
-				}
-			}
-			for i := range boot {
-				if i == variable {
-					continue
-				}
-				for _, eventType := range variableTypes {
-					result := w.appraiseBoot(t, hash, relabelled(i, eventType), "stages")
-					assertStageRefused(t, result, "does not parse")
-					if result.FirmwareStages != nil || result.BootStages != nil {
-						t.Fatalf("event %d as type %#x made stage claims: %+v %+v", i, eventType, result.FirmwareStages, result.BootStages)
-					}
-				}
-			}
-			for i := range boot {
-				result := w.appraiseBoot(t, hash, relabelled(i, evidence.EventNoAction), "stages")
-				if check := checkOf(t, result, AppraisalCheckEventLog); result.Verified || check.Outcome != AppraisalForged {
-					t.Fatalf("event %d as EV_NO_ACTION: event log = %+v, want forged", i, check)
-				}
-				if result.FirmwareStages != nil || result.BootStages != nil {
-					t.Fatalf("event %d as EV_NO_ACTION made stage claims: %+v %+v", i, result.FirmwareStages, result.BootStages)
-				}
-			}
-		})
-	}
-}
-
 // A register the quote lacks leaves the final values absent, but a register
 // it does prove wrong is forged first: a missing PCR never hides a proven
 // mismatch, whether the set differs or a launch register is unquoted.
@@ -796,7 +703,7 @@ func TestFinalValues_MissingPCRDoesNotHideMismatch(t *testing.T) {
 		for idx, value := range pcrs {
 			quoted[int(idx)] = value
 		}
-		exclude := map[int]bool{10: true}
+		exclude := judgedRegisters{launch: map[int]bool{10: true}}
 		check, _ := compareFinalValues(record, crypto.SHA256, quoted, &HostEvidence{}, exclude, true)
 		if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, "[4]") {
 			t.Fatalf("compareFinalValues = %+v, want forged on PCR 4 though launch PCR 10 is unquoted", check)

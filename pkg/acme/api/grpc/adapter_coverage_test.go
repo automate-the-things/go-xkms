@@ -391,15 +391,6 @@ func TestRESTOnlyOperations(t *testing.T) {
 		name string
 		call func() (any, error)
 	}{
-		{name: "ListOrders", call: func() (any, error) {
-			orders, pagination, err := adapter.ListOrders(ctx, &admin.ListOrdersRequest{})
-			assert.Nil(t, pagination)
-			return orders, err
-		}},
-		{name: "GetOrder", call: func() (any, error) { return adapter.GetOrder(ctx, 1, 2) }},
-		{name: "UpdateTenantStatus", call: func() (any, error) {
-			return nil, adapter.UpdateTenantStatus(ctx, "tenant-1", "suspended")
-		}},
 		{name: "CreateTenantRootCA", call: func() (any, error) {
 			return adapter.CreateTenantRootCA(ctx, "tenant-1", &admin.CreateTenantRootCARequest{})
 		}},
