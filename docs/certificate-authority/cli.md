@@ -147,12 +147,13 @@ attestation semantics are in [`../tpm2/cli.md`](../tpm2/cli.md).
 
 | Verb | Required flags | Other flags |
 |---|---|---|
-| `ca tcg issue-ek` | `--cn`, `--ek-pub` (DER EK public key) | `--org`, `--output` (PEM) |
 | `ca tcg sign-csr` | `--cn`, `--csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory, DER) |
 | `ca tcg enroll` | `--cn`, `--packed-csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory) |
 | `ca tcg enroll-complete` | `--enrollment-id`, `--activated-secret` (file the device's TPM2_ActivateCredential recovered) | `--output` (directory) |
 | `ca tcg issue-lak` | `--tpm-manufacturer`, `--tpm-model`, `--tpm-firmware`, `--iak-cert`, `--certify-info`, `--signature`, `--signature-algorithm`, `--lak-public-area` | `--nonce`, `--output` (PEM) |
 
+There is no `ca tcg issue-ek`: an EK certificate comes only from the ACME
+challenge `endorse-01` (see [`../acme-issuance/cli.md`](../acme-issuance/cli.md)).
 There is no `ca tcg issue-ak`: an AK certificate from a bare public key is
 not issued (see [api.md](api.md#tcg-enrollment-tcgcaservice)).
 

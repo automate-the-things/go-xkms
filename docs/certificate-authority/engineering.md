@@ -521,7 +521,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:182`, `:262`, `:465`, `:498`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
-    `pkg/xkms/servicer_ca_tcg.go:55`, `:86`, `:117`, `pkg/xkms/servicer_piv.go:127`,
+    `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
+    `pkg/xkms/servicer_piv.go:135`,
     and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`);
   - the init ceremony passes go-qrdb's `SignCSROptions.TenantID`
     (`pkg/init/ca_adapter.go:93`) or the system tenant (`:126`), first-boot
