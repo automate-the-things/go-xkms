@@ -8,7 +8,7 @@
 // versioned by its top-level "version" field, and is loaded once into the
 // typed [Claim], [Class], [Layer], [Level] and [Type] values. A registry
 // that has no claims array, repeats a JSON member, names a claim twice,
-// names an unknown layer, class, level or type, leaves a claim's mandatory
+// names a claim under the reserved prefix "declared.", names an unknown layer, class, level or type, leaves a claim's mandatory
 // member out or null, or sets a claim's disclosure floor above its default
 // is refused at load. The loaded registry is not
 // exported: [Lookup], [ByLayer] and [Check] read it and hand out copies.
@@ -23,7 +23,9 @@
 // the floor is the widest level policy may open it to, so the floor never
 // sits above (narrower than) the default.
 //
-// [Check] is the gate other packages call: a registered claim must carry one
-// of its allowed classes, and a name the registry does not know is accepted
-// only as a declared claim.
+// [Check] is the gate other packages call: a claim must be registered and
+// carry one of its allowed classes. A name the registry does not know is
+// refused in every class, declared included. The prefix "declared." is
+// reserved for signed declarations, which are never registry claims, so
+// [Check] refuses a name under it for every class.
 package claims
