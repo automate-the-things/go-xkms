@@ -88,6 +88,10 @@ const (
 	// FeatureAttestationAppraisal is the attestation Verifier's appraiser
 	// (pkg/attestation/appraisal).
 	FeatureAttestationAppraisal Feature = "attestation-appraisal"
+
+	// FeatureAttestationVerdicts is the store of re-attestation verdicts
+	// (pkg/attestation/continuous) behind the attestation_verdicts:* verbs.
+	FeatureAttestationVerdicts Feature = "attestation-verdicts"
 )
 
 // FeatureDisabledError reports a feature left off because a dependency it

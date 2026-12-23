@@ -316,6 +316,19 @@ func deviceConfigurationPermissions() []qrdbsdk.Permission {
 	}
 }
 
+// attestationVerdictPermissions returns attestation_verdicts:list, which
+// XKMSService.ListAttestationVerdicts checks itself (go-xkms#3652). No route,
+// MCP method or RPC names it, so it is listed here: without the registration
+// no role could hold it and an embedded caller would always be refused. xkms
+// declares its ScopeSelf scope (module_scopes.go) and grants it to Admin with
+// the rest of modulePermissions, like the Verifier's own permissions; Owner
+// holds it through registration.
+func attestationVerdictPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceAttestationVerdicts + ":" + auth.ActionList),
+	}
+}
+
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		xkms.PermissionPasswordsAdministerShared,
@@ -329,8 +342,9 @@ func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 // (belowGatePermissions), the trust write permissions its consumer gates
 // (trustWritePermissions), the device-share-policy family
 // (devicePermissions), the shared-password override
-// (sharedPasswordAdministerPermissions) and the endorse permission of the
-// ACME admin approve route (endorsementPermissions).
+// (sharedPasswordAdministerPermissions), the endorse permission of the
+// ACME admin approve route (endorsementPermissions) and the verdict listing's
+// permission (attestationVerdictPermissions).
 //
 // It is DERIVED rather than hand-copied so a new RPC, route, or tool is
 // granted — and scope-checked — the moment it is declared, and so the
@@ -386,6 +400,10 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range deviceConfigurationPermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range attestationVerdictPermissions() {
 		set[string(p)] = struct{}{}
 	}
 
