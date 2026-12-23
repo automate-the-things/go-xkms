@@ -106,7 +106,6 @@ func TestSignedDataMatchesMiekg(t *testing.T) {
 	type signer struct {
 		alg  uint8
 		priv crypto.Signer
-		pub  string
 	}
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
