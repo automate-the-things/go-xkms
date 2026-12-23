@@ -84,9 +84,9 @@ endif
 # CLI doesn't include pkcs11 (requires CGO) for easier distribution
 CLI_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault frost codec_cbor codec_json codec_msgpack gms_pure_go
 # Server includes all tags including pkcs11 and the object-storage cloud backends
-SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
+SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 # All tags for integration testing (includes all possible build tags)
-ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
+ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
 # only the codec tags the go-qrdb DAO layer always needs. build-core builds
@@ -95,7 +95,7 @@ CORE_TAGS := codec_cbor codec_json codec_msgpack
 
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
-BUILD_TAGS := $(CORE_TAGS)
+BUILD_TAGS := $(CORE_TAGS) qrdb_vlog
 ifeq ($(WITH_PKCS8),1)
 	BUILD_TAGS += pkcs8
 endif
@@ -468,7 +468,7 @@ XKMS_PKCS11_BACKENDS ?= software
 # Include frost tag for threshold signature scheme unit tests (issue #703)
 # Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
@@ -910,6 +910,16 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-module-sbom
+## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
+test-release-module-sbom:
+	@python3 test/scripts/release-module-sbom.test.py
+
+.PHONY: test-release-image-sbom
+## test-release-image-sbom: Test CycloneDX collection for published image manifests
+test-release-image-sbom:
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-image-sbom.test.py
+
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
 # These need no Docker daemon: they drive the scripts against a fake `docker`
@@ -921,7 +931,10 @@ test-scripts:
 	@bash test/scripts/clean-test-containers.test.sh
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
+	@bash test/scripts/release-on-push.test.sh
 	@bash test/scripts/release-assets.test.sh
+	@$(MAKE) test-release-module-sbom
+	@$(MAKE) test-release-image-sbom
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
@@ -3306,9 +3319,16 @@ INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(f
 integration-content-images:
 	@echo $(INTEGRATION_CONTENT_TAGS)
 
-# The api compose build names xkms-server and integration-tests alone: its
-# softhsm and swtpm are the same images, from the same definitions, as the
-# devcontainer build's, which built or pulled them.
+# The handoff's six other root-Dockerfile services have the same build
+# inputs as the devcontainer project's xkms-server. CI builds and exports
+# this image once, tags it for each service and hands them the same digest.
+# Local/fallback builds retain their individual compose build entry points.
+INTEGRATION_SERVER_ALIASES := go-xkms-integration-acme-server go-xkms-integration-test go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-xkms-server go-xkms-integration-integration-tests
+INTEGRATION_SHARE_SERVER_IMAGE ?=
+
+# In the fallback build, the api compose build names xkms-server and
+# integration-tests alone: its softhsm and swtpm are the same images,
+# from the same definitions, as the devcontainer build's.
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 # The api project's softhsm and swtpm are the devcontainer project's images
@@ -3319,17 +3339,19 @@ integration-images:
 	$(if $(strip $(INTEGRATION_CONTENT_REFS)),INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' INTEGRATION_CONTENT_REFS='$(strip $(INTEGRATION_CONTENT_REFS))' scripts/ci-registry.sh handoff use $(strip $(INTEGRATION_CONTENT_REFS)))
 	$(DOCKER_COMPOSE) build $(INTEGRATION_CONTENT_BUILD) xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
-	cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build
-	cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator
-	$(API_COMPOSE) build xkms-server integration-tests
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),@[ -n "$(XKMS_IMAGE_TAG)" ] && for image in $(INTEGRATION_SERVER_ALIASES); do docker tag "$(XKMS_SERVER_IMAGE)" "$$image:$(XKMS_IMAGE_TAG)" || exit 1; done)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,$(API_COMPOSE) build xkms-server integration-tests)
 
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
 # cache above), runs check-run-images on it (as the job's own check step does),
 # and only then pushes the images to the run's handoff repository
-# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
-# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (scripts/ci-registry.sh handoff publish, one push for the canonical server
+# and its aliases). On a push to main (IT_CACHE_WRITE) it then saves the
+# checked images as the layer cache
 # (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
 # The check runs on every run, on any runner, with or without a cache write:
 # it needs only docker and bash, which a hosted runner has, so no image reaches
@@ -3340,6 +3362,8 @@ integration-images:
 # else; the build and check logs go to stderr.
 # Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
+integration-images-push: export INTEGRATION_SHARE_SERVER_IMAGE := 1
+integration-images-push: export INTEGRATION_SERVER_ALIASES := $(INTEGRATION_SERVER_ALIASES)
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
@@ -3584,11 +3608,11 @@ integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
 .PHONY: integration-test-public-surface-stability
-## integration-test-public-surface-stability: public-surface-stability guards (REST route and web UI route goldens, protobuf surface goldens, golden certificate per profile, sealed-blob and TPM and confidential-VM enclave key-blob, stored appraisal-result, attestation-result and reference-value goldens, algorithm-identifier golden) and the REST golden against a running xkmsd
+## integration-test-public-surface-stability: public-surface-stability guards (REST route, web UI route and xkmsd mounted-route goldens, protobuf surface goldens, golden certificate per profile, sealed-blob and TPM and confidential-VM enclave key-blob, stored appraisal-result, attestation-result and reference-value goldens, algorithm-identifier golden) and the REST golden against a running xkmsd
 # The suite builds xkmsd inside the devcontainer, so it resolves the private
 # first-party modules through the staged gomodauth env.
 integration-test-public-surface-stability: stage-gomodauth
-	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 -run 'TestEnclaveBlobGolden_' ./pkg/enclaveprovider/tpm/ ./pkg/enclaveprovider/confidentialvm/ && $(GO) test -count=1 -run 'TestResultGolden_' ./pkg/attestation/results/ && $(GO) test -count=1 -run 'TestStoredResultGolden_' ./pkg/attestation/appraisal/ && $(GO) test -count=1 -run 'TestRefValueGolden_' ./pkg/attestation/refvalue/ && $(GO) test -count=1 -run 'TestIdentifiersGolden_' ./pkg/cryptoagility/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestXkmsdRoutes_' ./cmd/xkmsd/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 -run 'TestEnclaveBlobGolden_' ./pkg/enclaveprovider/tpm/ ./pkg/enclaveprovider/confidentialvm/ && $(GO) test -count=1 -run 'TestResultGolden_' ./pkg/attestation/results/ && $(GO) test -count=1 -run 'TestStoredResultGolden_' ./pkg/attestation/appraisal/ && $(GO) test -count=1 -run 'TestRefValueGolden_' ./pkg/attestation/refvalue/ && $(GO) test -count=1 -run 'TestIdentifiersGolden_' ./pkg/cryptoagility/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
 
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report
