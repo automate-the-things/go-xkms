@@ -327,17 +327,12 @@ type CertExistsResponse struct {
 	Exists bool `json:"exists"`
 }
 
-// SaveCertChainRequest represents a request to save a certificate chain.
-type SaveCertChainRequest struct {
-	Backend      string   `json:"backend,omitempty"` // Optional, defaults to default backend
-	CertChainPEM []string `json:"cert_chain_pem"`
-}
-
-// GetCertChainResponse represents the response for getting a certificate chain.
-type GetCertChainResponse struct {
-	KeyID        string   `json:"key_id"`
-	CertChainPEM []string `json:"cert_chain_pem"`
-}
+// The certificate chain bodies are defined in the leaf package wire, so the
+// REST and QUIC client transports send and decode the fields the server reads.
+type (
+	SaveCertChainRequest = wire.SaveCertChainRequest
+	GetCertChainResponse = wire.GetCertChainResponse
+)
 
 // The BYOK ceremony's request and response bodies are defined in the leaf
 // package wire, so the REST and QUIC client transports can build them by name
@@ -384,6 +379,9 @@ type ExportKeyResponse struct {
 	WrappedKey  []byte `json:"wrapped_key"`
 	Algorithm   string `json:"algorithm"`
 	ImportToken []byte `json:"import_token,omitempty"`
+	// Metadata is the exporting backend's description of the wrapped
+	// material; it travels with the blob to ImportKey.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // SealRequest represents a request to seal data.
