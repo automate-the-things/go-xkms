@@ -35,7 +35,9 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 
 	apigrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
@@ -43,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -502,10 +505,94 @@ func TestRun_PolicyDeniesAlgorithm(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Sign under a policy that refuses the key's algorithm returned %+v", resp)
 			}
+			if st := status.Convert(err); st.Code() != codes.FailedPrecondition ||
+				!strings.Contains(st.Message(), tokensigner.ErrAlgorithmNotAllowed.Error()) {
+				t.Fatalf("Sign: %v, want FailedPrecondition with %q", err, tokensigner.ErrAlgorithmNotAllowed)
+			}
 			if resp.GetSignature() != "" {
 				t.Fatalf("a refused Sign returned the signature %q", resp.GetSignature())
 			}
 		})
+	}
+}
+
+func TestRun_PolicyAllowsAlgorithm(t *testing.T) {
+	const allow = `{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256"]}]}`
+	for _, key := range policyKeys {
+		t.Run(key, func(t *testing.T) {
+			x := startXkmsd(t)
+			newKey(t, x.client(t, tenantA), "sa-signer")
+			signer, _, _ := startSigner(t, x, tenantA, "sa-signer", fmt.Sprintf("%s: %q", key, writePolicy(t, allow)))
+			payload := claims(t)
+			if kid := verify(t, signer, signToken(t, signer, payload), payload); kid != "sa-signer/1" {
+				t.Fatalf("kid %q, want sa-signer/1", kid)
+			}
+		})
+	}
+}
+
+// TestRun_ConfigRefused starts no go-xkms: each of these stops the signer
+// before it connects.
+func TestRun_ConfigRefused(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "signer.sock")
+	lines := []struct{ key, text string }{
+		{"server", `server: "localhost:1"`},
+		{"tls.cert", `tls: {key: k.pem, ca: ca.pem}`},
+		{"tls.key", `tls: {cert: c.pem, ca: ca.pem}`},
+		{"tls.ca", `tls: {cert: c.pem, key: k.pem}`},
+		{"key", `key: sa-signer`},
+		{"max_token_lifetime", `max_token_lifetime: 24h`},
+		{"socket", fmt.Sprintf("socket: %q", sock)},
+	}
+	const tlsLine = `tls: {cert: c.pem, key: k.pem, ca: ca.pem}`
+	// file is a complete configuration without the required key omit.
+	file := func(omit string) string {
+		var b strings.Builder
+		tls := tlsLine
+		for _, l := range lines {
+			switch {
+			case strings.HasPrefix(l.key, "tls."):
+				if l.key == omit {
+					tls = l.text
+				}
+			case l.key != omit:
+				b.WriteString(l.text + "\n")
+			}
+		}
+		return b.String() + tls + "\n"
+	}
+
+	type refusal struct{ name, body, want string }
+	cases := []refusal{
+		{"unknown key", file("") + "operater_policy: p.json\n", "operater_policy"},
+		{"max_token_lifetime not a duration", file("max_token_lifetime") + "max_token_lifetime: soon\n", `max_token_lifetime "soon"`},
+	}
+	for _, l := range lines {
+		cases = append(cases, refusal{"missing " + l.key, file(l.key), ": " + l.key + " is required"})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "signer.yaml")
+			if err := os.WriteFile(config, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			refused(t, []string{"-config", config}, tc.want, sock)
+		})
+	}
+	t.Run("no -config", func(t *testing.T) { refused(t, nil, "-config is required", sock) })
+}
+
+// refused checks that run with args fails with an error holding want and
+// leaves no socket at sock.
+func refused(t *testing.T, args []string, want, sock string) {
+	t.Helper()
+	err := run(rpcContext(t), args, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("run: %v, want an error with %q", err, want)
+	}
+	if _, statErr := os.Lstat(sock); statErr == nil {
+		t.Fatal("the signer created its socket")
 	}
 }
 
@@ -515,6 +602,8 @@ func TestRun_PolicyFileRefused(t *testing.T) {
 		missing    bool
 	}{
 		{name: "missing file", missing: true},
+		{name: "null", body: "null\n"},
+		{name: "empty file", body: ""},
 		{name: "unknown field", body: `{"uses":[],"extra":true}`},
 		{name: "trailing data", body: `{"uses":[]} {}`},
 		{name: "invalid policy", body: `{"uses":[{"use":"service-account-token","min_strength":-1}]}`},
@@ -540,6 +629,13 @@ func TestRun_PolicyFileRefused(t *testing.T) {
 				if _, statErr := os.Lstat(sock); statErr == nil {
 					t.Fatal("the signer created its socket with a refused policy file")
 				}
+			})
+		}
+		// The key is present but names no file.
+		for name, value := range map[string]string{"no value": "", "null value": " null", "tilde value": " ~", "empty value": ` ""`} {
+			t.Run(key+"/"+name, func(t *testing.T) {
+				config, sock := writeConfig(t, x, tenantA, "sa-signer", key+":"+value)
+				refused(t, []string{"-config", config}, config+": "+key+" is present but names no file", sock)
 			})
 		}
 	}
