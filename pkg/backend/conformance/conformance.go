@@ -27,6 +27,10 @@
 //		})
 //	}
 //
+// A backend that seals under a symmetric key or under its own key sets
+// Target.SealKey (SealKeySymmetric, SealKeyNone); the default seals under a
+// generated asymmetric key, as the software backend does.
+//
 // The suite deletes every key it creates, so it can run against a live key
 // service.
 package conformance
