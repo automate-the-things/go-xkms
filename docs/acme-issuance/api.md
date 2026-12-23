@@ -20,13 +20,12 @@ clients only ever hard-code the directory URL.
 | New nonce | `HEAD /acme/new-nonce` (also `GET`) | public |
 | New account | `POST /acme/new-account` | JWS, embedded JWK |
 | Account | `POST /acme/account/{id}` | JWS, account key |
-| Account orders | `POST /acme/account/{id}/orders` | JWS, account key |
+| Account orders | `POST /acme/orders/{id}` | JWS, account key |
 | Key change | `POST /acme/key-change` | JWS, both keys |
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
 | Finalize | `POST /acme/order/{id}/finalize` | JWS, account key |
 | Device configuration (non-RFC 8555) | `POST /acme/order/{id}/device-configuration` | JWS, account key; payload `{"mac": "..."}`: 204 to a ready enroll-01 order whose device has a configuration, the template (`application/octet-stream`) once the order is valid, the `urn:go-xkms:acme:error:noDeviceConfiguration` problem (endorse-01) when it has none. xkmsd holds no configuration store yet, so it answers every device with that problem |
-| New authorization | `POST /acme/new-authz` | JWS, account key |
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
 | Certificate | `POST /acme/cert/{id}` | JWS, account key |
@@ -68,12 +67,11 @@ for what each breaker and group guards. A degraded `GET /acme/directory` or
 `GET /acme/ca-bundle` response carries `Warning: 110 - "Response is stale"`.
 
 The directory document is built in
-`pkg/acme/server/handlers/directory.go` from the configured `baseRESTURI`. When
-ACME is mounted inside the unified API server, the externally visible directory
-URL is `https://<host>:<rest_port>/api/v1/acme/directory` — that is the form the
-cluster enrollment config uses (`pkg/config/config.go:711`). Setting
-`baseRESTURI` wrong yields doubled prefixes such as
-`https://host/api/v1/api/v1/acme/new-account`; the code comments this at
+`pkg/acme/server/handlers/directory.go` from the configured `baseRESTURI`. `xkmsd`
+serves ACME on its own HTTPS listener (`acme.https_addr`), not under the REST
+API's `/api/v1`, so the directory URL is `<acme.external_url>/acme/directory`.
+A base that already ends in the ACME path yields doubled prefixes such as
+`https://host/acme/acme/new-account`; the code comments this at
 `pkg/acme/server/handlers/service.go:581`. The standalone `TrustedCA` takes
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
@@ -340,8 +338,15 @@ allowed (`server.go:96-106`, `pkg/acme/admin/authz.go:47-57`).
   `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
   `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
   no role and is denied (`:31-35`).
-- **MCP** has 27 methods, such as `admin.getStatus` and
-  `admin.listCertificates` (`server.go:219`). Each names the `AdminService`
+- **MCP** has 28 methods (`server.go`): `admin.getStatus`, `admin.getStats`;
+  `admin.listCertificates`, `admin.getCertificate`,
+  `admin.revokeCertificate`; `admin.listAccounts`, `admin.getAccount`,
+  `admin.disableAccount`; `admin.{create,get,update,delete}Tenant`,
+  `admin.updateTenantStatus`, `admin.listTenants`; `admin.createEAB`,
+  `admin.getEAB`, `admin.deleteEAB`, `admin.listEABs`;
+  `admin.{create,get,update,delete}Role`, `admin.listRoles`;
+  `admin.{create,get,update,delete}User`, `admin.listUsers`. The two order
+  RPCs, `ListOrders` and `GetOrder`, have no MCP method. Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
   same grant; `MCPToolPermissions` (`mcp_authz.go:34-42`) reports them in
   go-qrdb's `ModuleMCPToolPermissioner` contract. A method that can be
@@ -576,6 +581,21 @@ the empty default), `ECDSA`/`EC` or `Ed25519`, in the case variants
 `parseKeyAlgorithm` lists; anything else, `EC-P384` included, is refused as
 malformed (`pkg/acme/admin/tenant_service.go:1744-1754`).
 
+## Go SDK packages
+
+`sdk/go/acme` is the client; its README is
+[`sdk/go/acme/README.md`](../../sdk/go/acme/README.md). `trustedca.NewClient`
+returns one client per ACME resource, so most callers never import the
+per-resource packages. `NewClient` refuses gRPC, because ACME is HTTP with JWS;
+gRPC serves the Admin API only.
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/acme/client/{account,authorization,certificate,challenge,directory,nonce,order}` | One RFC 8555 resource each | `NewClient`, `Client` |
+| `sdk/go/acme/workflow` | The whole flow: register, order, solve challenges, finalize, download, revoke | `NewWorkflow`, `Workflow`, `ChallengeHandler`, `ChallengeHandlerFunc`, `RegisterRequest`, `CertificateRequest`, `RevokeRequest`, `WithPollInterval`, `WithPollTimeout` |
+| `sdk/go/acme/errors` | Typed errors | `CAError`, `ACMEError`, `ErrorCode`, `AsACMEError`, `IsRetryable`, `IsACMEBadNonce`, `IsACMERateLimited` |
+| `sdk/go/acme/transport` | Transport configuration, with `embedded`, `grpc`, `mcp`, `quic`, `rest` and `unix` below it | `Transport`, `Factory`, `Config`, `TLSConfig`, `ParseAddress`, `LoadTLSConfig` |
+
 ## Response schemas
 
 RFC 8555 defines every protocol object; the Go types are `pkg/acme/entities`.
@@ -602,7 +622,7 @@ read it will fail its next POST with `badNonce`.
 
 ## Pagination
 
-`POST /acme/account/{id}/orders` returns an orders list with RFC 8555 `Link:
+`POST /acme/orders/{id}` returns an orders list with RFC 8555 `Link:
 rel="next"` pagination. No ACME collection is returned unbounded. Admin-plane
 list pagination is under [Admin API routes](#admin-api-routes).
 

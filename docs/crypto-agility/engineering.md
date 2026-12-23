@@ -123,6 +123,84 @@ One suite (**new**) runs every contract that cites this page over every algorith
 
 Interfaces that are not cryptographic choices stay fixed and are not negotiated: the workload identity directory and file names, the default-deny rule of network policy, the SPIFFE name form, the envelope a standard fixes for its own use.
 
+## pq-x509 (planned)
+
+The requirement in full behind the `pq-x509` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- The CA issues, and the verifier validates, certificates with ML-DSA subject
+  keys and ML-DSA issuer signatures through the single issuance path
+  (`Issuer.Sign`), with the issuer key in any backend that declares ML-DSA.
+- Certificates of the internal PKI are pure ML-DSA, and the ITU-T
+  alternative-signature form (`pkg/ca/hybrid.go`) is kept for verification
+  only.
+- The row is complete with the pure ML-DSA chain and verify-only alternative
+  signatures; issuance in the IETF LAMPS composite form is its own issue,
+  opened once that specification is published.
+- CSRs signed with ML-DSA are accepted, chains mixing classes are validated
+  per policy, and CRLs and OCSP responses are signed in the issuer's class.
+- Builds on `pq-signer` and `certificate-authority`.
+
+Acceptance:
+
+- An ML-DSA-65 root, intermediate and leaf chain issued from backend keys
+  validates with go-xkms and is refused when the policy requires hybrid.
+- A certificate in the alternative-signature form validates, and the CA issues
+  none.
+
+Seams: provides go-quicbaas `pq-everywhere` and go-trusted-platform
+`pq-everywhere`.
+
+## pq-envelopes (planned)
+
+The requirement in full behind the `pq-envelopes` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- JWS and JWT, COSE_Sign1 and CoRIM, DSSE envelopes of signed documents,
+  attestation results and the attestation manifest head are produced and
+  verified with ML-DSA keys and with hybrid pairs through `pq-signer`.
+- The digest follows the key and the algorithm, with no fixed SHA-256.
+- JOSE and COSE use the ML-DSA algorithm identifiers of the IETF drafts the
+  contract names, and DPoP accepts any allowed JWS algorithm.
+- Builds on `pq-signer`.
+- The general DSSE and in-toto envelope stays in go-xkms beside the signer;
+  only image-specific code (OCI referrers, `VerifyImage`, image signing) moves
+  to go-quicbaas.
+
+Acceptance:
+
+- An ML-DSA-65 JWT, a COSE_Sign1 CoRIM and a DPoP proof each round-trip.
+- A hybrid-signed DSSE envelope verifies and fails when either signature is
+  removed.
+- An algorithm outside policy is refused by the verifier.
+
+Seams: go-quicbaas `pq-image-admission` signs and verifies images and packages
+over this row's signer and envelopes.
+
+## pq-tls-auth (planned)
+
+The requirement in full behind the `pq-tls-auth` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- Transports go-xkms serves and the SDK dials authenticate with post-quantum
+  or hybrid signatures.
+- The TLS handshake carries a classical certificate the Go standard library
+  verifies, and a post-handshake proof signs the TLS exporter (RFC 9266
+  channel binding) with the peer's ML-DSA or hybrid key from its `pq-x509`
+  certificate, which the peer verifies before any request; this holds until
+  the standard library supports post-quantum certificates in TLS.
+- The key exchange is hybrid per `crypto-agility`, and a policy may require
+  it.
+- Builds on `pq-x509`.
+
+Acceptance:
+
+- An SDK client and `xkmsd` complete an ML-DSA-authenticated and keyed with
+  the X25519MLKEM768 group session.
+- A peer whose proof is missing or signed over another session's exporter is
+  refused.
+- A policy requiring a hybrid group refuses a classical-only client.
+
+Seams: provides go-quicbaas `pq-everywhere` and go-trusted-platform
+`pq-everywhere` (every transport of the stack).
+
 ## crypto-agility
 
 The detail behind the `crypto-agility` row of [SPEC.md](../SPEC.md).

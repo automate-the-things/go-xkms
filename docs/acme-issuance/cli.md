@@ -70,7 +70,7 @@ namespace.
 
 ```
 trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
+    --directory https://acme.example.com:8443/acme/directory \
     --email ops@example.com \
     --key-algorithm ECDSA --key-curve P-384
 ```

@@ -327,7 +327,7 @@ Two consequences follow directly from this table:
   (`aead.NewGCMForDecrypt`) rather than off the current process's FIPS
   posture, so a ciphertext's own recorded framing — not the environment it
   is opened in — decides how `Nonce`, `Ciphertext` and `Tag` recombine; see
-  [`docs/fips/README.md`](../fips/README.md#aead-construction). A caller
+  [`docs/fips/engineering.md`](../fips/engineering.md#aead-construction). A caller
   that supplies its own nonce, or asks for a truncated tag, has no
   substitute construction under `fips140=only` and fails closed with
   `aead.ErrArbitraryIVGCMUnavailable` — this applies equally to Vault
@@ -839,6 +839,30 @@ go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`).
 Backend selection and resolution are logged with the correlation ID.
 `pkg/backend/aead_tracker.go` tracks AEAD invocation counts, which is what
 enforces nonce-reuse limits on symmetric backends. Metrics: `pkg/metrics`.
+
+## backend-conformance (planned)
+
+The requirement in full behind the `backend-conformance` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- One exported package runs a key backend through the `KeyProvider` contract
+  and one section per field of its `Capabilities`: a claimed capability that
+  fails is a failure, and a denied one must return the typed unsupported
+  error.
+- Every shipped backend runs it, and a backend registered from another module
+  runs it unchanged.
+- CI runs it against the software backend, the TPM and PKCS#11 simulators and
+  the cloud emulators inside the CI time budget; a scheduled job runs it
+  against live AWS, GCP and Azure key services with federated credentials
+  (`provider-identity`) only on a free-tier account with a configured spending
+  ceiling, and otherwise skips and says so; it uses no paid instance and
+  deletes what it created.
+- No exported client seam carries a provider SDK type (`awskms.KMSClient`,
+  `gcpkms.KMSClient`, `azurekv.KeyVaultClient`, `vault.VaultClient` leave the
+  exported surface).
+- Builds on `crypto-backends`.
+
+Seams: `backend-registry`, `pq-capability-matrix` and `key-custody-claims`
+build on it; go-quicbaas `provider-registry` consumes the registry it proves.
 
 ## backend-registry
 

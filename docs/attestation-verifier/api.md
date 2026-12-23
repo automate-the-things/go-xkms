@@ -17,7 +17,7 @@ documented in [`../certificate-authority/api.md`](../certificate-authority/api.m
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | **MISSING — docs/13** | `SignCSR` | `certs:generate` |
+| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | `xkms.ca.sign-csr` | `SignCSR` | `certs:generate` |
 
 ## The fields this feature reads on that request
 
@@ -198,6 +198,14 @@ entry in `AKIntermediates` is refused with `ErrInvalidAKIntermediate`.
 `AttestKey` — documented in
 [`../key-management/api.md`](../key-management/api.md). This folder does not
 repeat that row.
+
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/attestation/appraisal` | Appraises evidence in process; links no client transport or server package | `NewAppraiser`, `NewStore`, `NewMeasurementLog`, `NewResults`, `NewDAOResultStore`, `Appraiser`, `AppraisalCheck`, `AppraisalOutcome`, `AppraiseQuoteRequest`, `ContainerEvidence`, `AttestationResult`, `Endorsement`, `EvidenceRefusedError` |
+| `sdk/go/attestation/android` | Android key attestation | `SecurityLevel`, `SecurityLevelSoftware`, `SecurityLevelTrustedEnvironment`, `SecurityLevelStrongBox`, `StatusList`, `ErrNonceMismatch` |
+| `sdk/go/userverify` | One-time local user verification: a challenge is answered once and expires | `NewChallenge`, `Challenge`, `Verify`, `ChallengeLifetime`, `ErrChallengeAnswered`, `ErrChallengeExpired`, `ErrNonceFailed`, `ErrVerificationFailed`, `ErrIncomplete` |
 
 ## Error mapping
 

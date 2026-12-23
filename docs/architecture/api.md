@@ -294,12 +294,13 @@ Defined in `api/proto/admin.proto:29` and served by the ACME server
 
 | Area | RPCs |
 |---|---|
-| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `DeleteTenant`, `ListTenants` |
+| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `UpdateTenantStatus`, `DeleteTenant`, `ListTenants` |
 | EAB | `CreateEAB`, `GetEAB`, `DeleteEAB`, `ListEABs` |
 | Tenant roles | `CreateTenantRole`, `GetTenantRole`, `UpdateTenantRole`, `DeleteTenantRole`, `ListTenantRoles` |
 | Tenant users | `CreateTenantUser`, `GetTenantUser`, `UpdateTenantUser`, `DeleteTenantUser`, `ListTenantUsers` |
 | Certificates | `ListCertificates`, `GetCertificate`, `RevokeCertificate` |
 | Accounts | `ListAccounts`, `GetAccount`, `DisableAccount` |
+| Orders | `ListOrders`, `GetOrder` |
 | Status | `GetStatus`, `GetStats` |
 
 ## MCP

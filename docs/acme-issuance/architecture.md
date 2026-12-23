@@ -144,12 +144,12 @@ client → GET  /acme/directory              (URLs for everything else)
        → HEAD /acme/new-nonce              (a nonce; every POST needs one)
        → POST /acme/new-account            (JWS-signed; account key established)
        → POST /acme/new-order              (identifiers requested)
-       → GET  /acme/authz/{id}             (challenges offered)
+       → POST /acme/authz/{id}             (challenges offered)
        → POST /acme/challenge/{id}         (client says "ready")
          ← server validates out of band (HTTP fetch / DNS lookup)
        → POST /acme/order/{id}/finalize    (CSR submitted)
          → OrderFinalizeHandler → s.ca.SignCSR (pkg/ca) → keystore signer
-       → GET  /acme/cert/{id}              (certificate chain, PEM)
+       → POST /acme/cert/{id}              (certificate chain, PEM)
 ```
 
 `enroll-01`, the hardware path:
