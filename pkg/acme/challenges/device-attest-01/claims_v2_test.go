@@ -347,7 +347,13 @@ func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
 	key := newP256Key(t)
 	verifier := acceptingRegistry{provisionedFor(t, key)}
 
+	// The set is a CBOR array inside a well-formed UccsEvidence wrapper, so
+	// what cannot be read is the claims set and not the DER around it.
 	unreadableSet := func(t *testing.T) []byte {
+		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: []byte{0x82, 0x01, 0x02}})
+		require.NoError(t, err)
+		_, err = dice.ParseUccsEvidence(value)
+		require.ErrorIs(t, err, dice.ErrMalformedClaimsSet)
 		template := &x509.Certificate{
 			SerialNumber:       big.NewInt(14),
 			Subject:            pkix.Name{CommonName: "Test DICE Alias"},
@@ -355,7 +361,7 @@ func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
 			NotAfter:           time.Now().Add(time.Hour),
 			SignatureAlgorithm: x509.ECDSAWithSHA256,
 			ExtraExtensions: []pkix.Extension{
-				{Id: dice.OIDUccsEvidence, Value: []byte{0x82, 0x01, 0x02}},
+				{Id: dice.OIDUccsEvidence, Value: value},
 				ueidExtension(t),
 			},
 		}
