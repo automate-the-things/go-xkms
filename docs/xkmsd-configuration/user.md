@@ -59,7 +59,14 @@ bound and no response carries `Alt-Svc`.
 | `rest.http3` | `--rest-http3=false` | `XKMS_REST_HTTP3=false` | `true` |
 
 `protocols.quic` has no effect on this listener; `rest.http3` is what
-decides. A value that is not a boolean is refused at start-up.
+decides. A value that is not a boolean is refused at start-up. An empty
+variable is a value, not an absent one: `XKMS_REST_HTTP3=` turns HTTP/3 off,
+also over `rest.http3: true` in the file. Unset the variable to get the file's
+value or the default.
+
+The switch also covers the listener xkmsd opens while the barrier is sealed.
+It is read when xkmsd starts: a change needs a restart, and a reload
+(`SIGHUP`) does not apply it.
 
 ## Behind a reverse proxy
 
