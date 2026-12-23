@@ -220,3 +220,15 @@ func TestErrorInSwitch(t *testing.T) {
 		})
 	}
 }
+
+// TestRejectSignature: a marked rejection keeps the verifier's own error
+// and message, for errors.Is and errors.As, and adds ErrSignatureInvalid.
+func TestRejectSignature(t *testing.T) {
+	own := errors.New("vendor: signature verification failed")
+	err := RejectSignature(own)
+	assert.True(t, errors.Is(err, ErrSignatureInvalid))
+	assert.True(t, errors.Is(err, own))
+	assert.Equal(t, own.Error(), err.Error())
+	assert.False(t, errors.Is(own, ErrSignatureInvalid), "an unmarked error is a fault")
+	assert.True(t, errors.Is(RejectSignature(nil), ErrSignatureInvalid))
+}
