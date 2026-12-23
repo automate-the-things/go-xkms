@@ -165,12 +165,12 @@ After the service is running, you need to initialize the admin user with a FIDO2
 
 2. Run the admin creation command:
    ```bash
-   sudo -u xkms xkmsctl admin create --username admin
+   sudo -u xkms xkmsctl admin create admin --email admin@example.com
    ```
 
 3. Follow the prompts to register your security key.
 
-See the [Admin Guide](../docs/admin.md) for more details on user management.
+See the [User Onboarding CLI guide](../docs/user-onboarding/cli.md) for more details on admin enrollment.
 
 ## Security Considerations
 

@@ -69,23 +69,27 @@ func New(base storage.Backend, rootKeyPath string, logger *slog.Logger) (*Contro
 
 // Unseal makes the private key material readable using the user PIN as the
 // barrier passphrase. It initializes the barrier on first use, so the first
-// user login keys the store; subsequent logins just unseal. Both "already
-// initialized" and "already unsealed" are benign and tolerated.
+// user login keys the store; subsequent logins just unseal. "Already
+// initialized" is benign and tolerated. "Already unsealed" is not proof the
+// caller knows the PIN: the barrier reports it before it reads the
+// credential, so the PIN is then checked against the live root key and one
+// that does not open it is refused, with the barrier left as it was.
 func (c *Controller) Unseal(passphrase []byte) (err error) {
 	ctx := context.Background()
 	creds, credErr := seal.CredentialsFor(ctx, passphrase)
 	if credErr != nil {
 		return credErr
 	}
-	defer func() { err = errors.Join(err, destroySealCredentials(creds)) }()
+	defer func() { err = errors.Join(err, seal.DestroyCredentials(creds)) }()
 
 	if initErr := c.barrier.Initialize(ctx, creds); initErr != nil && !isAlreadyInitialized(initErr) {
 		return initErr
 	}
-	if unsealErr := c.barrier.Unseal(ctx, creds); unsealErr != nil && !isAlreadyUnsealed(unsealErr) {
-		return unsealErr
+	unsealErr := c.barrier.Unseal(ctx, creds)
+	if isAlreadyUnsealed(unsealErr) {
+		return c.barrier.VerifyCredentials(ctx, creds)
 	}
-	return nil
+	return unsealErr
 }
 
 // Seal drops the unsealed key from memory. Sealing an already-sealed barrier is
@@ -129,11 +133,7 @@ func (c *Controller) Rekey(oldPassphrase, newPassphrase []byte) (err error) {
 	if credErr != nil {
 		return credErr
 	}
-	defer func() {
-		if oldCreds.Secret != nil {
-			err = errors.Join(err, oldCreds.Secret.Destroy())
-		}
-	}()
+	defer func() { err = errors.Join(err, seal.DestroyCredentials(oldCreds)) }()
 
 	wasSealed := c.barrier.IsSealed()
 	if wasSealed {
@@ -155,12 +155,8 @@ func (c *Controller) Rekey(oldPassphrase, newPassphrase []byte) (err error) {
 		}
 		return credErr
 	}
-	defer func() {
-		// An empty passphrase yields credentials with no secret to destroy.
-		if newCreds.Secret != nil {
-			err = errors.Join(err, newCreds.Secret.Destroy())
-		}
-	}()
+	// An empty passphrase yields credentials with no secret to destroy.
+	defer func() { err = errors.Join(err, seal.DestroyCredentials(newCreds)) }()
 	if changeErr := c.barrier.ChangePassword(ctx, oldCreds, newCreds); changeErr != nil {
 		if wasSealed {
 			if sealErr := c.barrier.Seal(); sealErr != nil {
@@ -174,18 +170,6 @@ func (c *Controller) Rekey(oldPassphrase, newPassphrase []byte) (err error) {
 		return c.barrier.Seal()
 	}
 	return nil
-}
-
-// destroySealCredentials releases creds' secret and returns the release
-// error. Since go-enclave v0.11.1 the secret is an enclave.Sealed interface
-// and CredentialsFor returns the zero credentials (nil Secret) for an empty
-// passphrase, such as an empty new PIN in Rekey; calling
-// creds.Secret.Destroy() on it dereferences nil.
-func destroySealCredentials(creds seal.Credentials) error {
-	if creds.Secret == nil {
-		return nil
-	}
-	return creds.Secret.Destroy()
 }
 
 func isAlreadyInitialized(err error) bool {

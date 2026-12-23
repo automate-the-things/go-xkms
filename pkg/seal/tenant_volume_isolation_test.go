@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -77,7 +78,7 @@ func TestVolumeTenant_EntitlementDenied(t *testing.T) {
 	_, svc := newTenantTestStack(t, qrdbsdk.DefaultEntitlements())
 
 	_, err := svc.CreateTenant(ctx, "vol-denied", "Denied",
-		qrdbsdk.TenantIsolationVolume, qrdbsdk.WithBarrierAutoUnseal(true))
+		qrdbsdk.TenantIsolationVolume, qrdbsdk.WithBarrierAutoUnseal(true), testutil.NoFirstAdmin())
 	assert.Error(t, err, "volume isolation must be denied without the AllowVolumeStorage entitlement")
 }
 
@@ -89,7 +90,8 @@ func TestBarrierTenant_RefusedWithoutVolumePool(t *testing.T) {
 	ctx := context.Background()
 	registry, svc := newTenantTestStack(t, permissiveEntitlements())
 
-	_, err := svc.CreateTenant(ctx, "bar-1", "Barrier Tenant", qrdbsdk.TenantIsolationBarrier)
+	_, err := svc.CreateTenant(ctx, "bar-1", "Barrier Tenant", qrdbsdk.TenantIsolationBarrier,
+		testutil.NoFirstAdmin())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "per-tenant pebble registry not configured")
 
@@ -114,7 +116,7 @@ func TestHardwareTenantService_StoreWithoutFencedCreateRefuses(t *testing.T) {
 		qrdbsdk.WithTenantDefaultEntitlements(permissiveEntitlements()))
 	require.NoError(t, err)
 
-	_, err = svc.CreateTenant(ctx, "t-1", "Tenant", qrdbsdk.TenantIsolationPrefix)
+	_, err = svc.CreateTenant(ctx, "t-1", "Tenant", qrdbsdk.TenantIsolationPrefix, testutil.NoFirstAdmin())
 	assert.ErrorIs(t, err, storage.ErrFencedCreateUnsupported)
 	_, err = svc.GetTenant(ctx, "t-1")
 	assert.Error(t, err, "nothing was created")

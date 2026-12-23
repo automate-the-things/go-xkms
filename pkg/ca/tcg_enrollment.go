@@ -227,6 +227,7 @@ const maxPendingEnrollments = 4096
 // pendingEnrollment is an enrollment awaiting its activation secret.
 type pendingEnrollment struct {
 	csr          *tpm2.TCG_CSR_IDEVID
+	vtpmEK       *VTPMEKRequest
 	request      *CertificateRequest
 	tenantID     string
 	secretDigest [sha256.Size]byte
@@ -236,6 +237,16 @@ type pendingEnrollment struct {
 	// (BeginAKActivation) certifies once the secret matches. Unset for a
 	// device enrollment.
 	akPublicKey crypto.PublicKey
+	// hostSecretDigest is the digest of the secret a pending vTPM EK
+	// issuance (VTPMEKIssuer.Begin) sent to the host TPM's EK. Unset for
+	// every other enrollment.
+	hostSecretDigest [sha256.Size]byte
+	// akEK is what the AK certificate records of the EK certificate
+	// BeginAKActivation verified and sealed the challenge to. It is
+	// computed there, so it holds no reference to the caller's input
+	// buffer: a caller reusing that buffer after Begin returns cannot
+	// change the EK the issued AK certificate names (#3523).
+	akEK *verifiedEK
 }
 
 // pendingEnrollmentStore holds pending enrollments by id. The zero value
@@ -275,6 +286,20 @@ func (s *pendingEnrollmentStore) take(id string) *pendingEnrollment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.pending[id]
+	delete(s.pending, id)
+	return p
+}
+
+// takeForTenant removes and returns the pending enrollment id only when it
+// belongs to tenantID. Another tenant's attempt gets nil and leaves the
+// entry for its owner.
+func (s *pendingEnrollmentStore) takeForTenant(id, tenantID string) *pendingEnrollment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pending[id]
+	if p == nil || p.tenantID != tenantID {
+		return nil
+	}
 	delete(s.pending, id)
 	return p
 }

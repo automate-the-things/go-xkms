@@ -294,11 +294,13 @@ func TestXKMSSigner_Sign_Error(t *testing.T) {
 	}
 }
 
-// TestXKMSSigner_KeyStore proves an XKMSSigner names the store the server
-// reports for the backend that holds its key, so an ImageSigner signs with an
+// TestXKMSSigner_KeyStore proves an XKMSSigner's KMSKey().Store() is the
+// store the server reports for the backend that holds its key (the mock
+// client stands in for an SDK network transport), so an ImageSigner signs with an
 // XKMS key a TPM, PKCS#11 or cloud KMS backend holds and refuses one the
 // software backend holds, or whose backend the server does not report.
 func TestXKMSSigner_KeyStore(t *testing.T) {
+	trustMockClients(t)
 	pubPEM, _ := generateTestPublicKeyPEM(t)
 	cases := []struct {
 		name     string
@@ -334,8 +336,8 @@ func TestXKMSSigner_KeyStore(t *testing.T) {
 				t.Fatalf("NewXKMSSigner() error: %v", err)
 			}
 			var held ImageKMSSigner = signer
-			if got := held.KeyStore(); got != tc.want {
-				t.Fatalf("KeyStore() = %q, want %q", got, tc.want)
+			if got := held.KMSKey().Store(); got != tc.want {
+				t.Fatalf("KMSKey().Store() = %q, want %q", got, tc.want)
 			}
 
 			_, err = NewImageSigner(&ImageSignerConfig{Signer: signer})
@@ -737,6 +739,14 @@ func (n *noopClient) RevokeCertificate(context.Context, *transport.RevokeCertifi
 func (n *noopClient) GenerateCRL(context.Context, *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
 	return nil, nil
 }
+
+func (n *noopClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (n *noopClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
 func (n *noopClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -925,6 +935,12 @@ func (*noopClient) OIDCCredentialGet(context.Context, *transport.OIDCCredentialR
 	return nil, nil
 }
 func (*noopClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
+	return nil, nil
+}
+func (*noopClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*noopClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
 	return nil, nil
 }
 func (*noopClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
