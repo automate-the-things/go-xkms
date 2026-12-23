@@ -33,7 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 )
@@ -46,7 +46,7 @@ func TestBuild_AppraiserResolvesTheReleaseKey(t *testing.T) {
 	svc := f.Service
 	svc.SetAttestationAppraiser(nil)
 
-	deps := Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()}
+	deps := Deps{Service: svc, DAOs: daotestutil.NewGuardedMemoryDAOFactory(t)}
 	assert.Contains(t, Databases(deps), appraisal.DatabaseName)
 	st, err := Build(context.Background(), deps)
 	require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestBuild_AppraiserClassesTheCAsEKPlatformRooted(t *testing.T) {
 	cfg.Identity[0].Subject.CommonName = "Compose EK Root"
 	st, err := Build(context.Background(), Deps{
 		Service: svc,
-		DAOs:    testutil.NewMemoryDAOFactory(),
+		DAOs:    daotestutil.NewGuardedMemoryDAOFactory(t),
 		Storage: memoryStorage(t),
 		CA:      cfg,
 
@@ -192,7 +192,7 @@ func TestWire_KeepsAnExplicitlySetAppraiser(t *testing.T) {
 	installed := svc.AttestationAppraiser()
 	require.NotNil(t, installed)
 
-	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: daotestutil.NewGuardedMemoryDAOFactory(t)})
 	require.NoError(t, err)
 	require.NotNil(t, st.AttestationAppraiser)
 	st.Wire(svc)
