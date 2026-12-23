@@ -390,9 +390,16 @@ func (u *uefiAppraisal) secureBoot() {
 	separator := u.separator(pcrSecureBoot)
 	events := u.events[pcrSecureBoot]
 	count := map[string]int{}
+	// unread is set by an event before the separator whose data is neither a
+	// variable nor what was measured: it may be another value of any of them.
+	unread := false
 	for _, ev := range events {
-		if ev.pos < separator && variableDataParses(ev.Data) {
+		switch {
+		case ev.pos >= separator:
+		case variableDataParses(ev.Data):
 			count[secureBootStage(ev.Data)]++
+		case u.dataBinding(ev) != bound:
+			unread = true
 		}
 	}
 	for _, ev := range events {
@@ -422,8 +429,9 @@ func (u *uefiAppraisal) secureBoot() {
 			u.failType(ev)
 		case stage == UEFIStageSecureBootConfig:
 			u.measured(stage, ev, nil)
-		case count[stage] > 1:
-			// Two values of one variable: neither is the state.
+		case unread || count[stage] > 1:
+			// Two values of one variable, or an event that may be the
+			// second: none is the state.
 			u.leaveUnclassified(ev)
 		case stage == UEFIStageSecureBoot && len(value) > 0 && (len(value) > 1 || value[0] > 1):
 			u.fail(ev, "holds no Secure Boot state")
