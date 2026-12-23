@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
-	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
 )
 
 // TestSoftHSMRootSurvivesWipe holds the root key in a PKCS#11 token. The
@@ -30,22 +29,9 @@ func TestSoftHSMRootSurvivesWipe(t *testing.T) {
 	// below inherits it and so sees the same token.
 	token := softhsmtest.Provision(t, "ca-continuity")
 
-	// xkmsd keeps the PIN under its barrier, in the data directory. The
-	// operator has it elsewhere and submits it to each new deployment before
-	// the token is configured, as here.
-	const credentials = `backend_pin:
-  strategy: sealed
-credentials:
-  seal_strategy: barrier
-`
-	submitPIN := func(srv *xkmsdtest.Server) error {
-		out, err := xkmsctl(srv, srv.URL, srv.CAFile,
-			"credential", "submit", "--name", "pkcs11-user-pin", "--value", token.UserPIN)
-		if err != nil {
-			return fmt.Errorf("xkmsctl credential submit: %w\n%s", err, out)
-		}
-		return nil
-	}
+	// The operator has the PIN outside the data directory and submits it to
+	// each new deployment before the token is configured.
+	credentials, seed := sealedCredential("pkcs11-user-pin", token.UserPIN)
 	proveContinuity(t, rootCA(`        - algorithm: "ECDSA"
           key-type: "CA"
           store: "pkcs11"
@@ -58,9 +44,5 @@ credentials:
     token: %q
     pin: credential://pkcs11-user-pin
 %s`, token.Library, token.Label, credentials),
-		xkmsdtest.WithSeed(`backends:
-  software:
-    enabled: true
-    path: data/software
-`+credentials, submitPIN))
+		seed)
 }

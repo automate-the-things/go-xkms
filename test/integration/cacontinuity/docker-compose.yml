@@ -1,0 +1,85 @@
+# CA continuity across a wipe (go-xkms#3061): `make integration-test-ca-continuity`.
+#
+# The software TPM and the AWS emulator run for the whole test and outlive
+# every xkmsd the test starts, so the keys in them survive the deletion of
+# xkmsd's data directory. The test service is the suite image with SoftHSM;
+# the test provisions its own token, and the Makefile gives the command.
+services:
+  tpm-simulator:
+    image: ghcr.io/stefanberger/swtpm:v0.10.0@sha256:303a1998b9ae7ad500146036bb63e1e0703208f788db8741233f0080c3125a78
+    command:
+      - socket
+      - --tpmstate
+      - dir=/tmp
+      - --tpm2
+      - --server
+      - type=tcp,port=2421,bindaddr=0.0.0.0
+      - --ctrl
+      - type=tcp,port=2422,bindaddr=0.0.0.0
+      - --flags
+      - startup-clear
+      - --log
+      - level=1
+    healthcheck:
+      test: ["CMD-SHELL", "ps aux | grep -q '[s]wtpm' || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
+
+  # Pinned by tag and digest (DS-4181): floci 2.3.0 moved to ubi9-micro, which
+  # ships no curl, so a curl probe never passes. The image's own bash probe
+  # polls GET /_floci/init on 4566 until the emulator reports ready.
+  floci:
+    image: floci/floci:2.3.0@sha256:e0b292df4dc9559b7b1bf4f51bdda4bb8e269276236438cd03cae661260ea8a9
+    environment:
+      - FLOCI_DEFAULT_REGION=us-east-1
+      - FLOCI_STORAGE_MODE=memory
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  test:
+    build:
+      context: ../../..
+      dockerfile: test/integration/Dockerfile.suite
+      secrets:
+        - gomodauth
+        - apt_proxy
+    depends_on:
+      tpm-simulator:
+        condition: service_healthy
+      floci:
+        condition: service_healthy
+    environment:
+      - TPM2_SIMULATOR_HOST=tpm-simulator
+      - TPM2_SIMULATOR_PORT=2421
+      - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_REGION=us-east-1
+    image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
+    working_dir: /app
+    volumes:
+      - gocache:/root/.cache/go-build
+
+volumes:
+  gocache:
+    external: true
+    name: ${XKMS_GOCACHE_VOLUME:-go-xkms-gocache-latest}
+
+# Staged by `make stage-gomodauth` (dependency-resolution.md §6) into the
+# gitignored build/docker/devcontainer/gomodauth.env; empty when no Gitea credentials are
+# available, in which case the Dockerfile's optional secret mount falls back
+# to public module resolution.
+secrets:
+  gomodauth:
+    file: ../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # layer and no history entry keeps; unset on a hosted runner, it is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
