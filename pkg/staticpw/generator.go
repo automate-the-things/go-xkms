@@ -16,7 +16,9 @@ package staticpw
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"math/big"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -191,5 +193,82 @@ func resolveCharset(charset string) string {
 		return CharsetAlphanumeric
 	default:
 		return charset
+	}
+}
+
+// PINPolicy is a mask of the character classes allowed and required in a PIN.
+// Each selected class must occur at least once.
+type PINPolicy uint8
+
+const (
+	// PINPolicyUppercase selects ASCII uppercase letters.
+	PINPolicyUppercase PINPolicy = 1 << iota
+	// PINPolicyLowercase selects ASCII lowercase letters.
+	PINPolicyLowercase
+	// PINPolicyDigits selects ASCII decimal digits.
+	PINPolicyDigits
+	// PINPolicySymbols selects the safe special characters in CharsetSymbols.
+	PINPolicySymbols
+	// PINPolicyAll selects all four classes.
+	PINPolicyAll = PINPolicyUppercase | PINPolicyLowercase | PINPolicyDigits | PINPolicySymbols
+)
+
+// GeneratePIN returns a cryptographically random PIN of exactly length ASCII
+// characters, uniformly distributed over all PINs satisfying policy. A policy
+// must select at least one known class, and length must accommodate every
+// selected class.
+func GeneratePIN(length int, policy PINPolicy) (string, error) {
+	return generatePIN(rand.Reader, length, policy)
+}
+
+func generatePIN(reader io.Reader, length int, policy PINPolicy) (string, error) {
+	if policy == 0 || policy&^PINPolicyAll != 0 {
+		return "", fmt.Errorf("generate PIN: invalid character-class policy %d", policy)
+	}
+
+	var alphabet string
+	var required []string
+	for _, class := range []struct {
+		flag  PINPolicy
+		chars string
+	}{
+		{PINPolicyUppercase, CharsetUpper},
+		{PINPolicyLowercase, CharsetLower},
+		{PINPolicyDigits, CharsetDigits},
+		{PINPolicySymbols, CharsetSymbols},
+	} {
+		if policy&class.flag != 0 {
+			alphabet += class.chars
+			required = append(required, class.chars)
+		}
+	}
+	if length < len(required) {
+		return "", fmt.Errorf("generate PIN: length %d is less than the %d required character classes", length, len(required))
+	}
+
+	// Every candidate has the same probability, since all positions are
+	// drawn independently from the same alphabet. Rejecting whole candidates
+	// without a limit preserves uniformity over the policy-compliant PINs.
+	buf := make([]byte, length)
+	alphabetLen := big.NewInt(int64(len(alphabet)))
+	for {
+		for i := range buf {
+			idx, err := rand.Int(reader, alphabetLen)
+			if err != nil {
+				return "", fmt.Errorf("generate PIN: draw random character: %w", err)
+			}
+			buf[i] = alphabet[idx.Int64()]
+		}
+
+		pin := string(buf)
+		matched := 0
+		for _, class := range required {
+			if strings.ContainsAny(pin, class) {
+				matched++
+			}
+		}
+		if matched == len(required) {
+			return pin, nil
+		}
 	}
 }

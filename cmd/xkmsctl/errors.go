@@ -626,6 +626,9 @@ var (
 	// ErrInvalidKeyType is the sentinel error "invalid key type".
 	ErrInvalidKeyType = errors.New("invalid key type")
 
+	// ErrInvalidValidityDays is the sentinel error "--validity must be between 0 and 106751 days".
+	ErrInvalidValidityDays = errors.New("--validity must be between 0 and 106751 days")
+
 	// ErrInvalidMessageHex is the sentinel error "invalid message hex".
 	ErrInvalidMessageHex = errors.New("invalid message hex")
 
