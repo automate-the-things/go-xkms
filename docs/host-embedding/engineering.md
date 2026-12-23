@@ -27,6 +27,7 @@
 | `WithPlatformSealer(strategy string, types.Sealer)` | `WithServiceModulePlatformSealer` | The platform sealed-secret store (`/api/v1/platform/*`) |
 | `WithCredentialStrategy(string)` | `WithServiceModuleCredentialStrategy` | The credential service's seal strategy (default `manual`) |
 | `WithCA(*ca.MultiIdentityCAConfig)` | `WithServiceModuleCA` (takes `TrustedCAMultiIdentityConfig`) | The CA (`/api/v1/ca/*` and the CA RPCs) |
+| `WithCertUserService(func() auth.CertUserResolver)` | `WithServiceModuleCertUserService` (`ServiceModuleCertUserResolver`) | The certificate user lookup of `POST /api/v1/auth/login/piv` on the host node's own User service; without it the lookup uses the host's go-qrdb client. No other route uses it |
 | `WithVTPM(*vtpm.Config)` | `WithServiceModuleVTPM` (`TPMVTPMConfig`) | vtpm mode for the TPM policy service, which a self-built module composes whenever its XKMSService has a `tpm2` backend (`/api/v1/tpm/*`) |
 
 `(*Module).HostStores() *compose.Stores` (SDK: `ServiceModuleHostStores`)

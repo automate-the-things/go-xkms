@@ -246,6 +246,22 @@ enumerable across scopes and tenants. The `403` above is the permission gate,
 which decides from the caller's grant alone before any entry is looked up, so
 it reveals nothing about which entries exist.
 
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/vaulttoken` | The client side of a key factor: a PIV slot 9d key, a certificate key or a TPM key | `NewKeyToken`, `NewBackendToken`, `Token`, `Key`, `EnrollCredential`, `UnlockCredential`, `Find`, `Resolve`, `Verify`, `SelfTest`, `Fingerprint`, `FactorPIV`, `FactorCertificate`, `FactorTPM` |
+
+The TypeScript SDK has the browser side:
+
+- Passkeys: `enrollVaultPasskey` and `unlockVaultPasskey` return the credential
+  for `passwords.vaultEnroll` and the unlock call. They need the WebAuthn PRF
+  extension and user verification.
+- The browser extension: `detectXkeyExtension` and `unlockWithXkey`. The page
+  learns only whether the vault was unlocked.
+
+See the [TypeScript SDK README](../../sdk/ts/README.md).
+
 ## Pagination
 
 `PasswordList` takes folder, tenant and scope filters. A vault is bounded by

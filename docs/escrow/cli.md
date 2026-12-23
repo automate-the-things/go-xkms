@@ -6,8 +6,8 @@
 
 This is not a design choice the way it is for
 [`ssh-agent-sessions`](../ssh-agent-sessions/cli.md) — it is a blocked one.
-`xkmsctl` verbs for key operations (`xkmsctl keys sign`, `xkmsctl certs
-generate`, …) work by calling the REST API, which enforces RBAC on the
+`xkmsctl` verbs for key operations (`xkmsctl key sign`, `xkmsctl cert
+issue`, …) work by calling the REST API, which enforces RBAC on the
 server side; the CLI itself carries no permission logic. Escrow's REST route
 is not registered for the reason in
 [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why): every

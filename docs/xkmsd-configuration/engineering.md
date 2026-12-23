@@ -42,22 +42,22 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 
 | Symbol | Contract |
 |---|---|
-| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Storage.Backend` to `"pebble"`, `Storage.QRDB.Transport` to `"embedded"`, `Cluster.ShardID` to `1`), so every subsystem `New` initializes afterward sees the normalized values. |
-| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NetworkServing` otherwise imposes on any REST-enabled config — no other check is affected. |
+| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Datastore.Engine` to `"pebble"`, `Datastore.Mode` to `"standalone"` and, with clustering on, `Cluster.ShardID` to `1`), so every subsystem `New` initializes afterward sees the normalized values. |
+| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NodeServing` otherwise imposes on any config with a transport on — no other check is affected. |
 
 ## Invariant — `Server.New` always validates
 
 Before go-xkms#666, `config.Load` called `Validate`, but `server.New` did not
 call it itself — a caller that built `*config.Config` by hand (an embedder,
 or a test) could reach `New` with a configuration `Load` would have refused,
-including an empty `storage.path` that a PIN-manager or TPM2-backend code
+including an empty `datastore.path` that a PIN-manager or TPM2-backend code
 path then resolved directly against the filesystem (`Storage.Path + "/pin"`,
 pre-#666), reaching the filesystem root when the path was empty. `New` now
 calls `cfg.Validate()` unconditionally as its first action, so `config.Load`
 callers and hand-built-`*config.Config` callers get the identical fail-closed
 check; there is no path through `New` that skips it. `initializePINManager`
 and `initializePasswordStore` (`pkg/server/server.go`) additionally guard
-`storage.path` directly and use `filepath.Join`, for defense in depth if
+`datastore.path` directly and use `filepath.Join`, for defense in depth if
 either is ever reached without going through `New`.
 
 ## Invariants
@@ -108,15 +108,16 @@ either is ever reached without going through `New`.
 8. **A field this package removes is gone outright, not deprecated in
    place.** There is no reader that still parses a retired key so an old
    config file "still works" — an old key is simply unknown, and this
-   package's config loaders ignore unknown YAML/JSON keys (go-xkms#35 removed
+   package's config loaders ignore unknown YAML/JSON keys. Two removed keys
+   are the exception: `barrier.passphrase` and `acme.reuse_tls` are refused
+   with `RemovedFieldError`, from the file or the environment (go-xkms#35 removed
    `config.NoiseBootstrapConfig`'s four `static_key_*` / `p256_static_key_*`
    fields this way: the bootstrap static keys are barrier-sealed, persisted-
    file, or generated — see
    [`../trust-bootstrap/engineering.md`](../trust-bootstrap/engineering.md)
    §Configuration for that custody decision, which this file does not own).
-9. **Network serving is the unified API server.** `NetworkServing` is true
-   when any of `protocols.rest`, `grpc`, `quic` or `mcp` is on
-   (`pkg/config/config.go:346`); the Unix socket never counts. Such a
+9. **Serving is the unified API server.** `NodeServing` (`pkg/config`) is true
+   when any of `protocols.unix`, `rest`, `grpc`, `quic` or `mcp` is on. Such a
    configuration must set `datastore.mode: standalone`, because the embedded
    qrdb node's multi-protocol server owns those ports, and `tls.enabled`,
    because its transports are TLS-only; `Validate` refuses either omission
@@ -129,8 +130,9 @@ either is ever reached without going through `New`.
 viper reads the YAML into a map before mapstructure decodes it with
 `TagName = "yaml"`. Two consequences differ from a direct `yaml.Unmarshal`:
 
-- map keys are lowercased (the only map-typed field, `attestation.formats`, is
-  matched case-insensitively by its consumer, so nothing changes);
+- map keys are lowercased (the map-typed fields are `attestation.formats`,
+  which its consumer matches case-insensitively, `webauthn.tenant_hosts`,
+  `acme.policy.identifier_challenge_types` and `trust.scopes`);
 - an unquoted scalar such as `0660` is a YAML integer, so a
   string field receives `"432"`. The shipped configurations quote such values;
   operators must too;
@@ -307,8 +309,8 @@ adds the CA's own bundle to that union, not in place of it
 empty or `none` `tls.client_auth` (`pkg/config/config.go:1671-1675`).
 `Config.Validate` also refuses `tls.enabled` with `tls.client_auth` none or
 unset when the auth chain accepts mTLS (`config.go:1659-1664`;
-`AuthConfig.usesMTLS`, `config.go:445`: type `mtls`, the `mtls` flag, or a
-composite with `mtls` or the default methods), so the administrator `xkmsd
+`AuthConfig.usesMTLS`, `config.go:445`: type `mtls`, or a composite with
+`mtls` or the default methods; the `auth.mtls` flag alone does not count), so the administrator `xkmsd
 init` provisions is asked for its certificate; the shipped
 `configs/xkmsd.yaml` sets `client_auth: verify`. Pinned by
 `TestShippedConfigRequestsAdminClientCert`,
@@ -318,6 +320,10 @@ init` provisions is asked for its certificate; the shipped
 `tls.prefer_server_ciphers` and `tls.watch_cert_files` are parsed
 (`config.go:413`, `:416`) but read by nothing: certificates are not reloaded
 when the files change.
+
+The unified API server's TLS configuration (`pkg/server/unified_tls.go`) sets
+a TLS 1.3 minimum and does not read `tls.min_version`, `tls.max_version` or
+`tls.cipher_suites`.
 
 ## Errors
 
@@ -340,7 +346,7 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 | `pkg/server` `TestResolveConfigSecrets_ResolvesReferenceAcrossConfig` | a `credential://` reference anywhere in the config resolves in the same pass, alongside untouched literal/empty fields elsewhere |
 | `pkg/server` `TestResolveConfigSecrets_UnresolvableReferenceFailsClosed`, `TestResolveConfigSecrets_UnresolvableCredentialReference` | a reference the registry claims but cannot fetch fails with the typed `*ErrConfigSecretResolution` |
 | `pkg/server` `TestResolveClusterCAKeyPassphrase_*`, `TestRegisterPhoneBackend_ResolvableCredentialReference` | the CA/cluster/phone call sites read an already-resolved field through `types.SecretValueBytes` alone, no per-field `Resolve` of their own |
-| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `storage.path` before any subsystem touches the filesystem; nothing is created under the working directory |
+| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `datastore.path` before any subsystem touches the filesystem; nothing is created under the working directory |
 | `pkg/server` `TestNew_InvalidConfig_RejectedWithTypedError`, `TestNew_ValidConfig_Succeeds` | `New` wraps any `Validate` failure as `*ErrServiceInit{Service: "configuration"}`, and still constructs normally for a configuration `Validate` accepts |
 | `pkg/server` `TestConfig_Validate_LoopbackDesktopExemptsNetworkServingRequirements`, `TestConfig_Validate_LoopbackDesktopDoesNotExemptOtherRESTConfigs` | `Config.LoopbackDesktop` skips the network-serving requirement for exactly the loopback desktop launch shape, and only that shape |
 | `pkg/server/loopback` `TestDesktopConfig_ForcesLoopbackRESTOnly`, `TestLaunch_BindsLoopbackOnly` | `desktopConfig` sets `LoopbackDesktop`, and a real loopback launch still succeeds through `New`'s `Validate` call |

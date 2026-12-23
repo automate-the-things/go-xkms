@@ -4,7 +4,8 @@
 
 Status: shipped ([#1681](../../../../issues/1681)): the key management RPCs
 and the crypto utilities are served. SPEC row:
-[key-policy-and-crypto](../SPEC.md#features).
+[key-policy-and-crypto](../SPEC.md#features). Key states, scheduled deletion,
+the key quota and deletion protection: [engineering.md](engineering.md).
 
 go-quicbaas served key policy and crypto utilities over its own
 `quicbaas.kms.v1` services, wrapping the go-xkms library. Those services move

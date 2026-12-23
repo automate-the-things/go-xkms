@@ -485,10 +485,10 @@ in this order:
    leaves a sealed key in place, so the next boot always takes the first
    branch.
 2. **No barrier** (`barrier.enabled: false`): a key persisted in plaintext hex
-   at `<storage.path>/bootstrap-noise-x25519.key` (and
+   at `<datastore.path>/bootstrap-noise-x25519.key` (and
    `bootstrap-noise-p256.key`) is loaded, or generated and written there
    (0600, atomic temp-file-then-rename) with **one** warning that it is
-   unprotected without a barrier. A missing `storage.path` (no data directory
+   unprotected without a barrier. A missing `datastore.path` (no data directory
    configured at all) has nowhere durable to persist to and falls back to an
    ephemeral-with-warning key rather than writing to an unpredictable
    location such as the process's working directory.

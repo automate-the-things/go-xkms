@@ -10,11 +10,11 @@ One version, published simultaneously in **three lockstep tag namespaces**:
 ```
 v<X.Y.Z>-alpha            the root module
 sdk/go/v<X.Y.Z>-alpha     github.com/jeremyhahn/go-xkms/sdk/go
-xkey/v<X.Y.Z>-alpha       github.com/jeremyhahn/go-xkms/xkey
+xkey/v<X.Y.Z>-alpha       a tag only: xkey is its own repository, go-xkey
 ```
 
 All three point at the same commit, and that commit carries the version in
-`VERSION` plus **four reciprocal `go.mod` pins** moved to it. The console's desktop module
+`VERSION` plus **two reciprocal `go.mod` pins** (`go.mod` and `sdk/go/go.mod`) moved to it. The console's desktop module
 (formerly this repository's fourth) lives in
 [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console)
 and pins these modules from there.
@@ -137,8 +137,8 @@ module, skipping `internal/`, `testdata/`, `vendor/`, a directory that begins
 another Go module (has its own `go.mod`), and a `package main` (nothing ever
 imports it). It records each exported top-level function, type, const, var,
 and — for a struct or interface — each exported field or method, labelled
-`<module>:<pkg-relative-dir>.<Name>`. Given the same three published modules
-(`.`, `sdk/go`, `xkey`) materialized twice — once from the previous release's
+`<module>:<pkg-relative-dir>.<Name>`. Given the same two published modules
+(`.`, `sdk/go`) materialized twice — once from the previous release's
 tag via `git archive`, once from the fetched tip about to become the new
 release — it prints what was added and what was removed. `release-alpha.sh`
 refuses the run when the derived level is `patch` and anything was added,

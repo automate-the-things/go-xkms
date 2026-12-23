@@ -84,9 +84,9 @@ another tenant's SSH keys, TPM policies, passwords or OIDC credentials; those
 requests answer "not found", exactly as they would for a tenant that does not
 exist. To act inside a tenant, act as one of that tenant's identities.
 
-The same holds for `xkmsctl` over the local unix socket: the daemon sees you
-as `uid:<your uid>` in the `system` tenant. A personal object you create that
-way (an SSH key in `user` scope, say) is owned by `uid:<your uid>`.
+The same holds for `xkmsctl` over the local unix socket: the daemon takes your
+identity and tenant from the client certificate or session token you present,
+not from your operating-system user.
 
 ## Troubleshooting
 
@@ -100,7 +100,7 @@ way (an SSH key in `user` scope, say) is owned by `uid:<your uid>`.
 | user operations ignore the tenant | expected — the user plane is identity-scoped, not tenant-scoped | not a bug |
 | the control plane works before any tenant is unsealed | expected — the SO certificate is scoped to the `system` tenant | not a bug |
 | a system-tenant operator gets "not found" for another tenant's certificate, SSH key or TPM policy | expected — the system tenant is confined to itself outside tenant administration | act as an identity of that tenant |
-| every call over the unix socket fails `Unavailable` | the socket's credential policy (exclusive peers) refused your uid/gid | add it to the allowlist, or run as an allowed user |
+| every call over the unix socket fails `Unauthenticated` | the socket refuses callers without a credential | pass `--tls-cert` and `--tls-key`, or `--token` |
 
 ## Where to go next
 

@@ -37,24 +37,29 @@ Remote mode is the default — omit `XKMS_PKCS11_MODE` and set
 includes third-party tokens used as a *backend*; they are not a control surface
 for this module.
 
+The verbs run inside the `xkmsctl` process: they load the module on the machine
+you run them on, and nothing is registered with a server or kept for the next
+command. `list-modules` and `list-tokens` probe the well-known paths first.
+
 | Verb | Purpose |
 |---|---|
-| `pkcs11 probe` | Probe a module for capabilities |
-| `pkcs11 register` | Register a module with the server |
-| `pkcs11 list-modules` | List registered modules |
-| `pkcs11 list-tokens` | List tokens visible through a module |
-| `pkcs11 init-token` | Initialize a token |
-| `pkcs11 connect` | Connect to a token |
-| `pkcs11 disconnect` | Disconnect |
+| `pkcs11 probe` | Find installed modules at well-known paths |
+| `pkcs11 register` | Load one module by path, for this command only: `--module` (required), `--name` |
+| `pkcs11 list-modules` | List the modules found |
+| `pkcs11 list-tokens` | List the tokens those modules show |
+| `pkcs11 init-token` | Initialize a token: `--label`, `--so-pin`, `--user-pin` (all required), `--module` or `--module-id`, `--slot` |
+| `pkcs11 connect` | Log in to a token: `--pin` (required), `--module` or `--module-id`, `--slot` |
+| `pkcs11 disconnect` | Close a token: `--module-id` (required), `--slot` |
 
 ```
 xkmsctl pkcs11 list-modules
-xkmsctl pkcs11 list-tokens --pkcs11-module /usr/lib/softhsm/libsofthsm2.so
-xkmsctl pkcs11 init-token --pkcs11-module /usr/lib/softhsm/libsofthsm2.so --pkcs11-slot 0
+xkmsctl pkcs11 list-tokens
+xkmsctl pkcs11 init-token --module /usr/lib/softhsm/libsofthsm2.so --slot 0 \
+    --label dev --so-pin "$SO_PIN" --user-pin "$USER_PIN"
 ```
 
-Global flags `--pkcs11-module`, `--pkcs11-slot`, `--pkcs11-pin` and `--so-pin`
-apply — see [`../key-management/cli.md`](../key-management/cli.md).
+`init-token` with neither `--module` nor `--module-id` uses the first module
+found. The global `--pkcs11-*` flags do not apply to these verbs.
 
 ## The two directions, so nobody wires it backwards
 

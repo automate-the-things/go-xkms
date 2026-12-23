@@ -117,7 +117,8 @@ The `rpcMethods` registrations in `pkg/api/mcp/server.go`:
   there is no field or verb that changes `RoleIDs` on an existing user.
 - **The ACME admin API's `roles:*` routes are a different feature.**
   `pkg/acme/admin/tenant_handlers.go` exposes
-  `GET/POST/PUT/DELETE /admin/.../tenants/{id}/roles` gated by
+  `/api/v1/tenants/{id}/roles` (GET, POST) and
+  `/api/v1/tenants/{id}/roles/{roleID}` (GET, PUT, DELETE) gated by
   `roles:{list,create,read,update,delete}` — this is the ACME server's
   per-tenant role CRUD for its own admin surface, not xkms-core RBAC. It is
   documented under the `acme-issuance` feature folder, not here. It binds

@@ -30,7 +30,7 @@ A healthy TPM, a simulator standing in for one, and a TPM sitting in lockout all
 behave identically until an operation fails.
 
 ```
-xkmsctl backends get tpm2 -o json   # configured? HardwareBacked? Attestation?
+xkmsctl backends info tpm2 -o json  # configured? HardwareBacked? Attestation?
 xkmsctl pin lockout -o json         # in dictionary-attack lockout?
 ```
 
@@ -220,7 +220,7 @@ configuration map, is no longer read. How it works is in
 
 TPM key blobs are stored in the datastore's `tpm2` database (see
 [`engineering.md`](engineering.md) §"Key blob storage"). Earlier releases kept
-them as files in a TPM2 key directory (`tpm2-keys` under `storage.path` for
+them as files in a TPM2 key directory (`tpm2-keys` under `datastore.path` for
 `xkmsd`). Those files are not read and not migrated: a key created before the
 change is reported as not found. Generate a replacement under the same CN, for
 example

@@ -121,7 +121,7 @@ SSH screen there manages stored keys only — grepping [`web/app/src`](https://g
 (`docs/web-console/api.md:6-13`). No `pkg/api/rest` route ever calls
 `NewWSHandler` on the `xkmsd` process; searching the whole repository for
 `ConsoleWSHandler` finds exactly the definition, the REST client's doc
-comment referencing it, and the xkey GUI's one call site.
+comment referencing it, and tests; the one GUI call site is in go-xkey.
 
 ## `pkg/ssh/connect` — launching the system `ssh` client
 

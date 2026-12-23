@@ -130,7 +130,7 @@ Each move is made with history and tests, wired at the destination, and the copy
 | go-quicbaas `pkg/certstore` `KVStoreCertStorage` | nothing kept, reasoned below | — | `storage.CertAdapter` |
 
 **Decision: root stops importing xkey.**
-- Today root requires xkey at `go.mod:46` (`replace ./xkey`).
+- Done: root no longer requires xkey, which is its own repository, go-xkey.
 - The pairing wire protocol moves to root and the virtual FIDO2 authenticator to `pkg/fido2`, then the require is dropped.
 
 ### pkg/attestation/vm (correction 2)

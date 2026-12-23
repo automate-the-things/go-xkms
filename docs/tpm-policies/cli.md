@@ -78,7 +78,7 @@ xkmsctl tpm policy verify unlock       # each branch by name, with the reference
 | Command | Flags | Purpose |
 |---|---|---|
 | `key rotate <id>` | | Create the key's next version and make it current; prints the new version, and warns when the key has a certificate to re-issue |
-| `key rotate-all` | `--tenant` | Rotate every key of the caller's tenant (or, for a system caller, `--tenant`); lists each key's state (`rotated`, `skipped` with the reason, `failed` with the error) and exits non-zero if any key failed |
+| `key rotate-all` | | Rotate every key of the caller's own tenant; lists each key's state (`rotated`, `skipped` with the reason, `failed` with the error) and exits non-zero if any key failed |
 | `key versions <id>` | | List the versions: number, state, current, created at and by |
 | `key version enable <id> <n>` | | Enable a disabled version |
 | `key version disable <id> <n>` | | Disable a version; refused for the current one |
@@ -96,7 +96,7 @@ rotates into the same tenant scope and TPM policy.
 xkmsctl --backend tpm2 key rotate signer
 xkmsctl --backend tpm2 key versions signer
 xkmsctl --backend tpm2 key version disable signer 1
-xkmsctl key rotate-all --tenant acme
+xkmsctl key rotate-all
 ```
 
 ## xKey

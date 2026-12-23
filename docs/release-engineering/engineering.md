@@ -207,8 +207,8 @@ exportsurface --old DIR --new DIR --module PATH [--module PATH ...]
 ```
 
 `DIR` is a module's directory relative to both `--old` and `--new`; repeat
-`--module` once per published module (`release-alpha.sh` passes `.`, `sdk/go`
-and `xkey`). For each, `exportsurface` walks every package directory reachable
+`--module` once per published module (`release-alpha.sh` passes `.` and
+`sdk/go`). For each, `exportsurface` walks every package directory reachable
 under it — except one beginning another Go module (has its own `go.mod`),
 named or nested under `internal`, `testdata` or `vendor`, or whose package
 clause is `main` — and parses its non-test `.go` files with `go/parser`
@@ -377,7 +377,7 @@ with.
 
 `release-alpha.test.sh` covers the pure functions directly — the `v0.7.9 ->
 v0.7.10` carry, the `0.9.10 > 0.9.9` ordering that lexical comparison gets
-wrong, the `replace`-block-first shape of `xkey/go.mod`, stale/deleted/missing
+wrong, the `replace`-block-first shape of a `go.mod`, stale/deleted/missing
 edges, `bump_level`'s MAJOR-then-MINOR precedence, and `forge_repo_url` over
 the ssh, scp-like, http and https remote forms and the shapes that name no
 forge — and then, end to end, a throwaway fixture repository (under

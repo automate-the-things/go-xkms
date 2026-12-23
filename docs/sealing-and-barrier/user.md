@@ -51,7 +51,7 @@ token's PIN to this machine's TPM. Set `backends.pkcs11.library` and
 xkmsd seal-pkcs11-pin --config /etc/xkmsd/xkmsd.yaml < /run/secrets/token-pin
 ```
 
-From then on, every `xkmsd run` releases the PIN from the TPM, logs in to the
+From then on, every `xkmsd` start releases the PIN from the TPM, logs in to the
 token and unseals. The TPM releases the PIN only while the machine is in the
 measured state it was in when you sealed it. After a firmware or boot change,
 seal the PIN again. The PIN never appears in the config file or on a command

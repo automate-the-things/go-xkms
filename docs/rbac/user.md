@@ -15,20 +15,16 @@ RBAC needs the `qrdb` storage backend — it is the identity plane role
 grants live in. In `xkmsd.yaml`:
 
 ```yaml
-storage:
-  backend: "qrdb"
-
 auth:
   enabled: true
   type: mtls
   enable_rbac: true
 ```
 
-If you set `enable_rbac: true` with any other `storage.backend`, the server
-refuses to start. This is not a workaround-able limit — it exists because
-RBAC without the identity plane would silently authorize everything while
-believing it was enforcing roles, which is worse than RBAC being visibly
-off.
+`enable_rbac` is `false` when you leave it out, and `configs/xkmsd.yaml` leaves
+it out. The API server checks the permission each route and RPC declares in either
+case. The setting adds the checks the xkms service makes below the route. RBAC
+works with every datastore configuration.
 
 ## The roles
 
@@ -100,7 +96,6 @@ it.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| server refuses to start: RBAC compliance gap | `auth.enable_rbac: true` with a non-`qrdb` storage backend | switch `storage.backend` to `qrdb`, or turn RBAC off |
 | `403 Forbidden` on a request you expect to work | the identity's role doesn't hold that permission, or the tenant scope excludes it | check which role the account has (`xkmsctl user get <username>`) against the table above |
 | `xkmsctl user register ... --role readonly` fails | the tenant holds no role named `readonly` | use a built-in role (`so`, `admin`, `operator`, `user`, `auditor`) or create the custom role first |
 | new user isn't `admin` even though you passed `--role admin` on the very first registration | irrelevant — the first user is always `admin` regardless of the flag | nothing to fix |
