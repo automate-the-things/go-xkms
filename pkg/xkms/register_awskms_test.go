@@ -21,6 +21,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func init() {
+	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
+		backend:  BackendAWSKMS,
+		settings: map[string]interface{}{"region": "us-east-1"},
+		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
+			cfg := awsKMSFactoryConfig(settings)
+			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
+		},
+	})
+}
+
 // A config awskms.NewBackend rejects yields a nil interface, not one holding
 // a nil pointer.
 func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {

@@ -47,9 +47,26 @@ func init() {
 //     Vault (requires "tls_key_file")
 //   - "tls_key_file" (string): Path to the private key for "tls_cert_file"
 //     (requires "tls_cert_file")
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
 func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	vaultConfig := &vault.Config{
-		KeyStorage: storage.New(),
+	return keyProvider(vault.NewBackend(vaultFactoryConfig(config)))
+}
+
+// vaultFactoryConfig builds the Vault backend's configuration from the
+// settings map newVaultKeyProvider receives.
+func vaultFactoryConfig(config map[string]interface{}) *vault.Config {
+	vaultConfig := &vault.Config{}
+
+	if ks, ok := config["key_storage"].(storage.Backend); ok {
+		vaultConfig.KeyStorage = ks
+	} else {
+		vaultConfig.KeyStorage = storage.New()
+	}
+	if cs, ok := config["cert_storage"].(storage.Backend); ok {
+		vaultConfig.CertStorage = cs
+	} else {
+		vaultConfig.CertStorage = storage.New()
 	}
 
 	if address, ok := config["address"].(string); ok {
@@ -77,5 +94,5 @@ func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, erro
 		vaultConfig.TLSKeyFile = keyFile
 	}
 
-	return keyProvider(vault.NewBackend(vaultConfig))
+	return vaultConfig
 }

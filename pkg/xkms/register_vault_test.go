@@ -21,6 +21,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func init() {
+	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
+		backend:  BackendVault,
+		settings: map[string]interface{}{"address": "https://vault.example.com:8200", "token": "test-token"},
+		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
+			cfg := vaultFactoryConfig(settings)
+			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
+		},
+	})
+}
+
 // A config vault.NewBackend rejects yields a nil interface, not one holding a
 // nil pointer.
 func TestNewVaultKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
