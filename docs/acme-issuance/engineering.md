@@ -2267,7 +2267,7 @@ gap.** `pkg/acme/client/service.Deployer.Deploy` writes the issued
 certificate and private key PEM to the operator-configured `CertPath`/
 `KeyPath` (`trusted-acme-client cert deploy <spec>`), because the consumer is
 a third-party web server (nginx, Apache, ...) that loads TLS material from a
-filesystem path, not from xkms's datastore. go-xkms#1323's 2026-09-30 ruling
+filesystem path, not from xkms's datastore. go-xkms#1323
 confirms this stays a plain file, moving onto go-qrdb's exported atomic-write
 helper once it ships rather than a shared ad hoc temp-then-rename copy; see
 `docs/datastore/engineering.md`'s "Secrets that intentionally leave the
@@ -2502,3 +2502,27 @@ automatically join the Prometheus registry or the dashboards above. OCSP
 stapling, CRL distribution-point automation, CT log submission automation
 and cross-signing automation remain roadmap items, not implemented. They are
 deliberately not documented here as if they existed.
+
+## acme-issuance
+
+The detail behind the `acme-issuance` row of [SPEC.md](../SPEC.md).
+
+### The possession request
+
+At finalize, trusted-firmware's xkms adapter, composed by go-quicbaas, assembles the possession request with `AssemblePossessionCSR` from the signature `Device.AttestCSR` returns and the device's alias certificate; go-trusted-platform reaches it only through go-quicbaas. The possession request (acme-device-attest-10 §5, its identifier the permanentIdentifier of §3.2) carries a UCCS claims set (TCG DICE Attestation Architecture r0.23 §6.1.4) of exactly eat_nonce 10, ueid 256 and measurements 273 (version 1; RFC 9711 §4.1, §4.2.1, §4.2.16), or exactly those and eat_profile 265 and submods 266 (version 2, dice-claims-set-v2; RFC 9711 §4.3.2, §4.2.18), and nothing else (`pkg/acme/challenges/device-attest-01/possession.go:50-67`, `possessionSet` `:311`). A version-2 set is checked with `dice.VerifyClaimsSetV2` (`pkg/attestation/dice/claims_v2.go:73`), and a request whose claims set is not the verified alias certificate's version, or whose eat_profile or submods differ from the alias's, is refused with `ErrPossessionClaimsMismatch` (`possession.go:133`, `matchAliasClaims` `:178`).
+
+### The measurements claim (273)
+
+trusted-firmware application evidence travels only inside 273, as one opaque 32-byte string in one fixed shape go-xkms owns: 273 is exactly one measurements-format `[258, bstr .cbor evidence CoSWID]` (258 is the CoAP content-format of CoSWID; §4.2.16 requires an evidence CoSWID), whose evidence (3) holds one file (17), fs-name (24) `"app"`, with hash (7) the hash-entry `[1 (sha-256), 32 bytes]`; those 32 bytes are the application evidence, opaque to go-xkms, and the server matches them against the registered reference. The tag-id, tag-version, software-name and entity (with the tag-creator role) are the producer's (RFC 9393 §2.3): they are checked for presence and CBOR type, never fixed to a value; the shape carries no other field, and 273 and its CoSWID are each in RFC 8949 core deterministic encoding. Device and server hold 273 to that shape in one parser: `possessionSet` (`possession.go:311`) hands it to `dice.ApplicationEvidence` (`pkg/attestation/dice/measurements.go:128`), which refuses, under `ErrPossessionMeasurementsShape` (`possession.go:128`), any other entry count, content-format, payload, file count, fs-name, hash algorithm or digest length, a missing or mistyped required field (`producerFields` `measurements.go:205`, `tagCreator` `:240`), any other field (`evidenceFile` `:291`) and any other encoding (`deterministic` `:165`); `ParsePossessionCSR` (`possession.go:430`) returns the 32 bytes as `PossessionRequest.ApplicationEvidence` (`:210`), and `TestPossessionMeasurementsShape` (`possession_test.go:489`) pins each refusal and accepts trusted-firmware's own CoSWID (`:619`).
+
+### The registered application reference
+
+At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:217`, `:230`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:205`), which refuses a device registered without one (`:210`) and a `ProvisionedDevice.ApplicationReference` (`anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`anchors.go:125`, `registry.go:195`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and `TestApplicationReference` (`registry_test.go:71`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
+
+### Wire contract
+
+The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:54`, `TestPossessionVector` `:137`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`possession_v2_test.go:57`, `:109`, `:138`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
+
+### ACME client front ends
+
+`cmd/acme-client` keeps its desktop GUI: a build with the `gui` tag includes it, and a build without the tag (`!gui`) is the headless binary that installers and the initrd use.
