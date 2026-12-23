@@ -998,10 +998,12 @@ func (ca *CA) SecondaryKeyInitError() error {
 	return ca.secondaryKeyErr
 }
 
-// caInitLocks holds one *sync.Mutex per root common name. Init takes it so
-// that two CA instances of one hierarchy in this process, each with its own
-// mu, cannot both pass the empty-store preflight and then both create a
-// root (go-xkms#3264).
+// caInitLocks holds one *sync.Mutex per root common name. Init and Load take
+// it, always before mu, so that two CA instances of one hierarchy in this
+// process, each with its own mu, cannot both pass the empty-store preflight
+// and then both create a root, and never see each other's half-written
+// state: Load writes too, when it provisions a TPM endorsement intermediate
+// the hierarchy gained (go-xkms#3264).
 var caInitLocks sync.Map
 
 // lockCAInit locks the Init lock of rootCN and returns its unlock.
@@ -1282,7 +1284,7 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 		}
 		found = append(found, fmt.Sprintf("root key %q", attrs.CN))
 	case !errors.Is(err, backendpkg.ErrKeyNotFound):
-		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+		return &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q", attrs.CN), Cause: err}
 	}
 
 	if len(found) > 0 {
@@ -1320,6 +1322,12 @@ func (ca *CA) refuseStoredState(ctx context.Context) error {
 //
 // Thread-safe: Yes, but should typically be called once during startup.
 func (ca *CA) Load(ctx context.Context) error {
+	// The Init lock before ca.mu, as in Init: Load may provision the TPM
+	// endorsement intermediate, and another instance in this process must
+	// not find its key before its certificate is stored (go-xkms#3264).
+	if root := ca.config.RootIdentity(); root != nil {
+		defer lockCAInit(root.Subject.CommonName)()
+	}
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 
@@ -1778,13 +1786,19 @@ func (ca *CA) openCAKeyAttributes(ctx context.Context, identity *Identity) (*typ
 	if err != nil {
 		return nil, nil, err
 	}
+	return attrs, keyPasswords(attrs), nil
+}
+
+// keyPasswords is the set of passwords attrs and its parent chain carry. It
+// must be taken before a backend sees attrs (see caKeyPasswords).
+func keyPasswords(attrs *types.KeyAttributes) caKeyPasswords {
 	var owned caKeyPasswords
 	for a := attrs; a != nil; a = a.Parent {
 		if a.Password != nil {
 			owned = append(owned, a.Password)
 		}
 	}
-	return attrs, owned, nil
+	return owned
 }
 
 // passwordScoped returns a signer that keeps no CA-owned key password live
@@ -1901,7 +1915,7 @@ func (ca *CA) getPinnedCAKey(ctx context.Context, attrs *types.KeyAttributes) (c
 	privateKey, err := backend.GetKey(ctx, attrs)
 	if err != nil {
 		if !errors.Is(err, backendpkg.ErrKeyNotFound) {
-			return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+			return nil, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q", attrs.CN), Cause: err}
 		}
 		adopted, ok, adoptErr := adoptExternalCAKey(ctx, backend, attrs)
 		if adoptErr != nil {
@@ -1940,11 +1954,11 @@ func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.
 		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backendpkg.ErrNotSupported) {
 			return nil, false, nil
 		}
-		return nil, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopt external key: %v", attrs.CN, err)}
+		return nil, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopt external key", attrs.CN), Cause: err}
 	}
 	key, err = backend.GetKey(ctx, attrs)
 	if err != nil {
-		return nil, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key: %v", attrs.CN, err)}
+		return nil, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: adopted key", attrs.CN), Cause: err}
 	}
 	return key, true, nil
 }
@@ -1955,7 +1969,8 @@ func adoptExternalCAKey(ctx context.Context, backend xkms.Backend, attrs *types.
 // errors. A key held externally whose record was lost is adopted, not
 // generated again.
 func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	return ca.resolveOrGenerateCAKey(ctx, attrs, true)
+	key, _, err := ca.resolveOrGenerateCAKey(ctx, attrs, true)
+	return key, err
 }
 
 // createCAKey is getOrGenerateCAKey for a key Init must create itself: the
@@ -1966,27 +1981,30 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 // root certificate (go-xkms#3264). A key held externally whose record was
 // lost is still adopted.
 func (ca *CA) createCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	return ca.resolveOrGenerateCAKey(ctx, attrs, false)
+	key, _, err := ca.resolveOrGenerateCAKey(ctx, attrs, false)
+	return key, err
 }
 
 // resolveOrGenerateCAKey implements getOrGenerateCAKey (reuse true) and
-// createCAKey (reuse false).
-func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes, reuse bool) (crypto.PrivateKey, error) {
+// createCAKey (reuse false). created is true only when this call generated
+// the key: a key found, adopted or generated by a concurrent writer belongs
+// to someone else, and a caller undoing its own work must not delete it.
+func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes, reuse bool) (key crypto.PrivateKey, created bool, err error) {
 	// Route to the backend configured for this key's StoreType via the
 	// per-instance keystoreMap built from BackendForStore.
 	backend, err := ca.resolveCAKeyBackend(attrs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// First, try to get the existing key
 	privateKey, err := backend.GetKey(ctx, attrs)
 	if err == nil {
 		if !reuse {
-			return nil, &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN)}
+			return nil, false, &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN)}
 		}
 		// Key exists, return it
-		return privateKey, nil
+		return privateKey, false, nil
 	}
 
 	// Only a genuine "key does not exist" result may fall through to
@@ -1998,17 +2016,17 @@ func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttrib
 	// hardware-backed CA signing key the backend merely failed to reach
 	// right now. Fail closed instead.
 	if !errors.Is(err, backendpkg.ErrKeyNotFound) {
-		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q: %v", attrs.CN, err)}
+		return nil, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("CA identity %q", attrs.CN), Cause: err}
 	}
 
 	// A key held by a remote service outlives its metadata record: after a
 	// wipe it is adopted by name, never replaced by a second key.
 	adopted, ok, err := adoptExternalCAKey(ctx, backend, attrs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if ok {
-		return adopted, nil
+		return adopted, false, nil
 	}
 
 	// Enforce the optional password policy before any I/O: when RequireKeyPassword
@@ -2016,7 +2034,7 @@ func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttrib
 	// plaintext PKCS#8. This check runs only on the generate path; retrieving an
 	// already-existing key is always allowed.
 	if ca.config.RequireKeyPassword && attrs.Password == nil {
-		return nil, &errs.Detail{Err: ErrKeyPasswordRequired, Detail: fmt.Sprintf("CA identity %q must have a key password", attrs.CN)}
+		return nil, false, &errs.Detail{Err: ErrKeyPasswordRequired, Detail: fmt.Sprintf("CA identity %q must have a key password", attrs.CN)}
 	}
 
 	// Key doesn't exist, generate a new one based on algorithm
@@ -2028,7 +2046,7 @@ func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttrib
 	case x509.Ed25519:
 		privateKey, err = backend.GenerateEd25519(ctx, attrs)
 	default:
-		return nil, &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("unsupported key algorithm: %v", attrs.KeyAlgorithm)}
+		return nil, false, &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("unsupported key algorithm: %v", attrs.KeyAlgorithm)}
 	}
 	if err != nil {
 		// Lost get-or-generate race: on a cluster, a sibling node generated
@@ -2037,16 +2055,16 @@ func (ca *CA) resolveOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttrib
 		// the key — fetch it.
 		if errors.Is(err, backendpkg.ErrKeyAlreadyExists) {
 			if !reuse {
-				return nil, &errs.Joined{Lead: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN), Cause: err}
+				return nil, false, &errs.Joined{Lead: ErrCAStateExists, Detail: fmt.Sprintf("stored: key %q", attrs.CN), Cause: err}
 			}
 			if existing, getErr := backend.GetKey(ctx, attrs); getErr == nil {
-				return existing, nil
+				return existing, false, nil
 			}
 		}
-		return nil, &errs.Wrapped{Msg: "failed to generate key", Err: err}
+		return nil, false, &errs.Wrapped{Msg: "failed to generate key", Err: err}
 	}
 
-	return privateKey, nil
+	return privateKey, true, nil
 }
 
 // resolveKeyBackend returns the xkms.Backend for a key with the given
@@ -2144,7 +2162,11 @@ func (ca *CA) initSecondaryKeys(ctx context.Context, identity *Identity) error {
 		if attrs.KeyType == 0 {
 			attrs.KeyType = types.KeyTypeCA
 		}
-		if _, err := ca.getOrGenerateCAKey(ctx, attrs); err != nil {
+		// The key is only made or found here, never used to sign.
+		owned := keyPasswords(attrs)
+		_, err = ca.getOrGenerateCAKey(ctx, attrs)
+		owned.clear()
+		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("ca: generate secondary key %d (store=%s)", i+1, attrs.StoreType), Err: err}
 		}
 	}
@@ -2164,11 +2186,13 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return ErrInvalidConfig
 	}
 
-	// Get key attributes for the root CA
-	attrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
+	// Get key attributes for the root CA. The signer below may read the key
+	// password when it signs and is not used after this function returns.
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, rootIdentity)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
+	defer owned.clear()
 
 	// Get existing key or generate a new one (idempotent operation). A
 	// pinned root is only ever found, never generated, and is checked
@@ -2237,7 +2261,12 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	// certificate is looked up again once it is signed: one stored since
 	// Init's preflight, by another instance sharing the store, is refused
 	// rather than overwritten (go-xkms#3264). The lookup comes before the
-	// cert-issued entry, so a refused root is not logged as issued.
+	// cert-issued entry, so a refused root is not logged as issued. Within
+	// one process the Init lock makes the lookup and the store one step.
+	// Across processes they are two: CertStore has no create-if-absent
+	// write, so a root certificate another process stores between them is
+	// overwritten. That needs a pinned root, whose stored key both processes
+	// sign with; an unpinned root's key is created by one of them only.
 	rootCN := rootIdentity.Subject.CommonName
 	if _, err := ca.certStore.GetCertificate(rootCN); err == nil {
 		return &errs.Detail{Err: ErrCAStateExists, Detail: fmt.Sprintf("stored: certificate %q", rootCN)}
@@ -2283,13 +2312,20 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		return ErrInvalidConfig
 	}
 
-	// getCAKeyAttributes applies the KeyTypeCA default the root key was
+	// Any signer opened below may read its key password when it signs a later
+	// intermediate, so the passwords of all of them are released together,
+	// once the hierarchy is built: no signer outlives this function.
+	var owned caKeyPasswords
+	defer func() { owned.clear() }()
+
+	// openCAKeyAttributes applies the KeyTypeCA default the root key was
 	// generated under, so a root whose keys leave key-type unset (the
 	// default configuration) resolves its signer.
-	rootAttrs, err := ca.getCAKeyAttributes(ctx, rootIdentity)
+	rootAttrs, rootOwned, err := ca.openCAKeyAttributes(ctx, rootIdentity)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
+	owned = append(owned, rootOwned...)
 
 	rootBackend, err := ca.resolveCAKeyBackend(rootAttrs)
 	if err != nil {
@@ -2356,13 +2392,14 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 			ca.intermediateCert = cert
 		}
 
-		// getCAKeyAttributes applies the KeyTypeCA default the key was
+		// openCAKeyAttributes applies the KeyTypeCA default the key was
 		// generated under, so an identity whose keys leave key-type unset
 		// (the default TPM endorsement intermediate) resolves its signer.
-		attrs, err := ca.getCAKeyAttributes(ctx, &identity)
+		attrs, identityOwned, err := ca.openCAKeyAttributes(ctx, &identity)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 		}
+		owned = append(owned, identityOwned...)
 
 		intermediateBackend, err := ca.resolveCAKeyBackend(attrs)
 		if err != nil {
@@ -2423,8 +2460,16 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 // created has no certificate for it yet: it is provisioned under the
 // existing root, which keeps its certificate, serial and fingerprint, and no
 // other CA certificate is reissued. Such a hierarchy has no endorsement key
-// either: a certificate missing while its key is stored is an established
-// issuer's lost state, ErrCAIncomplete, and is never re-issued (go-xkms#3264).
+// either. A certificate missing while its key is stored is ErrCAIncomplete
+// and is never re-issued (go-xkms#3264): it is either an established issuer
+// that lost its certificate, or a provisioning that was interrupted between
+// the two writes, and the stores do not tell which. A provisioning that
+// fails without being killed deletes its key, so it leaves neither.
+//
+// Load holds the Init lock, so no other instance in this process sees the
+// key before the certificate. Another process sharing the stores can: its
+// Load then returns ErrCAIncomplete, and succeeds once the certificate is
+// stored.
 func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity) error {
 	identity := ca.config.EndorsementIdentity()
 	if identity == nil {
@@ -2445,21 +2490,12 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 			return keyErr
 		}
 		if keyStored {
-			return incompleteCAError(fmt.Sprintf("tpm endorsement intermediate %q certificate is missing while its key is stored", cn), err)
+			return incompleteCAError(fmt.Sprintf("tpm endorsement intermediate %q certificate is missing while its key is stored: "+
+				"if its first provisioning was interrupted, the key never certified anything, so remove that key and load again; "+
+				"otherwise restore the certificate from a backup", cn), err)
 		}
-		rootSigner, err := ca.getSignerFor(ctx, rootIdentity)
-		if err != nil {
-			return &errs.Wrapped{Msg: "failed to get root signer", Err: err}
-		}
-		cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner, ca)
-		if err != nil {
-			return &errs.Wrapped{Msg: fmt.Sprintf("failed to provision tpm endorsement intermediate %q", cn), Err: err}
-		}
-		if auditErr := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); auditErr != nil {
-			return auditErr
-		}
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
-			return &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", cn), Err: err}
+		if cert, err = ca.provisionEndorsementIssuer(ctx, rootIdentity, identity); err != nil {
+			return err
 		}
 	}
 	signer, err := ca.getSignerFor(ctx, identity)
@@ -2471,6 +2507,84 @@ func (ca *CA) loadEndorsementIssuer(ctx context.Context, rootIdentity *Identity)
 		return err
 	}
 	ca.endorsementCert = cert
+	return nil
+}
+
+// caKeyUndoTimeout bounds the deletion of a CA key whose provisioning failed.
+const caKeyUndoTimeout = 30 * time.Second
+
+// provisionEndorsementIssuer creates the TPM endorsement intermediate's key
+// and certificate under the existing root and stores both. The key is stored
+// first; when a later step fails, a key this call created is deleted again,
+// so the next Load starts clean instead of finding a key without a
+// certificate (go-xkms#3264). Must be called with the Init lock and mu held.
+func (ca *CA) provisionEndorsementIssuer(ctx context.Context, rootIdentity, identity *Identity) (cert *x509.Certificate, err error) {
+	cn := identity.Subject.CommonName
+	// No CA key is created for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
+	rootSigner, err := ca.getSignerFor(ctx, rootIdentity)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to get root signer", Err: err}
+	}
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to get tpm endorsement intermediate %q key attributes", cn), Err: err}
+	}
+	defer owned.clear()
+	// The key is created here, not by createSingleIntermediateCertificate,
+	// which finds it, so that this function knows whether it is its own.
+	_, created, err := ca.resolveOrGenerateCAKey(ctx, attrs, true)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to create tpm endorsement intermediate %q key", cn), Err: err}
+	}
+	if created {
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, ca.undoEndorsementKey(ctx, attrs))
+			}
+		}()
+	}
+
+	cert, err = ca.createSingleIntermediateCertificate(ctx, identity, ca.rootCert, rootSigner, ca)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to provision tpm endorsement intermediate %q", cn), Err: err}
+	}
+	if err := ca.emitAudit(ctx, auditActionCAInit, auditResourceCA, cn); err != nil {
+		return nil, err
+	}
+	if err := ca.certStore.StoreCertificate(cert); err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to store tpm endorsement intermediate %q certificate", cn), Err: err}
+	}
+	return cert, nil
+}
+
+// undoEndorsementKey deletes the endorsement key a failed provisioning
+// created, also when ctx is cancelled. The key is kept when a certificate is
+// stored for it after all (the store reported a failure after it wrote, or
+// another process finished the provisioning with this key), and when the
+// certificate store cannot tell: a certificate without its key cannot be
+// recovered, a key without its certificate can. Across processes the lookup
+// and the deletion are two steps, so a certificate another process stores
+// between them loses its key, which the next Load reports as ErrCAIncomplete.
+func (ca *CA) undoEndorsementKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	_, err := ca.certStore.GetCertificate(attrs.CN)
+	if err == nil {
+		return nil
+	}
+	if !qrdbsdk.IsDAONotFound(err) {
+		return &errs.Wrapped{Msg: fmt.Sprintf("kept the key of %q, whose certificate could not be looked up", attrs.CN), Err: err}
+	}
+	backend, err := ca.resolveCAKeyBackend(attrs)
+	if err != nil {
+		return err
+	}
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), caKeyUndoTimeout)
+	defer cancel()
+	if err := backend.DeleteKey(undoCtx, attrs); err != nil && !errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to delete the key of %q after its provisioning failed", attrs.CN), Err: err}
+	}
 	return nil
 }
 
@@ -2524,11 +2638,13 @@ func (ca *CA) createSingleIntermediateCertificate(
 	if err := issuing.checkIssuanceLog(); err != nil {
 		return nil, err
 	}
-	// Get key attributes for the intermediate CA
-	attrs, err := ca.getCAKeyAttributes(ctx, identity)
+	// Get key attributes for the intermediate CA. Only the key's public half
+	// is used, and only here.
+	attrs, owned, err := ca.openCAKeyAttributes(ctx, identity)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to get intermediate key attributes", Err: err}
 	}
+	defer owned.clear()
 
 	// Get existing key or generate a new one (idempotent operation)
 	privateKey, err := ca.getOrGenerateCAKey(ctx, attrs)
