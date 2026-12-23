@@ -910,6 +910,11 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-assets
+## test-release-assets: Test release asset publication and completeness
+test-release-assets:
+	@bash test/scripts/release-assets.test.sh
+
 .PHONY: test-release-module-sbom
 ## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
 test-release-module-sbom:
@@ -937,7 +942,7 @@ test-scripts:
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
-	@bash test/scripts/release-assets.test.sh
+	@$(MAKE) test-release-assets
 	@$(MAKE) test-release-module-sbom
 	@$(MAKE) test-release-image-sbom
 	@$(MAKE) test-release-sbom-sign
