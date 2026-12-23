@@ -1510,6 +1510,10 @@ func (s *Server) initializeBackends() error {
 		return &ErrBackendInit{Backend: "phone", Err: err}
 	}
 
+	if err := s.initIMXEdgeLockBackend(); err != nil {
+		return &ErrBackendInit{Backend: "i.MX EdgeLock", Err: err}
+	}
+
 	// FROST initializes last: backends.frost.secret_backend names one of the
 	// backends initialized above, and that types.KeyProvider must already be
 	// registered in s.keyProviders for the FrostBackend to hold each
