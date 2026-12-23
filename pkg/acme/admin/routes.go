@@ -111,13 +111,14 @@ func adminRoute(method, path, resource, action string, serve func(*Handlers, htt
 // tenantRoute declares a route under /api/v1/tenants gated on
 // resource:action.
 func tenantRoute(method, path, resource, action string, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
-	return tenantCrossRoute(method, path, qrdbsdk.Permission(resource+":"+action), serve)
+	return route[*TenantHandlers]{method: method, path: path, grant: grant{perm: qrdbsdk.Permission(resource + ":" + action)}, serve: serve}
 }
 
-// tenantCrossRoute declares a route under /api/v1/tenants gated on one whole
-// qrdb permission, for the three-part cross-scope grants such as
-// tenants:create:cross.
-func tenantCrossRoute(method, path string, perm qrdbsdk.Permission, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
+// tenantPermissionRoute declares a route under /api/v1/tenants gated on one
+// whole qrdb permission: a go-qrdb constant such as qrdbsdk.PermissionUsersList,
+// so the gate names go-qrdb's own vocabulary rather than an xkms
+// resource/action pair (row #2610).
+func tenantPermissionRoute(method, path string, perm qrdbsdk.Permission, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
 	return route[*TenantHandlers]{method: method, path: path, grant: grant{perm: perm}, serve: serve}
 }
 
@@ -195,19 +196,21 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
 		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
 
-		// Tenant role management.
-		tenantRoute("GET", "/{id}/roles", auth.ResourceRoles, auth.ActionList, (*TenantHandlers).ListTenantRoles),
-		tenantRoute("POST", "/{id}/roles", auth.ResourceRoles, auth.ActionCreate, (*TenantHandlers).CreateTenantRole),
-		tenantRoute("GET", "/{id}/roles/{roleID}", auth.ResourceRoles, auth.ActionRead, (*TenantHandlers).GetTenantRole),
-		tenantRoute("PUT", "/{id}/roles/{roleID}", auth.ResourceRoles, auth.ActionUpdate, (*TenantHandlers).UpdateTenantRole),
-		tenantRoute("DELETE", "/{id}/roles/{roleID}", auth.ResourceRoles, auth.ActionDelete, (*TenantHandlers).DeleteTenantRole),
+		// Tenant role management. go-qrdb owns the roles:* vocabulary, so
+		// these gates name its constants (row #2610).
+		tenantPermissionRoute("GET", "/{id}/roles", qrdbsdk.PermissionRolesList, (*TenantHandlers).ListTenantRoles),
+		tenantPermissionRoute("POST", "/{id}/roles", qrdbsdk.PermissionRolesCreate, (*TenantHandlers).CreateTenantRole),
+		tenantPermissionRoute("GET", "/{id}/roles/{roleID}", qrdbsdk.PermissionRolesRead, (*TenantHandlers).GetTenantRole),
+		tenantPermissionRoute("PUT", "/{id}/roles/{roleID}", qrdbsdk.PermissionRolesUpdate, (*TenantHandlers).UpdateTenantRole),
+		tenantPermissionRoute("DELETE", "/{id}/roles/{roleID}", qrdbsdk.PermissionRolesDelete, (*TenantHandlers).DeleteTenantRole),
 
-		// Tenant user management.
-		tenantRoute("GET", "/{id}/users", auth.ResourceUsers, auth.ActionList, (*TenantHandlers).ListTenantUsers),
-		tenantRoute("POST", "/{id}/users", auth.ResourceUsers, auth.ActionCreate, (*TenantHandlers).CreateTenantUser),
-		tenantRoute("GET", "/{id}/users/{userID}", auth.ResourceUsers, auth.ActionRead, (*TenantHandlers).GetTenantUser),
-		tenantRoute("PUT", "/{id}/users/{userID}", auth.ResourceUsers, auth.ActionUpdate, (*TenantHandlers).UpdateTenantUser),
-		tenantRoute("DELETE", "/{id}/users/{userID}", auth.ResourceUsers, auth.ActionDelete, (*TenantHandlers).DeleteTenantUser),
+		// Tenant user management. go-qrdb owns the users:* vocabulary, so
+		// these gates name its constants (row #2610).
+		tenantPermissionRoute("GET", "/{id}/users", qrdbsdk.PermissionUsersList, (*TenantHandlers).ListTenantUsers),
+		tenantPermissionRoute("POST", "/{id}/users", qrdbsdk.PermissionUsersCreate, (*TenantHandlers).CreateTenantUser),
+		tenantPermissionRoute("GET", "/{id}/users/{userID}", qrdbsdk.PermissionUsersRead, (*TenantHandlers).GetTenantUser),
+		tenantPermissionRoute("PUT", "/{id}/users/{userID}", qrdbsdk.PermissionUsersUpdate, (*TenantHandlers).UpdateTenantUser),
+		tenantPermissionRoute("DELETE", "/{id}/users/{userID}", qrdbsdk.PermissionUsersDelete, (*TenantHandlers).DeleteTenantUser),
 	}
 }
 
