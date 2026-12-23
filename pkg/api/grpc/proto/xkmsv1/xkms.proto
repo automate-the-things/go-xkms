@@ -3936,6 +3936,9 @@ message PIVSlotStatus {
   string not_after = 8;
   // fingerprint is the certificate SHA-256 fingerprint.
   string fingerprint = 9;
+  // has_key indicates whether the slot holds a key, with or without a
+  // certificate.
+  bool has_key = 10;
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
