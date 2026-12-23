@@ -43,9 +43,26 @@ func init() {
 //   - "credentials_file" (string): Path to service account JSON key file (optional)
 //   - "endpoint" (string): Custom KMS API endpoint (optional)
 //   - "insecure" (bool): Plaintext, unauthenticated connection for local emulators (optional, requires "endpoint")
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
 func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	gcpConfig := &gcpkms.Config{
-		KeyStorage: storage.New(),
+	return keyProvider(gcpkms.NewBackend(context.Background(), gcpKMSFactoryConfig(config)))
+}
+
+// gcpKMSFactoryConfig builds the GCP KMS backend's configuration from the
+// settings map newGCPKMSKeyProvider receives.
+func gcpKMSFactoryConfig(config map[string]interface{}) *gcpkms.Config {
+	gcpConfig := &gcpkms.Config{}
+
+	if ks, ok := config["key_storage"].(storage.Backend); ok {
+		gcpConfig.KeyStorage = ks
+	} else {
+		gcpConfig.KeyStorage = storage.New()
+	}
+	if cs, ok := config["cert_storage"].(storage.Backend); ok {
+		gcpConfig.CertStorage = cs
+	} else {
+		gcpConfig.CertStorage = storage.New()
 	}
 
 	if projectID, ok := config["project_id"].(string); ok {
@@ -67,5 +84,5 @@ func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, err
 		gcpConfig.Insecure = insecureConn
 	}
 
-	return keyProvider(gcpkms.NewBackend(context.Background(), gcpConfig))
+	return gcpConfig
 }

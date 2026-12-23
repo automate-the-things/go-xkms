@@ -48,9 +48,30 @@ func init() {
 //     Off by default; a value present under this key that is not a bool
 //     fails with ErrInvalidBackendConfigValue rather than being ignored
 //     (#140).
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
 func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	azConfig := &azurekv.Config{
-		KeyStorage: storage.New(),
+	cfg, err := azureKVFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(azurekv.NewBackend(cfg))
+}
+
+// azureKVFactoryConfig builds the Azure Key Vault backend's configuration from
+// the settings map newAzureKVKeyProvider receives.
+func azureKVFactoryConfig(config map[string]interface{}) (*azurekv.Config, error) {
+	azConfig := &azurekv.Config{}
+
+	if ks, ok := config["key_storage"].(storage.Backend); ok {
+		azConfig.KeyStorage = ks
+	} else {
+		azConfig.KeyStorage = storage.New()
+	}
+	if cs, ok := config["cert_storage"].(storage.Backend); ok {
+		azConfig.CertStorage = cs
+	} else {
+		azConfig.CertStorage = storage.New()
 	}
 
 	if vaultURL, ok := config["vault_url"].(string); ok {
@@ -80,5 +101,5 @@ func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, er
 		azConfig.AllowLocalVaultURL = allowLocal
 	}
 
-	return keyProvider(azurekv.NewBackend(azConfig))
+	return azConfig, nil
 }

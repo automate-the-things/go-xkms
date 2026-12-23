@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -415,6 +416,36 @@ func TestResolveBackendConfig_UserOverrideTakesPrecedence(t *testing.T) {
 	result, err := resolveBackendConfig(config, BackendSoftware)
 	require.NoError(t, err)
 	assert.Same(t, custom, result["key_storage"])
+}
+
+// TestResolveBackendConfig_SetsCertStorage proves every backend is handed a
+// certificate storage under its own "<type>-certs/" prefix of the Datastore,
+// unless the caller gave one, and none without a Datastore.
+func TestResolveBackendConfig_SetsCertStorage(t *testing.T) {
+	ctx := context.Background()
+	ds := storage.New()
+	result, err := resolveBackendConfig(&AutoConfig{Datastore: ds}, BackendAWSKMS)
+	require.NoError(t, err)
+	cs, ok := result["cert_storage"].(storage.Backend)
+	require.True(t, ok, "cert_storage must be a storage.Backend, got %T", result["cert_storage"])
+	require.NoError(t, cs.Put(ctx, "id", []byte("cert")))
+	got, err := ds.Get(ctx, "awskms-certs/id")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("cert"), got)
+
+	custom := storage.New()
+	result, err = resolveBackendConfig(&AutoConfig{
+		Datastore: ds,
+		BackendConfigs: map[BackendType]map[string]interface{}{
+			BackendAWSKMS: {"cert_storage": custom},
+		},
+	}, BackendAWSKMS)
+	require.NoError(t, err)
+	assert.Same(t, custom, result["cert_storage"])
+
+	result, err = resolveBackendConfig(&AutoConfig{}, BackendAWSKMS)
+	require.NoError(t, err)
+	assert.NotContains(t, result, "cert_storage")
 }
 
 func TestResolveBackendConfig_MergesUserConfigKeys(t *testing.T) {

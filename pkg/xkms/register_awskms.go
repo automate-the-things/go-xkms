@@ -41,9 +41,26 @@ func init() {
 //   - "session_token" (string): AWS session token (optional)
 //   - "endpoint" (string): Custom KMS endpoint (optional, for the Floci emulator)
 //   - "key_id" (string): Default KMS key ID or ARN (optional)
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
 func newAWSKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	awsConfig := &awskms.Config{
-		KeyStorage: storage.New(),
+	return keyProvider(awskms.NewBackend(awsKMSFactoryConfig(config)))
+}
+
+// awsKMSFactoryConfig builds the AWS KMS backend's configuration from the
+// settings map newAWSKMSKeyProvider receives.
+func awsKMSFactoryConfig(config map[string]interface{}) *awskms.Config {
+	awsConfig := &awskms.Config{}
+
+	if ks, ok := config["key_storage"].(storage.Backend); ok {
+		awsConfig.KeyStorage = ks
+	} else {
+		awsConfig.KeyStorage = storage.New()
+	}
+	if cs, ok := config["cert_storage"].(storage.Backend); ok {
+		awsConfig.CertStorage = cs
+	} else {
+		awsConfig.CertStorage = storage.New()
 	}
 
 	if region, ok := config["region"].(string); ok {
@@ -65,5 +82,5 @@ func newAWSKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, err
 		awsConfig.KeyID = keyID
 	}
 
-	return keyProvider(awskms.NewBackend(awsConfig))
+	return awsConfig
 }
