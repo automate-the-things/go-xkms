@@ -95,7 +95,9 @@ const maxNamedStages = 8
 // holds at its position. An event whose digest differs from the signed one,
 // or that the log does not hold, is forged and named by its stage. A
 // component on a register the replay did not reproduce cannot be judged, so
-// it is absent, as is every component when no log replayed. A replayed EFI
+// it is absent, as is every component when no log replayed. A component
+// without a digest (its stage has none in the bank) is checked for presence
+// only, and its caller names it as uncovered. A replayed EFI
 // variable event whose data does not parse fails the check too, named by its
 // place: it makes no stage claim, measured or unlisted.
 func compareComponents(components []refvalue.Component, replay *bootReplay) AppraisalCheck {
@@ -107,12 +109,19 @@ func compareComponents(components []refvalue.Component, replay *bootReplay) Appr
 	var forged, absent []string
 	for _, c := range sorted {
 		if _, replayed := replay.registers[c.PCR]; !replayed {
-			absent = append(absent, stageLabel(c)+" is on a register the event log did not replay")
+			if c.Digest != nil {
+				absent = append(absent, stageLabel(c)+" is on a register the event log did not replay")
+			}
 			continue
 		}
 		recorded := events[c.PCR]
 		if c.Ordinal >= len(recorded) {
 			forged = append(forged, stageLabel(c)+" is missing from the event log")
+			continue
+		}
+		if c.Digest == nil {
+			// A stage with no digest in the bank: its presence is all
+			// that can be judged.
 			continue
 		}
 		if subtle.ConstantTimeCompare(recorded[c.Ordinal], c.Digest) != 1 {
@@ -153,16 +162,16 @@ func malformedVariables(replay *bootReplay) []string {
 		}
 		pos := positions[ev.PCR]
 		positions[ev.PCR]++
-		switch ev.Type {
-		case evEFIVariableDriverConfig, evEFIVariableBoot, evEFIVariableBoot2, evEFIVariableAuthority:
-		default:
+		// The replay does not authenticate the submitted type: data that is
+		// a UEFI_VARIABLE_DATA is a variable whatever type it was sent as.
+		if !variableType(ev.Type) && !variableDataParses(ev.Data) {
 			continue
 		}
 		place := "the EFI variable event at PCR " + strconv.Itoa(ev.PCR) + " event " + strconv.Itoa(pos)
 		switch {
 		case !variableDataParses(ev.Data):
 			out = append(out, place+" does not parse")
-		case !variableDataBound(ev.Type, ev.Data, ev.Digests[replay.bank], replay.bank):
+		case !variableDataBound(ev.Data, ev.Digests[replay.bank], replay.bank):
 			out = append(out, place+" does not match its recorded digest")
 		}
 	}
@@ -172,10 +181,11 @@ func malformedVariables(replay *bootReplay) []string {
 // variableDataBound reports whether the recorded digest of a parsed EFI
 // variable event, in bank, is the digest of its data: the replay proves the
 // digest, not the data, so data the digest does not bind is not the variable
-// that was measured. The digest covers the whole UEFI_VARIABLE_DATA; for
-// EV_EFI_VARIABLE_BOOT the profile measures the variable's data alone, so
-// that digest is accepted as well.
-func variableDataBound(eventType uint32, data, digest []byte, bank tpm2.TPMAlgID) bool {
+// that was measured. The digest covers the whole UEFI_VARIABLE_DATA; for a
+// boot option variable the profile measures the variable's data alone, so
+// that digest is accepted as well. Which form applies is read from the
+// variable, never from the submitted event type.
+func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
 	hash, err := tpm2.TPMIAlgHash(bank).Hash()
 	if err != nil || !hash.Available() {
 		return false
@@ -188,7 +198,7 @@ func variableDataBound(eventType uint32, data, digest []byte, bank tpm2.TPMAlgID
 	if subtle.ConstantTimeCompare(sum(data), digest) == 1 {
 		return true
 	}
-	if eventType != evEFIVariableBoot {
+	if !bootOptionVariable(data) {
 		return false
 	}
 	// variableDataParses passed: the variable's data is the tail of data.
@@ -200,6 +210,50 @@ func variableDataBound(eventType uint32, data, digest []byte, bank tpm2.TPMAlgID
 // a 16-byte vendor GUID, the name's length in UTF-16 characters and the
 // data's length in bytes (both little-endian uint64), a non-empty name, then
 // the data, with nothing after it.
+// variableType reports whether eventType is an EFI variable event type.
+func variableType(eventType uint32) bool {
+	switch eventType {
+	case evEFIVariableDriverConfig, evEFIVariableBoot, evEFIVariableBoot2, evEFIVariableAuthority:
+		return true
+	}
+	return false
+}
+
+// efiGlobalVariable is EFI_GLOBAL_VARIABLE
+// (8BE4DF61-93CA-11D2-AA0D-00E098032B8C) as a UEFI_VARIABLE_DATA encodes it.
+var efiGlobalVariable = []byte{0x61, 0xDF, 0xE4, 0x8B, 0xCA, 0x93, 0xD2, 0x11, 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C}
+
+// bootOptionVariable reports whether data, a parsed UEFI_VARIABLE_DATA, is
+// the EFI global variable BootOrder or Boot#### (four upper-case hex
+// digits): the variables EV_EFI_VARIABLE_BOOT measures by their data alone.
+func bootOptionVariable(data []byte) bool {
+	if !bytes.Equal(data[:16], efiGlobalVariable) {
+		return false
+	}
+	nameLen := binary.LittleEndian.Uint64(data[16:24])
+	raw := data[32 : 32+2*nameLen]
+	name := make([]byte, 0, nameLen)
+	for i := 0; i < len(raw); i += 2 {
+		c := binary.LittleEndian.Uint16(raw[i:])
+		if c > 0x7F {
+			return false
+		}
+		name = append(name, byte(c))
+	}
+	if string(name) == "BootOrder" {
+		return true
+	}
+	if len(name) != 8 || string(name[:4]) != "Boot" {
+		return false
+	}
+	for _, c := range name[4:] {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func variableDataParses(data []byte) bool {
 	const header = 16 + 8 + 8
 	if len(data) < header {
