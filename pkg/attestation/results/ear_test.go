@@ -227,7 +227,8 @@ func TestIssueDICE_Refusals(t *testing.T) {
 }
 
 // TestVerifyEAR_TokenTypesDoNotCross: a layer result is no EAR and an EAR
-// is no layer result, though the same key signs both.
+// is no layer result, though the same key signs both, and neither payload
+// verifies under the other's type.
 func TestVerifyEAR_TokenTypesDoNotCross(t *testing.T) {
 	iss, key := newIssuer(t)
 	keys := []crypto.PublicKey{&key.PublicKey}
@@ -244,6 +245,33 @@ func TestVerifyEAR_TokenTypesDoNotCross(t *testing.T) {
 	}
 	if _, err := VerifyWithKeys(ear, keys, es256, fixedAt.Add(time.Minute)); !errors.Is(err, ErrInvalidResult) {
 		t.Fatalf("VerifyWithKeys of an EAR: %v, want ErrInvalidResult", err)
+	}
+
+	// Each payload under the other's type: only the type is wrong, so only
+	// the type check refuses it.
+	retype := func(token, typ string) string {
+		payload, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := signTyped(key, jose.ES256, typ, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+	now := fixedAt.Add(time.Minute)
+	if _, err := VerifyEAR(retype(ear, EARMediaType), keys, es256, now, earWant()); err != nil {
+		t.Fatalf("VerifyEAR of the EAR payload under its own type: %v", err)
+	}
+	if got, err := VerifyEAR(retype(ear, MediaType), keys, es256, now, earWant()); got != nil || !errors.Is(err, ErrInvalidResult) || !strings.Contains(err.Error(), "not of type "+EARMediaType) {
+		t.Errorf("VerifyEAR of an EAR payload signed as %s = %+v, %v, want ErrInvalidResult for the type", MediaType, got, err)
+	}
+	if _, err := VerifyWithKeys(retype(layer[0], MediaType), keys, es256, now); err != nil {
+		t.Fatalf("VerifyWithKeys of the layer payload under its own type: %v", err)
+	}
+	if got, err := VerifyWithKeys(retype(layer[0], EARMediaType), keys, es256, now); got != nil || !errors.Is(err, ErrInvalidResult) || !strings.Contains(err.Error(), "not of type "+MediaType) {
+		t.Errorf("VerifyWithKeys of a layer payload signed as %s = %+v, %v, want ErrInvalidResult for the type", EARMediaType, got, err)
 	}
 }
 
