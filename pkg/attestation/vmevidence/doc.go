@@ -24,7 +24,8 @@
 //
 // AppraiseSNP appraises an SEV-SNP report after verifying it, from the
 // tenant's cached collateral and with no network call: the ASK or ASVK must
-// be covered by a current CRL the ARK signed that does not list it, and the
+// be covered by a current, complete CRL the ARK signed that does not list it
+// (a delta CRL, or one with a critical extension, is refused), and the
 // signing VCEK or VLEK must not be on a CRL of its issuer when the cache
 // holds one (AMD publishes none, so a revoked VCEK or VLEK is then not
 // detected by a list); the REPORT_DATA must
@@ -36,8 +37,8 @@
 // tenant's current reference signers, must accept it whole: its launch
 // measurement under the named register snp-measurement, then in that same
 // triple its instance, its HOST_DATA and its TCB floor (the triple's signed
-// minimum, tightened by the floor for the product whose ARK anchors the
-// chain). Appraising TDX quotes (RTMR and CCEL
-// replay) and SVSM vTPM service attestation is the rest of the
+// minimum, without which it accepts nothing, raised by any policy floor for
+// the product whose ARK anchors the chain). Appraising TDX quotes (RTMR and
+// CCEL replay) and SVSM vTPM service attestation is the rest of the
 // confidential-vm-appraisal row's work (#2892).
 package vmevidence

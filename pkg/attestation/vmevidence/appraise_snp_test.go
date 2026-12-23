@@ -7,8 +7,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -160,6 +162,7 @@ func TestSNPBinding_ReportDataMatchesTheContractVectors(t *testing.T) {
 type crlSpec struct {
 	revoked                []*big.Int
 	thisUpdate, nextUpdate time.Time
+	exts                   []pkix.Extension
 }
 
 // currentCRL lists nothing and is current for the next day.
@@ -176,6 +179,7 @@ func signCRL(t *testing.T, spec crlSpec, issuer *x509.Certificate, key crypto.Si
 		ThisUpdate:         spec.thisUpdate,
 		NextUpdate:         spec.nextUpdate,
 		SignatureAlgorithm: x509.SHA384WithRSAPSS,
+		ExtraExtensions:    spec.exts,
 	}
 	for _, serial := range spec.revoked {
 		tmpl.RevokedCertificateEntries = append(tmpl.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: serial, RevocationTime: spec.thisUpdate})
@@ -256,13 +260,21 @@ func launchMeasurement(vendor, model string, m *comid.Measurement, alg uint64, d
 	}
 }
 
-// snpLaunch is a reference value naming an SEV-SNP launch measurement.
-func snpLaunch(alg uint64, digest []byte) comid.ReferenceValue {
-	return launchIn(vmevidence.SNPReferenceVendor, vmevidence.SNPReferenceModel, refvalue.RegisterSNPMeasurement, alg, digest)
+// lowMinSVN is a signed TCB minimum the test TCB clears: bootloader 1.
+const lowMinSVN = 1
+
+// snpLaunch is a reference value naming an SEV-SNP launch measurement of
+// product with the signed minimum lowMinSVN.
+func snpLaunch(product string, alg uint64, digest []byte) comid.ReferenceValue {
+	m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
+	if err != nil {
+		panic(err)
+	}
+	return launchMeasurement(vmevidence.SNPReferenceVendor, vmevidence.SNPProductModel(product), m.SetMinSVN(lowMinSVN), alg, digest)
 }
 
-// signedSNPCoRIM is a CoRIM carrying rvs, signed by key.
-func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceValue) []byte {
+// unsignedSNPCoRIM is a CoRIM carrying rvs, before it is signed.
+func unsignedSNPCoRIM(t *testing.T, rvs ...comid.ReferenceValue) []byte {
 	t.Helper()
 	c := comid.NewComid().SetTagIdentity("snp-guest", 0)
 	for _, rv := range rvs {
@@ -274,6 +286,13 @@ func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceV
 	if err != nil {
 		t.Fatalf("unsigned corim: %v", err)
 	}
+	return unsigned
+}
+
+// signedSNPCoRIM is a CoRIM carrying rvs, signed by key.
+func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceValue) []byte {
+	t.Helper()
+	unsigned := unsignedSNPCoRIM(t, rvs...)
 	signed, err := refvalue.Sign(context.Background(), unsigned, key, cose.AlgorithmES256, "tenant reference signer")
 	if err != nil {
 		t.Fatalf("sign corim: %v", err)
@@ -283,18 +302,22 @@ func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceV
 
 // collateralFor caches what AMD publishes, a current, empty CRL from each
 // fixture's ARK and none from its ASK, under the product its ARK names, and
-// reference values "snp-guest" naming the fixture's measurement and another,
-// signed by refSignerKey.
+// reference values "snp-guest" naming, for each such product, the fixture's
+// measurement and another, signed by refSignerKey.
 func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 	t.Helper()
 	c := fakeCollateral{
 		crls:    map[string][][]byte{},
-		corims:  map[string][]byte{"snp-guest": signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x01}, 48)), snpLaunch(swid.Sha384, measurement()))},
+		corims:  map[string][]byte{},
 		signers: []crypto.PublicKey{&refSignerKey.PublicKey},
 	}
+	var rvs []comid.ReferenceValue
 	for _, f := range fs {
-		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = [][]byte{arkCRL(t, f, currentCRL())}
+		product := strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")
+		c.crls[product] = [][]byte{arkCRL(t, f, currentCRL())}
+		rvs = append(rvs, snpLaunch(product, swid.Sha384, bytes.Repeat([]byte{0x01}, 48)), snpLaunch(product, swid.Sha384, measurement()))
 	}
+	c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, rvs...)
 	return c
 }
 
@@ -317,6 +340,19 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		return crlSpec{revoked: []*big.Int{big.NewInt(7), serial}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}
 	}
 
+	// A list that is current and signed by the right issuer, but may leave a
+	// revoked certificate out.
+	partial := func(oid asn1.ObjectIdentifier, critical bool, value []byte) crlSpec {
+		spec := currentCRL()
+		spec.exts = []pkix.Extension{{Id: oid, Critical: critical, Value: value}}
+		return spec
+	}
+	baseNumber := []byte{0x02, 0x01, 0x01}                // BaseCRLNumber 1
+	onlyUserCerts := []byte{0x30, 0x03, 0x81, 0x01, 0xFF} // onlyContainsUserCerts TRUE
+	delta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, true, baseNumber)
+	lenientDelta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, false, baseNumber)
+	scoped := partial(asn1.ObjectIdentifier{2, 5, 29, 28}, true, onlyUserCerts)
+
 	cases := []struct {
 		name string
 		coll vmevidence.SNPCollateral
@@ -338,6 +374,12 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		{name: "ASK's CRL stale", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, stale)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL not yet valid", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, early)), want: vmevidence.ErrCollateral},
 		{name: "CRL forged under the ASK's name", coll: milan(arkCRL(t, f, currentCRL()), signCRL(t, currentCRL(), f.ask, arkKey)), want: vmevidence.ErrCollateral},
+		{name: "ARK's CRL is a delta list", coll: milan(arkCRL(t, f, delta)), want: vmevidence.ErrCollateral},
+		{name: "ARK's CRL is a delta list not marked critical", coll: milan(arkCRL(t, f, lenientDelta)), want: vmevidence.ErrCollateral},
+		{name: "ARK's CRL has a limited scope", coll: milan(arkCRL(t, f, scoped)), want: vmevidence.ErrCollateral},
+		{name: "ARK's complete CRL beside a delta list", coll: milan(arkCRL(t, f, currentCRL()), arkCRL(t, f, delta)), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL is a delta list", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, delta)), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL has a limited scope", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, scoped)), want: vmevidence.ErrCollateral},
 		{name: "ASK current, signing key revoked", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, revoking(f.leaf.SerialNumber))), want: vmevidence.ErrRevoked},
 	}
 	for _, tc := range cases {
@@ -421,9 +463,9 @@ func TestAppraiseSNP_HoldsAReportToItsOwnProductsFloor(t *testing.T) {
 		t.Fatalf("Genoa report under a Genoa floor above it: error = %v, want ErrTCBBelowFloor", err)
 	}
 
-	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor()}
-	if _, err := v.AppraiseSNP(context.Background(), coll, report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrReference) {
-		t.Fatalf("Genoa report with only a Milan floor: error = %v, want ErrReference", err)
+	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": high}
+	if _, err := v.AppraiseSNP(context.Background(), coll, report, genoa.chain(), testBinding(), ref); err != nil {
+		t.Fatalf("Genoa report at its signed minimum with only a Milan floor above it: %v", err)
 	}
 
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": high, "Genoa": testFloor()}
@@ -503,8 +545,9 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 }
 
 // tripleSpec shapes one SEV-SNP reference-value triple: its model, launch
-// measurement and, when set, its HOST_DATA, signed TCB minimum or exact
-// SVN, and instance (CHIP_ID).
+// measurement and, when set, its HOST_DATA, signed TCB minimum, exact SVN
+// (in a second launch measurement of the same digest when a minimum is set
+// too), and instance (CHIP_ID).
 type tripleSpec struct {
 	model    string
 	digest   []byte
@@ -526,18 +569,27 @@ func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
 		}
 		env.Instance = inst
 	}
-	launch, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
-	if err != nil {
-		t.Fatal(err)
+	launch := func() *comid.Measurement {
+		m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(spec.digest) == sha256.Size {
+			return m.AddDigest(swid.Sha256, spec.digest)
+		}
+		return m.AddDigest(swid.Sha384, spec.digest)
 	}
-	launch.AddDigest(swid.Sha384, spec.digest)
-	if spec.minSVN != nil {
-		launch.SetMinSVN(*spec.minSVN)
+	ms := comid.NewMeasurements()
+	if spec.minSVN != nil || spec.svn == nil {
+		m := launch()
+		if spec.minSVN != nil {
+			m.SetMinSVN(*spec.minSVN)
+		}
+		ms.AddMeasurement(m)
 	}
 	if spec.svn != nil {
-		launch.SetSVN(*spec.svn)
+		ms.AddMeasurement(launch().SetSVN(*spec.svn))
 	}
-	ms := comid.NewMeasurements().AddMeasurement(launch)
 	if spec.hostData != nil {
 		hd, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPHostData)
 		if err != nil {
@@ -573,13 +625,13 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 		want    error // nil: affirmed
 	}{
 		{name: "host data of the matching triple", ref: lowPolicy, triples: []tripleSpec{
-			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: hostData()},
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), hostData: hostData()},
 		}},
 		// The report's HOST_DATA is in the CoRIM, but only in a triple of
 		// another launch measurement.
 		{name: "host data only in another triple", ref: lowPolicy, want: vmevidence.ErrHostData, triples: []tripleSpec{
-			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: bytes.Repeat([]byte{0x5A}, 32)},
-			{model: vmevidence.SNPReferenceModel, digest: other, hostData: hostData()},
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), hostData: bytes.Repeat([]byte{0x5A}, 32)},
+			{model: milanModel, digest: other, minSVN: u(lowMinSVN), hostData: hostData()},
 		}},
 		{name: "signed TCB minimum alone is a floor", ref: noPolicy, triples: []tripleSpec{
 			{model: milanModel, digest: measurement(), minSVN: u(testTCB())},
@@ -598,22 +650,42 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 			{model: milanModel, digest: measurement()},
 			{model: milanModel, digest: other, minSVN: u(testTCB())},
 		}},
+		// A policy floor raises a signed minimum; it never replaces one.
+		{name: "no signed TCB minimum beside a policy floor", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement()},
+		}},
+		{name: "signed TCB minimum of zero", ref: noPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(0)},
+		}},
+		{name: "signed TCB minimum of zero beside a policy floor", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(0)},
+		}},
+		// Bytes 2 to 5 of a TCB_VERSION are reserved: no SPL is floored.
+		{name: "signed TCB minimum of reserved bytes only", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(0x0000_FFFF_FFFF_0000)},
+		}},
+		{name: "policy floor above the signed TCB minimum", want: vmevidence.ErrTCBBelowFloor, ref: func(ref *vmevidence.SNPReference) {
+			ref.HostData = nil
+			editFloor(ref, func(f *vmevidence.SNPTCB) { f.SNP = tcbSnp + 1 })
+		}, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(testTCB())},
+		}},
 		{name: "signed TCB minimum in a triple naming no product", ref: noPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
 			{model: vmevidence.SNPReferenceModel, digest: measurement(), minSVN: u(testTCB())},
 		}},
-		// A signed exact SVN is never dropped for the policy floor, even
+		// A signed exact SVN is never dropped for a minimum, even
 		// when the report's TCB equals it.
-		{name: "signed exact SVN beside a policy floor", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
-			{model: milanModel, digest: measurement(), svn: u(above)},
+		{name: "signed exact SVN beside a signed minimum", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), svn: u(above)},
 		}},
 		{name: "signed exact SVN equal to the report", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
-			{model: milanModel, digest: measurement(), svn: u(testTCB())},
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), svn: u(testTCB())},
 		}},
 		{name: "another product's triple", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
-			{model: vmevidence.SNPProductModel("Genoa"), digest: measurement()},
+			{model: vmevidence.SNPProductModel("Genoa"), digest: measurement(), minSVN: u(lowMinSVN)},
 		}},
 		{name: "the report's own instance", ref: lowPolicy, triples: []tripleSpec{
-			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: f.chipID[:]},
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), instance: f.chipID[:]},
 		}},
 		{name: "another instance", ref: lowPolicy, want: vmevidence.ErrInstance, triples: []tripleSpec{
 			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
@@ -622,13 +694,13 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 		// instance scope of the one that matches.
 		{name: "another instance beside an unscoped triple", ref: lowPolicy, want: vmevidence.ErrInstance, triples: []tripleSpec{
 			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
-			{model: vmevidence.SNPReferenceModel, digest: other},
+			{model: milanModel, digest: other, minSVN: u(lowMinSVN)},
 		}},
 		// Of two triples stating the measurement, one accepting the report
 		// whole affirms it.
 		{name: "one of two triples accepts", ref: lowPolicy, triples: []tripleSpec{
 			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
-			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: hostData()},
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN), hostData: hostData()},
 		}},
 	}
 	for _, tc := range cases {
@@ -652,6 +724,99 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// A VLEK-signed report may carry a masked, all-zero CHIP_ID, which names no
+// chip: no instance selector accepts it, not even one of zeros.
+func TestAppraiseSNP_RefusesAMaskedChipUnderAnInstance(t *testing.T) {
+	spec := defaultLeaf()
+	chip := spec.chipID
+	spec.vlek, spec.chipID = true, [64]byte{}
+	f := newSNPFixture(t, spec)
+	v := snpVerifier(t, f)
+	unsigned := f.unsignedReport(boundData(t), signingKeyVLEK)
+	binary.LittleEndian.PutUint64(unsigned[offPolicy:], policyReserved17)
+	withHostData(unsigned)
+	report := f.sign(t, unsigned)
+
+	minSVN := uint64(lowMinSVN)
+	for _, tc := range []struct {
+		name     string
+		instance []byte
+		want     error // nil: affirmed
+	}{
+		{name: "zero selector", instance: make([]byte, 64), want: vmevidence.ErrInstance},
+		{name: "a real chip's selector", instance: chip[:], want: vmevidence.ErrInstance},
+		{name: "no selector"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := collateralFor(t, f)
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpTriple(t, tripleSpec{
+				model: vmevidence.SNPProductModel("Milan"), digest: measurement(), minSVN: &minSVN, instance: tc.instance,
+			}))
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// signedUnchecked signs unsigned as a tool that does not check the digests of
+// the CoMIDs it signs does; refvalue.Sign refuses a malformed one.
+func signedUnchecked(t *testing.T, key *ecdsa.PrivateKey, unsigned []byte) []byte {
+	t.Helper()
+	signer, err := cose.NewSigner(cose.AlgorithmES256, key)
+	if err != nil {
+		t.Fatalf("cose signer: %v", err)
+	}
+	var c corim.SignedCorim
+	if err := c.UnsignedCorim.FromCBOR(unsigned); err != nil {
+		t.Fatalf("decode unsigned corim: %v", err)
+	}
+	c.Meta = *corim.NewMeta().SetSigner("tenant reference signer", nil)
+	signed, err := c.Sign(signer)
+	if err != nil {
+		t.Fatalf("sign corim: %v", err)
+	}
+	return signed
+}
+
+// A malformed launch digest refuses the reference values wherever its triple
+// stands in them, also after one that accepts the report.
+func TestAppraiseSNP_RefusesAMalformedTripleInAnyOrder(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	minSVN := uint64(lowMinSVN)
+	valid := tripleSpec{model: vmevidence.SNPProductModel("Milan"), digest: measurement(), minSVN: &minSVN}
+	short := measurement()[:sha256.Size]
+	malformed := valid
+	malformed.digest = short
+
+	// The CoMID builder refuses a digest of the wrong length, so the
+	// malformed one is built as [SHA-256, 32 bytes] and its algorithm then
+	// rewritten to SHA-384.
+	entry := func(alg byte) []byte { return append([]byte{0x82, alg, 0x58, sha256.Size}, short...) }
+
+	var texts []string
+	for _, order := range [][]tripleSpec{{valid, malformed}, {malformed, valid}} {
+		c := collateralFor(t, f)
+		unsigned := unsignedSNPCoRIM(t, snpTriple(t, order[0]), snpTriple(t, order[1]))
+		if n := bytes.Count(unsigned, entry(byte(swid.Sha256))); n != 1 {
+			t.Fatalf("the CoRIM holds the short digest %d times, want once", n)
+		}
+		unsigned = bytes.Replace(unsigned, entry(byte(swid.Sha256)), entry(byte(swid.Sha384)), 1)
+		c.corims["snp-guest"] = signedUnchecked(t, refSignerKey, unsigned)
+		got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+		if !errors.Is(err, vmevidence.ErrReference) || got != nil {
+			t.Fatalf("AppraiseSNP = %+v, %v, want ErrReference", got, err)
+		}
+		texts = append(texts, err.Error())
+	}
+	if texts[0] != texts[1] {
+		t.Errorf("the order of the triples changes the refusal: %q, %q", texts[0], texts[1])
 	}
 }
 
@@ -759,7 +924,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			b.Suites = []string{""}
 		}, want: vmevidence.ErrUnbound},
 		{name: "unknown measurement", coll: func(c *fakeCollateral) {
-			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x02}, 48)))
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch("Milan", swid.Sha384, bytes.Repeat([]byte{0x02}, 48)))
 		}, want: vmevidence.ErrMeasurement},
 		// The CoRIM stored under the name is what counts, not a value the
 		// caller holds: an unapproved image is refused.
@@ -776,7 +941,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			c.signers = nil
 		}, want: vmevidence.ErrReferenceSigner},
 		{name: "CoRIM signed by an unendorsed key", coll: func(c *fakeCollateral) {
-			c.corims["snp-guest"] = signedSNPCoRIM(t, otherRecipientKey, snpLaunch(swid.Sha384, measurement()))
+			c.corims["snp-guest"] = signedSNPCoRIM(t, otherRecipientKey, snpLaunch("Milan", swid.Sha384, measurement()))
 		}, want: vmevidence.ErrReferenceSigner},
 		{name: "tampered CoRIM", coll: func(c *fakeCollateral) {
 			signed := bytes.Clone(c.corims["snp-guest"])
@@ -784,7 +949,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			c.corims["snp-guest"] = signed
 		}, want: vmevidence.ErrReferenceSigner},
 		{name: "measurement under a digest algorithm the report does not state", coll: func(c *fakeCollateral) {
-			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha512, append(measurement(), make([]byte, 16)...)))
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch("Milan", swid.Sha512, append(measurement(), make([]byte, 16)...)))
 		}, want: vmevidence.ErrReference},
 		{name: "measurement of another environment", coll: func(c *fakeCollateral) {
 			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, launchIn("Intel", "TDX", refvalue.RegisterSNPMeasurement, swid.Sha384, measurement()))
@@ -800,7 +965,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, measurement()), launchMeasurement(vmevidence.SNPReferenceVendor, vmevidence.SNPReferenceModel, unknown, swid.Sha384, measurement()))
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch("Milan", swid.Sha384, measurement()), launchMeasurement(vmevidence.SNPReferenceVendor, vmevidence.SNPReferenceModel, unknown, swid.Sha384, measurement()))
 		}, want: vmevidence.ErrReference},
 		{name: "other host data", ref: func(ref *vmevidence.SNPReference) {
 			ref.HostData = bytes.Repeat([]byte{0x5A}, 32)
@@ -808,13 +973,17 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 		{name: "no reference values named", ref: func(ref *vmevidence.SNPReference) {
 			ref.ReferenceValues = ""
 		}, want: vmevidence.ErrReference},
-		{name: "no TCB floor", ref: func(ref *vmevidence.SNPReference) {
+		{name: "no TCB floor", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpTriple(t, tripleSpec{model: vmevidence.SNPProductModel("Milan"), digest: measurement()}))
+		}, ref: func(ref *vmevidence.SNPReference) {
 			ref.TCBFloors = nil
 		}, want: vmevidence.ErrReference},
 		{name: "zero TCB floor", ref: func(ref *vmevidence.SNPReference) {
 			ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {}}
 		}, want: vmevidence.ErrReference},
-		{name: "no TCB floor for the chain's product", ref: func(ref *vmevidence.SNPReference) {
+		{name: "no TCB floor for the chain's product", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpTriple(t, tripleSpec{model: vmevidence.SNPProductModel("Milan"), digest: measurement()}))
+		}, ref: func(ref *vmevidence.SNPReference) {
 			ref.TCBFloors = map[string]vmevidence.SNPTCB{"Genoa": testFloor()}
 		}, want: vmevidence.ErrReference},
 		{name: "short host data", ref: func(ref *vmevidence.SNPReference) {
