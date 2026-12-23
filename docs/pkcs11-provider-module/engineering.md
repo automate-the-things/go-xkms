@@ -89,7 +89,10 @@ and `cmd/pkcs11-module/offline.go`.
   file `/etc/xkms/pkcs11.conf` (`config.go:34`) **if it exists**
   (`LoadFromFile`, `:532`), then applies the environment over it
   (`applyEnvOverrides`, `:666` — **the environment wins**), fills defaults and
-  validates. Any failure answers `CKR_GENERAL_ERROR` (`module.go:498`).
+  validates. Any failure answers `CKR_GENERAL_ERROR`; a server the module
+  cannot reach, or one whose barrier is sealed, answers `CKR_DEVICE_ERROR`.
+  Cryptoki has no room for the reason, so `Module.LastInitError` keeps it and
+  `C_Initialize` writes it to stderr as `pkcs11: cannot initialize the module`.
 - **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:162`,
   `config.go:431`).
 
