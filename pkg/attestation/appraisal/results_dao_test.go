@@ -151,3 +151,24 @@ func TestResults_KeepRefusesANonAtomicStore(t *testing.T) {
 		t.Fatalf("Keep = %v, want ErrResultKeepNotAtomic", err)
 	}
 }
+
+// An Appraiser keeps every result by identifier, so it refuses a results
+// store without conditional writes when it is built, not after an appraisal.
+func TestNewAppraiser_RefusesANonAtomicResultStore(t *testing.T) {
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := appraisal.NewResults(plainStore{appraisaltest.NewMemoryStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = appraisal.NewAppraiser(store, appraisal.WithResults(results))
+	if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) || !errors.Is(err, appraisal.ErrInvalidConfig) {
+		t.Fatalf("NewAppraiser = %v, want a configuration error for ErrResultKeepNotAtomic", err)
+	}
+	_, daoResults := daoResults(t)
+	if _, err := appraisal.NewAppraiser(store, appraisal.WithResults(daoResults)); err != nil {
+		t.Fatalf("NewAppraiser over an atomic store = %v", err)
+	}
+}
