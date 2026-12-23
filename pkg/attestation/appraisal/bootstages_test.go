@@ -249,7 +249,77 @@ func TestComponents_MissingEventIsNamed(t *testing.T) {
 		if result.Verified || baseline.Outcome != AppraisalAbsent || !strings.Contains(baseline.Reason, "event log") {
 			t.Fatalf("baseline = %+v, want absent for want of an event log", baseline)
 		}
+		if result.CryptographicFailure {
+			t.Fatalf("a missing event log is not a cryptographic failure: %+v", result.Checks)
+		}
 	})
+	t.Run("NoEventLogAndWrongFinalValues", func(t *testing.T) {
+		// The components cannot be judged without a log, but the signed
+		// quote still proves a final PCR the table rejects: forged.
+		altered := withStage(genuineBoot, "kernel", &bootStage{name: "kernel", layer: 1, pcr: 4, fill: 0xEE})
+		_, pcrs := bootLog(crypto.SHA256, altered)
+		result := w.appraiseLog(t, crypto.SHA256, nil, pcrs, "stages")
+		baseline := checkOf(t, result, AppraisalCheckBaseline)
+		if result.Verified || baseline.Outcome != AppraisalForged || !result.CryptographicFailure {
+			t.Fatalf("baseline = %+v, cryptographic failure %v; want forged", baseline, result.CryptographicFailure)
+		}
+		if result.FirmwareStages != nil || result.BootStages != nil {
+			t.Fatalf("a refused boot made stage claims: %+v %+v", result.FirmwareStages, result.BootStages)
+		}
+	})
+}
+
+// The component and final-value checks of one baseline are judged each on
+// its own and joined: a proven mismatch in either is forged, with both
+// reasons when both prove one.
+func TestMergeBaseline(t *testing.T) {
+	pass := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
+	absent := absentCheck(AppraisalCheckBaseline, "no log")
+	forgedStage := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: "stage kernel"}
+	forgedFinal := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: "PCR 4"}
+	for _, tc := range []struct {
+		name              string
+		components, final AppraisalCheck
+		want              AppraisalOutcome
+		reasons           []string
+	}{
+		{"BothPass", pass, pass, AppraisalPass, nil},
+		{"ComponentsAbsent", absent, pass, AppraisalAbsent, []string{"no log"}},
+		{"ComponentsAbsentFinalForged", absent, forgedFinal, AppraisalForged, []string{"PCR 4"}},
+		{"ComponentsForgedFinalPass", forgedStage, pass, AppraisalForged, []string{"stage kernel"}},
+		{"BothForged", forgedStage, forgedFinal, AppraisalForged, []string{"stage kernel", "PCR 4"}},
+		{"FinalAbsent", pass, absent, AppraisalAbsent, []string{"no log"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mergeBaseline(tc.components, tc.final)
+			if got.Outcome != tc.want || got.Name != AppraisalCheckBaseline {
+				t.Fatalf("mergeBaseline = %+v, want %s", got, tc.want)
+			}
+			for _, reason := range tc.reasons {
+				if !strings.Contains(got.Reason, reason) {
+					t.Fatalf("reason %q does not hold %q", got.Reason, reason)
+				}
+			}
+		})
+	}
+}
+
+// A stored stage table whose entry the verifier cannot place (here an OID
+// key, which upload refuses) is never skipped at appraisal: the baseline is
+// absent, not passing.
+func TestComponents_EntryItCannotPlaceIsNotSkipped(t *testing.T) {
+	zero := uint64(0)
+	manifest := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{{
+		Environment: refvalue.Environment{Model: "rom", Layer: &zero, Index: &zero},
+		Measurements: []refvalue.Measurement{{
+			Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindOID, String: "1.2.3.4"},
+			Digests: []refvalue.Digest{{Algorithm: 1, Value: stageDigest(crypto.SHA256, 0xB0)}},
+		}},
+	}}}
+	replay := &bootReplay{log: &evidence.EventLog{}, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{}}
+	if got := judgeComponents(manifest, crypto.SHA256, replay); got.Outcome != AppraisalAbsent || !strings.Contains(got.Reason, "neither a register") {
+		t.Fatalf("judgeComponents = %+v, want absent naming the key", got)
+	}
 }
 
 // A stage table carrying SHA-256 and SHA-384 digests judges a quote of
@@ -393,8 +463,9 @@ func TestStages_UnlistedEventDoesNotAffirm(t *testing.T) {
 }
 
 // A stage only the hardware root vouches for is an entry with no register.
-// Its claim is endorsed and names the report that vouches for it, never
-// measured; with no verified report it is absent.
+// It is never measured, and a passing AK chain alone (every quote that
+// reaches the stages has one) binds no boot stage to the device: the stage
+// is absent, with no digest, and its layer does not affirm.
 func TestStages_CoveredByReportIsNeverMeasured(t *testing.T) {
 	rom := appraisaltest.StageEntry{Stage: "boot-rom", Layer: 0, Digests: map[crypto.Hash][]byte{crypto.SHA256: stageDigest(crypto.SHA256, 0xB0)}}
 	w := newHostWorld(t)
@@ -402,8 +473,14 @@ func TestStages_CoveredByReportIsNeverMeasured(t *testing.T) {
 
 	result := w.appraiseBoot(t, crypto.SHA256, genuineBoot, "stages")
 	assertVerifiedBoot(t, result)
+	if check := checkOf(t, result, AppraisalCheckAKCertificate); check.Outcome != AppraisalPass {
+		t.Fatalf("ak certificate = %+v, want pass: the AK chain alone must not endorse", check)
+	}
+	if result.FirmwareStages.Affirms() {
+		t.Fatalf("firmware stages affirm with a stage no report binds: %+v", result.FirmwareStages)
+	}
 	assertStages(t, "firmware", result.FirmwareStages, StageList{
-		{Stage: "boot-rom", Class: StageEndorsed, Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, 0xB0), Report: AppraisalCheckAKCertificate},
+		{Stage: "boot-rom", Class: StageAbsent},
 		measuredStage(crypto.SHA256, genuineBoot[0], 0),
 		measuredStage(crypto.SHA256, genuineBoot[1], 1),
 		measuredStage(crypto.SHA256, genuineBoot[2], 0),
@@ -416,7 +493,7 @@ func TestStages_CoveredByReportIsNeverMeasured(t *testing.T) {
 			Measurements: []refvalue.Measurement{{Digests: []refvalue.Digest{{Algorithm: 1, Value: stageDigest(crypto.SHA256, 0xB0)}}}},
 		}}}
 		replay := &bootReplay{log: &evidence.EventLog{}, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{}}
-		firmware, boot := judgeStages(manifest, crypto.SHA256, replay, "")
+		firmware, boot := judgeStages(manifest, crypto.SHA256, replay)
 		assertStages(t, "firmware", firmware, StageList{{Stage: "boot-rom", Class: StageAbsent}})
 		if boot != nil || firmware.Affirms() {
 			t.Fatalf("stages = %+v %+v, want an absent firmware stage that does not affirm", firmware, boot)

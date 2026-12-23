@@ -17,7 +17,10 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/subtle"
+	"errors"
+	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,14 +133,18 @@ func joinStages(findings []string) string {
 }
 
 // judgeableComponents reports why a CoRIM's components could never be
-// judged, or nil when at least one reference bank yields them. A bank a
+// judged, or nil when at least one reference bank yields them and signs
+// the final value of every register they name. A bank a
 // component holds no digest for is judged absent at appraisal; a register
 // outside the bank, a position past any log or an ambiguous digest is
 // refused here, as it was before components were judged.
 func judgeableComponents(manifest *refvalue.Manifest) error {
 	var first error
 	for _, hash := range referenceBanks {
-		_, err := manifest.ComponentDigests(hash)
+		components, err := manifest.ComponentDigests(hash)
+		if err == nil {
+			err = finalValuesCover(manifest, hash, components)
+		}
 		if err == nil {
 			return nil
 		}
@@ -148,17 +155,42 @@ func judgeableComponents(manifest *refvalue.Manifest) error {
 	return first
 }
 
+// errNoCommonBank refuses a stage table no bank can appraise: a quote is
+// appraised in one bank, where both the components and the final values of
+// their registers must be signed.
+var errNoCommonBank = errors.New("no reference bank holds both the stage table's components and the final values of their registers")
+
+// finalValuesCover reports why the final values hash selects do not cover
+// every register a component names, or nil when they do.
+func finalValuesCover(manifest *refvalue.Manifest, hash crypto.Hash, components []refvalue.Component) error {
+	finals, err := manifest.PCRDigests(hash)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, c := range sortedComponents(components) {
+		if _, signed := finals[c.PCR]; !signed {
+			missing = append(missing, "PCR "+strconv.Itoa(c.PCR))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %s has no %s final value", errNoCommonBank, strings.Join(slices.Compact(missing), ", "), bankName(hash))
+	}
+	return nil
+}
+
 // The classes of a stage claim.
 const (
 	// StageMeasured is a stage whose event the replayed log holds, at the
 	// register and position the stage table names, with the signed digest.
 	StageMeasured = "measured"
-	// StageEndorsed is a stage only the hardware root vouches for: the
-	// table names it with no register, and the claim names the verified
-	// report that covers it. It is never measured.
+	// StageEndorsed is a stage only the hardware root vouches for, with the
+	// verified hardware report that binds it to the device named in the
+	// claim. It is never measured. No check of this verifier makes it yet:
+	// a passing AK or EK chain certifies the TPM, not a boot stage.
 	StageEndorsed = "endorsed"
 	// StageAbsent is a stage only the hardware root vouches for, in an
-	// appraisal that holds no verified report of that root.
+	// appraisal that holds no verified report binding it to the device.
 	StageAbsent = "absent"
 	// StageUnlisted is an event the replayed log holds that no entry of the
 	// stage table names. It is reported by register and position only.
@@ -213,10 +245,10 @@ type placedStage struct {
 // event of every replayed register makes one claim: a named one is measured
 // under its stage, any other is unlisted, in the layer of the named event
 // before it on its register (or after it, or the firmware layer when the
-// register has none). An entry with no register is endorsed by report, or
-// absent when report is empty. Stages are found by register and position,
-// never by event text.
-func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootReplay, report string) (firmware, boot StageList) {
+// register has none). An entry with no register is absent: no verified
+// report binds it to the device. Stages are found by register and
+// position, never by event text.
+func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootReplay) (firmware, boot StageList) {
 	if replay == nil {
 		return nil, nil
 	}
@@ -233,14 +265,10 @@ func judgeStages(manifest *refvalue.Manifest, bank crypto.Hash, replay *bootRepl
 		for _, meas := range rv.Measurements {
 			switch meas.Key.Kind {
 			case refvalue.KeyKindNone:
-				claim := StageClaim{Stage: env.Model, Class: StageAbsent}
-				if report != "" {
-					claim.Class, claim.Report = StageEndorsed, report
-					if digest := signedDigest(meas, bank); digest != nil {
-						claim.Algorithm, claim.Digest = algorithm, digest
-					}
-				}
-				placed = append(placed, placedStage{claim: claim, firmware: inFirmware, root: true})
+				// No check of this verifier verifies a hardware report that
+				// names a boot stage: the AK and EK chains certify the TPM,
+				// not what its boot ROM ran. Such a stage is absent.
+				placed = append(placed, placedStage{claim: StageClaim{Stage: env.Model, Class: StageAbsent}, firmware: inFirmware, root: true})
 			case refvalue.KeyKindUint:
 				// compareComponents passed, so the log holds this event.
 				pcr, pos, ok := eventPlace(meas.Key.Uint, *env.Index)
@@ -327,16 +355,6 @@ func eventPlace(register, position uint64) (int, int, bool) {
 	return int(register), int(position), true
 }
 
-// signedDigest returns meas's digest in bank, or nil when it holds none.
-func signedDigest(meas refvalue.Measurement, bank crypto.Hash) []byte {
-	for _, d := range meas.Digests {
-		if h, ok := d.Hash(); ok && h == bank && len(d.Value) == bank.Size() {
-			return bytes.Clone(d.Value)
-		}
-	}
-	return nil
-}
-
 // bankName names a PCR bank's hash as a stage claim's algorithm.
 func bankName(bank crypto.Hash) string {
 	switch bank {
@@ -348,19 +366,4 @@ func bankName(bank crypto.Hash) string {
 		return "sha512"
 	}
 	return bank.String()
-}
-
-// hardwareReport names the passing check whose verified report vouches for
-// the hardware root of the appraised device, or "" when none passed: an
-// endorsement-key chain, an Android key attestation, or the attestation-key
-// chain to the tenant's ak-root endorsements.
-func hardwareReport(checks []AppraisalCheck) string {
-	for _, name := range []string{AppraisalCheckEKCertificate, AppraisalCheckAndroidKey, AppraisalCheckAKCertificate} {
-		for _, c := range checks {
-			if c.Name == name && c.Outcome == AppraisalPass {
-				return name
-			}
-		}
-	}
-	return ""
 }

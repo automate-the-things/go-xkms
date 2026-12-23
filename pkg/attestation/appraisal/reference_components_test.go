@@ -15,6 +15,7 @@ package appraisal
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"strconv"
 	"testing"
 	"time"
@@ -30,9 +31,51 @@ import (
 // quote appraisal compares each component with the event the replayed log
 // holds at its position. The registers it covers are the final values'.
 func TestReferenceValuesRecord_StoresComponentMeasurements(t *testing.T) {
-	record, err := referenceValuesRecord("mixed", []byte("signed"), mixedManifest(7), time.Now())
+	record, err := referenceValuesRecord("mixed", []byte("signed"), mixedManifest(0), time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []uint32{0}, record.PCRIndices)
+}
+
+// A stage table no one bank can appraise is refused at upload: a quote is
+// judged in one bank, which must sign both the components and the final
+// values of their registers. Components in SHA-256 with final values only
+// in SHA-384 (or on another register) would never pass.
+func TestReferenceValuesRecord_RefusesTableNoBankCanAppraise(t *testing.T) {
+	t.Run("FinalValuesInAnotherBank", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		final := sha512.Sum384([]byte("pcr 0"))
+		manifest.ReferenceValues[0].Measurements[0].Digests = []refvalue.Digest{{Algorithm: swid.Sha384, Value: final[:]}}
+		record, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.Nil(t, record)
+		require.ErrorIs(t, err, ErrReferenceValuesRejected)
+		assert.ErrorIs(t, err, errNoCommonBank)
+	})
+	t.Run("RegisterWithoutFinalValue", func(t *testing.T) {
+		record, err := referenceValuesRecord("mixed", []byte("signed"), mixedManifest(7), time.Now())
+		assert.Nil(t, record)
+		assert.ErrorIs(t, err, errNoCommonBank)
+	})
+}
+
+// An indexed entry the verifier cannot interpret, or two entries naming one
+// event, is refused at upload rather than skipped.
+func TestReferenceValuesRecord_RefusesEntriesItCannotPlace(t *testing.T) {
+	t.Run("OIDKey", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		manifest.ReferenceValues[1].Measurements[0].Key = refvalue.MeasurementKey{Kind: refvalue.KeyKindOID, String: "1.2.3.4"}
+		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.ErrorIs(t, err, refvalue.ErrComponentKey)
+	})
+	t.Run("SameEventTwice", func(t *testing.T) {
+		manifest := mixedManifest(0)
+		firmware, boot := uint64(0), uint64(1)
+		twin := manifest.ReferenceValues[1]
+		manifest.ReferenceValues[1].Environment.Layer = &firmware
+		twin.Environment.Layer, twin.Environment.Model = &boot, "kernel"
+		manifest.ReferenceValues = append(manifest.ReferenceValues, twin)
+		_, err := referenceValuesRecord("mixed", []byte("signed"), manifest, time.Now())
+		assert.ErrorIs(t, err, refvalue.ErrComponentDuplicate)
+	})
 }
 
 // A component a quote could never be judged against is refused at upload,
