@@ -34,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -112,8 +113,9 @@ type krService struct {
 
 func newKRService(t *testing.T) *krService {
 	t.Helper()
-	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(krFormat, krClass))
+	formats, err := format.NewRegistry(format.Entry{Name: krFormat, Class: krClass})
+	require.NoError(t, err)
+	reg := keyrelease.NewRegistry(formats)
 	require.NoError(t, reg.RegisterExceptionLog(krLogFormat))
 	clock := func() time.Time { return krNow }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)

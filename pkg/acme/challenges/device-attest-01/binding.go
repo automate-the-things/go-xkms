@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -60,6 +61,13 @@ import (
 type VerifiedAttestation struct {
 	// Format is the attestation format the evidence was verified under.
 	Format AttestationFormat
+
+	// Device is the device identity the format's registry entry named the
+	// evidence by (format.Result.Device), and the identity DeviceIdentity
+	// returns. It is set at the challenge from the entry's result, and from
+	// the record's identity value when restored (FromRecord), so a format
+	// registered beside tpm and dice names its devices by its own rule.
+	Device string
 
 	// KeyAuthorization is the ACME key authorization the evidence answered. It
 	// is kept because the binding gate re-checks freshness through the same
@@ -125,21 +133,32 @@ type VerifiedAttestation struct {
 // given the certificate request whose key must be the attested key.
 type csrEvidence func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
 
-// csrBindings maps each format whose key binding completes against the CSR to
-// the evidence it hands the gate. A format absent from it has no binding this
-// carrier can express, and BindCSRKey says so rather than passing.
-var csrBindings = map[AttestationFormat]csrEvidence{
-	FormatDICE: diceCSREvidence,
-	FormatTPM:  tpmCSREvidence,
+// CSRBinder is implemented by the registry verifier of a format whose key
+// binding completes against the CSR at finalization. The binding is the
+// format's own, looked up in the server's registry by the record's format
+// name, so a format a deployment registers binds the same way the built-in
+// ones do (#3425); a verifier that does not implement it has no binding this
+// carrier can express, and BindCSRKeyIn says so rather than passing.
+//
+// BindCSR is called after the request's own signature is verified. It must
+// establish that the request's key is the attested key and that the
+// evidence still answers this exchange's challenge.
+type CSRBinder interface {
+	BindCSR(v *VerifiedAttestation, csr *x509.CertificateRequest) error
 }
 
-// bindsThroughTheCSR reports whether this format's key binding can only be
-// completed against the CSR, which is to say later than the challenge.
-func (v *VerifiedAttestation) bindsThroughTheCSR() bool {
+// bindsThroughTheCSRIn reports whether this format's key binding, as formats
+// registers it, can only be completed against the CSR, which is to say later
+// than the challenge.
+func (v *VerifiedAttestation) bindsThroughTheCSRIn(formats *format.Registry) bool {
 	if v == nil {
 		return false
 	}
-	_, binds := csrBindings[v.Format]
+	entry, err := formats.Lookup(format.Name(v.Format))
+	if err != nil {
+		return false
+	}
+	_, binds := entry.Verifier.(CSRBinder)
 	return binds
 }
 
@@ -164,23 +183,38 @@ func (v *VerifiedAttestation) bindsThroughTheCSR() bool {
 // Freshness is re-checked rather than assumed, and it is a nonce, never a
 // clock: a DICE device has no clock, and a TPM's clockInfo is not signed
 // against anything this server chose, so nothing here reads a timestamp.
+//
+// BindCSRKey binds under this package's formats (Formats); a server binds
+// under its own registry with BindCSRKeyIn.
 func (v *VerifiedAttestation) BindCSRKey(csr *x509.CertificateRequest) error {
+	return v.BindCSRKeyIn(FormatsOf(nil), csr)
+}
+
+// BindCSRKeyIn is BindCSRKey under formats, the registry the evidence was
+// verified with at the challenge. The record's format is looked up there
+// again, so a format the registry no longer names, or names with no
+// verifier, is refused by its name (format.UnsupportedName reads it) rather
+// than bound by a rule the registry does not hold (#3425).
+func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.CertificateRequest) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
 	}
 	if csr == nil {
 		return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "no certificate request to bind to"}
 	}
-	evidenceFor, binds := csrBindings[v.Format]
+	entry, err := formats.Lookup(format.Name(v.Format))
+	if err != nil {
+		return &errs.Joined{Lead: ErrKeyBindingUnavailable, Cause: err}
+	}
+	if entry.Verifier == nil {
+		return &errs.Joined{Lead: ErrKeyBindingUnavailable, Cause: &format.NoVerifierError{Name: format.Name(v.Format)}}
+	}
+	binder, binds := entry.Verifier.(CSRBinder)
 	if !binds {
 		return &errs.Detail{
 			Err:    ErrKeyBindingUnavailable,
 			Detail: string(v.Format) + " does not bind the attested key through the CSR",
 		}
-	}
-	evidence, err := evidenceFor(v, csr)
-	if err != nil {
-		return err
 	}
 	if err := csr.CheckSignature(); err != nil {
 		return &errs.Joined{
@@ -189,8 +223,19 @@ func (v *VerifiedAttestation) BindCSRKey(csr *x509.CertificateRequest) error {
 			Cause:  err,
 		}
 	}
+	return binder.BindCSR(v, csr)
+}
 
-	return attestation.VerifyInvariants(evidence)
+// bindThroughGate is the CSR binding of this package's formats: evidenceFor
+// builds the evidence pkg/attestation's gate judges.
+func bindThroughGate(evidenceFor csrEvidence) func(*VerifiedAttestation, *x509.CertificateRequest) error {
+	return func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+		evidence, err := evidenceFor(v, csr)
+		if err != nil {
+			return err
+		}
+		return attestation.VerifyInvariants(evidence)
+	}
 }
 
 // diceCSREvidence is the binding evidence for FormatDICE: the alias leaf must

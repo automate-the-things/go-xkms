@@ -16,17 +16,23 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/challenges/validation"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/netguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,4 +131,51 @@ func TestChallengeHandler_VerifierErrorIsNotShownToClient(t *testing.T) {
 	require.NotNil(t, challengeResp.Error)
 	assert.Equal(t, "urn:ietf:params:acme:error:"+common.ErrTypeConnectionError, challengeResp.Error.Type)
 	assert.Equal(t, "Challenge validation failed: connection failed", challengeResp.Error.Detail)
+}
+
+// TestChallengeProblem_NamesTheUnsupportedFormat: a device-attest-01
+// response for a format no registered verifier takes names that format.
+func TestChallengeProblem_NamesTheUnsupportedFormat(t *testing.T) {
+	err := fmt.Errorf("device-attest-01: %w", &format.UnknownFormatError{Name: "apple"})
+	problem := challengeProblem(err)
+	require.NotNil(t, problem)
+	assert.Equal(t, common.BadAttestationStatement("").Type, problem.Type)
+	assert.Contains(t, problem.Detail, `"apple"`)
+
+	long := fmt.Errorf("device-attest-01: %w", &format.UnknownFormatError{Name: format.Name(strings.Repeat("x", 4096))})
+	assert.Less(t, len(challengeProblem(long).Detail), 256, "the named format is bounded in the response")
+}
+
+// startupFormatsVerifier is an attestation verifier carrying the registry
+// the server builds at start-up.
+type startupFormatsVerifier struct{ formats *format.Registry }
+
+func (startupFormatsVerifier) VerifyAttestationObject(*deviceattest01.AttestationObject, []byte) error {
+	return nil
+}
+func (startupFormatsVerifier) VerifyAKCertificateChain([][]byte) error { return nil }
+func (v startupFormatsVerifier) Formats() *format.Registry             { return v.formats }
+
+// TestChallengeProblem_NamesAStartupFormatWithoutADeviceAttest01Verifier: the
+// start-up registry's android-key-attestation verifier checks SignCSR
+// evidence, not device-attest-01 evidence; a device-attest-01 response in that
+// format is refused naming it, not with a generic incorrectResponse (#3425).
+func TestChallengeProblem_NamesAStartupFormatWithoutADeviceAttest01Verifier(t *testing.T) {
+	formats, err := compose.BuildAttestationFormats()
+	require.NoError(t, err)
+	entry, err := formats.Lookup(format.Name(attestation.FormatAndroidKey))
+	require.NoError(t, err)
+	require.NotNil(t, entry.Verifier, "the start-up android entry has a verifier")
+	_, verifiesDeviceAttest01 := entry.Verifier.(deviceattest01.CSRBinder)
+	require.False(t, verifiesDeviceAttest01, "the start-up android entry has no device-attest-01 verifier")
+
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{Format: string(attestation.FormatAndroidKey)})
+	require.NoError(t, err)
+	_, err = deviceattest01.VerifyAttestation(context.Background(), startupFormatsVerifier{formats: formats}, payload, "key-authorization")
+	require.ErrorIs(t, err, format.ErrNoVerifier)
+
+	problem := challengeProblem(err)
+	require.NotNil(t, problem)
+	assert.Equal(t, common.BadAttestationStatement("").Type, problem.Type)
+	assert.Contains(t, problem.Detail, fmt.Sprintf("%q", string(attestation.FormatAndroidKey)))
 }

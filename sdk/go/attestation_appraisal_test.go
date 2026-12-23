@@ -21,6 +21,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 )
 
 // An embedder builds the Verifier from the SDK alone and manages a tenant's
@@ -54,6 +56,58 @@ func TestAttestationAppraiser_BuiltFromTheSDK(t *testing.T) {
 	_, err = appraiser.GetReferenceValues(ctx, "acme", &GetAttestationReferenceValuesRequest{Name: "golden"})
 	if !errors.Is(err, ErrAttestationRecordNotFound) {
 		t.Fatalf("GetReferenceValues of a missing record = %v, want ErrAttestationRecordNotFound", err)
+	}
+}
+
+// The SDK constructor takes its endorsement kinds from the start-up format
+// registry, as xkmsd does: a root purpose registered there is a kind the
+// in-process appraiser accepts, and an explicit registry still replaces it
+// (#3425).
+func TestAttestationAppraiser_KindsComeFromTheFormatRegistry(t *testing.T) {
+	store, err := NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: NewStoreDAOFactory(qrdbsdk.NewMemoryKVStore())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup, err := compose.BuildAttestationFormats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const purpose = "sdk-test-root"
+	if err := startup.Register(format.Entry{Name: "test/sdk-appraiser-format", Class: "test", RootPurposes: []string{purpose}}); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := appraisaltest.NewAuthority("test root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(appraiser *AttestationAppraiser, kind AttestationEndorsementKind) error {
+		_, err := appraiser.PutEndorsement(context.Background(), "acme", &PutAttestationEndorsementRequest{
+			Name: "anchor-" + string(kind), Kind: kind, CertificatePEM: anchor.CertificatePEM(),
+		})
+		return err
+	}
+
+	appraiser, err := NewAttestationAppraiser(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := put(appraiser, purpose); err != nil {
+		t.Fatalf("a registered root purpose is refused by the SDK appraiser: %v", err)
+	}
+
+	tpmOnly, err := format.NewRegistry(format.Entry{Name: "tpm", Class: "tpm", RootPurposes: []string{string(AttestationEndorsementAKRoot)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit, err := NewAttestationAppraiser(store, WithAttestationFormats(tpmOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := put(explicit, AttestationEndorsementAndroidRoot); !errors.Is(err, ErrAttestationEndorsementInvalid) {
+		t.Fatalf("android-root under a registry without it = %v, want ErrAttestationEndorsementInvalid", err)
+	}
+	if err := put(explicit, AttestationEndorsementAKRoot); err != nil {
+		t.Fatalf("ak-root under the explicit registry: %v", err)
 	}
 }
 

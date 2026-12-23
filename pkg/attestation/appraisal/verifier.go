@@ -37,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -80,12 +81,54 @@ const (
 	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
-// endorsementKinds is the closed set of kinds.
+// endorsementKinds is the set of kinds an Appraiser without a format
+// registry takes. With one (WithFormats), ak-root, ek-root and android-root
+// come from the registry's entries instead, as the trust-root purposes of the formats that
+// name them.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
 	EndorsementAndroidRoot:     true,
 	EndorsementEKRoot:          true,
+}
+
+// fixedEndorsementKinds are the kinds no registered evidence format names:
+// reference-signer anchors reference values, not evidence. Every other
+// kind, android-root included, is taken only while a registered format
+// names it as a trust-root purpose.
+var fixedEndorsementKinds = []EndorsementKind{EndorsementReferenceSigner}
+
+// kindsOf returns the endorsement kinds formats' entries name, with the
+// fixed ones.
+func kindsOf(formats *format.Registry) map[EndorsementKind]bool {
+	kinds := make(map[EndorsementKind]bool, len(fixedEndorsementKinds))
+	for _, kind := range fixedEndorsementKinds {
+		kinds[kind] = true
+	}
+	for _, purpose := range formats.RootPurposes() {
+		kinds[EndorsementKind(purpose)] = true
+	}
+	return kinds
+}
+
+// kinds is the set of endorsement kinds this appraiser takes: the kinds its
+// format registry names, read at the time of the call, or the fixed table
+// when it was built without one.
+func (a *Appraiser) kinds() map[EndorsementKind]bool {
+	if a.formats == nil {
+		return endorsementKinds
+	}
+	return kindsOf(a.formats)
+}
+
+// unknownKindError refuses kind by name and lists the kinds that are taken.
+func unknownKindError(kinds map[EndorsementKind]bool, kind EndorsementKind) error {
+	names := make([]string, 0, len(kinds))
+	for k := range kinds {
+		names = append(names, string(k))
+	}
+	sort.Strings(names)
+	return &EndorsementInvalidError{Reason: fmt.Sprintf("kind %q is not one of %s", string(kind), strings.Join(names, ", "))}
 }
 
 // certificateOnlyKinds are the endorsement kinds that anchor a certificate
@@ -524,6 +567,10 @@ type Appraiser struct {
 	// issuer signs the per-layer results of each appraisal; nil issues
 	// none.
 	issuer ResultIssuer
+	// formats is the attestation format registry whose entries name the
+	// endorsement kinds PutEndorsement takes, read at each call; nil takes
+	// endorsementKinds.
+	formats *format.Registry
 	// launchRegisters are the registers a container runtime extends at
 	// launch; a quote appraisal with a launch log replays every one of
 	// them, whatever registers the submitted log records. Empty proves no
@@ -552,6 +599,16 @@ type TenantEndorsementIntermediates func(ctx context.Context, tenant string) (ac
 func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) Option {
 	return func(a *Appraiser) {
 		a.tenantEndorsementIntermediates = source
+	}
+}
+
+// WithFormats takes the endorsement kinds from the attestation format
+// registry: the trust-root purposes its entries name, with reference-signer.
+// The registry is read at each PutEndorsement, so a format registered later
+// counts at once.
+func WithFormats(formats *format.Registry) Option {
+	return func(a *Appraiser) {
+		a.formats = formats
 	}
 }
 
@@ -653,7 +710,7 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	certPEM, keyPEM, err := canonicalEndorsement(req)
+	certPEM, keyPEM, err := canonicalEndorsementOf(a.kinds(), req)
 	if err != nil {
 		return nil, err
 	}
@@ -681,8 +738,14 @@ func validateEndorsement(req *PutEndorsementRequest) error {
 // never the caller's bytes. Input with any PEM block beyond the one
 // certificate or key is refused, so no other material is ever stored.
 func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
-	if !endorsementKinds[req.Kind] {
-		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
+	return canonicalEndorsementOf(endorsementKinds, req)
+}
+
+// canonicalEndorsementOf is canonicalEndorsement taking the kinds in kinds.
+// A kind outside them is refused by its name.
+func canonicalEndorsementOf(kinds map[EndorsementKind]bool, req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
+	if !kinds[req.Kind] {
+		return nil, nil, unknownKindError(kinds, req.Kind)
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
@@ -744,6 +807,9 @@ func singlePEMBlock(data []byte) ([]byte, error) {
 func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *ListEndorsementsRequest) (*ListEndorsementsResponse, error) {
 	if req == nil {
 		req = &ListEndorsementsRequest{}
+	}
+	if kinds := a.kinds(); req.Kind != "" && !kinds[req.Kind] {
+		return nil, unknownKindError(kinds, req.Kind)
 	}
 	endorsements, err := a.loadEndorsements(ctx, tenant, req.Kind)
 	if err != nil {
@@ -1340,6 +1406,9 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult, withdrawnOut *map[string]struct{}) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
+	}
+	if !a.kinds()[EndorsementAKRoot] {
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered format takes ak-root endorsements; the attestation key certificate cannot be chained"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {

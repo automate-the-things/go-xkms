@@ -14,30 +14,36 @@
 package keyrelease
 
 import (
-	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
-// EvidenceFormat names an evidence format the Verifier appraises, for
-// example a TPM quote or a confidential VM attestation report.
-type EvidenceFormat string
-
-// Registry maps evidence formats to the platform class a release
-// condition names. The hardware classes are whatever formats are
-// registered, not a fixed list. A Registry is safe for concurrent use.
+// Registry is what a Releaser judges evidence and measurement logs by: the
+// platform class an evidence format belongs to, from the shared attestation
+// format registry, and the measurement log formats that record policy
+// exceptions. The hardware classes are whatever formats are registered, not
+// a fixed list. A Registry is safe for concurrent use.
 type Registry struct {
+	formats *format.Registry
+
 	mu            sync.RWMutex
-	classes       map[EvidenceFormat]string
 	exceptionLogs map[LogFormat]struct{}
 }
 
 // LogFormat names a measurement log format, for example a TPM event log.
 type LogFormat string
 
-// NewRegistry returns an empty registry.
-func NewRegistry() *Registry {
-	return &Registry{classes: make(map[EvidenceFormat]string), exceptionLogs: make(map[LogFormat]struct{})}
+// NewRegistry returns a registry judging evidence formats by the platform
+// class their entry in formats, the shared attestation format registry,
+// names, with no exception log format registered. A nil formats returns
+// nil, which NewReleaser refuses with ErrNilRegistry.
+func NewRegistry(formats *format.Registry) *Registry {
+	if formats == nil {
+		return nil
+	}
+	return &Registry{formats: formats, exceptionLogs: make(map[LogFormat]struct{})}
 }
 
 // RegisterExceptionLog records that a measurement log in format records
@@ -63,30 +69,8 @@ func (r *Registry) RecordsExceptions(format LogFormat) bool {
 	return ok
 }
 
-// Register records that evidence in format belongs to class. Registering
-// the same pair again is a no-op; registering a format under a second class
-// returns ErrFormatConflict, and a blank format or class
-// ErrInvalidRegistration.
-func (r *Registry) Register(format EvidenceFormat, class string) error {
-	if strings.TrimSpace(string(format)) == "" || strings.TrimSpace(class) == "" {
-		return ErrInvalidRegistration
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if have, ok := r.classes[format]; ok {
-		if have == class {
-			return nil
-		}
-		return fmt.Errorf("%w: %q is registered as %q", ErrFormatConflict, format, have)
-	}
-	r.classes[format] = class
-	return nil
-}
-
-// Class returns the platform class format is registered under.
-func (r *Registry) Class(format EvidenceFormat) (string, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	class, ok := r.classes[format]
-	return class, ok
+// Class returns the platform class format is registered under in the
+// shared attestation format registry.
+func (r *Registry) Class(name EvidenceFormat) (string, bool) {
+	return r.formats.Class(name)
 }

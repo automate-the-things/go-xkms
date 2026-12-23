@@ -43,9 +43,15 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
+
+// EvidenceFormat names an evidence format the Verifier appraises, for
+// example a TPM quote or a confidential VM attestation report. It is a name
+// in the shared attestation format registry.
+type EvidenceFormat = format.Name
 
 // Suite names an HPKE cipher suite a release is wrapped with, by its name
 // in the cryptographic agility contract.
@@ -389,6 +395,12 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	return rel, nil
 }
 
+// notReleaseTargets are the hardware classes whose evidence never releases a
+// key, whatever a release condition lists (docs/attested-key-release/
+// engineering.md §2): trustzone evidence -- dice, Android key attestation --
+// attests a device key, not a workload a key could be released to.
+var notReleaseTargets = map[string]bool{"trustzone": true}
+
 // decide takes the decision of section 7 for req, wraps the release and
 // stores its use, under the lock of req's key. It returns the audit event
 // of the call, with its verdict, and on a release the Release, a copy of
@@ -595,6 +607,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	class, ok := r.registry.Class(a.Format())
 	if !ok {
 		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
+	}
+	if notReleaseTargets[class] {
+		return decision{}, refuse(ErrReleaseClassUnsupported, class+" is not a release target")
 	}
 
 	// 5. The appraisal passed every check, against reference values the

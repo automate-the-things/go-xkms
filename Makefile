@@ -1542,7 +1542,7 @@ test-image:
 ## test-attestation: Run attestation package unit tests (invariants, android, dice)
 test-attestation:
 	@echo "$(CYAN)→ Testing attestation packages...$(RESET)"
-	@$(GOTEST) $(TEST_FLAGS) ./pkg/attestation/...
+	@$(GOTEST) $(TEST_FLAGS) ./pkg/attestation/... ./pkg/acme/challenges/device-attest-01/
 
 .PHONY: test-dice
 ## test-dice: Run TCG DICE attestation package unit tests

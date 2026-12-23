@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
@@ -125,9 +126,12 @@ func testRecord() *keypolicy.Record {
 
 func testRegistry(t *testing.T) *Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	formats, err := format.NewRegistry(
+		format.Entry{Name: formatSNP, Class: classCVM},
+		format.Entry{Name: formatTPM, Class: classTPM},
+	)
+	require.NoError(t, err)
+	reg := NewRegistry(formats)
 	require.NoError(t, reg.RegisterExceptionLog(logTCG))
 	return reg
 }
@@ -2146,41 +2150,47 @@ func TestNewReleaserRejectsNil(t *testing.T) {
 	records := newMemRecords()
 	_, err := NewReleaser(nil, nonces, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil, records, &recordingSink{})
+	_, err = NewReleaser(NewRegistry(nil), nonces, records, &recordingSink{})
+	assert.ErrorIs(t, err, ErrNilRegistry, "a registry without a format registry")
+	_, err = NewReleaser(testRegistry(t), nil, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilNonces)
-	_, err = NewReleaser(NewRegistry(), nonces, nil, &recordingSink{})
+	_, err = NewReleaser(testRegistry(t), nonces, nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRecords)
-	_, err = NewReleaser(NewRegistry(), nonces, records, nil)
+	_, err = NewReleaser(testRegistry(t), nonces, records, nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
+// Hardware classes are the shared registry of evidence formats: a format
+// registered at run time is judged by the class it was registered under.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
+	reg := testRegistry(t)
+	added := EvidenceFormat("test/new-tee-report")
+	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
-	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
+	require.NoError(t, reg.formats.Register(format.Entry{Name: added, Class: "new-tee"}))
+	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+	assert.ErrorIs(t, reg.formats.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
+}
+
+// The trustzone class (dice, Android key attestation) is not a release
+// target: its evidence is refused even under a condition that names it.
+func TestReleaseKeyRefusesTrustZoneEvidence(t *testing.T) {
+	const formatDICE = EvidenceFormat("dice")
+	assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+		require.NoError(t, f.r.registry.formats.Register(format.Entry{Name: formatDICE, Class: "trustzone"}))
+		req.Record.Policy.Release.PlatformClasses = append(req.Record.Policy.Release.PlatformClasses, "trustzone")
+		a.format = formatDICE
+	})
 }
 
 // A log format records policy exceptions only once registered as one.
 func TestRegistry_ExceptionLogs(t *testing.T) {
-	reg := NewRegistry()
+	formats, err := format.NewRegistry()
+	require.NoError(t, err)
+	reg := NewRegistry(formats)
 	assert.False(t, reg.RecordsExceptions(logTCG))
 	require.NoError(t, reg.RegisterExceptionLog(logTCG))
 	require.NoError(t, reg.RegisterExceptionLog(logTCG), "re-registering is idempotent")

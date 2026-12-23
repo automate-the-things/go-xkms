@@ -236,10 +236,12 @@ func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, e
 	if err != nil {
 		return err
 	}
-	if verified.bindsThroughTheCSR() {
+	if verified.bindsThroughTheCSRIn(FormatsOf(verifier)) {
 		return &errs.Detail{Err: ErrKeyBindingRequired, Detail: string(verified.Format)}
 	}
-	return nil
+	// A format with no CSR binding attests nothing this verifier can tie to
+	// the key being certified, so its answer is never an authorization.
+	return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(verified.Format) + " has no key binding"}
 }
 
 // VerifyAttestation is Verify, returning what the attestation established so a
@@ -269,12 +271,11 @@ func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payloa
 	// differ by format -- an AIK chain and a TPM2_Certify over qualifying data,
 	// a provisioning record and a DICE nonce echoed in a certificate extension
 	// -- so the whole check is dispatched rather than assumed to be one of them.
+	//
+	// The formats are entries of the attestation format registry: the
+	// verifier's own when it carries one (the server's), else this package's.
 	format := AttestationFormat(attestObj.Format)
-	verifyEvidence, supported := evidenceVerifiers[format]
-	if !supported {
-		return nil, ErrInvalidAttestationFormat
-	}
-	verified, err := verifyEvidence(ctx, attestObj, verifier, expectedKeyAuth)
+	verified, err := verifyRegistered(ctx, FormatsOf(verifier), attestObj, payload, verifier, expectedKeyAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -333,15 +334,6 @@ func EncodeAttestationRequest(obj *AttestationObject) ([]byte, error) {
 // against must be the evidence that was actually verified -- not evidence
 // re-fetched later from a device that has moved on.
 type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error)
-
-// evidenceVerifiers dispatches an attestation object to its format's evidence
-// check. It is also the single source of truth for which formats this server
-// can verify, so ValidateAttestationFormat cannot drift away from what Verify
-// is actually able to dispatch.
-var evidenceVerifiers = map[AttestationFormat]evidenceVerifier{
-	FormatTPM:  verifyTPMAttestation,
-	FormatDICE: verifyDICEAttestation,
-}
 
 // verifyTPMAttestation applies the server's policy to a "tpm" attestation
 // object, anchors its AIK chain, and verifies the certification
@@ -454,21 +446,22 @@ func ParseAttestationObject(data []byte) (*AttestationObject, error) {
 	return &obj, nil
 }
 
-// ValidateAttestationFormat reports whether the server can verify the given
-// attestation format.
+// ValidateAttestationFormat reports whether verifier can verify the given
+// attestation format: whether the format registry it carries (FormatSource),
+// else this package's Formats, has an entry with a verifier for it.
 //
 // It answers for the verification path only. Setup builds FormatTPM evidence
 // with a local TPM: DICE evidence is minted by the device itself, so there is
 // nothing for this host to construct.
 //
 // Parameters:
-//   - format: Attestation format to validate
+//   - name: Attestation format to validate
+//   - verifier: The verifier whose format registry answers
 //
 // Returns:
 //   - true if format is supported, false otherwise
-func ValidateAttestationFormat(format AttestationFormat) bool {
-	_, supported := evidenceVerifiers[format]
-	return supported
+func ValidateAttestationFormat(name AttestationFormat, verifier AttestationVerifier) bool {
+	return verifiesFormat(FormatsOf(verifier), name)
 }
 
 // EncodeAttestationForSubmission encodes an attestation object for ACME submission

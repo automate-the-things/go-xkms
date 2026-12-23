@@ -35,6 +35,7 @@ var (
 	NewAppraiser                = xkmsappraisal.NewAppraiser
 	WithClock                   = xkmsappraisal.WithClock
 	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithFormats                 = xkmsappraisal.WithFormats
 	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
 	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
 	WithResultIssuer            = xkmsappraisal.WithResultIssuer

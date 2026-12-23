@@ -123,7 +123,7 @@ configuration and passes it to `dice.Verify`.
 
 device-attest-01 reads the reference from the device's registry record,
 `ProvisionedDevice.ApplicationReference`
-(`pkg/acme/challenges/device-attest-01/anchors.go:116`). The resolver refuses a
+(`pkg/acme/challenges/device-attest-01/anchors.go:127`). The resolver refuses a
 record whose reference is neither nil nor 32 bytes as
 `ErrProvisioningRecordInvalid`, and `verifyDICEClaims` (`registry.go:259`)
 passes it to `dice.Verify` on the raw-key and the endorsed path. At

@@ -6,14 +6,30 @@
 
 import type {
   AppraiseAttestationQuoteRequest,
+  AttestationEndorsement,
   AttestationResult,
   AttestationRootClass,
+  BuiltinEndorsementKind,
   EndorsementKind,
   MeasurementLogEntry,
   PutAttestationEndorsementRequest,
 } from '@go-xkms/sdk';
 
-export const kinds: EndorsementKind[] = ['ak-root', 'reference-signer', 'android-root', 'ek-root'];
+export const kinds: BuiltinEndorsementKind[] = ['ak-root', 'reference-signer', 'android-root', 'ek-root'];
+
+/** A root purpose a server's format registry adds is a kind, with no cast. */
+export const testRoot: PutAttestationEndorsementRequest = {
+  name: 'test-root',
+  kind: 'test-root',
+  certificate_pem: 'LS0t',
+};
+export const customKinds: EndorsementKind[] = [...kinds, 'test-root'];
+
+/** A returned record may carry a registered purpose; a list filters by one. */
+export function isTestRoot(endorsement: AttestationEndorsement): boolean {
+  const kind: EndorsementKind = endorsement.kind;
+  return kind === 'test-root';
+}
 
 export const ekRoot: PutAttestationEndorsementRequest = {
   name: 'tpm-vendor',
@@ -27,8 +43,8 @@ export const androidRoot: PutAttestationEndorsementRequest = {
   certificate_pem: 'LS0t',
 };
 
-/** An exhaustive switch: a kind the union lacks leaves `never` unassigned. */
-export function describeKind(kind: EndorsementKind): string {
+/** An exhaustive switch over the built-in kinds: one the union lacks leaves `never` unassigned. */
+export function describeBuiltinKind(kind: BuiltinEndorsementKind): string {
   switch (kind) {
     case 'ak-root':
       return 'attestation key';
@@ -42,6 +58,19 @@ export function describeKind(kind: EndorsementKind): string {
       const unreachable: never = kind;
       return unreachable;
     }
+  }
+}
+
+/** A switch over any kind ends in a default for registered purposes. */
+export function describeKind(kind: EndorsementKind): string {
+  switch (kind) {
+    case 'ak-root':
+    case 'reference-signer':
+    case 'android-root':
+    case 'ek-root':
+      return describeBuiltinKind(kind);
+    default:
+      return `registered root purpose ${kind}`;
   }
 }
 

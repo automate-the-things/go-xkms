@@ -27,6 +27,7 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // denyingVerifier is an operator's verifier: the shipped trust-anchor
@@ -99,4 +100,39 @@ func TestBindDeviceAttestationKey_HonoursVerifierConfirmation(t *testing.T) {
 		require.Nil(t, problem)
 		require.Equal(t, 1, registry.resolves(), "a finalization reads the device registry once")
 	})
+}
+
+// changedFormats is the server's verifier after its format registry changed
+// between a challenge and its finalization.
+type changedFormats struct {
+	*deviceattest01.TrustAnchorVerifier
+	formats *format.Registry
+}
+
+func (c changedFormats) Formats() *format.Registry { return c.formats }
+
+// A record whose format the server's registry no longer verifies -- dropped,
+// or kept with no verifier -- is refused at finalization by the format's
+// name, not bound by a rule the registry does not hold (#3425).
+func TestBindDeviceAttestationKey_RefusesAFormatTheRegistryNoLongerVerifies(t *testing.T) {
+	var tpm format.Entry
+	for _, e := range deviceattest01.Formats() {
+		if e.Name == format.Name(deviceattest01.FormatTPM) {
+			tpm = e
+		}
+	}
+	dropped, err := format.NewRegistry(tpm)
+	require.NoError(t, err)
+	unverified, err := format.NewRegistry(tpm, format.Entry{Name: format.Name(deviceattest01.FormatDICE), Class: "trustzone"})
+	require.NoError(t, err)
+	for name, formats := range map[string]*format.Registry{"dropped": dropped, "no verifier": unverified} {
+		t.Run(name, func(t *testing.T) {
+			problem, registry := confirmFinalize(t, func(anchors *deviceattest01.TrustAnchorVerifier) deviceattest01.AttestationVerifier {
+				return changedFormats{TrustAnchorVerifier: anchors, formats: formats}
+			})
+			requireProblem(t, problem, "badAttestationStatement")
+			require.Contains(t, problem.Detail, `"dice"`)
+			require.Zero(t, registry.resolves(), "nothing is read for a format the server does not verify")
+		})
+	}
 }
