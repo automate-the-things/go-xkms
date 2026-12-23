@@ -166,9 +166,10 @@ The copy takes its algorithm, size, curve, hash and partition from the source
 key, on every transport (go-xkms#1218). `--key-type`, `--key-algorithm`,
 `--key-size` and `--curve` used to be accepted here too and silently ignored;
 they were removed from the flags, the request and the TypeScript SDK mirror
-rather than left as dead input (go-xkms#1223). The destination must support
-both halves of import/export; an import-only backend such as `awskms` is refused
-with `501` / `Unimplemented` (`key import not supported`). A source key whose
+rather than left as dead input (go-xkms#1223). The source backend must support
+export and the destination backend import; a missing half is refused with
+`501` / `Unimplemented` naming it (`key import not supported` for the
+destination). A source key whose
 RSA modulus is smaller than 2048 bits is refused with `400` /
 `InvalidArgument` before any material is exported (go-xkms#1223). See
 [engineering.md](engineering.md) §"Key lifecycle RPCs resolve inside the
