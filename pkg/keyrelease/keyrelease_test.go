@@ -38,22 +38,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
 const (
-	formatSNP   EvidenceFormat = "test/sev-snp-report"
-	formatTPM   EvidenceFormat = "test/tpm2-quote"
-	classCVM                   = "confidential-vm"
-	classTPM                   = "tpm"
-	refValues                  = "payments-cvm-2026-12"
-	resultName                 = "ar-0001"
-	testTenant                 = "acme"
-	testCaller                 = "spiffe://acme/payments"
-	testKeyID                  = "payments-dek"
-	suiteX25519                = Suite("DHKEM-X25519/HKDF-SHA-256/AES-256-GCM")
-	logTCG      LogFormat      = "test/tcg-event-log"
+	formatSNP  EvidenceFormat = "test/sev-snp-report"
+	formatTPM  EvidenceFormat = "test/tpm2-quote"
+	formatDICE EvidenceFormat = "test/dice"
+	classCVM                  = "confidential-vm"
+	classTPM                  = "tpm"
+	// classTrustZone is registered but not a release target.
+	classTrustZone           = "trustzone"
+	refValues                = "payments-cvm-2026-12"
+	resultName               = "ar-0001"
+	testTenant               = "acme"
+	testCaller               = "spiffe://acme/payments"
+	testKeyID                = "payments-dek"
+	suiteX25519              = Suite("DHKEM-X25519/HKDF-SHA-256/AES-256-GCM")
+	logTCG         LogFormat = "test/tcg-event-log"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -125,9 +129,13 @@ func testRecord() *keypolicy.Record {
 
 func testRegistry(t *testing.T) *Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
+	formats, err := format.NewRegistry(
+		format.Entry{Name: formatSNP, Class: classCVM, Release: true},
+		format.Entry{Name: formatTPM, Class: classTPM, Release: true},
+		format.Entry{Name: formatDICE, Class: classTrustZone},
+	)
+	require.NoError(t, err)
+	reg := NewRegistry(formats)
 	require.NoError(t, reg.RegisterExceptionLog(logTCG))
 	return reg
 }
@@ -2141,46 +2149,51 @@ func TestReleaseKeyRejectsMalformedRequests(t *testing.T) {
 	assert.Empty(t, f.sink.events, "a malformed request is not a release decision")
 }
 
+// A registered format whose class is not a release target is refused as
+// unsupported, even when the condition names its class.
+func TestReleaseKey_ClassNotReleaseTarget(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	req.Record.Policy.Release.PlatformClasses = append(req.Record.Policy.Release.PlatformClasses, classTrustZone)
+	a.format = formatDICE
+	_, err := f.r.ReleaseKey(context.Background(), req)
+	var refusal *RefusalError
+	require.ErrorAs(t, err, &refusal)
+	assert.ErrorIs(t, err, ErrReleaseClassUnsupported)
+	assert.Equal(t, classTrustZone, refusal.Detail)
+}
+
 func TestNewReleaserRejectsNil(t *testing.T) {
 	nonces := NewChallengeStore(0, nil)
 	records := newMemRecords()
 	_, err := NewReleaser(nil, nonces, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil, records, &recordingSink{})
+	_, err = NewReleaser(testRegistry(t), nil, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilNonces)
-	_, err = NewReleaser(NewRegistry(), nonces, nil, &recordingSink{})
+	_, err = NewReleaser(testRegistry(t), nonces, nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRecords)
-	_, err = NewReleaser(NewRegistry(), nonces, records, nil)
+	_, err = NewReleaser(testRegistry(t), nonces, records, nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
+// Hardware classes are the shared registry of evidence formats: a format
+// registered at run time is judged by the class it was registered under.
 func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
+	reg := testRegistry(t)
+	added := EvidenceFormat("test/new-tee-report")
+	_, ok := reg.Class(added)
 	assert.False(t, ok)
 
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
-	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
+	require.NoError(t, reg.Register(format.Entry{Name: added, Class: "new-tee"}))
+	class, ok := reg.Class(added)
 	assert.True(t, ok)
 	assert.Equal(t, "new-tee", class)
+	assert.ErrorIs(t, reg.Register(format.Entry{Name: added, Class: classTPM}), format.ErrFormatConflict)
 }
 
 // A log format records policy exceptions only once registered as one.
 func TestRegistry_ExceptionLogs(t *testing.T) {
-	reg := NewRegistry()
+	reg := NewRegistry(nil)
 	assert.False(t, reg.RecordsExceptions(logTCG))
 	require.NoError(t, reg.RegisterExceptionLog(logTCG))
 	require.NoError(t, reg.RegisterExceptionLog(logTCG), "re-registering is idempotent")

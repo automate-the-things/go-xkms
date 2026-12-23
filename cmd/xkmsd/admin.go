@@ -170,6 +170,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}
 	}
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetTenantDAO(acme.Tenants())
 	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
 	// Tenant CA keys are made in, and loaded from, the server's one tenant
 	// CA key service: the instance ACME and XKMSService sign with.

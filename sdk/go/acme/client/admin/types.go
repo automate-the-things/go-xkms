@@ -91,6 +91,9 @@ type TenantSettingsInfo struct {
 	AllowEndorse01          bool                  `json:"allow_endorse_01,omitempty"`
 	AllowEnroll01           bool                  `json:"allow_enroll_01,omitempty"`
 	ComplianceConfig        *ComplianceConfigInfo `json:"compliance_config,omitempty"`
+	// RequireEndorseEvidence makes endorse-01 refuse an answer without
+	// hardware evidence. Nil in an update keeps the stored value.
+	RequireEndorseEvidence *bool `json:"require_endorse_evidence,omitempty"`
 }
 
 // ComplianceConfigInfo represents compliance configuration for certificate issuance.
@@ -214,6 +217,7 @@ type EABDeviceInfo struct {
 	Manufacturer       string            `json:"manufacturer,omitempty"`
 	Model              string            `json:"model,omitempty"`
 	EKPublicKeyHash    string            `json:"ek_public_key_hash,omitempty"`
+	HardwareID         string            `json:"hardware_id,omitempty"`
 	TPMManufacturer    string            `json:"tpm_manufacturer,omitempty"`
 	TPMFirmwareVersion string            `json:"tpm_firmware_version,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`

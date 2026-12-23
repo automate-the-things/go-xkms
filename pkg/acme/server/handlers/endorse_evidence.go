@@ -1,0 +1,222 @@
+// Copyright (c) 2025 Jeremy Hahn
+// SPDX-License-Identifier: Apache-2.0
+
+package handlers
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"slices"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+)
+
+// EndorseEvidence verifies the hardware evidence an endorse-01 answer carries
+// (go-xkms#2819). Formats holds the evidence formats a device may answer in;
+// only a format whose roots are of purpose hardware-root is accepted. Roots
+// is the trust store the hardware-root anchors are read from.
+type EndorseEvidence struct {
+	Formats *format.Registry
+	Roots   truststore.TrustStore
+}
+
+// ErrEndorseEvidence is the error every refused endorse-01 evidence answer
+// matches.
+var ErrEndorseEvidence = errors.New("endorse-01 evidence refused")
+
+// EndorseEvidenceError is a refused endorse-01 evidence answer. Reason is
+// fixed text safe to return to the client; Err carries the detail for the
+// log and the audit record.
+type EndorseEvidenceError struct {
+	Reason string
+	Err    error
+}
+
+func (e *EndorseEvidenceError) Error() string {
+	if e.Err == nil {
+		return "endorse-01 evidence refused: " + e.Reason
+	}
+	return fmt.Sprintf("endorse-01 evidence refused: %s: %v", e.Reason, e.Err)
+}
+
+func (e *EndorseEvidenceError) Unwrap() error { return e.Err }
+
+// Is makes every EndorseEvidenceError match ErrEndorseEvidence.
+func (e *EndorseEvidenceError) Is(target error) bool { return target == ErrEndorseEvidence }
+
+func evidenceRefused(reason string, err error) error {
+	return &EndorseEvidenceError{Reason: reason, Err: err}
+}
+
+// endorseEvidenceRecord is what a verified evidence answer proved, for the
+// audit record.
+type endorseEvidenceRecord struct {
+	format     string
+	hardwareID string
+	bindingID  string
+}
+
+// endorseAuditDetails is the detail map of a successful attestation
+// challenge's audit event; an endorse-01 answer with evidence adds the
+// format, the device and the factory record it matched.
+func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[string]interface{} {
+	details := map[string]interface{}{"challenge_type": challengeType}
+	if ev != nil {
+		details["evidence_format"] = ev.format
+		details["hardware_id"] = ev.hardwareID
+		details["factory_record"] = ev.bindingID
+	}
+	return details
+}
+
+// errTenantUnresolved is the cause of a refusal when an account names a
+// tenant whose settings cannot be read.
+var errTenantUnresolved = errors.New("the account's tenant cannot be resolved")
+
+// endorseEvidenceRequired reports whether account's tenant requires hardware
+// evidence for endorse-01. Only an account with no tenant has no such
+// setting. An account naming a tenant the server has no record of, or a
+// server with no tenant store, is refused: its setting is unknown, and
+// skipping the check would let it pass without evidence.
+func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *entities.ACMEAccount) (bool, error) {
+	if account == nil || account.TenantID == "" {
+		return false, nil
+	}
+	tenantDAO := s.tenants
+	if tenantDAO == nil {
+		tenantFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
+		if !ok {
+			return false, fmt.Errorf("tenant %q: no tenant store: %w", account.TenantID, errTenantUnresolved)
+		}
+		var err error
+		tenantDAO, err = tenantFactory.TenantDAO()
+		if err != nil {
+			return false, fmt.Errorf("tenant settings: %w", err)
+		}
+	}
+	tenant, err := tenantDAO.Get(ctx, entities.StringToEntityID(account.TenantID))
+	if err != nil {
+		if qrdbsdk.IsDAONotFound(err) || errors.Is(err, ErrTenantNotFound) {
+			return false, fmt.Errorf("tenant %q: %w", account.TenantID, errTenantUnresolved)
+		}
+		return false, fmt.Errorf("tenant settings: %w", err)
+	}
+	if tenant == nil {
+		return false, fmt.Errorf("tenant %q: %w", account.TenantID, errTenantUnresolved)
+	}
+	return tenant.Settings != nil && tenant.Settings.RequireEndorseEvidence, nil
+}
+
+// endorseEvidenceBinding resolves the External Account Binding of account
+// for an evidence-carrying endorse-01 answer when the operator waived EAB.
+// The binding is validated exactly as a required one would be: in use, bound
+// to this account, of purpose endorse-01 and naming identifier.
+func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entities.ACMEAccount, identifier string) (*entities.ExternalAccountBinding, error) {
+	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
+	if err != nil {
+		return nil, fmt.Errorf("external account bindings: %w", err)
+	}
+	auth, err := NewEndorseEABValidator(eabDAO, true, s.endorseDeviceIDMetaKey).ValidateEndorseAuthorization(ctx, account, identifier)
+	if err != nil {
+		return nil, err
+	}
+	return auth.Binding, nil
+}
+
+// checkEndorseEvidence applies go-xkms#2819 to an endorse-01 answer. With no
+// evidence it refuses only when the tenant requires evidence; otherwise
+// endorse-01 is unchanged. Evidence, when present, spends the challenge
+// nonce whatever the outcome, must vouch for identifier, must verify under a
+// hardware-root anchor over that nonce, and must name the device the factory
+// record (binding) holds.
+func (s *RestService) checkEndorseEvidence(
+	ctx context.Context,
+	account *entities.ACMEAccount,
+	challenge *entities.ACMEChallenge,
+	identifier string,
+	binding *entities.ExternalAccountBinding,
+	payload []byte,
+) (*endorseEvidenceRecord, error) {
+	required, err := s.endorseEvidenceRequired(ctx, account)
+	if err != nil {
+		return nil, evidenceRefused("tenant settings unavailable", err)
+	}
+	answer, present, parseErr := endorse01.ParseEvidence(payload)
+	// ParseEvidence reports a payload that does not decode as present, so
+	// malformed evidence is refused below and only the explicit empty
+	// answer takes the legacy path.
+	if !present {
+		if required {
+			return nil, evidenceRefused("the tenant requires hardware evidence", nil)
+		}
+		return nil, nil
+	}
+
+	// The nonce is spent by any answer that carries evidence, so a
+	// recorded answer is never accepted twice.
+	nonce := challenge.Nonce
+	challenge.Nonce = ""
+	if parseErr != nil {
+		return nil, evidenceRefused("malformed evidence", parseErr)
+	}
+	if nonce == "" {
+		return nil, evidenceRefused("the challenge nonce is spent", nil)
+	}
+	rawNonce, err := base64.RawURLEncoding.DecodeString(nonce)
+	if err != nil {
+		return nil, evidenceRefused("the challenge nonce is unreadable", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(answer.Key), []byte(identifier)) != 1 {
+		return nil, evidenceRefused("the evidence vouches for another key", nil)
+	}
+	if binding == nil {
+		// EAB was waived (Params.EndorseEABOptional), so the handler
+		// resolved no binding. Evidence is still matched against a factory
+		// record: the account's own, validated as if EAB were required.
+		binding, err = s.endorseEvidenceBinding(ctx, account, identifier)
+		if err != nil {
+			return nil, evidenceRefused("no factory record is bound to this account", err)
+		}
+	}
+	if binding == nil || binding.DeviceInfo == nil || binding.DeviceInfo.HardwareID == "" || binding.DeviceInfo.EKPublicKeyHash == "" {
+		return nil, evidenceRefused("no factory record names this device", nil)
+	}
+	if !ekIdentifierHashMatches(identifier, binding.DeviceInfo.EKPublicKeyHash) {
+		return nil, evidenceRefused("the factory record names another key", nil)
+	}
+	if s.endorseEvidence == nil || s.endorseEvidence.Formats == nil {
+		return nil, evidenceRefused("no evidence format is configured", nil)
+	}
+	entry, err := s.endorseEvidence.Formats.Lookup(format.Name(answer.Format))
+	if err != nil {
+		return nil, evidenceRefused("unknown evidence format "+answer.Format, err)
+	}
+	if !slices.Contains(entry.RootPurposes, string(truststore.PurposeHardwareRoot)) || entry.Verifier == nil {
+		return nil, evidenceRefused("evidence format "+answer.Format+" is not a hardware-root format", nil)
+	}
+	anchors, err := truststore.HardwareRoots(s.endorseEvidence.Roots)
+	if err != nil {
+		return nil, evidenceRefused("no hardware root is trusted", err)
+	}
+	evidence, err := answer.Payload()
+	if err != nil {
+		return nil, evidenceRefused("malformed evidence", err)
+	}
+	result, err := entry.Verifier.Verify(ctx, format.Evidence{Payload: evidence, Nonce: rawNonce, Anchors: anchors})
+	if err != nil {
+		return nil, evidenceRefused("the evidence does not verify", err)
+	}
+	if result == nil || subtle.ConstantTimeCompare([]byte(result.Device), []byte(binding.DeviceInfo.HardwareID)) != 1 {
+		return nil, evidenceRefused("the evidence names another device than the factory record", nil)
+	}
+	return &endorseEvidenceRecord{format: answer.Format, hardwareID: result.Device, bindingID: binding.ID}, nil
+}

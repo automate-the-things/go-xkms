@@ -553,6 +553,7 @@ type EABDeviceInfoDTO struct {
 	Manufacturer       string            `json:"manufacturer,omitempty"`
 	Model              string            `json:"model,omitempty"`
 	EKPublicKeyHash    string            `json:"ek_public_key_hash,omitempty"`
+	HardwareID         string            `json:"hardware_id,omitempty"`
 	TPMManufacturer    string            `json:"tpm_manufacturer,omitempty"`
 	TPMFirmwareVersion string            `json:"tpm_firmware_version,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`

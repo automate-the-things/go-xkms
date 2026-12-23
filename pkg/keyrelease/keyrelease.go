@@ -591,10 +591,15 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrEvidenceStale, "")
 	}
 
-	// 4. The evidence format is a release-target class of this build.
-	class, ok := r.registry.Class(a.Format())
-	if !ok {
+	// 4. The evidence format is registered in this build and its entry in
+	// the shared format registry marks its class a release target.
+	entry, err := r.registry.Lookup(a.Format())
+	if err != nil {
 		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
+	}
+	class := entry.Class
+	if !entry.Release {
+		return decision{}, refuse(ErrReleaseClassUnsupported, class)
 	}
 
 	// 5. The appraisal passed every check, against reference values the
