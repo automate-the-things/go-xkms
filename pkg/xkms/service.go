@@ -854,6 +854,25 @@ func Initialize(config *ServiceConfig) error {
 	return initErr
 }
 
+
+// Install makes svc, a service its caller built with NewService, the
+// process-wide service Get returns, but only when none is installed. It
+// reports whether it installed svc. A caller that gets false keeps serving
+// its own svc and leaves the installed one, which another module owns, alone:
+// it must not wire into, release or close it. Once svc is installed, a later
+// Initialize keeps it, and Release(svc) empties the slot again.
+func Install(svc *XKMSService) bool {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != nil {
+		return false
+	}
+	// Spend the once, so a later Initialize does not build over svc.
+	initOnce.Do(func() {})
+	service = svc
+	return true
+}
+
 // NewService builds an XKMSService from config without touching the
 // process-wide singleton that Initialize and Get manage.
 //
