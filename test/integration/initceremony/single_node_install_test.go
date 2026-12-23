@@ -18,6 +18,7 @@ package initceremony
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -73,8 +75,17 @@ case "$*" in
 esac
 `
 
-// runuserShim runs the command as the caller, for the run without root.
-const runuserShim = "#!/bin/bash\n[ \"$1 $3\" = '-u --' ] || exit 1\nshift 3\nexec \"$@\"\n"
+// runuserShim runs the command as the caller, for the run without root. As
+// for a command run from root's shell, HOME and, for `xkmsd init`, the current
+// directory are closed to the user it runs as.
+const runuserShim = `#!/bin/bash
+[ "$1 $3" = '-u --' ] || exit 1
+shift 3
+mkdir -p "$SHIM_DIR/root" && chmod 700 "$SHIM_DIR/root"
+if [ "$2" = init ]; then cd "$SHIM_DIR/root"; fi
+chmod 000 "$SHIM_DIR/root"
+HOME="$SHIM_DIR/root" exec "$@"
+`
 
 // singleNodeAssets returns the directory with the release's files: the one
 // the environment names, or one built here with the names a release has.
@@ -146,10 +157,8 @@ func runSingleNode(t *testing.T, assets, strategy string) {
 	path := shims + ":" + os.Getenv("PATH")
 	env := append(os.Environ(), "SHIM_DIR="+shims)
 	if clean {
-		for _, p := range []string{"/etc/xkms", "/var/lib/xkms", "/usr/bin/xkmsd", "/usr/bin/xkmsctl"} {
-			if _, err := os.Lstat(p); err == nil {
-				t.Fatalf("%s exists before the install: this is not a clean container", p)
-			}
+		if err := clearSingleNodeHost(singleNodePaths); err != nil {
+			t.Fatalf("this is not a clean container: %v", err)
 		}
 		t.Cleanup(func() { removeSingleNode(t) })
 	} else {
@@ -268,10 +277,57 @@ func rewriteSingleNodeFile(t *testing.T, path string, edit func(string) string) 
 	writeSingleNodeFile(t, path, changed, 0o640)
 }
 
+// singleNodePaths are what an install and a run of the node leave on a host.
+var singleNodePaths = []string{
+	"/etc/xkms", "/var/lib/xkms", "/run/xkms", "/usr/bin/xkmsd", "/usr/bin/xkmsctl", "/etc/systemd/system/xkmsd.service",
+}
+
+// clearSingleNodeHost returns an error that names the first of paths the host
+// already has, or that it cannot check. An empty directory is no install and is removed: the
+// devcontainer image has an empty /etc/xkms and /run/xkms of its own user.
+func clearSingleNodeHost(paths []string) error {
+	for _, p := range paths {
+		// Rmdir removes nothing but an empty directory.
+		if err := syscall.Rmdir(p); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return fmt.Errorf("%s exists before the install: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// TestSingleNodeCleanHost proves the check in front of the install in the
+// clean container, which only runs there.
+func TestSingleNodeCleanHost(t *testing.T) {
+	dir := t.TempDir()
+	empty, full, file := filepath.Join(dir, "empty"), filepath.Join(dir, "full"), filepath.Join(dir, "file")
+	for _, d := range []string{empty, full} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSingleNodeFile(t, filepath.Join(full, "xkmsd.yaml"), "old", 0o644)
+	writeSingleNodeFile(t, file, "old", 0o644)
+
+	if err := clearSingleNodeHost([]string{filepath.Join(dir, "absent"), empty}); err != nil {
+		t.Errorf("a host with an empty directory is refused: %v", err)
+	}
+	if _, err := os.Lstat(empty); !os.IsNotExist(err) {
+		t.Errorf("the empty directory is still there: %v", err)
+	}
+	for _, p := range []string{full, file} {
+		if err := clearSingleNodeHost([]string{p}); err == nil || !strings.Contains(err.Error(), p) {
+			t.Errorf("a host with %s = %v, want a refusal that names it", p, err)
+		}
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("a refused host lost %s: %v", p, err)
+		}
+	}
+}
+
 // removeSingleNode empties the container for the next subtest.
 func removeSingleNode(t *testing.T) {
 	t.Helper()
-	for _, p := range []string{"/etc/xkms", "/var/lib/xkms", "/usr/bin/xkmsd", "/usr/bin/xkmsctl", "/etc/systemd/system/xkmsd.service"} {
+	for _, p := range singleNodePaths {
 		if err := os.RemoveAll(p); err != nil {
 			t.Errorf("remove %s: %v", p, err)
 		}
