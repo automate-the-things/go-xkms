@@ -168,7 +168,9 @@ func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
 }
 
 // TestGrant_VlogPermissionsAreTheTransparencyLogSet pins the vlog
-// permissions to the ones the CA transparency log's NodeAppender exercises.
+// permissions to the ones the CA's transparency logs exercise: NodeAppender
+// creates and appends; the issuance log (tlog.IssuanceLog) lists, creates
+// and appends, and the node reads its entries back.
 func TestGrant_VlogPermissionsAreTheTransparencyLogSet(t *testing.T) {
 	var vlog []string
 	for _, p := range Grant() {
@@ -176,7 +178,7 @@ func TestGrant_VlogPermissionsAreTheTransparencyLogSet(t *testing.T) {
 			vlog = append(vlog, string(p))
 		}
 	}
-	assert.ElementsMatch(t, []string{"vlog:append", "vlog:create"}, vlog)
+	assert.ElementsMatch(t, []string{"vlog:append", "vlog:create", "vlog:get", "vlog:list"}, vlog)
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
