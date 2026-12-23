@@ -39,7 +39,7 @@ class WorkflowTests(unittest.TestCase):
         self.published.mkdir()
         tools = self.work / ".release-tools/scripts"
         tools.mkdir(parents=True)
-        for filename in ("release-module-sbom.py", "release-sbom-sign.py"):
+        for filename in ("release-module-sbom.py", "release-sbom-sign.py", "retry.sh"):
             (tools / filename).symlink_to(ROOT / "scripts" / filename)
         uploader = tools / "release-assets.sh"
         uploader.write_text("""#!/usr/bin/env bash
@@ -63,12 +63,32 @@ verify|verify-complete)
 esac
 """)
         uploader.chmod(0o700)
+        # The registry's answer for the digest of a published tag.
+        binaries = self.work / "bin"
+        binaries.mkdir()
+        docker = binaries / "docker"
+        docker.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2 $3 $4" = 'buildx imagetools inspect --format' ]
+[ "$5" = '{{.Manifest.Digest}}' ]
+case "$6" in
+"registry.example.invalid/owner/xkms-server:$V") printf '%s\\n' "$SERVER_DIGEST" ;;
+"registry.example.invalid/owner/xkms-cli:$V") printf '%s\\n' "$CLI_DIGEST" ;;
+*) exit 1 ;;
+esac
+""".replace("$V", VERSION))
+        docker.chmod(0o700)
         key = self.work / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
                        check=True)
         self.env = os.environ.copy()
         self.env["RELEASE_SIGNING_KEY"] = key.read_text()
         self.env["RELEASE_SIGNING_PUBLIC_KEY"] = key.with_suffix(".pub").read_text()
+        self.env["PATH"] = f"{binaries}{os.pathsep}{self.env['PATH']}"
+        self.env["REGISTRY"] = "registry.example.invalid"
+        self.env["IMAGE_OWNER"] = "owner"
+        self.env["SERVER_DIGEST"] = "sha256:" + "a" * 64
+        self.env["CLI_DIGEST"] = "sha256:" + "b" * 64
         self.env["REAL_RELEASE_ASSETS"] = str(ROOT / "scripts/release-assets.sh")
 
     def execute(self, name, success=True, **options):
@@ -89,7 +109,12 @@ esac
             for arch in ("amd64", "arm64"):
                 (self.work / f"xkms-{image}-{VERSION}-linux-{arch}.cdx.json").write_text(
                     json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
-                                "version": 1, "components": []}))
+                                "version": 1, "components": [],
+                                "metadata": {"component": {"properties": [
+                                    {"name": "go-xkms:release:image-index-digest",
+                                     "value": self.env[f"{image.upper()}_DIGEST"]},
+                                    {"name": "go-xkms:release:platform",
+                                     "value": f"linux/{arch}"}]}}}))
         # What the artifact steps carry to the signing job.
         handed_over = self.work / "sboms"
         handed_over.mkdir()
@@ -102,6 +127,23 @@ esac
         self.env["RELEASE_SIGNING_KEY"] = private
         self.assertEqual(len(list(self.published.iterdir())), 12)
         del self.env["RELEASE_SIGNING_KEY"]
+        self.execute("Verify the published SBOM signatures")
+        # The registry serves another image under the tag than the SBOM's.
+        good = dict(self.env)
+        for setting in ("SERVER_DIGEST", "CLI_DIGEST"):
+            self.env = dict(good, **{setting: "sha256:" + "c" * 64})
+            self.execute("Verify the published SBOM signatures", success=False)
+        self.env = good
+        # One signed document under the name of another.
+        root, sdk = (self.published / f"{stem}-{VERSION}.cdx.json"
+                     for stem in ("go-xkms", "go-xkms-sdk-go"))
+        pairs = [(sdk, root), (Path(f"{sdk}.sig"), Path(f"{root}.sig"))]
+        kept = [target.read_bytes() for _, target in pairs]
+        for source, target in pairs:
+            target.write_bytes(source.read_bytes())
+        self.execute("Verify the published SBOM signatures", success=False)
+        for (_, target), data in zip(pairs, kept):
+            target.write_bytes(data)
         self.execute("Verify the published SBOM signatures")
         root_bom = self.published / f"go-xkms-{VERSION}.cdx.json"
         root_bom.write_text(root_bom.read_text() + " ")

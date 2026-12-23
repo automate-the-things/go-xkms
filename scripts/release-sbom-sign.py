@@ -4,17 +4,29 @@
 RELEASE_SIGNING_KEY: private OpenSSH key, required for sign only.
 RELEASE_SIGNING_PUBLIC_KEY: independently configured public release key.
 Detached OpenSSH signatures use the sbom namespace and release principal.
+
+A signature vouches for the bytes, not for the file name. verify --release
+VERSION also refuses a document that does not describe what its name says: a
+module SBOM must name that module at vVERSION, an image SBOM its platform and
+the index digest given with --image-digest IMAGE=DIGEST.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 
 HANDLED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+MODULES = {
+    "go-xkms": "github.com/jeremyhahn/go-xkms",
+    "go-xkms-sdk-go": "github.com/jeremyhahn/go-xkms/sdk/go",
+}
+IMAGES = ("xkms-server", "xkms-cli")
+ARCHES = ("amd64", "arm64")
 
 
 def run_ssh(args, payload, subject):
@@ -42,7 +54,46 @@ def payloads(paths):
     return result
 
 
-def sign_or_verify(operation, files):
+def image_digests(options):
+    digests = {}
+    for option in options:
+        image, _, digest = option.partition("=")
+        if image not in IMAGES or image in digests:
+            raise ValueError(f"--image-digest {option!r} does not name one of {IMAGES} once")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError(f"--image-digest {option!r} is not a SHA-256 digest")
+        digests[image] = digest
+    return digests
+
+
+def check_identity(path, data, version, digests):
+    """Refuse an SBOM that does not describe what its file name says."""
+    try:
+        component = json.loads(data)["metadata"]["component"]
+        for stem, module in MODULES.items():
+            if path.name == f"{stem}-{version}.cdx.json":
+                expected = {"name": module, "version": f"v{version}"}
+                found = {field: component.get(field) for field in expected}
+                break
+        else:
+            image, arch = next(((image, arch) for image in IMAGES for arch in ARCHES
+                                if path.name == f"{image}-{version}-linux-{arch}.cdx.json"),
+                               (None, None))
+            if image is None:
+                raise ValueError(f"{path.name} is not an SBOM of release {version}")
+            if image not in digests:
+                raise ValueError(f"{path.name} needs --image-digest {image}=DIGEST")
+            expected = {"go-xkms:release:platform": [f"linux/{arch}"],
+                        "go-xkms:release:image-index-digest": [digests[image]]}
+            found = {field: [entry["value"] for entry in component["properties"]
+                             if entry["name"] == field] for field in expected}
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{path.name} does not say what it describes") from exc
+    if found != expected:
+        raise ValueError(f"{path.name} describes {found}, expected {expected}")
+
+
+def sign_or_verify(operation, files, version=None, digests=None):
     private = os.environ.pop("RELEASE_SIGNING_KEY", "")
     public = os.environ.get("RELEASE_SIGNING_PUBLIC_KEY", "").strip()
     fields = public.split()
@@ -51,6 +102,9 @@ def sign_or_verify(operation, files):
     if operation == "sign" and not private.strip():
         raise ValueError("RELEASE_SIGNING_KEY is required for signing")
     documents = payloads(files)
+    if version is not None:
+        for path, data in documents:
+            check_identity(path, data, version, digests)
 
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -91,11 +145,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["sign", "verify"])
     parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("--release", metavar="VERSION",
+                        help="verify only: refuse an SBOM that is not this release's")
+    parser.add_argument("--image-digest", action="append", default=[], metavar="IMAGE=DIGEST",
+                        help="with --release: the index digest the registry serves for the image")
     args = parser.parse_args()
+    if args.release is not None and (args.operation != "verify" or not args.release):
+        parser.error("--release needs a version and is for verify only")
+    if args.image_digest and args.release is None:
+        parser.error("--image-digest needs --release")
     for handled in HANDLED_SIGNALS:
         signal.signal(handled, exit_on_signal)
     try:
-        sign_or_verify(args.operation, args.files)
+        sign_or_verify(args.operation, args.files, args.release, image_digests(args.image_digest))
     except (ValueError, OSError) as exc:
         parser.exit(1, f"release-sbom-sign: {exc}\n")
 
