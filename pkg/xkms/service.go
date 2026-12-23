@@ -143,6 +143,9 @@ type XKMSService struct {
 	// beforeKeyGate, when set, runs between a key's resolution and its
 	// admission decision; tests use it to interleave a rotation there.
 	beforeKeyGate func(k *versionedKey)
+	// onSafetyLevel is the host's callback for a key reaching a safety
+	// level (SetOnSafetyLevel); nil when none is set.
+	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.

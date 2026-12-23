@@ -108,6 +108,40 @@ func (s *XKMSService) SetKeyPolicyStore(store *keypolicy.Store) { s.keyPolicies.
 // KeyPolicyStore returns the wired key-policy store, or nil.
 func (s *XKMSService) KeyPolicyStore() *keypolicy.Store { return s.keyPolicies.load() }
 
+// SafetyKey names the key a safety level callback reports.
+type SafetyKey struct {
+	Tenant  string
+	Backend string
+	KeyID   string
+}
+
+// SafetyLevelFunc is called when counted uses raise a key with usage limits
+// to a safety level: keypolicy.LevelWarning, LevelCritical, or LevelExceeded
+// once the limit is reached. It runs after the uses are recorded, outside
+// the key's lock, on the goroutine of the operation; it must not block.
+type SafetyLevelFunc func(key SafetyKey, level string)
+
+// SetOnSafetyLevel sets the host's callback for a key reaching a safety
+// level, for metrics and alerts; nil removes it. Each rise of a key's level
+// is reported once, by the use that raised it.
+func (s *XKMSService) SetOnSafetyLevel(fn SafetyLevelFunc) {
+	if fn == nil {
+		s.onSafetyLevel.Store(nil)
+		return
+	}
+	s.onSafetyLevel.Store(&fn)
+}
+
+// reportSafetyLevel calls the host's safety level callback, if one is set,
+// for a level the uses of k just raised it to.
+func (s *XKMSService) reportSafetyLevel(k *versionedKey, level string) {
+	fn := s.onSafetyLevel.Load()
+	if fn == nil || level == "" {
+		return
+	}
+	(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+}
+
 // requirePolicyStore returns the key-policy store, or
 // ErrKeyPoliciesNotConfigured.
 func (s *XKMSService) requirePolicyStore() (*keypolicy.Store, error) {
@@ -429,7 +463,11 @@ func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypo
 			}
 			return true, nil
 		}
-		return s.admitKeyDecision(ctx, store, k, op, mode, charge, refuse, nil, sizes...)
+		level, err := s.admitKeyDecision(ctx, store, k, op, mode, charge, refuse, nil, sizes...)
+		// A late charge raises the level too; the host hears of it outside
+		// the key's lock.
+		s.reportSafetyLevel(k, level)
+		return err
 	}
 	use := keyUse{}
 	return s.gateKeyMetered(ctx, k, op, mode, func() string { return keyUseVersions(k, []keyUse{use}) }, &use, nil, nil, sizes...)
@@ -707,7 +745,11 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 	if store := s.keyPolicies.load(); store == nil {
 		_, err = finish(nil)
 	} else {
-		err = s.admitKeyDecision(ctx, store, k, op, mode, finish, s.supersedeKeyUse(ctx, k, op, selected, func() { after = nil }), admitted, sizes...)
+		var level string
+		level, err = s.admitKeyDecision(ctx, store, k, op, mode, finish, s.supersedeKeyUse(ctx, k, op, selected, func() { after = nil }), admitted, sizes...)
+		// The host hears of a level the uses raised once they are recorded,
+		// and outside the key's lock, so a slow callback holds up no other use.
+		s.reportSafetyLevel(k, level)
 	}
 	if err != nil || after == nil {
 		return err
@@ -740,8 +782,9 @@ func (s *XKMSService) supersedeKeyUse(ctx context.Context, k *versionedKey, op k
 
 // admitKeyDecision is the per-key policy gate's decision for one use of k;
 // finish audits the decision (running the use when allowed) and reports
-// whether the use may be charged.
-func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, finish func(decision error) (bool, error), superseded func(decision error) error, admitted func() []bool, sizes ...uint64) error {
+// whether the use may be charged. It returns the safety level the charged
+// uses raised the key to, "" when they raised none.
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, finish func(decision error) (bool, error), superseded func(decision error) error, admitted func() []bool, sizes ...uint64) (string, error) {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -787,11 +830,11 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 	var opErr error
 	for attempt := range maxPolicyUseAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
-			return err
+			return "", err
 		}
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		// A key whose deletion is under way, or died before its material
 		// went, is not used: the deletion is unresolved until it settles or
@@ -801,10 +844,10 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// charged.
 		if rec.Deleting && rec.DeletingVersion == 0 {
 			if decided {
-				return superseded(ErrKeyDeletionInProgress)
+				return "", superseded(ErrKeyDeletionInProgress)
 			}
 			_, err := finish(ErrKeyDeletionInProgress)
-			return err
+			return "", err
 		}
 		var expected *keypolicy.Record
 		if found {
@@ -820,7 +863,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// versions, not the deleted key's.
 			fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 			if err != nil {
-				return err
+				return "", err
 			}
 			*k = *fresh
 		}
@@ -832,11 +875,11 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// the new version.
 			fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 			if err != nil {
-				return err
+				return "", err
 			}
 			*k = *fresh
 			if !rec.Material(k.record.Current) {
-				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+				return "", &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
@@ -874,12 +917,12 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// A write by another instance (a revocation, a policy change)
 			// landed after the use was decided and before its charge: the
 			// charge is refused, and the use's output with it.
-			return superseded(decision)
+			return "", superseded(decision)
 		}
 		if !decided {
 			ok, err := finish(decision)
 			if !ok {
-				return err
+				return "", err
 			}
 			decided, opErr, decidedCurrent = true, err, k.record.Current
 			if admitted != nil {
@@ -888,6 +931,10 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 				mask = admitted()
 			}
 		}
+		// The uses that cross the key's rotate-on-limit threshold mark it
+		// due in this same guarded write; the scheduler rotates it on its
+		// next tick, never this operation.
+		before := rec.UsagePercent()
 		// A nil mask admits every use; a mask admits use i only when it
 		// covers i and marks it.
 		chargeAll := mask == nil
@@ -896,18 +943,19 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 				charge(rec, n, now)
 			}
 		}
+		crossed := rec.Crossed(before, now)
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if testHookAdmitSwapLost != nil && testHookAdmitSwapLost() {
 			swapped = false
 		}
 		if swapped {
-			return opErr
+			return crossed.Level, opErr
 		}
 	}
-	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+	return "", &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // testHookAdmitSwapLost, when set by a test and returning true, makes
