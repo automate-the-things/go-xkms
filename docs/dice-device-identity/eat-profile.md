@@ -287,20 +287,40 @@ and returns the result in `Evidence.Hardware`; `sdk/go` re-exports it
 
 `results.Issuer.IssueDICE` (`pkg/attestation/results/ear.go`) signs the
 EAR of that evidence for a tenant: a JWT of type `eat+jwt`, signed with the
-Verifier's results key like a layer result, whose `eat_profile` is
-`tag:github.com,2023:veraison/ear` and whose one submodule, `dice`, carries
-`ear.status`, `ear.trustworthiness-vector` and, when an endorsement covered
-the model, the endorsed tier as `go-xkms.crypto-tier` (the §4.1 number;
-tier 0 is carried, not omitted). The vector affirms `instance-identity`
-(the chain is anchored) and `executables` (every layer matched the model's
-references), and its `hardware` claim is `Evidence.Hardware`'s; it claims
-nothing else, so the operational flags a caller permits stay its own
-policy. Only a trusted-firmware claims set has an EAR: evidence of a
+Verifier's results key like a layer result. It follows
+draft-ietf-rats-ear-00, with the `eat_profile`
+`tag:github.com,2023:veraison/ear`. Its one submodule, `dice`, carries:
+
+- `eat_nonce` and `ueid`: the challenge the evidence answered and the UEID
+  it states (type byte included), each as unpadded base64url;
+- `ear.status` and `ear.trustworthiness-vector`;
+- `go-xkms.crypto-tier`, when an endorsement covered the model: the endorsed
+  tier as its §4.1 number (tier 0 is carried, not omitted).
+
+The vector makes three claims and no other, so the operational flags a
+caller permits stay its own policy:
+
+| Claim | Value |
+|-------|-------|
+| `executables` | 3, only approved executables were loaded during boot: every layer matched the model's references. Not 2, which also covers what ran after boot. |
+| `instance-identity` | 2 when `VerifyOptions.ExpectedUeid` was set and matched (`Evidence.UeidMatched`); omitted otherwise, when the `ueid` is only the device's own statement. |
+| `hardware` | `Evidence.Hardware`'s. It is present exactly when `go-xkms.crypto-tier` is; one without the other is `results.ErrInvalidResult`, on issue and on verification. |
+
+`ear.verifier-id` names the go-xkms version: the one given with
+`results.WithVerifierVersion`, else the go-xkms module's in the program's
+build info, as main module or as dependency, never the version of a host
+program. Only a trusted-firmware claims set has an EAR: evidence of a
 version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
-`results.VerifyEAR` checks an EAR under the Verifier's keys by `kid`, its
-type, profile, validity, verifier id, tenant, and that each submodule's
-status is its vector's worst claim and its tier one the Verifier knows; a
-layer result (`ar+jwt`) is not an EAR, and an EAR is not a layer result.
+
+`results.VerifyEAR` checks an EAR under the one of the Verifier's keys its
+`kid` names (an EAR without a `kid` is refused), its type, profile, validity
+and verifier id, and compares it with what the relying party expects
+(`results.EARExpected`): the issuer and the tenant, both required, and the
+nonce it sent, the device's UEID, or both. At least one of the two is
+required, because without either the EAR of one device passes for another's.
+Each submodule must match them, its status must be its vector's worst claim
+and its tier one the Verifier knows. A layer result (`ar+jwt`) is not an EAR,
+and an EAR is not a layer result.
 
 ## 5. Profile checklist (RFC 9711 §6.3)
 
