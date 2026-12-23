@@ -1,6 +1,6 @@
 # Multi-Tenancy — CLI
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 Binary: `xkmsctl`, group `tenant` (`cmd/xkmsctl/tenant.go`). Global flags:
 [`../key-management/cli.md`](../key-management/cli.md).
@@ -24,9 +24,12 @@ certificate over gRPC/TLS or REST).
 | `--name` | string | — | **yes** — display name |
 | `--isolation` | string | `prefix` | no — `prefix`, `barrier`, `volume`, `raft` |
 | `--barrier-auto-unseal` | bool | `false` | no — system-managed auto-unseal, **entitlement-gated** |
+| `--admin-username` | string | — | **yes** — the tenant's first admin, created with the Admin role |
+| `--admin-cert` | string | — | **yes** — path to that admin's PEM X.509 certificate |
 
 ```
-xkmsctl tenant create --id acme --name "Acme Corp" --isolation barrier
+xkmsctl tenant create --id acme --name "Acme Corp" --isolation barrier \
+    --admin-username alice --admin-cert alice.pem
 ```
 
 **Isolation mode is fixed at creation.** Moving from `prefix` to `barrier` later
@@ -53,37 +56,13 @@ a side effect.
 
 ## Per-tenant barriers
 
-Only meaningful with `barrier` (or higher) isolation.
-
-### `tenant barrier-init`
-
-| Flag | Type | Default | Required |
-|---|---|---|---|
-| `--id` | string | — | **yes** |
-| `--strategy` | string | `passphrase` | no — `passphrase`, `none`, `shamir`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` |
-| `--passphrase` | string | `""` | required for passphrase/shamir strategies |
-| `--threshold` | int | `0` | Shamir M |
-| `--shares` | int | `0` | Shamir N |
-
-```
-xkmsctl tenant barrier-init --id acme --strategy shamir --threshold 2 --shares 3
-```
-
-### `tenant barrier-unseal` / `barrier-status`
-
-| Flag | Type | Required |
-|---|---|---|
-| `--id` | string | **yes** |
-| `--share` | string | base64 Shamir share (unseal only) |
-
-```
-xkmsctl tenant barrier-status --id acme -o json
-xkmsctl tenant barrier-unseal --id acme --share "$SHARE"
-```
+Only meaningful with `barrier` (or higher) isolation. `xkmsctl` has no tenant
+barrier verbs: a tenant's barrier is initialized, unsealed and rekeyed through
+go-qrdb's own barrier verbs.
 
 **A tenant's data is unavailable while its barrier is sealed**, independently of
-the system barrier. `barrier-status` is the first thing to check when one tenant
-is down and the rest are fine.
+the system barrier. That barrier's status is the first thing to check when one
+tenant is down and the rest are fine.
 
 ## `tenant update-entitlements`
 
@@ -127,13 +106,12 @@ but limited to one database is a coherent plan.
 
 ## Exit codes
 
-`0` on success. A sealed tenant barrier is a reported state, not an error.
-Non-zero for an unentitled isolation mode, an exceeded quota, or an unknown
+`0` on success. Non-zero for an unentitled isolation mode, an exceeded quota, or an unknown
 tenant — note that a tenant in another scope reports as not-found rather than
 forbidden, so tenant existence is not enumerable.
 
 ## Parity coverage
 
 **Defect: no `tenant` verb has a `CommandDefinition` in
-`test/integration/api/commands/commands.go`**, despite all nine operations
+`test/integration/api/commands/commands.go`**, despite the tenant operations
 having routes on REST, gRPC, QUIC and Unix.

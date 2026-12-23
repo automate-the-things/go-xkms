@@ -432,6 +432,7 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, http.StatusOK)
 }
 
