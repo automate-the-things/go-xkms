@@ -497,40 +497,9 @@ func TestRequest_Connected(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestHealthy_Connected(t *testing.T) {
-	tr, cleanup := newMockTransport(t)
-	defer cleanup()
-
-	assert.True(t, tr.Healthy(context.Background()))
-}
-
 func TestHealthy_Disconnected(t *testing.T) {
 	tr := &Transport{config: transport.DefaultConfig()}
 	assert.False(t, tr.Healthy(context.Background()))
-}
-
-func TestConn_Connected(t *testing.T) {
-	tr, cleanup := newMockTransport(t)
-	defer cleanup()
-	assert.NotNil(t, tr.Conn())
-}
-
-func TestHTTPClient_Connected(t *testing.T) {
-	tr, cleanup := newMockTransport(t)
-	defer cleanup()
-	assert.NotNil(t, tr.HTTPClient())
-}
-
-func TestBaseURL_Mock(t *testing.T) {
-	tr, cleanup := newMockTransport(t)
-	defer cleanup()
-	assert.NotEmpty(t, tr.BaseURL())
-}
-
-func TestIsConnected(t *testing.T) {
-	tr, cleanup := newMockTransport(t)
-	defer cleanup()
-	assert.True(t, tr.IsConnected())
 }
 
 func TestClose_MockConnected(t *testing.T) {

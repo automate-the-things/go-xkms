@@ -77,16 +77,16 @@ func (a *krAppraisal) Failure() error {
 	}
 	return errKRSignature
 }
-func (a *krAppraisal) ReferenceValues() string         { return krRefValues }
-func (a *krAppraisal) TCB() keypolicy.TCB              { return nil }
-func (a *krAppraisal) LogReplayed() bool               { return true }
-func (a *krAppraisal) LogFromBoot() bool               { return true }
-func (a *krAppraisal) LogFormat() keyrelease.LogFormat { return krLogFormat }
-func (a *krAppraisal) LaunchEntries() [][]byte         { return [][]byte{krLaunch} }
-func (a *krAppraisal) PolicyExceptions() []string      { return nil }
-func (a *krAppraisal) RootClass() string               { return string(claims.RootPlatformRooted) }
-func (a *krAppraisal) VTPMBoundary() string            { return "" }
-func (a *krAppraisal) HostResult() (string, bool)      { return "", false }
+func (a *krAppraisal) ReferenceValues() string               { return krRefValues }
+func (a *krAppraisal) TCB() keypolicy.TCB                    { return nil }
+func (a *krAppraisal) LogReplayed() bool                     { return true }
+func (a *krAppraisal) LogFromBoot() bool                     { return true }
+func (a *krAppraisal) LogFormat() keyrelease.LogFormat       { return krLogFormat }
+func (a *krAppraisal) LaunchEntries() [][]byte               { return [][]byte{krLaunch} }
+func (a *krAppraisal) PolicyExceptions() []string            { return nil }
+func (a *krAppraisal) RootClass() string                     { return string(claims.RootPlatformRooted) }
+func (a *krAppraisal) VTPMBoundary() string                  { return "" }
+func (a *krAppraisal) HostResult() *keyrelease.HostAppraisal { return nil }
 func (a *krAppraisal) KeyBinding() []byte {
 	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
 	if err != nil {
