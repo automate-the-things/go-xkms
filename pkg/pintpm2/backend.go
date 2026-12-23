@@ -25,6 +25,7 @@ package pintpm2
 import (
 	"crypto/sha256"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -53,19 +54,33 @@ const minPINLength = 6
 // qrdbsdk.ErrPINNotSet.
 //
 // FIDO2 PIN hash verification is supported by caching SHA-256(PIN)[:16]
-// in a go-enclave MemoryEnclave (mlock'd, guard-paged memory), admitted
+// in a go-enclave ByteAccess enclave (mlock'd, guard-paged memory), admitted
 // through enclave.ProcessAllocator, when the user PIN is set, verified, or
 // changed.
+//
+// Every confirmation this backend holds is bound to the provider's
+// credential generation (PlatformAuthProvider.CredentialGeneration): a PIN
+// change made through any backend over the same provider, or a rebind of the
+// provider onto another TPM, advances it, and a hash or a "PIN set" state
+// confirmed at an earlier generation is no longer honoured.
 type TPM2Backend struct {
 	platformStore PlatformAuthProvider
-	userPINSet    atomic.Bool
-	fido2Enclave  atomic.Pointer[fido2Hash]
+	// mu serialises the publication of a confirmed PIN (its FIDO2 hash and
+	// the "set" state), so a verification that confirmed a PIN before a
+	// change cannot publish it over the change's.
+	mu         sync.Mutex
+	userPINSet atomic.Bool
+	// pinSetGen is the credential generation userPINSet was confirmed at.
+	pinSetGen    atomic.Uint64
+	fido2Enclave atomic.Pointer[fido2Hash]
 }
 
 // fido2Hash is the cached FIDO2 PIN hash: a locked-memory enclave behind the
-// atomic pointer, which cannot hold the enclave.ByteAccess interface itself.
+// atomic pointer, which cannot hold the enclave.ByteAccess interface itself,
+// and the credential generation the PIN was confirmed at.
 type fido2Hash struct {
 	enclave.ByteAccess
+	gen uint64
 }
 
 // NewTPM2Backend creates a new TPM2Backend that delegates PIN verification
@@ -81,8 +96,9 @@ type fido2Hash struct {
 // confirms the auth value and flips the reported state.
 func NewTPM2Backend(platformStore PlatformAuthProvider) *TPM2Backend {
 	b := &TPM2Backend{platformStore: platformStore}
+	gen := platformStore.CredentialGeneration()
 	if platformStore.IsProvisioned() && platformStore.IsAuthReady() {
-		b.userPINSet.Store(true)
+		b.markPINSet(gen)
 	}
 	return b
 }
@@ -106,14 +122,14 @@ func (b *TPM2Backend) SetUserPIN(_ string, newUserPIN string) error {
 	if err := validatePINLength(newUserPIN); err != nil {
 		return err
 	}
+	gen := b.platformStore.CredentialGeneration()
 	if err := b.platformStore.VerifyAuth(newUserPIN); err != nil {
 		if isAuthError(err) {
 			return qrdbsdk.ErrPINInvalid
 		}
 		return err
 	}
-	b.userPINSet.Store(true)
-	return b.cacheFIDO2Hash([]byte(newUserPIN))
+	return b.publishVerified(newUserPIN, gen)
 }
 
 // ChangeSOPIN is not supported for the TPM2 backend.
@@ -127,10 +143,18 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 	if err := validatePINLength(newUserPIN); err != nil {
 		return err
 	}
-	if !b.platformStore.IsProvisioned() {
+	if provisioned, err := b.platformStore.Provisioned(); err != nil {
+		return err
+	} else if !provisioned {
 		return qrdbsdk.ErrPINNotSet
 	}
+	// A successful ChangeAuth advances the generation by exactly one; the
+	// new PIN is published at that generation only if nothing else moved the
+	// credential in between.
+	gen := b.platformStore.CredentialGeneration()
 	if err := b.platformStore.ChangeAuth(currentUserPIN, newUserPIN); err != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 		// A change can fail after the SRK has already been evicted, which
 		// leaves what it holds unknown; the provider reports that by
 		// dropping its readiness. Re-read it rather than keeping a cached
@@ -154,8 +178,17 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 	// ChangeAuth proved the current auth value and installed the new one, so
 	// the credential is now known either way. A cache failure from here on
 	// comes after the PIN moved, so it is marked as a committed change.
-	b.userPINSet.Store(true)
-	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.platformStore.CredentialGeneration() != gen+1 {
+		// Another change, or a rebind onto another TPM, moved the credential
+		// after this one: the new PIN is not known to be the current one, so
+		// its hash is not published. The cached hash is from an older
+		// generation, which VerifyFIDO2Hash no longer honours; it is dropped.
+		return b.dropFIDO2Hash()
+	}
+	b.markPINSet(gen + 1)
+	if err := b.cacheFIDO2Hash([]byte(newUserPIN), gen+1); err != nil {
 		return &PINChangeCommittedError{Err: err}
 	}
 	return nil
@@ -171,24 +204,63 @@ func (b *TPM2Backend) VerifySOPIN(_ string) error { return qrdbsdk.ErrPINNotSet 
 // On failure the DA lockout status is queried and surfaced via
 // qrdbsdk.PINTPMLockedError or qrdbsdk.PINInvalidWithStatusError.
 func (b *TPM2Backend) VerifyUserPIN(p string) error {
-	if !b.platformStore.IsProvisioned() {
+	// An SRK whose handle cannot be read is a fault, not an unset PIN.
+	if provisioned, err := b.platformStore.Provisioned(); err != nil {
+		return err
+	} else if !provisioned {
 		return qrdbsdk.ErrPINNotSet
 	}
+	gen := b.platformStore.CredentialGeneration()
 	if err := b.platformStore.VerifyAuth(p); err != nil {
 		if isAuthError(err) {
 			return b.buildAuthFailureError()
 		}
 		return err
 	}
-	// The supplied PIN is the SRK auth value. Record that the credential is
-	// now known so UserPINSet reports the confirmed state rather than a
-	// guess derived from SRK presence.
-	b.userPINSet.Store(true)
-	enc := b.fido2Enclave.Load()
-	if enc == nil || !enc.IsAlive() {
-		return b.cacheFIDO2Hash([]byte(p))
+	return b.publishVerified(p, gen)
+}
+
+// publishVerified records p, which the provider accepted at credential
+// generation gen, as the confirmed PIN: UserPINSet reports it set and its
+// FIDO2 hash is cached at gen. When the generation moved while p was being
+// verified (a PIN change or a rebind onto another TPM), p was the credential
+// when the TPM checked it but may no longer be, and nothing is published: a
+// stale hash published over the change's would keep accepting the revoked
+// PIN and reject the new one.
+func (b *TPM2Backend) publishVerified(p string, gen uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.platformStore.CredentialGeneration() != gen {
+		return nil
 	}
-	return nil
+	b.markPINSet(gen)
+	// A live cached hash is kept only when it is this PIN's at this
+	// generation: it may hold the hash of a PIN another SRK accepted (a TPM
+	// reopened onto a different device), and keeping that would let
+	// VerifyFIDO2Hash accept it.
+	if b.cachedHashIs(p, gen) {
+		return nil
+	}
+	return b.cacheFIDO2Hash([]byte(p), gen)
+}
+
+// markPINSet records that the PIN was confirmed at credential generation gen.
+func (b *TPM2Backend) markPINSet(gen uint64) {
+	b.pinSetGen.Store(gen)
+	b.userPINSet.Store(true)
+}
+
+// cachedHashIs reports whether the cached FIDO2 hash is the hash of p cached
+// at credential generation gen.
+func (b *TPM2Backend) cachedHashIs(p string, gen uint64) bool {
+	enc := b.fido2Enclave.Load()
+	if enc == nil || enc.gen != gen {
+		return false
+	}
+	digest := sha256.Sum256([]byte(p))
+	defer enclave.Wipe(digest[:])
+	match, err := enc.EqualTo(digest[:qrdbsdk.FIDO2PINHashSize])
+	return err == nil && match
 }
 
 // IsInitialized returns true when the TPM is provisioned with a
@@ -201,8 +273,15 @@ func (b *TPM2Backend) SOPINSet() bool { return false }
 // UserPINSet reports whether the PlatformSRK's auth value is known to be
 // the user PIN — either confirmed by a successful SetUserPIN/VerifyUserPIN
 // in this process, or reported auth-ready by the provider at construction.
-// It is deliberately NOT derived from SRK presence alone.
-func (b *TPM2Backend) UserPINSet() bool { return b.userPINSet.Load() }
+// It is deliberately NOT derived from SRK presence alone. A confirmation from
+// an earlier credential generation stands only while the provider still
+// reports its auth ready: after a rebind onto another TPM it does not.
+func (b *TPM2Backend) UserPINSet() bool {
+	if !b.userPINSet.Load() {
+		return false
+	}
+	return b.pinSetGen.Load() == b.platformStore.CredentialGeneration() || b.platformStore.IsAuthReady()
+}
 
 // GetLockoutStatus returns the TPM dictionary-attack protection state
 // via the PlatformAuthProvider, or nil when the info cannot be read.
@@ -232,7 +311,10 @@ func (b *TPM2Backend) VerifyFIDO2Hash(hash []byte) bool {
 		return false
 	}
 	enc := b.fido2Enclave.Load()
-	if enc == nil {
+	// A hash cached at an earlier credential generation is a PIN the
+	// provider no longer stands behind: changed through another backend, or
+	// confirmed against a TPM the provider has since been rebound away from.
+	if enc == nil || enc.gen != b.platformStore.CredentialGeneration() {
 		return false
 	}
 	match, err := enc.EqualTo(hash)
@@ -284,7 +366,7 @@ func (b *TPM2Backend) buildAuthFailureError() error {
 
 // cacheFIDO2Hash computes SHA-256(pinBytes)[:16] and stores it in a
 // MemoryEnclave admitted through the process allocator; the prior enclave is
-// destroyed. Allocator.New takes ownership of the slice handed to it and
+// destroyed. The hash is bound to credential generation gen. Allocator.New takes ownership of the slice handed to it and
 // wipes it before returning on every path, so the remainder of digest
 // (bytes 16:32, never handed to the enclave) is wiped separately to leave
 // nothing of the digest on the heap.
@@ -293,7 +375,7 @@ func (b *TPM2Backend) buildAuthFailureError() error {
 // whatever PIN was cached before, which after a ChangeUserPIN is a PIN the
 // TPM no longer accepts, so keeping it would let VerifyFIDO2Hash accept a
 // stale credential.
-func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte) error {
+func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte, gen uint64) error {
 	digest := sha256.Sum256(pinBytes)
 	alloc, err := enclave.ProcessAllocator()
 	if err != nil {
@@ -305,7 +387,7 @@ func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte) error {
 	if err != nil {
 		return b.failFIDO2HashCache(err)
 	}
-	if old := b.fido2Enclave.Swap(&fido2Hash{ByteAccess: enc}); old != nil {
+	if old := b.fido2Enclave.Swap(&fido2Hash{ByteAccess: enc, gen: gen}); old != nil {
 		return destroyFIDO2Enclave(old)
 	}
 	return nil

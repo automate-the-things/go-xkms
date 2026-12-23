@@ -48,9 +48,8 @@ export declare function bufferToBase64url(buffer: ArrayBuffer | ArrayBufferView)
  * or version mismatch rather than a user-cancel, so callers can surface a
  * distinct message.
  */
-export declare class WebAuthnEnvelopeError extends Error {
-    constructor(message: string);
-}
+export declare const WebAuthnEnvelopeError: typeof import("./webauthn.js", { with: { 'resolution-mode': 'import' } }).WebAuthnEnvelopeError;
+export type WebAuthnEnvelopeError = import("./webauthn.js", { with: { 'resolution-mode': 'import' } }).WebAuthnEnvelopeError;
 /**
  * parseCreationOptions unwraps the server's registration challenge envelope and
  * decodes its binary members (challenge, user.id, excludeCredentials[].id) into

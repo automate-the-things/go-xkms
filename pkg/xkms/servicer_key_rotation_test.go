@@ -1,0 +1,341 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+// Tests for slice 2 of row kms-rotation-scheduler (#2417): the scheduler
+// rotates the keys whose policy asks for it once they are due, one failure
+// does not stop the others, and on two nodes a due key is rotated once.
+
+import (
+	"context"
+	"crypto"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// failGenerateBackend fails the generation of every new version of the key
+// named failing.
+type failGenerateBackend struct {
+	Backend
+	failing string
+}
+
+func (b *failGenerateBackend) GenerateEd25519(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if strings.HasPrefix(attrs.CN, keyversion.Name(b.failing, 2)) {
+		return nil, errors.New("injected generate failure")
+	}
+	return b.Backend.GenerateEd25519(ctx, attrs)
+}
+
+// schedulerService returns a service over backend with a key-version store
+// and a key-policy store of its own.
+func schedulerService(t *testing.T, backend Backend) *XKMSService {
+	t.Helper()
+	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": backend}, DefaultBackend: "software"})
+	require.NoError(t, err)
+	versions, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	svc.SetKeyVersionStore(versions)
+	policies, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(policies)
+	return svc
+}
+
+// versionsOf returns the version numbers the store records for keyID.
+func versionsOf(t *testing.T, svc *XKMSService, keyID string) []uint32 {
+	t.Helper()
+	store, err := svc.requireVersionStore()
+	require.NoError(t, err)
+	rec, found, err := store.Load(context.Background(), "", "software", keyID)
+	require.NoError(t, err)
+	if !found {
+		return []uint32{1}
+	}
+	var out []uint32
+	for _, v := range rec.Versions {
+		out = append(out, v.Number)
+	}
+	return out
+}
+
+// rotationOf returns keyID's stored rotation policy.
+func rotationOf(t *testing.T, svc *XKMSService, keyID string) *keypolicy.Rotation {
+	t.Helper()
+	store, err := svc.requirePolicyStore()
+	require.NoError(t, err)
+	rec, found, err := store.Load(context.Background(), "", "software", keyID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, rec.Rotation)
+	return rec.Rotation
+}
+
+// A due key is rotated, its schedule moves on by an interval, its earlier
+// version is kept, and the next tick finds nothing due.
+func TestRotateDueKeys_DueKeyRotatesAndMovesOn(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	now := time.Now()
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aead"}, rotated)
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"), "the earlier version is kept")
+	assert.Greater(t, rotationOf(t, svc, "aead").NextRotation, now.Unix(), "the schedule moved on")
+
+	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	require.NoError(t, err)
+	assert.Empty(t, rotated, "nothing is due on the next tick")
+	assert.Equal(t, uint32(2), currentVersion(t, svc, "aead"))
+}
+
+// A key not yet due, and an overdue key whose policy does not set
+// auto_rotate -- as every policy stored before the scheduler -- are left
+// alone.
+func TestRotateDueKeys_NotYetDueIsUntouched(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "", "manual", "ed25519", 0)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour))
+	setScheduledRotation(t, svc, "manual", false, time.Now().Add(-time.Hour))
+	before := rotationOf(t, svc, "manual").NextRotation
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	assert.Equal(t, uint32(1), currentVersion(t, svc, "aead"))
+	assert.Equal(t, uint32(1), currentVersion(t, svc, "manual"))
+	assert.Equal(t, before, rotationOf(t, svc, "manual").NextRotation, "a policy without auto_rotate is not touched")
+}
+
+// Two nodes over one store both find a key due. The rotation of one holds
+// the key's claim while the other tries: the other's attempt is refused,
+// which is not an error, and the key gains one version. A tick of either
+// node afterwards finds nothing due.
+func TestRotateDueKeys_TwoNodesMakeOneVersion(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	hooked := &generateHookBackend{Backend: shared}
+	here := schedulerService(t, hooked)
+	elsewhere := schedulerService(t, shared)
+	versionsKV, policiesKV := qrdbsdk.NewMemoryKVStore(), qrdbsdk.NewMemoryKVStore()
+	for _, svc := range []*XKMSService{here, elsewhere} {
+		versions, err := keyversion.NewStore(dao.NewStoreFactory(versionsKV))
+		require.NoError(t, err)
+		svc.SetKeyVersionStore(versions)
+		policies, err := keypolicy.NewStore(dao.NewStoreFactory(policiesKV))
+		require.NoError(t, err)
+		svc.SetKeyPolicyStore(policies)
+	}
+	genKey(t, here, "", "k", "ed25519", 0)
+	setScheduledRotation(t, here, "k", true, time.Now().Add(-time.Minute))
+	now := time.Now()
+
+	var other []string
+	var otherErr error
+	hooked.afterGenerate = func(ctx context.Context) {
+		other, otherErr = elsewhere.RotateDueKeys(ctx, "", now)
+	}
+	mine, err := here.RotateDueKeys(context.Background(), "", now)
+	hooked.afterGenerate = nil
+	require.NoError(t, err)
+	require.NoError(t, otherErr, "losing the race is not an error")
+	assert.Equal(t, []string{"k"}, mine)
+	assert.Empty(t, other, "the other node did not rotate the key")
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, here, "k"), "one new version")
+
+	for _, svc := range []*XKMSService{here, elsewhere} {
+		rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+		require.NoError(t, err)
+		assert.Empty(t, rotated)
+	}
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, here, "k"), "still one new version")
+}
+
+// One key whose rotation fails does not stop the others: they rotate, and
+// the failure is returned naming the key.
+func TestRotateDueKeys_OneFailureDoesNotStopTheRest(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	svc := schedulerService(t, &failGenerateBackend{Backend: shared, failing: "bad"})
+	for _, keyID := range []string{"a", "bad", "z"} {
+		genKey(t, svc, "", keyID, "ed25519", 0)
+		setScheduledRotation(t, svc, keyID, true, time.Now().Add(-time.Minute))
+	}
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bad")
+	assert.ElementsMatch(t, []string{"a", "z"}, rotated)
+	assert.Equal(t, uint32(2), currentVersion(t, svc, "a"))
+	assert.Equal(t, uint32(2), currentVersion(t, svc, "z"))
+	assert.Equal(t, []uint32{1}, versionsOf(t, svc, "bad"), "the failed key keeps the version it had")
+}
+
+// A disabled, revoked or pending-deletion key keeps its versions however
+// overdue its schedule, and the scheduler reports no error for it.
+func TestRotateDueKeys_DisabledRevokedAndPendingDeletionAreSkipped(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ctx := ctxFor("")
+	for _, keyID := range []string{"disabled", "revoked", "deleting"} {
+		genKey(t, svc, "", keyID, "ed25519", 0)
+		setScheduledRotation(t, svc, keyID, true, time.Now().Add(-time.Minute))
+	}
+	_, err := svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "disabled", Status: transport.KeyStatusDisabled})
+	require.NoError(t, err)
+	_, err = svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "revoked", Reason: "compromised"})
+	require.NoError(t, err)
+	_, err = svc.ScheduleKeyDeletionFor(ctx, "software", "deleting", keypolicy.MinDeletionWindow)
+	require.NoError(t, err)
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	for _, keyID := range []string{"disabled", "revoked", "deleting"} {
+		assert.Equal(t, []uint32{1}, versionsOf(t, svc, keyID), keyID)
+	}
+}
+
+// A rotation whose bookkeeping fails leaves the key overdue; the next tick
+// finishes the bookkeeping and does not rotate the key again.
+func TestRotateDueKeys_BookkeepingFailureDoesNotRotateAgain(t *testing.T) {
+	svc, kv := policyKVService(t)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	now := time.Now()
+
+	kv.conflict.Store(true)
+	rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+	kv.conflict.Store(false)
+	require.NoError(t, err, "the version is committed though its bookkeeping fails")
+	assert.Equal(t, []string{"aead"}, rotated)
+	require.LessOrEqual(t, rotationOf(t, svc, "aead").NextRotation, now.Unix(), "the key is left overdue")
+
+	for _, tick := range []time.Time{now, now.Add(time.Minute)} {
+		rotated, err = svc.RotateDueKeys(context.Background(), "", tick)
+		require.NoError(t, err)
+		assert.Empty(t, rotated, "no second rotation for one due date")
+	}
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
+	assert.Greater(t, rotationOf(t, svc, "aead").NextRotation, now.Unix(), "the schedule moved on")
+}
+
+// RotateAllDueKeys rotates the due keys of every tenant, and RunKeyRotation
+// does so on each tick until its context ends.
+func TestRunKeyRotation_RotatesOnEachTickUntilCancelled(t *testing.T) {
+	svc, _ := policyKVService(t)
+	genKey(t, svc, "tenant-a", "tk", "ed25519", 0)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	tk, err := svc.resolveKeyIn(ctxFor("tenant-a"), "software", "tk")
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(ctxFor("tenant-a"), tk, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: 3600, NextRotation: time.Now().Add(-time.Minute).Unix()}
+		return nil
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ticks := make(chan time.Time)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunKeyRotation(ctx, ticks)
+	}()
+	ticks <- time.Now()
+	ticks <- time.Now() // the second tick is taken only once the first is done
+	cancel()
+	<-done
+
+	assert.Equal(t, uint32(2), currentVersion(t, svc, "aead"))
+	resp, err := svc.GetKeyMetadata(ctxFor("tenant-a"), keyRequest("tk"))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), resp.Metadata.Version, "the tenant's key is rotated too")
+}
+
+// RunKeyRotation without a key-policy store does nothing and keeps running.
+func TestRunKeyRotation_NoPolicyStoreIsQuiet(t *testing.T) {
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	ticks := make(chan time.Time)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunKeyRotation(ctx, ticks)
+	}()
+	ticks <- time.Now()
+	ticks <- time.Now()
+	cancel()
+	<-done
+	_, err := svc.RotateAllDueKeys(context.Background(), time.Now())
+	require.ErrorIs(t, err, ErrKeyPoliciesNotConfigured)
+}
+
+// A scheduled rotation carries no caller identity: the version it records
+// names no creator.
+func TestRotateDueKeys_NoCallerIdentity(t *testing.T) {
+	svc, _ := policyKVService(t)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	_, err := svc.RotateDueKeys(identityCtx("someone"), "", time.Now())
+	require.NoError(t, err)
+	store, err := svc.requireVersionStore()
+	require.NoError(t, err)
+	rec, found, err := store.Load(context.Background(), "", "software", "aead")
+	require.NoError(t, err)
+	require.True(t, found)
+	v, err := rec.Version(2)
+	require.NoError(t, err)
+	assert.Empty(t, v.CreatedBy, "the scheduler acts for no caller")
+}
+
+// auto_rotate is accepted on an enabled policy, stored and reported; it is
+// refused on a disabled one, and retain_versions stays refused without it.
+func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
+	svc := keyManagementService(t)
+	set := func(p *transport.RotationPolicy) (*transport.KeyRotationPolicyResponse, error) {
+		return svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "signer", Policy: p})
+	}
+	resp, err := set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true})
+	require.NoError(t, err)
+	assert.True(t, resp.Policy.AutoRotate)
+	got, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("signer"))
+	require.NoError(t, err)
+	assert.True(t, got.Policy.AutoRotate)
+	assert.True(t, rotationOf(t, svc, "signer").AutoRotate)
+
+	var invalid *InvalidKeyPolicyError
+	_, err = set(&transport.RotationPolicy{AutoRotate: true})
+	require.ErrorAs(t, err, &invalid, "auto_rotate needs an enabled policy")
+	var unenforceable *UnenforceablePolicyError
+	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, RetainVersions: 3})
+	require.ErrorAs(t, err, &unenforceable)
+}
+
+// A key type that cannot be rotated is refused when an automatic rotation
+// is asked of it, not at every tick.
+func TestCheckRotatable_RefusesWhatCannotBeRotated(t *testing.T) {
+	var unsupported *KeyRotationUnsupportedError
+	require.ErrorAs(t, checkRotatable(&types.KeyAttributes{CN: "q", QuantumAttributes: &types.QuantumAttributes{}}), &unsupported)
+	require.ErrorAs(t, checkRotatable(&types.KeyAttributes{CN: "x", X25519Attributes: &types.X25519Attributes{}}), &unsupported)
+	require.NoError(t, checkRotatable(&types.KeyAttributes{CN: "e"}))
+}

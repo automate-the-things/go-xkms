@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
@@ -294,10 +296,17 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureKeyVersions:          "DAO factory",
 		compose.FeatureKeyPolicies:          "DAO factory",
 		compose.FeatureTrustRoots:           "DAO factory",
+		compose.FeatureCryptoPolicies:       "DAO factory",
 		compose.FeatureDevices:              "DAO factory",
 		compose.FeatureSSH:                  "DAO factory",
 		compose.FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
+
+	// The host's datastore failed to open, which is not a storeless
+	// embedding: the key verbs refuse instead of running unrestricted.
+	_, _, err = h.svc.CryptoPolicies(context.Background())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorContains(t, err, "crypto policy store failed to open")
 
 	w = h.call(t, http.MethodGet, "/api/v1/ca/certificate", "/api/v1/ca/certificate", nil, nil)
 	assert.Equal(t, http.StatusNotImplemented, w.Code, "no CA is composed, so the CA subsystem is absent")
@@ -327,4 +336,36 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 		reasons = append(reasons, reason.Error())
 	}
 	assert.Contains(t, strings.Join(reasons, "\n"), "compose: passwords is off: no DAO factory was supplied")
+
+	// No datastore was configured at all: a storeless embedding. Its key
+	// verbs no crypto policy limits, and the policy read records no build
+	// fault: it refuses with the bare ErrNotConfigured, as with no store.
+	_, _, err = svc.CryptoPolicies(context.Background())
+	assert.Equal(t, xkms.ErrNotConfigured, err, "a storeless embedding is not a build fault")
+}
+
+// hostIssuanceLog counts the cert-issued entries it is given.
+type hostIssuanceLog struct {
+	mu      sync.Mutex
+	entries int
+}
+
+func (l *hostIssuanceLog) AppendIssued(context.Context, *ca.IssuedEntry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries++
+	return nil
+}
+
+// A host that gives WithCAIssuanceLog gets logged issuance: the composed
+// CA writes its root's entry to the host's log.
+func TestModule_HostMount_CAIssuanceLog(t *testing.T) {
+	log := &hostIssuanceLog{}
+	h := newFullHostMount(t, WithCAIssuanceLog(log))
+	st := h.module.hostStores(h.svc)
+	require.NotNil(t, st.CA, "%v", st.Disabled)
+
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	assert.NotZero(t, log.entries, "the host's log must receive the CA's cert-issued entries")
 }

@@ -120,7 +120,7 @@ func decodeBasicConstraintsLikeGoWebAuthn(t *testing.T, cert *x509.Certificate) 
 func TestIssueEKCertificate_EKUInStandardExtension(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEndorsementCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)

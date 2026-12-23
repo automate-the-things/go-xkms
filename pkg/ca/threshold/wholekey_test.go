@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"math/big"
 	"sync"
@@ -33,6 +34,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pkica "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // holderKeys makes one whole key per name: the third is RSA, the others
@@ -157,8 +163,8 @@ func TestWholeKeyApprovalRefusals(t *testing.T) {
 	require.NoError(t, err)
 	op, err := other.ProposeIssue(tmpl, nil, ca.Public())
 	require.NoError(t, err)
-	leaf, pub := leafTemplate(9)
-	lp, err := a.ProposeIssue(leaf, nil, pub)
+	leaf, _ := leafTemplate(9)
+	lp, err := a.ProposeIssue(leaf, nil, ca.Public())
 	require.NoError(t, err)
 
 	annBySigner := func(s crypto.Signer) Approval {
@@ -320,6 +326,8 @@ func TestNewWholeKeyAuthorityRefusals(t *testing.T) {
 		"x25519":        {"ann": pubs["ann"], "bob": x.PublicKey()},
 		"p224":          {"ann": pubs["ann"], "bob": &p224.PublicKey},
 		"short ed25519": {"ann": pubs["ann"], "bob": ed25519.PublicKey{1, 2, 3}},
+		"nil ecdsa":     {"ann": pubs["ann"], "bob": (*ecdsa.PublicKey)(nil)},
+		"nil rsa":       {"ann": pubs["ann"], "bob": (*rsa.PublicKey)(nil)},
 	}
 	for name, keys := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -337,6 +345,197 @@ func TestNewWholeKeyAuthorityRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrHolderKey)
 	_, err = Proposal{}.Approve("ann", oddSigner{})
 	require.ErrorIs(t, err, ErrHolderKey)
+}
+
+// TestWholeKeyTypedNilKeys pins that a nil *ecdsa.PublicKey or
+// *rsa.PublicKey inside a non-nil interface is refused as a missing key,
+// at construction, at a reshare proposal and as the CA key, and never
+// dereferenced.
+func TestWholeKeyTypedNilKeys(t *testing.T) {
+	ctx := context.Background()
+	ca := caKeys(t)["ecdsa-p384"]
+	_, pubs := holderKeys(t, "ann", "bob")
+	rule := CustodyRule{Threshold: 2, Holders: []string{"ann", "bob"}}
+	a, _, _ := newWholeCA(t, ca, 2, "ann", "bob")
+	for name, nilKey := range map[string]crypto.PublicKey{"ecdsa": (*ecdsa.PublicKey)(nil), "rsa": (*rsa.PublicKey)(nil)} {
+		t.Run(name, func(t *testing.T) {
+			keys := map[string]crypto.PublicKey{"ann": pubs["ann"], "bob": nilKey}
+			require.NotPanics(t, func() {
+				_, err := NewWholeKeyAuthority(ctx, ca, rule, keys, &recordingLog{})
+				require.ErrorIs(t, err, ErrHolderKey)
+				_, err = a.ProposeReshare(rule, keys)
+				require.ErrorIs(t, err, ErrHolderKey)
+				err = a.Reshare(ctx, rule, keys, nil)
+				require.ErrorIs(t, err, ErrHolderKey)
+				_, err = NewWholeKeyAuthority(ctx, nilPublicSigner{pub: nilKey}, rule, pubs, &recordingLog{})
+				require.ErrorIs(t, err, ErrHolderKey)
+			})
+		})
+	}
+	assert.Equal(t, uint64(1), a.Epoch())
+}
+
+// TestWholeKeyHolderKeysAreOwned pins that the authority keeps its own copy
+// of every holder key, at construction and at a reshare: changing the
+// caller's key objects in place afterwards neither lets the new key approve
+// nor stops the registered key from approving.
+func TestWholeKeyHolderKeysAreOwned(t *testing.T) {
+	ctx := context.Background()
+	names := []string{"ann", "bob", "cat"}
+	signers, pubs := holderKeys(t, names...)
+	a, err := NewWholeKeyAuthority(ctx, caKeys(t)["ecdsa-p384"], CustodyRule{Threshold: 2, Holders: names}, pubs, &recordingLog{})
+	require.NoError(t, err)
+
+	// Reload ann's ECDSA key and bob's Ed25519 key in place with keys the
+	// caller now holds the private halves of.
+	mallory, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, eve, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	reload := func(keys map[string]crypto.PublicKey) {
+		ann := keys["ann"].(*ecdsa.PublicKey)
+		*ann = mallory.PublicKey
+		copy(keys["bob"].(ed25519.PublicKey), eve.Public().(ed25519.PublicKey))
+	}
+	swapped := map[string]crypto.Signer{"ann": mallory, "bob": eve}
+
+	tmpl := rootTemplate()
+	ca := a.Public()
+	reload(pubs)
+	prop, err := a.ProposeIssue(tmpl, nil, ca)
+	require.NoError(t, err)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, swapped, "ann", "bob"))
+	require.ErrorIs(t, err, ErrApprovalRefused)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, signers, "ann", "bob"))
+	require.NoError(t, err)
+
+	// The same holds for the keys a reshare registers.
+	newSigners, newPubs := holderKeys(t, names...)
+	rule := CustodyRule{Threshold: 2, Holders: names}
+	rp, err := a.ProposeReshare(rule, newPubs)
+	require.NoError(t, err)
+	require.NoError(t, a.Reshare(ctx, rule, newPubs, approve(t, rp, signers, "ann", "cat")))
+	reload(newPubs)
+	tmpl.SerialNumber = big.NewInt(4243)
+	prop, err = a.ProposeIssue(tmpl, nil, ca)
+	require.NoError(t, err)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, swapped, "ann", "bob"))
+	require.ErrorIs(t, err, ErrApprovalRefused)
+	_, err = a.IssueCertificate(ctx, tmpl, nil, ca, approve(t, prop, newSigners, "ann", "bob"))
+	require.NoError(t, err)
+}
+
+// TestWholeKeySelfSignedNeedsCAKey pins that a nil parent (self-signed)
+// proposes and issues only a certificate for the CA key itself: any other
+// subject key would yield a certificate that names the CA as issuer and
+// fails verification under its own key, so it is refused before anything
+// is approved or logged, and needs an explicit issuer certificate.
+func TestWholeKeySelfSignedNeedsCAKey(t *testing.T) {
+	ctx := context.Background()
+	for name, ca := range caKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			a, signers, log := newWholeCA(t, ca, 2, "ann", "bob", "cat")
+			tmpl := rootTemplate()
+			other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			for _, pub := range []crypto.PublicKey{&other.PublicKey, (*ecdsa.PublicKey)(nil), nil} {
+				require.NotPanics(t, func() {
+					_, err := a.ProposeIssue(tmpl, nil, pub)
+					require.ErrorIs(t, err, ErrSubjectKey)
+					_, err = a.IssueCertificate(ctx, tmpl, nil, pub, nil)
+					require.ErrorIs(t, err, ErrSubjectKey)
+				})
+			}
+			assert.Equal(t, []CeremonyKind{CeremonyKeygen}, log.kinds())
+
+			// The CA key self-signs; the other key is certified under it.
+			p, err := a.ProposeIssue(tmpl, nil, ca.Public())
+			require.NoError(t, err)
+			root, err := a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann", "bob"))
+			require.NoError(t, err)
+			require.NoError(t, root.CheckSignatureFrom(root))
+			leaf := rootTemplate()
+			leaf.SerialNumber = big.NewInt(9)
+			lp, err := a.ProposeIssue(leaf, root, &other.PublicKey)
+			require.NoError(t, err)
+			cert, err := a.IssueCertificate(ctx, leaf, root, &other.PublicKey, approve(t, lp, signers, "bob", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, cert.CheckSignatureFrom(root))
+		})
+	}
+}
+
+// newMLDSAKey makes an ML-DSA key with the quantum key provider the CA's
+// ML-DSA suites use.
+func newMLDSAKey(t *testing.T, alg types.QuantumAlgorithm) *quantum.MLDSAPrivateKey {
+	t.Helper()
+	qb, err := quantum.New(storage.NewMemory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = qb.Close() })
+	key, err := qb.GenerateKey(context.Background(), &types.KeyAttributes{
+		CN:                "threshold-ca-" + string(alg),
+		StoreType:         types.StoreQuantum,
+		KeyType:           types.KeyTypeSigning,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
+	})
+	require.NoError(t, err)
+	k, ok := key.(*quantum.MLDSAPrivateKey)
+	require.True(t, ok, "got %T", key)
+	return k
+}
+
+// TestWholeKeyMLDSA pins the whole-key fallback for the CA's ML-DSA suites,
+// which have no go-frost threshold scheme: the CA key self-signs and
+// certifies another ML-DSA key with a quorum and not with one fewer, each
+// certificate verifies under its issuer, and each ceremony is logged.
+func TestWholeKeyMLDSA(t *testing.T) {
+	ctx := context.Background()
+	for _, alg := range []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87} {
+		t.Run(string(alg), func(t *testing.T) {
+			ca := newMLDSAKey(t, alg)
+			a, signers, log := newWholeCA(t, ca, 2, "ann", "bob", "cat")
+			assert.Equal(t, string(alg), a.Algorithm())
+
+			tmpl := rootTemplate()
+			p, err := a.ProposeIssue(tmpl, nil, ca.Public())
+			require.NoError(t, err)
+			_, err = a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann"))
+			require.ErrorIs(t, err, ErrQuorum)
+			root, err := a.IssueCertificate(ctx, tmpl, nil, ca.Public(), approve(t, p, signers, "ann", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, pkica.VerifyQuantumCertificate(root.Raw, ca.PublicKey))
+			assert.Equal(t, root.Subject.String(), root.Issuer.String())
+			rec := log.last()
+			assert.Equal(t, CeremonyIssue, rec.Kind)
+			assert.Equal(t, string(alg), rec.Algorithm)
+			sum := sha256.Sum256(root.Raw)
+			assert.Equal(t, sum[:], rec.Digest)
+
+			// A self-signed certificate must bind the CA key itself.
+			leafKey := newMLDSAKey(t, alg)
+			_, err = a.ProposeIssue(tmpl, nil, leafKey.Public())
+			require.ErrorIs(t, err, ErrSubjectKey)
+
+			leaf, _ := leafTemplate(11)
+			lp, err := a.ProposeIssue(leaf, root, leafKey.Public())
+			require.NoError(t, err)
+			cert, err := a.IssueCertificate(ctx, leaf, root, leafKey.Public(), approve(t, lp, signers, "bob", "cat"))
+			require.NoError(t, err)
+			require.NoError(t, pkica.VerifyQuantumCertificate(cert.Raw, ca.PublicKey))
+			require.Error(t, pkica.VerifyQuantumCertificate(cert.Raw, leafKey.PublicKey))
+			assert.Equal(t, root.Subject.String(), cert.Issuer.String())
+			assert.Equal(t, []CeremonyKind{CeremonyKeygen, CeremonyIssue, CeremonyIssue}, log.kinds())
+		})
+	}
+}
+
+// nilPublicSigner is a CA key whose public key is a typed nil.
+type nilPublicSigner struct{ pub crypto.PublicKey }
+
+func (n nilPublicSigner) Public() crypto.PublicKey { return n.pub }
+
+func (nilPublicSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("nil key signs nothing")
 }
 
 func TestWholeKeyCeremonyLogFailure(t *testing.T) {
@@ -385,7 +584,8 @@ func TestWholeKeyConcurrentCeremonies(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			leaf, pub := leafTemplate(int64(100 + i))
+			leaf, _ := leafTemplate(int64(100 + i))
+			pub := ca.Public()
 			p, err := a.ProposeIssue(leaf, nil, pub)
 			if err != nil {
 				errs <- err

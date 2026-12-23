@@ -316,12 +316,15 @@ func (*BackendManifestKey) sealed() {}
 // that is not hardware-backed, and a key the backend itself does not record
 // as non-exportable: the backend must implement [types.KeyCustodyReporter]
 // and report the key object attrs resolves to (the one its ECDH and
-// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true,
-// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true) explicitly
-// non-exportable, and any other
-// answer, missing evidence included, refuses the key, so the private key
-// has no copy outside the backend. A backend that does not implement
-// [types.KeyCustodyReporter] (only PKCS#11 does; a TPM backend does not) is
+// deletion use) explicitly non-exportable and held in hardware the backend
+// has trusted evidence of (see [types.KeyCustodyNonExportable]). Object
+// attributes alone are not enough: CKA_EXTRACTABLE false, CKA_SENSITIVE
+// true, CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a
+// PKCS#11 object, or fixedTPM and sensitiveDataOrigin on a TPM object, say
+// the key never leaves the module, not that the module is hardware, and a
+// slot's CKF_HW flag is the module's own claim. Any other answer, missing
+// evidence and [types.KeyCustodySoftwareNonExportable] included, refuses the
+// key, so the private key has no copy outside a verified hardware backend. A backend that does not implement [types.KeyCustodyReporter] is
 // refused. Custody is checked here, once: the key holds no backend object
 // handle, and every later ECDH and deletion resolves the key object again by
 // the same identity. It proves
@@ -382,7 +385,9 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 // algorithm), so the answer is about the key the manifest key computes
 // with and destroys. Only an explicit non-exportable answer is accepted: a
 // backend that reports no custody, or cannot tell (an attribute the token
-// does not disclose), gives no evidence and the key is refused.
+// does not disclose), gives no evidence and the key is refused, and a key
+// sealed in software (a software PKCS#11 token, whose Capabilities still
+// read hardware-backed) is refused as not hardware-backed.
 func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
 	cn := attrs.CN
 	cr, ok := ka.(types.KeyCustodyReporter)
@@ -398,6 +403,8 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 		return nil
 	case types.KeyCustodyExportable:
 		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
+	case types.KeyCustodySoftwareNonExportable:
+		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
 	}
 	return fmt.Errorf("%w: backend reports key %q custody %v", ErrCustodyUnknown, cn, custody)
 }
@@ -608,6 +615,9 @@ func (k *HybridManifestKey) Destroy(ctx context.Context) error {
 func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 	var errs []error
 	if !k.pqDestroyed {
+		if err := deletionAllowed(ctx, "ML-KEM"); err != nil {
+			return err
+		}
 		if err := k.pq.Destroy(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("dispersal: destroy ML-KEM manifest key: %w", err))
 		} else {
@@ -616,6 +626,12 @@ func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 		}
 	}
 	if !k.classicalDestroyed {
+		// A backend may ignore the context of its deletion (PKCS#11 does),
+		// so an ML-KEM deletion that outlived the deadline must not lead to
+		// a classical deletion after it: the half is left for a retry.
+		if err := deletionAllowed(ctx, "classical"); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
 		if err := k.classical.deleteKey(ctx); err != nil {
 			errs = append(errs, err)
 		} else {
@@ -623,6 +639,15 @@ func (k *HybridManifestKey) destroyHalves(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// deletionAllowed refuses to start the deletion of the named half once ctx
+// has ended.
+func deletionAllowed(ctx context.Context, half string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %s half not deleted: %w", ErrShredInterrupted, half, context.Cause(ctx))
+	}
+	return nil
 }
 
 // PostQuantumManifestKey is a manifest key that is a lone backend ML-KEM

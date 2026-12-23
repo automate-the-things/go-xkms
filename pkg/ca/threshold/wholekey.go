@@ -32,6 +32,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	pkica "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 )
 
 // approvalDomain separates approval signatures from every other use of a
@@ -127,7 +130,8 @@ func NewWholeKeyAuthority(ctx context.Context, ca crypto.Signer, rule CustodyRul
 	if err != nil {
 		return nil, fmt.Errorf("%w: CA key: %w", ErrHolderKey, err)
 	}
-	if err := validateHolderKeys(rule, keys); err != nil {
+	owned, _, err := snapshotHolderKeys(rule, keys)
+	if err != nil {
 		return nil, err
 	}
 	var idBytes [16]byte
@@ -141,7 +145,7 @@ func NewWholeKeyAuthority(ctx context.Context, ca crypto.Signer, rule CustodyRul
 		log:   log,
 		now:   time.Now,
 		rule:  CustodyRule{Threshold: rule.Threshold, Holders: slices.Clone(rule.Holders)},
-		keys:  cloneKeys(keys),
+		keys:  owned,
 		epoch: 1,
 	}
 	if err := a.appendLocked(ctx, Record{Kind: CeremonyKeygen}); err != nil {
@@ -175,7 +179,9 @@ func (a *WholeKeyAuthority) Rule() CustodyRule {
 
 // ProposeIssue returns the proposal holders approve to issue the
 // certificate IssueCertificate makes from the same arguments. A nil parent
-// means self-signed. template.SerialNumber must be set, so the signed
+// means self-signed, and pub must then be the CA key (ErrSubjectKey
+// otherwise): a different key is certified under an explicit issuer
+// certificate. template.SerialNumber must be set, so the signed
 // certificate is the one approved.
 func (a *WholeKeyAuthority) ProposeIssue(template, parent *x509.Certificate, pub crypto.PublicKey) (Proposal, error) {
 	a.mu.Lock()
@@ -202,7 +208,7 @@ func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, pare
 		parent = template
 	}
 	signer := &approvedSigner{ca: a.ca, digest: p.Digest}
-	der, err := x509.CreateCertificate(rand.Reader, template, parent, pub, signer)
+	der, err := a.createCertificate(template, parent, pub, signer)
 	if err != nil {
 		return nil, fmt.Errorf("threshold: issue certificate %q with whole key %s: %w", template.Subject.CommonName, a.keyID, err)
 	}
@@ -225,7 +231,8 @@ func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, pare
 func (a *WholeKeyAuthority) ProposeReshare(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.proposeReshareLocked(rule, keys)
+	prop, _, err := a.proposeReshareLocked(rule, keys)
+	return prop, err
 }
 
 // Reshare moves the authority to rule and keys once a quorum of the
@@ -237,7 +244,7 @@ func (a *WholeKeyAuthority) ProposeReshare(rule CustodyRule, keys map[string]cry
 func (a *WholeKeyAuthority) Reshare(ctx context.Context, rule CustodyRule, keys map[string]crypto.PublicKey, approvals []Approval) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	p, err := a.proposeReshareLocked(rule, keys)
+	p, owned, err := a.proposeReshareLocked(rule, keys)
 	if err != nil {
 		return err
 	}
@@ -257,7 +264,7 @@ func (a *WholeKeyAuthority) Reshare(ctx context.Context, rule CustodyRule, keys 
 	}
 	oldRule, oldKeys, oldEpoch := a.rule, a.keys, a.epoch
 	a.rule = CustodyRule{Threshold: rule.Threshold, Holders: slices.Clone(rule.Holders)}
-	a.keys = cloneKeys(keys)
+	a.keys = owned
 	a.epoch++
 	if err := a.appendLocked(ctx, Record{Kind: kind, Participants: parts, Removed: removed}); err != nil {
 		a.rule, a.keys, a.epoch = oldRule, oldKeys, oldEpoch
@@ -274,10 +281,17 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 		return Proposal{}, fmt.Errorf("threshold: issue %q with whole key %s: template has no serial number", template.Subject.CommonName, a.keyID)
 	}
 	if parent == nil {
+		// Self-signed: x509 names the subject as issuer and signs with the
+		// CA key, so the subject key must be the CA key or the certificate
+		// fails verification under its own key. A different subject key
+		// needs the issuer's certificate.
+		if _, err := publicKeyAlgorithm(pub); err != nil || !samePublicKey(pub, a.ca.Public()) {
+			return Proposal{}, fmt.Errorf("%w: self-signed %q with whole key %s binds a %T; pass the issuer certificate to certify a different key", ErrSubjectKey, template.Subject.CommonName, a.keyID, pub)
+		}
 		parent = template
 	}
 	c := &captureSigner{pub: a.ca.Public()}
-	_, err := x509.CreateCertificate(rand.Reader, template, parent, pub, c)
+	_, err := a.createCertificate(template, parent, pub, c)
 	if c.digest == nil {
 		if err == nil {
 			err = errors.New("nothing to sign")
@@ -287,24 +301,32 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 	return Proposal{Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest}, nil
 }
 
-func (a *WholeKeyAuthority) proposeReshareLocked(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, error) {
-	if err := validateHolderKeys(rule, keys); err != nil {
-		return Proposal{}, err
+// createCertificate builds the certificate and has signer sign it: through
+// x509 for the classical suites, and for an ML-DSA CA key, which x509
+// cannot sign with, through the CA package's ML-DSA certificate builder.
+// signer is a captureSigner or an approvedSigner over the CA key, so the
+// CA key signs only approved bytes on both paths.
+func (a *WholeKeyAuthority) createCertificate(template, parent *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) ([]byte, error) {
+	if _, ok := a.ca.Public().(*quantum.MLDSAPublicKey); ok {
+		return pkica.SignQuantumCertificate(template, parent, pub, signer)
 	}
-	h := sha256.New()
+	return x509.CreateCertificate(rand.Reader, template, parent, pub, signer)
+}
+
+func (a *WholeKeyAuthority) proposeReshareLocked(rule CustodyRule, keys map[string]crypto.PublicKey) (Proposal, map[string]crypto.PublicKey, error) {
+	owned, ders, err := snapshotHolderKeys(rule, keys)
+	if err != nil {
+		return Proposal{}, nil, err
+	}
 	var b []byte
 	b = binary.BigEndian.AppendUint32(b, rule.Threshold)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(rule.Holders)))
 	for _, name := range rule.Holders {
-		der, err := x509.MarshalPKIXPublicKey(keys[name])
-		if err != nil {
-			return Proposal{}, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
-		}
 		b = appendField(b, []byte(name))
-		b = appendField(b, der)
+		b = appendField(b, ders[name])
 	}
-	h.Write(b)
-	return Proposal{Kind: CeremonyReshare, KeyID: a.keyID, Epoch: a.epoch, Digest: h.Sum(nil)}, nil
+	sum := sha256.Sum256(b)
+	return Proposal{Kind: CeremonyReshare, KeyID: a.keyID, Epoch: a.epoch, Digest: sum[:]}, owned, nil
 }
 
 // checkApprovalsLocked refuses an approval of a holder not in the current
@@ -384,35 +406,49 @@ func (s *approvedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts
 	return s.ca.Sign(r, digest, opts)
 }
 
-// validateHolderKeys refuses a rule that Validate refuses, a holder without
+// snapshotHolderKeys refuses a rule that Validate refuses, a holder without
 // a key, a key for a name the rule does not hold, an unsupported key and a
-// key two holders share.
-func validateHolderKeys(rule CustodyRule, keys map[string]crypto.PublicKey) error {
+// key two holders share. It returns the authority's own copy of each key,
+// parsed from its PKIX encoding, and that encoding.
+func snapshotHolderKeys(rule CustodyRule, keys map[string]crypto.PublicKey) (map[string]crypto.PublicKey, map[string][]byte, error) {
 	if err := rule.Validate(); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if len(keys) != len(rule.Holders) {
-		return fmt.Errorf("%w: %d keys for %d holders", ErrHolderKey, len(keys), len(rule.Holders))
+		return nil, nil, fmt.Errorf("%w: %d keys for %d holders", ErrHolderKey, len(keys), len(rule.Holders))
 	}
+	owned := make(map[string]crypto.PublicKey, len(keys))
+	ders := make(map[string][]byte, len(keys))
 	seen := make(map[string]string, len(keys))
 	for _, name := range rule.Holders {
 		key, ok := keys[name]
 		if !ok || key == nil {
-			return fmt.Errorf("%w: holder %q has no key", ErrHolderKey, name)
+			return nil, nil, fmt.Errorf("%w: holder %q has no key", ErrHolderKey, name)
 		}
 		if err := checkHolderKey(key); err != nil {
-			return fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
 		}
 		der, err := x509.MarshalPKIXPublicKey(key)
 		if err != nil {
-			return fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
 		}
 		if other, dup := seen[string(der)]; dup {
-			return fmt.Errorf("%w: holders %q and %q share a key", ErrHolderKey, other, name)
+			return nil, nil, fmt.Errorf("%w: holders %q and %q share a key", ErrHolderKey, other, name)
 		}
 		seen[string(der)] = name
+		// The authority keeps a key parsed from the DER it checked, never the
+		// caller's object, so a later change to the caller's key cannot
+		// change who may approve.
+		own, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+		}
+		if err := checkHolderKey(own); err != nil {
+			return nil, nil, fmt.Errorf("%w: holder %q: %w", ErrHolderKey, name, err)
+		}
+		owned[name], ders[name] = own, der
 	}
-	return nil
+	return owned, ders, nil
 }
 
 func checkHolderKey(key crypto.PublicKey) error {
@@ -422,12 +458,18 @@ func checkHolderKey(key crypto.PublicKey) error {
 			return fmt.Errorf("ed25519 key of %d bytes", len(k))
 		}
 	case *ecdsa.PublicKey:
+		if k == nil {
+			return errors.New("nil ecdsa key")
+		}
 		switch k.Curve {
 		case elliptic.P256(), elliptic.P384(), elliptic.P521():
 		default:
 			return errors.New("ecdsa key on an unsupported curve")
 		}
 	case *rsa.PublicKey:
+		if k == nil {
+			return errors.New("nil rsa key")
+		}
 		if k.N == nil || k.N.BitLen() < minRSABits {
 			return fmt.Errorf("rsa key below %d bits", minRSABits)
 		}
@@ -452,23 +494,42 @@ func verifyApproval(key crypto.PublicKey, msg, sig []byte) bool {
 }
 
 func publicKeyAlgorithm(pub crypto.PublicKey) (string, error) {
-	switch pub.(type) {
+	switch k := pub.(type) {
 	case *rsa.PublicKey:
-		return x509.RSA.String(), nil
+		if k != nil {
+			return x509.RSA.String(), nil
+		}
 	case *ecdsa.PublicKey:
-		return x509.ECDSA.String(), nil
+		if k != nil {
+			return x509.ECDSA.String(), nil
+		}
 	case ed25519.PublicKey:
-		return x509.Ed25519.String(), nil
+		if len(k) == ed25519.PublicKeySize {
+			return x509.Ed25519.String(), nil
+		}
+	case *quantum.MLDSAPublicKey:
+		// ML-DSA has no go-frost threshold scheme: a whole key under a
+		// quorum is its only custody path.
+		if k != nil {
+			if _, err := k.MLDSA(); err == nil {
+				return k.Algorithm, nil
+			}
+		}
+	default:
+		return "", fmt.Errorf("unsupported key type %T", pub)
 	}
-	return "", fmt.Errorf("unsupported key type %T", pub)
+	return "", fmt.Errorf("nil or malformed %T key", pub)
 }
 
-func cloneKeys(keys map[string]crypto.PublicKey) map[string]crypto.PublicKey {
-	out := make(map[string]crypto.PublicKey, len(keys))
-	for k, v := range keys {
-		out[k] = v
+// samePublicKey reports whether a and b are the same key. a must have
+// passed publicKeyAlgorithm, so it is not a typed nil.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	if x, ok := a.(*quantum.MLDSAPublicKey); ok {
+		y, ok := b.(*quantum.MLDSAPublicKey)
+		return ok && y != nil && x.Algorithm == y.Algorithm && bytes.Equal(x.Key, y.Key)
 	}
-	return out
+	k, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && k.Equal(b)
 }
 
 func appendField(b, f []byte) []byte {

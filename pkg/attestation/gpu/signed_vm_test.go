@@ -14,6 +14,7 @@
 package gpu
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -24,6 +25,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"testing"
@@ -181,8 +183,9 @@ func (r vmVendorRoots) CertificatesByPurpose(p truststore.CertPurpose) ([]*x509.
 
 // vmVerifier is the Options.VerifyVMReport of a verifier that checks the VM
 // report with vmevidence.Verifier against the store's vm-vendor roots, over
-// the verifier's own nonce and the VM's certificate chain. It counts calls.
-func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, nonce [NonceSize]byte, asked *int) func(VMReport) error {
+// the 64-byte report data the verifier expects (boundReportData of its own nonce
+// and the GPU report) and the VM's certificate chain. It counts calls.
+func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, reportData [2 * NonceSize]byte, asked *int) func(VMReport) error {
 	t.Helper()
 	v, err := vmevidence.NewVerifier(roots)
 	if err != nil {
@@ -190,8 +193,45 @@ func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, nonce [NonceS
 	}
 	return func(vm VMReport) error {
 		*asked++
-		_, err := v.Verify(context.Background(), enclave.Evidence{Format: vm.Format, Data: vm.Data}, chain, nonce[:])
+		_, err := v.Verify(context.Background(), enclave.Evidence{Format: vm.Format, Data: vm.Data}, chain, reportData[:])
 		return err
+	}
+}
+
+// recordedEvidenceDigest is the evidence digest of the recorded H100 report
+// and chain under the encoding the package documentation defines, computed
+// independently of this package: a guest implementing the documented
+// encoding produces these bytes (#3133).
+const recordedEvidenceDigest = "f013e386d160c95c74880ffac902bd556fa541cc14b466e9f3a12be84b77136a"
+
+// recordedReportData is the 64-byte report data a guest binding the recorded
+// H100 report under nonce asks its platform to attest over: nonce followed
+// by recordedEvidenceDigest, built from the fixed vector and not by the
+// implementation under test. It first asserts the implementation computes
+// the fixed digest for the recording.
+func recordedReportData(t *testing.T, nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
+	t.Helper()
+	want, err := hex.DecodeString(recordedEvidenceDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evidenceDigest(ev); !bytes.Equal(got[:], want) {
+		t.Fatalf("evidence digest of the recorded H100 report = %x, want %s", got, recordedEvidenceDigest)
+	}
+	var rd [2 * NonceSize]byte
+	copy(rd[:NonceSize], nonce[:])
+	copy(rd[NonceSize:], want)
+	return rd
+}
+
+// TestEvidenceDigest_RecordedH100MatchesFixedVector pins the report-data
+// encoding to a fixed vector: a changed domain label, length encoding or
+// field order fails here, not only in a guest built independently (#3133).
+func TestEvidenceDigest_RecordedH100MatchesFixedVector(t *testing.T) {
+	ev, nonce, _ := recorded(t)
+	want := recordedReportData(t, nonce, ev)
+	if got := boundReportData(nonce, ev); got != want {
+		t.Fatalf("report data = %x, want %x", got, want)
 	}
 }
 
@@ -199,8 +239,9 @@ func TestVerify_RecordedH100ReportBoundToSignedSNPReportYieldsConfidentialClaims
 	ev, nonce, roots := recorded(t)
 	vm := newSNPVM(t)
 	asked := 0
-	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, nonce, &asked)
-	claims, err := Verify(ev, vm.report(t, nonce[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
+	rd := recordedReportData(t, nonce, ev)
+	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, rd, &asked)
+	claims, err := Verify(ev, vm.report(t, rd[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
@@ -220,21 +261,22 @@ func TestVerify_RefusesRecordedH100ReportBoundToUnverifiableSNPReport(t *testing
 	vm := newSNPVM(t)
 	other := newSNPVM(t)
 	chain := [][]byte{vm.vcek.Raw, vm.ask.Raw}
-	forged := vm.report(t, nonce[:])
+	rd := recordedReportData(t, nonce, ev)
+	forged := vm.report(t, rd[:])
 	forged.Data[tsnpOffMeasurement] ^= 0xFF // a signed byte, after signing
 	cases := map[string]struct {
 		roots  vmVendorRoots
 		report VMReport
 	}{
-		"VM report under a root the store lacks": {vmVendorRoots{other.ark}, vm.report(t, nonce[:])},
-		"no vm-vendor root":                      {nil, vm.report(t, nonce[:])},
+		"VM report under a root the store lacks": {vmVendorRoots{other.ark}, vm.report(t, rd[:])},
+		"no vm-vendor root":                      {nil, vm.report(t, rd[:])},
 		"VM report changed after signing":        {vmVendorRoots{vm.ark}, forged},
-		"VM report signed by another VCEK":       {vmVendorRoots{vm.ark}, other.report(t, nonce[:])},
+		"VM report signed by another VCEK":       {vmVendorRoots{vm.ark}, other.report(t, rd[:])},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			asked := 0
-			verify := vmVerifier(t, tc.roots, chain, nonce, &asked)
+			verify := vmVerifier(t, tc.roots, chain, rd, &asked)
 			claims, err := Verify(ev, tc.report, Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
 			if !errors.Is(err, ErrVMReport) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want ErrVMReport and no claims", claims, err)
@@ -252,14 +294,59 @@ func TestVerify_RefusesRecordedH100ReportUnboundToSignedSNPReport(t *testing.T) 
 	other := nonce
 	other[0] ^= 0xFF
 	asked := 0
-	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, other, &asked)
+	otherRD := recordedReportData(t, other, ev)
+	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, otherRD, &asked)
 	// The SNP report is genuine and over the verifier's nonce, but the GPU
 	// report carries the recorded nonce: the two are not bound.
-	claims, err := Verify(ev, vm.report(t, other[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
+	claims, err := Verify(ev, vm.report(t, otherRD[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
 	if !errors.Is(err, ErrUnbound) || claims != nil {
 		t.Fatalf("Verify = %v, %v; want ErrUnbound and no claims", claims, err)
 	}
 	if asked != 0 {
 		t.Fatalf("VM verifier asked %d times about an unbound report, want 0", asked)
+	}
+}
+
+// TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport shows a signed
+// SNP report binds the one GPU report its guest asked for, not the shared
+// challenge: a second GPU report, genuinely signed by another device for the
+// same nonce, does not inherit the binding, in either direction.
+func TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport(t *testing.T) {
+	h100, nonce, nvidiaRoots := recorded(t)
+	device := newChain(t)
+	req := request(nonce)
+	substitute := Evidence{Request: req, Response: response(t, device.leafKey, req, testBlocks(), nil), CertChain: device.certs}
+	vm := newSNPVM(t)
+	chain := [][]byte{vm.vcek.Raw, vm.ask.Raw}
+
+	// The substitute is genuine: bound to a signed SNP report of its own, it
+	// verifies.
+	asked := 0
+	ownRD := boundReportData(nonce, substitute)
+	verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, ownRD, &asked)
+	if _, err := Verify(substitute, vm.report(t, ownRD[:]), Options{Roots: device.roots, Nonce: nonce, VerifyVMReport: verify}); err != nil || asked != 1 {
+		t.Fatalf("substitute bound to its own SNP report: %v (asked %d), want verified", err, asked)
+	}
+
+	cases := map[string]struct {
+		bound, presented Evidence
+		roots            *x509.CertPool
+	}{
+		"other device's report under the H100's SNP report": {bound: h100, presented: substitute, roots: device.roots},
+		"H100 report under the other device's SNP report":   {bound: substitute, presented: h100, roots: nvidiaRoots},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rd := boundReportData(nonce, tc.bound)
+			asked := 0
+			verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, rd, &asked)
+			claims, err := Verify(tc.presented, vm.report(t, rd[:]), Options{Roots: tc.roots, Nonce: nonce, VerifyVMReport: verify})
+			if !errors.Is(err, ErrUnbound) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want ErrUnbound and no claims", claims, err)
+			}
+			if asked != 0 {
+				t.Fatalf("VM verifier asked %d times about a substituted GPU report, want 0", asked)
+			}
+		})
 	}
 }

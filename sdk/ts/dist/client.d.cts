@@ -26,31 +26,7 @@ import { UsersClient } from './clients/users.cjs';
  * HTTP core (base URL, token provider, injectable fetch) composing every
  * domain client.
  */
-export declare class XkmsClient {
-    readonly http: HttpCore;
-    readonly authPaths: AuthPaths;
-    readonly health: HealthClient;
-    readonly capabilities: CapabilitiesClient;
-    readonly auth: AuthClient;
-    readonly backends: BackendsClient;
-    readonly keys: KeysClient;
-    readonly certs: CertsClient;
-    readonly seal: SealClient;
-    readonly frost: FrostClient;
-    readonly pin: PinClient;
-    readonly piv: PivClient;
-    readonly ca: CaClient;
-    readonly tenants: TenantsClient;
-    readonly passwords: PasswordsClient;
-    readonly oidcCredentials: OidcCredentialClient;
-    readonly signingKeys: SigningKeyClient;
-    readonly attestation: AttestationAppraisalClient;
-    readonly platform: PlatformClient;
-    readonly tpmPolicies: TpmPolicyClient;
-    readonly credentials: CredentialsClient;
-    readonly users: UsersClient;
-    readonly ssh: SshClient;
-    constructor(config: XkmsClientConfig);
-}
+export declare const XkmsClient: typeof import("./client.js", { with: { 'resolution-mode': 'import' } }).XkmsClient;
+export type XkmsClient = import("./client.js", { with: { 'resolution-mode': 'import' } }).XkmsClient;
 /** createClient constructs an XkmsClient from a config. */
 export declare function createClient(config: XkmsClientConfig): XkmsClient;

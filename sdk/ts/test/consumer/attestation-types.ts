@@ -7,6 +7,7 @@
 import type {
   AppraiseAttestationQuoteRequest,
   AttestationResult,
+  AttestationRootClass,
   EndorsementKind,
   MeasurementLogEntry,
   PutAttestationEndorsementRequest,
@@ -84,6 +85,45 @@ export const measuredLaunch: AppraiseAttestationQuoteRequest = {
   ],
 };
 
+/** The replay reads only the quoted bank: a launch log travels with it. */
+// @ts-expect-error a request carrying a launch log carries its pcr_bank
+export const launchLogWithoutBank: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '16': 'AA==' },
+  reference_values: 'golden',
+  launch_log: measuredLaunch.launch_log ?? [],
+};
+
+/** A quote without a launch log needs no bank. */
+export const plainQuote: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '0': 'AA==' },
+  reference_values: 'golden',
+};
+
+/** A quote with the EK certificate tied to its attestation key. */
+export const quoteWithEK: AppraiseAttestationQuoteRequest = {
+  ak_certificate_pem: 'LS0t',
+  ek_certificate_pem: 'LS0t',
+  quote: '/1RDRw==',
+  signature: 'AAE=',
+  nonce: 'bm9uY2U=',
+  pcrs: { '0': 'AA==' },
+  reference_values: 'golden',
+};
+
+export const rootClasses: AttestationRootClass[] = ['virtual', 'platform-rooted', 'hardware-rooted'];
+
+/** The root class is one of the three: any other string fails the check. */
+// @ts-expect-error a root class outside the three is not on the wire
+export const unknownRootClass: AttestationRootClass = 'firmware-rooted';
+
 /** A launch always extends a measurement: null is an anchor's alone. */
 // @ts-expect-error a launch entry's measurement is a base64 string, never null
 export const launchWithoutMeasurement: MeasurementLogEntry = {
@@ -140,8 +180,16 @@ export const signedResult: AttestationResult = {
   trust_anchor: 'tpm-vendor',
   boot_state: 'verified',
   key_origin: 'generated',
+  root_class: 'hardware-rooted',
+  firmware_stages: [
+    { stage: 'boot-rom', class: 'absent' },
+    { stage: 'trusted-firmware', class: 'measured', register: 0, position: 0, algorithm: 'sha256', digest: 'AQ==' },
+  ],
+  boot_stages: [{ class: 'unlisted', register: 4 }],
   appraised_at: '2026-01-01T00:00:00Z',
   results: ['eyJhbGciOiJFUzI1NiJ9.e30.sig'],
 };
+
+export const firstPosition: number | undefined = signedResult.firmware_stages?.[1]?.position;
 
 export const firstResult: string | undefined = signedResult.results?.[0];

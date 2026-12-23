@@ -1,4 +1,4 @@
-import { type ITheme } from '@xterm/xterm';
+import type { ITheme } from '@xterm/xterm';
 /** Connection details for SSHConsoleClient.open. */
 export interface ConsoleConnection {
     /** Full WebSocket URL including any one-time token query, e.g.
