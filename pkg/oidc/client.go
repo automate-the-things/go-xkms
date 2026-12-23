@@ -31,6 +31,8 @@ import (
 	"unicode"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 const (
@@ -285,7 +287,7 @@ func (c *Client) doDPoPTokenRequest(ctx context.Context, data url.Values, encodi
 			Nonce:      nonce,
 		})
 		if err != nil {
-			return nil, ErrDPoPInvalidProof
+			return nil, &errs.Joined{Lead: ErrDPoPInvalidProof, Cause: err}
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint,
@@ -702,7 +704,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken string) (*UserInfo, e
 			Nonce:       nonce,
 		})
 		if proofErr != nil {
-			return nil, ErrUserInfoFailed
+			return nil, &errs.Joined{Lead: ErrUserInfoFailed, Cause: proofErr}
 		}
 		req.Header.Set("DPoP", proof)
 	} else {
