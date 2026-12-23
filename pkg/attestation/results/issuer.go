@@ -159,6 +159,12 @@ func NewIssuer(name string, key crypto.Signer, sig cryptoagility.Name, opts ...I
 // A key that does not fit alg (an Ed25519 key under ES256) fails both
 // attempts.
 func signToken(key crypto.Signer, alg jose.SignatureAlgorithm, payload []byte) (string, error) {
+	return signTyped(key, alg, MediaType, payload)
+}
+
+// signTyped is signToken with the JWS type typ: MediaType for a layer
+// result, EARMediaType for an EAR.
+func signTyped(key crypto.Signer, alg jose.SignatureAlgorithm, typ string, payload []byte) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		pub := key.Public()
@@ -168,7 +174,7 @@ func signToken(key crypto.Signer, alg jose.SignatureAlgorithm, payload []byte) (
 		}
 		signer, err := jose.NewSigner(
 			jose.SigningKey{Algorithm: alg, Key: cryptosigner.Opaque(key)},
-			(&jose.SignerOptions{}).WithType(MediaType).WithHeader(headerKeyID, kid),
+			(&jose.SignerOptions{}).WithType(jose.ContentType(typ)).WithHeader(headerKeyID, kid),
 		)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
@@ -366,11 +372,20 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 // is checked against each key in turn; a present but empty kid is
 // ErrInvalidResult. A key whose KeyID fails is reported when no key matches.
 func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time) (*Result, error) {
+	return verifyWithKeys(token, keys, sig, MediaType, func(obj *jose.JSONWebSignature, pub crypto.PublicKey) (*Result, error) {
+		return verifyResult(obj, pub, now)
+	})
+}
+
+// verifyWithKeys parses token as a compact JWS of type typ under sig and
+// checks it with check under the one of keys its "kid" header names, as
+// VerifyWithKeys describes; VerifyEAR shares it.
+func verifyWithKeys[T any](token string, keys []crypto.PublicKey, sig cryptoagility.Name, typ string, check func(*jose.JSONWebSignature, crypto.PublicKey) (*T, error)) (*T, error) {
 	alg, err := joseAlgorithm(sig)
 	if err != nil {
 		return nil, err
 	}
-	obj, err := parseResult(token, alg)
+	obj, err := parseTyped(token, alg, typ)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +404,7 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 		}
 		lastErr := fmt.Errorf("%w: %w", ErrInvalidResult, ErrUnknownKey)
 		for _, pub := range keys {
-			r, err := verifyResult(obj, pub, now)
+			r, err := check(obj, pub)
 			if err == nil {
 				return r, nil
 			}
@@ -405,7 +420,7 @@ func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Nam
 			continue
 		}
 		if id == kid {
-			return verifyResult(obj, pub, now)
+			return check(obj, pub)
 		}
 	}
 	if keyErr != nil {
@@ -439,12 +454,18 @@ func hasProtectedKeyID(token string) (bool, error) {
 // parseResult parses token as a compact JWS of one signature under alg and
 // of type MediaType.
 func parseResult(token string, alg jose.SignatureAlgorithm) (*jose.JSONWebSignature, error) {
+	return parseTyped(token, alg, MediaType)
+}
+
+// parseTyped parses token as a compact JWS of one signature under alg and
+// of type typ.
+func parseTyped(token string, alg jose.SignatureAlgorithm, typ string) (*jose.JSONWebSignature, error) {
 	obj, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
 	}
-	if len(obj.Signatures) != 1 || obj.Signatures[0].Protected.ExtraHeaders[jose.HeaderType] != MediaType {
-		return nil, fmt.Errorf("%w: not of type %s", ErrInvalidResult, MediaType)
+	if len(obj.Signatures) != 1 || obj.Signatures[0].Protected.ExtraHeaders[jose.HeaderType] != typ {
+		return nil, fmt.Errorf("%w: not of type %s", ErrInvalidResult, typ)
 	}
 	return obj, nil
 }
