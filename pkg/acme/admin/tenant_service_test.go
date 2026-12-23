@@ -52,7 +52,7 @@ import (
 func TestNewTenantAwareAdminService(t *testing.T) {
 	logger := slog.Default()
 
-	service, err := NewTenantAwareAdminService(nil, nil, nil, logger, "1.0.0")
+	service, err := NewTenantAwareAdminService(nil, nil, nil, logger, "1.0.0", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, service)
@@ -73,7 +73,7 @@ func TestNewTenantAwareAdminService_NonTenantAwareFactorySucceeds(t *testing.T) 
 	factory, err := acmeobjstore.NewFactoryFromKVStore(kv) // plain storage.Factory, not tenant-aware
 	require.NoError(t, err)
 
-	service, err := NewTenantAwareAdminService(nil, factory, nil, logger, "1.0.0")
+	service, err := NewTenantAwareAdminService(nil, factory, nil, logger, "1.0.0", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, service)
@@ -94,7 +94,7 @@ func TestNewTenantAwareAdminService_TenantDAOFailure(t *testing.T) {
 
 	logger := slog.Default()
 
-	service, err := NewTenantAwareAdminService(nil, factory, nil, logger, "1.0.0")
+	service, err := NewTenantAwareAdminService(nil, factory, nil, logger, "1.0.0", nil)
 
 	require.Nil(t, service)
 	require.Error(t, err)
