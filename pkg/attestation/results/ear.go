@@ -270,7 +270,7 @@ func xkmsVersion(bi *debug.BuildInfo) string {
 
 // VerifyEAR checks token as VerifyWithKeys does, as an EAR: of type
 // EARMediaType, with a kid, the EAR profile, an iat after 1970, an exp after
-// the iat, a verifier id, the issuer and tenant want names, at least one submodule and, in each, the nonce and ueid
+// the iat, a verifier id, the issuer and tenant want names, the EARSubmodDICE submodule and, in every submodule, the nonce and ueid
 // want names, an affirming instance-identity claim when want names a ueid, a
 // status that is its vector's worst claim, and a crypto tier the Verifier
 // knows exactly when it makes a hardware claim. A want without
@@ -323,8 +323,8 @@ func verifyEAR(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time, 
 	if ear.Tenant != want.Tenant {
 		return nil, fmt.Errorf("%w: tenant %q is not %q", ErrInvalidResult, ear.Tenant, want.Tenant)
 	}
-	if len(ear.Submods) == 0 {
-		return nil, fmt.Errorf("%w: no submodule", ErrInvalidResult)
+	if _, ok := ear.Submods[EARSubmodDICE]; !ok {
+		return nil, fmt.Errorf("%w: no %q submodule", ErrInvalidResult, EARSubmodDICE)
 	}
 	for name, a := range ear.Submods {
 		if err := a.verify(want); err != nil {

@@ -291,7 +291,10 @@ func TestVerifyEAR_Refusals(t *testing.T) {
 		{"another tenant", func(e *EAR) { e.Tenant = "globex" }, "tenant"},
 		{"no issuer", func(e *EAR) { e.Issuer = "" }, "issuer"},
 		{"another issuer", func(e *EAR) { e.Issuer = "other-verifier" }, "issuer"},
-		{"no submodule", func(e *EAR) { e.Submods = nil }, "no submodule"},
+		{"no submodule", func(e *EAR) { e.Submods = nil }, `no "dice" submodule`},
+		{"no dice submodule", func(e *EAR) {
+			e.Submods = map[string]EARAppraisal{"other": e.Submods[EARSubmodDICE]}
+		}, `no "dice" submodule`},
 		{"no issue time", func(e *EAR) { e.IssuedAt = 0 }, "no issue time"},
 		{"negative issue time", func(e *EAR) { e.IssuedAt = -1 }, "no issue time"},
 		{"expiry at the issue time", func(e *EAR) { e.ExpiresAt = e.IssuedAt }, "not after its issue time"},
