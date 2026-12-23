@@ -162,6 +162,36 @@ func TestRotateDueKeys_LimitedTickDoesNotStarveOverdueKeys(t *testing.T) {
 	assert.Equal(t, uint32(2), currentVersion(t, svc, last))
 }
 
+// A key rotated by hand with no policy has no bookkeeping, so its counters
+// stay at version 0. A policy installed afterwards, already due, keeps its
+// own first due date: the tick does not take version 2 for an unfinished
+// rotation and move the schedule an interval past that version's creation
+// (#3266).
+func TestRotateDueKeys_ReconciliationKeepsAnInstalledSchedule(t *testing.T) {
+	svc, _ := policyKVService(t)
+	_, err := svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+	store, err := svc.requirePolicyStore()
+	require.NoError(t, err)
+	rec, _, err := store.Load(context.Background(), "", "software", "aead")
+	require.NoError(t, err)
+	require.Zero(t, rec.Usage.Version, "the manual rotation had nothing to reconcile")
+
+	due := time.Now().Add(-time.Minute)
+	_, err = svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 30 * 24 * 3600, NextRotation: due.Unix(), AutoRotate: true}})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), rotationOf(t, svc, "aead").ScheduledVersion)
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aead"}, rotated, "the requested due date holds")
+	assert.Equal(t, []uint32{1, 2, 3}, versionsOf(t, svc, "aead"))
+	r := rotationOf(t, svc, "aead")
+	assert.Equal(t, uint32(3), r.ScheduledVersion)
+	assert.Greater(t, r.NextRotation, time.Now().Add(29*24*time.Hour).Unix(), "the rotation moved the schedule on")
+}
+
 // Two nodes over one store both find a key due. The rotation of one holds
 // the key's claim while the other tries: the other's attempt is refused,
 // which is not an error, and the key gains one version. A tick of either

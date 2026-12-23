@@ -588,7 +588,7 @@ func (s *XKMSService) meterKeyUseLocked(ctx context.Context, k *versionedKey, op
 			// keyRotated did not reconcile: its schedule moves on here. A key
 			// never used before (counted 0) is reconciled too once it is past
 			// version 1, from when that version was created.
-			rotationReconciled(rec, versionCreatedAt(k, now))
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
 		}
 		// The uses that cross the key's rotate-on-limit threshold mark it
 		// due in this same guarded write; the scheduler rotates it on its
