@@ -351,14 +351,14 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:652`, `:772`,
-  `:851`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:862`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:664`, `:784`,
+  `:863`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:874`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1020`,
-  `:1029`, `:1042`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1054`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1032`,
+  `:1041`, `:1054`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1066`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -404,7 +404,7 @@ v0.49.0-alpha, which predates the move).
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
   (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:424`). A server with no
+  (`pkg/api/apierrors/tables.go:425`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like

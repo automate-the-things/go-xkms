@@ -36,9 +36,10 @@ The store is xkey's truststore, moved with its history to
   `removed` rather than erasing it, so a root an operator removed is not
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
-  recorded `config_seeded` (`entity.go`); adopting a root already held does so
-  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:277`),
-  which ends with `ErrConfigSeedConflict` instead of spinning. Both fields are
+  recorded `config_seeded` (`entity.go`); the seed commits all its records in
+  one guarded batch against the records it read (`SeedConfig`), retried a
+  bounded number of times, ending with `ErrConfigSeedConflict` instead of
+  spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
 - **Verbs**: list, get, import, quarantine and remove, served by
   `XKMSService` (`pkg/xkms/servicer_trust_roots.go`) on every transport. See
@@ -116,8 +117,52 @@ Not readers of this store:
   file truststore from the CA's own `trust-anchors` configuration.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them. A root removed from the store is a tombstone it no longer
-lists, so only quarantine withdraws an endorsement.
+only withdraws them (`platformRootSnapshot` in `dao_store.go`, read through
+`rootsnapshot.Read`). The appraiser
+judges only by a store that reads its quarantine, removals and list positions
+as one snapshot; a store that answers them apart fails the appraisal, since a
+root moving between quarantine and removal on every read would be missed by
+each pair of reads. A root is withdrawn when:
+
+- the `tpm-manufacturer` list drops it; only a
+  newer list of that purpose restores it. A list of another purpose (for
+  example `image-signer`) neither withdraws nor restores a root for this
+  judgement: an authority's list speaks for its own purpose;
+- it is quarantined (a `synced` record or a root of the quarantine list),
+  whatever list carries it: a list grant never lifts a quarantine, only the
+  operator does;
+- it is removed (a tombstone) or dropped by the quarantine list, and the
+  current `tpm-manufacturer` list does not carry it.
+
+A quarantine is never refused: it withdraws the root by its fingerprint from
+every purpose, the roots a held list of any purpose carries included, so the
+list's grant does not keep a quarantined root anchoring. The removal of a
+quarantined root a held list of any purpose carries is refused (a failed
+precondition, `errRootListManaged`): its tombstone would not withdraw a root
+a list carries, so the removal would lift the quarantine and give the list's
+grant back. The
+snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
+only, the lists its withdrawals are judged by.
+
+The snapshot reads the lists again after the individual records and repeats
+the whole read when a list was applied in between, so an older list is never
+paired with a newer removal. A held list one of whose roots no longer parses
+cannot be replaced (storage-read error), and the quarantine read fails when a
+quarantined record's certificate no longer parses.
+
+`RemovedFingerprints` stays store-wide: it reports every signed list's
+withdrawals, whatever the purpose, and the tombstones of roots the
+`tpm-manufacturer` list does not carry, so a caller holding its own copy of a
+root learns it was withdrawn. A list of another purpose carrying a removed
+root never hides its tombstone: that list speaks for its own purpose only.
+Each service the composed stores are wired into appraises against its own
+trust-root store.
+
+An appraisal with no store wired fails with store-unavailable rather than
+reading no withdrawals; once a composed appraiser is served, it reads only the
+service's store and never falls back to the store first composed. Writes to the store (add, reclassify, remove, seed,
+list apply) hold one store-wide write guard, so an ownership check and a
+racing list apply cannot interleave.
 
 The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
