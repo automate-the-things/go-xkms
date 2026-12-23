@@ -41,7 +41,7 @@ type walkTree struct {
 func newWalkTree(t *testing.T) *walkTree {
 	t.Helper()
 	n := newTestNet(t, "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5", "127.0.0.6",
-		"127.0.0.7", "127.0.0.8", "127.0.0.9", "127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13")
+		"127.0.0.7", "127.0.0.8", "127.0.0.9", "127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13", "127.0.0.14")
 	n.serve("127.0.0.2", newTestZone(t, ".",
 		"example. 3600 IN NS ns.example.",
 		"ns.example. 3600 IN A 127.0.0.3",
@@ -69,12 +69,16 @@ func newWalkTree(t *testing.T) *walkTree {
 		// deep.'s server name has no glue and reaches its address
 		// through five CNAME records, for A and again for AAAA.
 		"deep. 3600 IN NS ns.redir.example.",
+		// hop. and mid.hop. are served by multi.'s server, which refers a
+		// name under low.mid.hop. straight to low.mid.hop.
+		"hop. 3600 IN NS ns.multi.",
 	))
 	n.serve("127.0.0.3", newTestZone(t, "example.",
 		"example. 3600 IN NS ns.example.",
 		"ns.example. 3600 IN A 127.0.0.3",
 		"sub.example. 3600 IN NS ns.sub.example.",
 		"ns.sub.example. 3600 IN A 127.0.0.4",
+		"sub.example. 3600 IN DS 60485 8 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
 		"trunc.example. 3600 IN NS ns.trunc.example.",
 		"ns.trunc.example. 3600 IN A 127.0.0.10",
 		// The glue for ns.other. is outside example.'s name space and
@@ -123,6 +127,25 @@ func newWalkTree(t *testing.T) *walkTree {
 			"ns.multi. 3600 IN A 127.0.0.12",
 			"www.multi. 3600 IN A 192.0.2.12",
 			"inner.multi. 3600 IN NS ns.multi.",
+			"inner.multi. 3600 IN DS 60485 8 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+			// inner2.multi.'s server name is in inner2.multi. and only
+			// this zone's glue gives its address.
+			"inner2.multi. 3600 IN NS ns.inner2.multi.",
+			"ns.inner2.multi. 3600 IN A 127.0.0.12",
+		),
+		newTestZone(t, "inner2.multi.",
+			"inner2.multi. 3600 IN NS ns.inner2.multi.",
+			"ns.inner2.multi. 3600 IN A 127.0.0.12",
+			"www.inner2.multi. 3600 IN A 192.0.2.16",
+		),
+		newTestZone(t, "hop.",
+			"hop. 3600 IN NS ns.multi.",
+			"mid.hop. 3600 IN NS ns.multi.",
+		),
+		newTestZone(t, "mid.hop.",
+			"mid.hop. 3600 IN NS ns.multi.",
+			"low.mid.hop. 3600 IN NS ns.low.mid.hop.",
+			"ns.low.mid.hop. 3600 IN A 127.0.0.14",
 		),
 		newTestZone(t, "inner.multi.",
 			"inner.multi. 3600 IN NS ns.multi.",
@@ -136,6 +159,10 @@ func newWalkTree(t *testing.T) *walkTree {
 	n.serve("127.0.0.13", newTestZone(t, "deep.",
 		"deep. 3600 IN NS ns.redir.example.",
 		"www.deep. 3600 IN A 192.0.2.13",
+	))
+	n.serve("127.0.0.14", newTestZone(t, "low.mid.hop.",
+		"low.mid.hop. 3600 IN NS ns.low.mid.hop.",
+		"www.low.mid.hop. 3600 IN A 192.0.2.17",
 	))
 	return tree
 }
@@ -349,6 +376,81 @@ func TestWalkFindsCutInsideOneServer(t *testing.T) {
 	wantAddress(t, res, "192.0.2.15")
 	if res, err = tree.lookup(t, "missing.inner.multi.", dns.TypeA); err != nil || res.rcode != dns.RcodeNameError {
 		t.Fatalf("missing.inner.multi.: %v, want a name error", err)
+	}
+}
+
+// A server that serves a zone and a zone below it refers a name under a third
+// zone straight to that zone; the walk still passes through the middle one.
+func TestWalkFindsCutAboveReferral(t *testing.T) {
+	tree := newWalkTree(t)
+	res, err := tree.lookup(t, "www.low.mid.hop.", dns.TypeA)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	wantAddress(t, res, "192.0.2.17")
+	if got, want := cutZones(res), ". hop. mid.hop. low.mid.hop."; got != want {
+		t.Fatalf("zones walked %q, want %q", got, want)
+	}
+}
+
+// A zone found inside one server is asked through the servers that answered
+// for it: inner2.multi.'s own server name has its address only in the zone
+// above, so a walk that asked only the servers its NS records name could not
+// reach it.
+func TestWalkCutInsideOneServerKeepsItsServers(t *testing.T) {
+	tree := newWalkTree(t)
+	res, err := tree.lookup(t, "www.inner2.multi.", dns.TypeA)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	wantAddress(t, res, "192.0.2.16")
+	if got, want := cutZones(res), ". multi. inner2.multi."; got != want {
+		t.Fatalf("zones walked %q, want %q", got, want)
+	}
+}
+
+// DS records are the parent side's: the answer the delegating zone gives is
+// taken, whether the child zone is on another server or on the same one, and
+// the walk does not pass into the child.
+func TestWalkTakesDSFromParent(t *testing.T) {
+	tree := newWalkTree(t)
+	for _, tc := range []struct{ name, cuts string }{
+		{"sub.example.", ". example."},
+		{"inner.multi.", ". multi."},
+	} {
+		res, err := tree.lookup(t, tc.name, dns.TypeDS)
+		if err != nil {
+			t.Fatalf("%s: lookup: %v", tc.name, err)
+		}
+		if len(res.answer) != 1 || res.answer[0].(*dns.DS).KeyTag != 60485 {
+			t.Fatalf("%s: answer %v, want the parent's DS record", tc.name, res.answer)
+		}
+		if got := cutZones(res); got != tc.cuts {
+			t.Fatalf("%s: zones walked %q, want %q", tc.name, got, tc.cuts)
+		}
+	}
+}
+
+// A referral to the very name whose DS records are asked is not followed:
+// the child zone has none of them. The same referral for a name under it is.
+func TestClassifyRefusesDSReferralToTheNameAsked(t *testing.T) {
+	ns, err := dns.NewRR("sub.example. 3600 IN NS ns.sub.example.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := func(qname string, qtype uint16) *dns.Msg {
+		m := new(dns.Msg)
+		m.SetQuestion(qname, qtype)
+		m.Response = true
+		m.Ns = []dns.RR{ns}
+		return m
+	}
+	if child, err := classify(reply("sub.example.", dns.TypeDS), "example.", "sub.example.", dns.TypeDS); err == nil {
+		t.Fatalf("DS referral to the name asked: child %q, want an error", child)
+	}
+	child, err := classify(reply("www.sub.example.", dns.TypeDS), "example.", "www.sub.example.", dns.TypeDS)
+	if err != nil || child != "sub.example." {
+		t.Fatalf("DS referral above the name asked: child %q, err %v, want sub.example.", child, err)
 	}
 }
 
