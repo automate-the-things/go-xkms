@@ -1032,12 +1032,22 @@ var errRotationNotDue = errors.New("keystore: key rotation not due")
 // key at now: an enabled key whose enabled policy sets auto_rotate and whose
 // next rotation time has passed, unless the scheduler skipped it and its
 // time to be judged again (SkippedUntil) has not come. A policy without
-// auto_rotate, as every
-// policy stored before the scheduler, is never rotated by it.
+// auto_rotate, as every policy stored before the scheduler, is never
+// rotated by it. A key whose whole-key deletion is unresolved is not due
+// either, live claim or not: admission refuses it until the deletion
+// settles or an operator recovers it (deletionUnresolved).
 func rotationDue(rec *keypolicy.Record, now time.Time) bool {
 	r := rec.Rotation
 	return r != nil && r.Enabled && r.AutoRotate && r.NextRotation <= now.Unix() && r.SkippedUntil <= now.Unix() &&
-		rec.EffectiveStatus() == keypolicy.StatusEnabled
+		rec.EffectiveStatus() == keypolicy.StatusEnabled && !deletionUnresolved(rec)
+}
+
+// deletionUnresolved reports whether rec carries the claim of a whole-key
+// deletion, live or expired. The key material may be partly gone, so the
+// key is not used, and the scheduler neither rotates it nor writes the
+// record, which would clear an expired claim and bring the key back.
+func deletionUnresolved(rec *keypolicy.Record) bool {
+	return rec.Deleting && rec.DeletingVersion == 0
 }
 
 // rotationBookkeepingOpen reports whether the bookkeeping of k's last
@@ -1066,6 +1076,11 @@ func (s *XKMSService) settleRotation(ctx context.Context, k *versionedKey, now t
 	rec, err := s.loadPolicyRecord(ctx, k)
 	if err != nil {
 		return nil, false, err
+	}
+	// Checked before the bookkeeping, whose write would clear an expired
+	// deletion claim; rotateKey runs this again under the key's claim.
+	if deletionUnresolved(rec) {
+		return rec, false, nil
 	}
 	if rotationBookkeepingOpen(rec, k) {
 		if err := s.keyRotated(ctx, k); err != nil {

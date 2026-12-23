@@ -217,6 +217,47 @@ func TestRotateDueKeys_DisabledRevokedAndPendingDeletionAreSkipped(t *testing.T)
 	}
 }
 
+
+// A key left by an interrupted whole-key deletion -- its deletion claim
+// expired, the key still enabled -- is neither rotated nor reconciled: the
+// reconciliation's write would clear the claim and bring the key back into
+// use without operator recovery (#3266).
+func TestRotateDueKeys_UnresolvedDeletionIsSkipped(t *testing.T) {
+	svc, kv := policyKVService(t)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(-time.Minute))
+	// A first rotation whose bookkeeping fails leaves the reconciliation
+	// open, which the next tick would otherwise finish first.
+	kv.conflict.Store(true)
+	_, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	kv.conflict.Store(false)
+	require.NoError(t, err)
+	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	require.NoError(t, err)
+	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Deleting, rec.DeletingOwner, rec.DeletingSince = true, "dead-deletion", 1
+		return nil
+	})
+	require.NoError(t, err)
+
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	assert.Empty(t, rotated)
+	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
+	store, err := svc.requirePolicyStore()
+	require.NoError(t, err)
+	rec, _, err := store.Load(context.Background(), "", "software", "aead")
+	require.NoError(t, err)
+	assert.True(t, rec.Deleting, "the deletion claim is kept")
+	assert.Equal(t, "dead-deletion", rec.DeletingOwner)
+	assert.Zero(t, rec.Usage.Version, "the record was not written")
+
+	// Judged again under the claim: a marker written after the listing
+	// still stops the rotation.
+	_, due, err := svc.settleRotation(context.Background(), k, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	assert.False(t, due)
+}
+
 // A rotation whose bookkeeping fails leaves the key overdue; the next tick
 // finishes the bookkeeping and does not rotate the key again.
 func TestRotateDueKeys_BookkeepingFailureDoesNotRotateAgain(t *testing.T) {
