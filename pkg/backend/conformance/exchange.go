@@ -392,7 +392,10 @@ func peerSecret(pub crypto.PublicKey) (peer crypto.PublicKey, secret []byte, err
 			return nil, nil, fmt.Errorf("convert the backend's public key: %w", err)
 		}
 		secret, err := private.ECDH(remote)
-		return &own.PublicKey, secret, err
+		if err != nil {
+			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
+		}
+		return &own.PublicKey, secret, nil
 	case *x25519.PublicKeyStorage:
 		own, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
@@ -403,7 +406,10 @@ func peerSecret(pub crypto.PublicKey) (peer crypto.PublicKey, secret []byte, err
 			return nil, nil, fmt.Errorf("encode the peer key: %w", err)
 		}
 		secret, err := own.ECDH(k.PublicKey())
-		return peer, secret, err
+		if err != nil {
+			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
+		}
+		return peer, secret, nil
 	}
 	return nil, nil, fmt.Errorf("no key agreement with a %T public key", pub)
 }
