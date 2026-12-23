@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // rotateOnLimitService is a scheduler-ready service with an AES-GCM key
@@ -254,4 +255,110 @@ func TestRotateOnLimit_OnSafetyLevelReportsEachRiseOnce(t *testing.T) {
 	svc.SetOnSafetyLevel(nil)
 	_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("pt")})
 	require.Error(t, err, "at the limit")
+}
+
+
+// hookedBackend serves provider in place of its backend's key provider.
+type hookedBackend struct {
+	Backend
+	provider types.KeyProvider
+}
+
+func (b *hookedBackend) KeyProvider() types.KeyProvider { return b.provider }
+
+// hookedProvider runs before, once, as its first encrypter starts to encrypt:
+// inside the backend call, after admission and before the late charge.
+type hookedProvider struct {
+	types.SymmetricKeyProvider
+	before func()
+}
+
+func (p *hookedProvider) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
+	enc, err := p.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedEncrypter{SymmetricEncrypter: enc, p: p}, nil
+}
+
+type hookedEncrypter struct {
+	types.SymmetricEncrypter
+	p *hookedProvider
+}
+
+func (e *hookedEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (*types.EncryptedData, error) {
+	if before := e.p.before; before != nil {
+		e.p.before = nil
+		before()
+	}
+	return e.SymmetricEncrypter.Encrypt(plaintext, opts)
+}
+
+// An unauthenticated mode the backend ignores is charged after the backend
+// ran (meterLate), to the version that encrypted. A rotation that lands
+// between the encryption and that charge refuses the call with a
+// *KeyVersionMissingError: the new version's counters stay at zero and it is
+// not marked due for the old version's use.
+func TestRotateOnLimit_LateMeterSparesTheNewVersion(t *testing.T) {
+	svc := rotateOnLimitService(t)
+	_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
+	require.NoError(t, err)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour))
+	blind := installModeBlind(t, svc)
+	p := &hookedProvider{SymmetricKeyProvider: blind}
+	p.before = func() { rotate(t, svc, "", "aead") }
+	svc.backends["software"] = &hookedBackend{Backend: svc.backends["software"], provider: p}
+
+	_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
+	var missing *KeyVersionMissingError
+	require.True(t, errors.As(err, &missing), "the late charge is refused: %v", err)
+	assert.Equal(t, uint32(1), missing.Version)
+	require.Equal(t, uint32(2), currentVersion(t, svc, "aead"), "the rotation landed")
+
+	rec := policyRecordOf(t, svc, "aead")
+	assert.Equal(t, uint32(2), rec.Usage.Version)
+	assert.Zero(t, rec.Usage.SafetyOperations(), "the new version is not charged")
+	assert.Zero(t, rec.Usage.SafetyBytes())
+	assert.Greater(t, rec.Rotation.NextRotation, time.Now().Unix(), "the new version is not due")
+	assert.Zero(t, rec.Rotation.Deadline)
+
+	// The caller retries, and the retry is charged to the new version.
+	_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), policyRecordOf(t, svc, "aead").Usage.SafetyOperations())
+}
+
+// One use that passes two levels at once reports each, in rising order:
+// 70% to 96% of a bytes limit reports warning and critical, and 70% to
+// 100% reports critical and exceeded too.
+func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
+	svc := rotateOnLimitService(t)
+	var mu sync.Mutex
+	got := map[string][]string{}
+	svc.SetOnSafetyLevel(func(key SafetyKey, level string) {
+		mu.Lock()
+		got[key.KeyID] = append(got[key.KeyID], level)
+		mu.Unlock()
+	})
+	t.Cleanup(func() { svc.SetOnSafetyLevel(nil) })
+
+	for keyID, n := range map[string]int{"aead": 26, "chacha": 30} {
+		_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxBytes: 100})
+		require.NoError(t, err)
+		k, err := svc.resolveKeyIn(context.Background(), "software", keyID)
+		require.NoError(t, err)
+		_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+			rec.Usage.Version = 1
+			rec.Usage.Bytes = rec.Usage.BytesBase + 70
+			return nil
+		})
+		require.NoError(t, err)
+		_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: keyID, Plaintext: make([]byte, n)})
+		require.NoError(t, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical}, got["aead"], "70% -> 96%")
+	assert.Equal(t, []string{keypolicy.LevelWarning, keypolicy.LevelCritical, keypolicy.LevelExceeded}, got["chacha"], "70% -> 100%")
 }

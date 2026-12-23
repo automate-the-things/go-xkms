@@ -1129,9 +1129,13 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	// backend that ignores Mode (Vault Transit, cloud KMS) runs its AEAD
 	// anyway, so an unauthenticated request is refused up front once the
 	// safety limits are exhausted (meterCheck), and when its output carries
-	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
-	// should that charge be refused, the ciphertext is withheld, so no AEAD
-	// ciphertext leaves unmetered.
+	// a nonce or tag it is charged as the AEAD invocation it was (meterLate),
+	// to the version that encrypted; should that charge be refused, the
+	// ciphertext is withheld, so no AEAD ciphertext leaves unmetered. A
+	// rotation that lands between the encryption and the late charge refuses
+	// it with a *KeyVersionMissingError before any counter moves, so the new
+	// version is never charged (nor marked due) for the old one's use; the
+	// caller may retry the encryption.
 	mode := meterNone
 	if aeadKey(k) {
 		mode = meterFull
@@ -1161,7 +1165,7 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, err
 	}
 	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
-		if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, uint64(len(req.Plaintext))); err != nil {
+		if err := s.meterKeyUseAt(ctx, k, keypolicy.OpEncrypt, meterLate, cur.number, uint64(len(req.Plaintext))); err != nil {
 			return nil, err
 		}
 	}
