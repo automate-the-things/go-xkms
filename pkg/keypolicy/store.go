@@ -15,7 +15,6 @@ package keypolicy
 
 import (
 	"context"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -229,7 +228,7 @@ func validRelease(prev, next *Record) error {
 	if next.Policy == nil || next.Policy.Release == nil {
 		return nil
 	}
-	if prev != nil && prev.Policy != nil && reflect.DeepEqual(prev.Policy.Release, next.Policy.Release) &&
+	if prev != nil && prev.Policy != nil && prev.Policy.Release.equal(next.Policy.Release) &&
 		(next.Status == prev.Status || retiring(next.Status)) {
 		return nil
 	}
