@@ -16,6 +16,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -2998,13 +3000,17 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	retired := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
-		if leaf != nil && certSANsMatch(leaf, dnsNames, ipAddrs) {
+		sansMatch := leaf != nil && certSANsMatch(leaf, dnsNames, ipAddrs)
+		if sansMatch && tlsKeyMatchesLeaf(existing) {
 			s.logger.Info("TLS server certificate already exists", "cn", serverCN)
 			return nil
 		}
-		if leaf == nil {
+		switch {
+		case leaf == nil:
 			s.logger.Warn("TLS server certificate exists but carries no leaf to inspect; reissuing", "cn", serverCN)
-		} else {
+		case sansMatch:
+			s.logger.Warn("TLS server certificate exists but its key is another one; reissuing", "cn", serverCN)
+		default:
 			s.logger.Info("TLS server certificate no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", leaf.DNSNames, "want_dns", dnsNames)
 		}
@@ -3049,10 +3055,20 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 			return &ErrTLSCertOp{Operation: "retrieve existing TLS cert from CA certStore", Err: gerr}
 		}
 		if certSANsMatch(existing, dnsNames, ipAddrs) {
-			return s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType)
+			if err := s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType); err != nil {
+				return err
+			}
+			// The certificate is of use only with its key: a start that
+			// ended between issuance and adoption, or a wipe that spared
+			// the certificate alone, leaves it without one.
+			if loads, err := s.tlsServerCertLoads(xkmsCA, serverCN, keystoreType); err != nil || loads {
+				return err
+			}
+			s.logger.Warn("TLS server certificate in the CA certStore has no key or another one; reissuing", "cn", serverCN)
+		} else {
+			s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
+				"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		}
-		s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
-			"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
 			return err
 		}
@@ -3062,7 +3078,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
-	if err := s.adoptTLSServerKey(request.KeyAttributes, keystoreType); err != nil {
+	if _, err := s.adoptTLSServerKey(request.KeyAttributes, keystoreType); err != nil {
 		return err
 	}
 
@@ -3086,18 +3102,70 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 // service keeps that key through a wipe of the data directory and issuance
 // finds it there by name, but the TLS certificate is loaded through the
 // record: without it the server would present its bootstrap certificate for
-// good (go-xkms#3061). A key with a record, and a backend that cannot adopt
-// keys, are left alone.
-func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType types.StoreType) error {
+// good (go-xkms#3061). It reports whether the key has a record now: it has
+// none when the backend cannot adopt keys or the key service holds no such
+// key, and neither is an error.
+func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
 	adopter, ok := s.backends[string(keystoreType)].(types.KeyAdopter)
 	if !ok || attrs == nil {
-		return nil
+		return false, nil
 	}
-	if err := adopter.AdoptKey(s.ctx, attrs); err != nil &&
-		!errors.Is(err, backendpkg.ErrNotSupported) && !errors.Is(err, backendpkg.ErrKeyNotFound) {
-		return &ErrTLSCertOp{Operation: "adopt TLS server key", Err: err}
+	err := adopter.AdoptKey(s.ctx, attrs)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, backendpkg.ErrNotSupported), errors.Is(err, backendpkg.ErrKeyNotFound):
+		return false, nil
+	default:
+		return false, &ErrTLSCertOp{Operation: "adopt TLS server key", Err: err}
 	}
-	return nil
+}
+
+// tlsServerCertLoads reports whether the stored TLS server certificate loads
+// together with its own key, and adopts a key whose record is lost. False
+// means that the key is gone or belongs to another certificate, so only a new
+// certificate helps. A key that has a record and still does not load is an
+// error: the key service may only be out of reach, and a certificate whose
+// key is intact must not be thrown away for that.
+func (s *Server) tlsServerCertLoads(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (bool, error) {
+	cert, err := xkmsCA.TLSCertificate(s.ctx, tlsServerKeyAttributes(serverCN))
+	if err != nil {
+		adopted, adoptErr := s.adoptTLSServerKey(tlsServerKeyAttributes(serverCN), keystoreType)
+		if adoptErr != nil || !adopted {
+			return false, adoptErr
+		}
+		if cert, err = xkmsCA.TLSCertificate(s.ctx, tlsServerKeyAttributes(serverCN)); err != nil {
+			return false, &ErrTLSCertOp{Operation: "load TLS server certificate with its key", Err: err}
+		}
+	}
+	return tlsKeyMatchesLeaf(cert), nil
+}
+
+// tlsServerKeyAttributes names the key of the TLS server certificate the way
+// the CA does when it issues for a request without key attributes, as
+// ensureTLSServerCert's is. A software key is stored under all of them, so a
+// lookup by name alone does not find it.
+func tlsServerKeyAttributes(serverCN string) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:            serverCN,
+		KeyAlgorithm:  x509.ECDSA,
+		StoreType:     types.StoreSoftware,
+		KeyType:       types.KeyTypeTLS,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		Hash:          crypto.SHA256,
+	}
+}
+
+// tlsKeyMatchesLeaf reports whether the private key of cert is the one its
+// presented certificate was issued for.
+func tlsKeyMatchesLeaf(cert tls.Certificate) bool {
+	leaf := tlsLeaf(cert)
+	signer, ok := cert.PrivateKey.(crypto.Signer)
+	if leaf == nil || !ok {
+		return false
+	}
+	pub, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && pub.Equal(signer.Public())
 }
 
 // tlsLeaf returns the certificate a TLS server would actually present: the
