@@ -230,7 +230,7 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 - Regression guard: `testutil.PolicyFingerprint`
   (`pkg/testutil/certpolicy.go:148`) reduces a certificate to its policy
   fields, and the `TestCertificatePolicy_*` suites
-  (`pkg/ca/certpolicy_test.go`, `pkg/acme/issuance/certpolicy_test.go`,
+  (`pkg/ca/certpolicy_test.go`,
   `pkg/acme/admin/certpolicy_test.go`) assert every issuance path and
   endpoint lands on the seam, that a profile change reaches each path, that
   a spec without a profile is refused, and that an incomplete `Issuer` is
