@@ -252,6 +252,14 @@ func TestValidatorBogus(t *testing.T) {
 		{"the DS records removed", "does not prove that signed. is an unsigned delegation", ".", "www.signed.", dns.TypeA, func(_ *testing.T, _ *signedTree, z *signedZone) {
 			z.edit = func(_ dns.Question, m *dns.Msg) { m.Answer = dropType(m.Answer, dns.TypeDS) }
 		}},
+		{"the DS records of a wildcard", "the DS records of signed. are expanded from a wildcard", ".", "www.signed.", dns.TypeA, func(_ *testing.T, tr *signedTree, z *signedZone) {
+			z.delegate("*.", dns.SHA256, tr.zones["signed."].keys...)
+			z.edit = func(q dns.Question, m *dns.Msg) {
+				if q.Qtype == dns.TypeDS && q.Name == "signed." {
+					m.Answer = z.signed(z.find("*.", dns.TypeDS), "signed.")
+				}
+			}
+		}},
 		{"an unsigned delegation without its proof", "does not prove that unsigned. is an unsigned delegation", ".", "www.unsigned.", dns.TypeA, func(_ *testing.T, _ *signedTree, z *signedZone) {
 			z.edit = func(_ dns.Question, m *dns.Msg) { m.Ns = nil }
 		}},
