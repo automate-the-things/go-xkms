@@ -33,7 +33,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -297,6 +299,21 @@ func TestCopyKeyRSASizeRefusalIsOneDenial(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
+			// With a policy store a charge is observable: the refused copy
+			// must leave the source's counters untouched (finding 13 of the
+			// Codex round-3 review on #2462).
+			store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+			require.NoError(t, err)
+			svc.SetKeyPolicyStore(store)
+			usage := func() keypolicy.Record {
+				r, found, err := store.Load(context.Background(), "", "pkcs11", "rsa-key")
+				require.NoError(t, err)
+				if !found || r == nil {
+					return keypolicy.Record{}
+				}
+				return *r
+			}
+			before := usage()
 			rec := &audittest.Recorder{}
 			svc.SetKeyUseAuditLogger(rec)
 			requireRSASizeRefusal(t, call(svc), 1024)
@@ -304,6 +321,9 @@ func TestCopyKeyRSASizeRefusalIsOneDenial(t *testing.T) {
 			events := keyUseEvents(rec, "rsa-key")
 			require.Len(t, events, 1, "one event for the refused copy")
 			assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+			after := usage()
+			assert.Equal(t, before.Usage.Uses, after.Usage.Uses, "a refused copy is never charged")
+			assert.Equal(t, before.OperationCounts, after.OperationCounts, "a refused copy counts no operation")
 		})
 	}
 }
