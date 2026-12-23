@@ -27,46 +27,8 @@ This directory contains configuration files and examples for the xkms daemon (`x
 
 ### Production Installation
 
-1. Create the xkms user and group:
-   ```bash
-   sudo useradd --system --no-create-home --shell /bin/false xkms
-   ```
-
-2. Create required directories:
-   ```bash
-   sudo mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms
-   sudo chown xkms:xkms /var/lib/xkms /var/run/xkms
-   sudo chmod 750 /var/lib/xkms /var/run/xkms
-   ```
-
-3. Copy and customize the configuration:
-   ```bash
-   sudo cp configs/xkmsd.yaml.example /etc/xkms/xkmsd.yaml
-   sudo chown xkms:xkms /etc/xkms/xkmsd.yaml
-   sudo chmod 640 /etc/xkms/xkmsd.yaml
-   sudo vi /etc/xkms/xkmsd.yaml  # Customize as needed
-   ```
-
-4. Install the binary:
-   ```bash
-   sudo cp bin/xkmsd /usr/bin/xkmsd
-   sudo chown root:root /usr/bin/xkmsd
-   sudo chmod 755 /usr/bin/xkmsd
-   ```
-
-5. Install and enable the systemd service:
-   ```bash
-   sudo cp configs/xkmsd.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable xkmsd
-   sudo systemctl start xkmsd
-   ```
-
-6. Check the service status:
-   ```bash
-   sudo systemctl status xkmsd
-   sudo journalctl -u xkmsd -f
-   ```
+Follow [One xkmsd on one Linux host](../docs/deployment/single-node.md): `install.sh` installs the binaries, the
+service unit, the `xkms` user and the configuration, and `xkmsd init` initializes the node before its first start.
 
 ## Command Line Options
 
