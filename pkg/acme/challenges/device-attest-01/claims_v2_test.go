@@ -20,8 +20,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
-	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -347,7 +347,13 @@ func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
 	key := newP256Key(t)
 	verifier := acceptingRegistry{provisionedFor(t, key)}
 
+	// The set is a CBOR array inside a well-formed UccsEvidence wrapper, so
+	// what cannot be read is the claims set and not the DER around it.
 	unreadableSet := func(t *testing.T) []byte {
+		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: []byte{0x82, 0x01, 0x02}})
+		require.NoError(t, err)
+		_, err = dice.ParseUccsEvidence(value)
+		require.ErrorIs(t, err, dice.ErrMalformedClaimsSet)
 		template := &x509.Certificate{
 			SerialNumber:       big.NewInt(14),
 			Subject:            pkix.Name{CommonName: "Test DICE Alias"},
@@ -355,7 +361,7 @@ func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
 			NotAfter:           time.Now().Add(time.Hour),
 			SignatureAlgorithm: x509.ECDSAWithSHA256,
 			ExtraExtensions: []pkix.Extension{
-				{Id: dice.OIDUccsEvidence, Value: []byte{0x82, 0x01, 0x02}},
+				{Id: dice.OIDUccsEvidence, Value: value},
 				ueidExtension(t),
 			},
 		}
@@ -396,17 +402,28 @@ func TestVerifyAttestationRefusesAMalformedClaimsSet(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, verified)
 
-	good, err := dice.CreateUccsEvidenceExtension(vectorClaimsSet(t))
+	good, err := dice.MarshalClaimsSet(vectorClaimsSet(t))
 	require.NoError(t, err)
 
-	malformed := map[string][]byte{
-		"not CBOR":                {0xff, 0x00, 0x13},
-		"a truncated claims set":  good.Value[:len(good.Value)/2],
-		"a CBOR array, not a map": {0x82, 0x01, 0x02},
-		"an empty value":          {},
+	// Each malformed CBOR payload travels inside a well-formed UccsEvidence
+	// DER wrapper (a SEQUENCE holding one OCTET STRING), so the wrapper parses
+	// and the refusal is ParseClaimsSet's: the claims set itself is what is
+	// malformed (docs/SPEC.md, dice-verification). The empty OCTET STRING is
+	// the wrapper's own refusal and is asserted as such.
+	cases := []struct {
+		name    string
+		payload []byte
+		want    error
+	}{
+		{"not CBOR", []byte{0xff, 0x00, 0x13}, dice.ErrMalformedClaimsSet},
+		{"a truncated claims set", good[:len(good)/2], dice.ErrMalformedClaimsSet},
+		{"a CBOR array, not a map", []byte{0x82, 0x01, 0x02}, dice.ErrMalformedClaimsSet},
+		{"an empty octet string", []byte{}, dice.ErrMalformedUccsEvidence},
 	}
-	for name, value := range malformed {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: tc.payload})
+			require.NoError(t, err)
 			template := &x509.Certificate{
 				SerialNumber:       big.NewInt(13),
 				Subject:            pkix.Name{CommonName: "Test DICE Alias"},
@@ -422,9 +439,13 @@ func TestVerifyAttestationRefusesAMalformedClaimsSet(t *testing.T) {
 			require.NoError(t, err)
 
 			verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
-			require.Error(t, err, "a claims set that does not decode was accepted")
-			assert.True(t, errors.Is(err, dice.ErrMalformedUccsEvidence) || errors.Is(err, dice.ErrMalformedClaimsSet),
+			require.Error(t, err, "a malformed claims set was accepted")
+			assert.ErrorIs(t, err, tc.want,
 				"the refusal must be pkg/attestation/dice reading the claims set, not another check: %v", err)
+			if tc.want == dice.ErrMalformedClaimsSet {
+				assert.NotErrorIs(t, err, dice.ErrMalformedUccsEvidence,
+					"the DER wrapper is well formed, so the refusal must not be the wrapper's: %v", err)
+			}
 			assert.Nil(t, verified, "a refused attestation must carry no leaf forward")
 		})
 	}
