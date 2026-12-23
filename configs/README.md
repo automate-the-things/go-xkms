@@ -29,6 +29,7 @@ This directory contains configuration files and examples for the xkms daemon (`x
 
 Follow [One xkmsd on one Linux host](../docs/deployment/single-node.md): `install.sh` installs the binaries, the
 service unit, the `xkms` user and the configuration, and `xkmsd init` initializes the node before its first start.
+Releases carry `install.sh`, `xkmsd.service` and `xkmsd-single-node.yaml` from the next release on.
 
 ## Command Line Options
 

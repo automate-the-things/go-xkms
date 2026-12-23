@@ -21,8 +21,8 @@ for f in "xkmsd-$VERSION-linux-$ARCH" "xkmsctl-$VERSION-linux-$ARCH" \
 done
 ```
 
-No release carries `install.sh`, `xkmsd.service` and `xkmsd-single-node.yaml` yet: until one does, leave them out
-of the loop and copy them into `xkms-install` from `configs/` in the source tree of the same version.
+Releases carry `install.sh`, `xkmsd.service` and `xkmsd-single-node.yaml` from the next release on. An older
+release has none of them and cannot be installed with this page.
 
 For the FIPS build, download the two binaries with `-fips` at the end of the name instead.
 
