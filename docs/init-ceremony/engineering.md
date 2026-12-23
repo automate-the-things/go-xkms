@@ -25,7 +25,7 @@
   the browser-path factor that reports itself available. A planned `piv`
   factor with no generator and no `AllowSoftwarePIV` fails the same way
   (`piv.NoGeneratorReason`).
-- First boot is idempotent: `xkmsd run`'s own first boot is a no-op afterwards.
+- First boot is idempotent: `xkmsd`'s own first boot is a no-op afterwards.
 - The node is always closed before `xkmsd init` returns.
 - Holder certificates carry the registered subject only, no SAN, never the
   CSR's names.

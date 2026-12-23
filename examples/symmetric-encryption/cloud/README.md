@@ -326,7 +326,7 @@ resp, err := http.Post(url, "application/octet-stream",
 
 - [Crypto Backends Architecture](../../../docs/crypto-backends/architecture.md)
 - [Key Management User Guide](../../../docs/key-management/user.md)
-- [Threat Model](../../../docs/threat-model.md)
+- [Threat Model](../../../docs/threat-model/architecture.md)
 - [Crypto Backends API](../../../docs/crypto-backends/api.md)
 
 ## License
