@@ -94,9 +94,12 @@ func NewAs(service XKMSServicer, caller *auth.Identity, opts ...transport.Option
 	return t, nil
 }
 
-// callContext binds the transport's caller on ctx when ctx carries no
-// identity of its own.
+// callContext marks ctx as a trusted in-process call, so a key use is audited
+// under auth.LocalServiceSubject when no identity is bound, and binds the
+// transport's caller when ctx carries no identity of its own. The mark grants
+// nothing: the service refuses a call that reaches it with no identity.
 func (t *Transport) callContext(ctx context.Context) context.Context {
+	ctx = auth.WithLocalCaller(ctx)
 	if t.caller == nil || auth.GetIdentity(ctx) != nil {
 		return ctx
 	}

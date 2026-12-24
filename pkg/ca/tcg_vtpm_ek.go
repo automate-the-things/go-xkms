@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -87,7 +88,10 @@ type VTPMHostResultSource interface {
 // VTPMEKIssuerConfig configures a VTPMEKIssuer.
 type VTPMEKIssuerConfig struct {
 	// Signer and Certificate are the endorsement intermediate that signs
-	// vTPM EK certificates.
+	// vTPM EK certificates. Both nil means this CA's own endorsement
+	// intermediate. When set, both must be given and Certificate must carry
+	// the tcg-kp-EKCertificate extended key usage and certify Signer's key:
+	// an ordinary CA never signs an EK certificate.
 	Signer      crypto.Signer
 	Certificate *x509.Certificate
 
@@ -100,10 +104,6 @@ type VTPMEKIssuerConfig struct {
 
 	// Now is the issuer's clock. Nil means time.Now.
 	Now func() time.Time
-
-	// newChallenge builds the credential challenge; tests replace it to
-	// learn the secret a vTPM would recover.
-	newChallenge func(ekPub crypto.PublicKey, activationKeyName []byte) (*tpm2.CredentialChallenge, []byte, error)
 }
 
 // VTPMEKRequest asks for a vTPM EK certificate.
@@ -117,6 +117,12 @@ type VTPMEKRequest struct {
 	// HostEKPublic is the host TPM's endorsement key. Its SubjectPublicKeyInfo
 	// digest names the host in the subject and in the host result lookup.
 	HostEKPublic crypto.PublicKey
+
+	// HostActivationKeyPublic is the marshalled TPMT_PUBLIC of the host TPM
+	// object that answers the host's residency challenge. That challenge
+	// proves the request comes from the host TPM holding HostEKPublic, not
+	// from anyone who knows that public key.
+	HostActivationKeyPublic []byte
 
 	// EKPublic is the vTPM's endorsement key, the key certified.
 	EKPublic crypto.PublicKey
@@ -138,19 +144,29 @@ type VTPMEKRequest struct {
 	TPMSpecRevision int
 }
 
-// VTPMEKChallenge is the residency challenge a vTPM answers with
-// TPM2_ActivateCredential before its EK certificate is issued.
+// VTPMEKChallenge is the pair of residency challenges answered with
+// TPM2_ActivateCredential before a vTPM EK certificate is issued: one to
+// the vTPM EK, one to the host EK.
 type VTPMEKChallenge struct {
-	ChallengeID     string
+	ChallengeID string
+
+	// CredentialBlob and EncryptedSecret are the vTPM's challenge, made
+	// against EKPublic and the vTPM activation key.
 	CredentialBlob  []byte
 	EncryptedSecret []byte
-	ExpiresAt       time.Time
+
+	// HostCredentialBlob and HostEncryptedSecret are the host's challenge,
+	// made against HostEKPublic and the host activation key.
+	HostCredentialBlob  []byte
+	HostEncryptedSecret []byte
+
+	ExpiresAt time.Time
 }
 
 // VTPMEKIssuer issues vTPM EK certificates from the endorsement
 // intermediate. It issues only for a host with a fresh, affirming
-// attestation result, and only after the vTPM proves with
-// TPM2_ActivateCredential that it holds the EK.
+// attestation result, and only after the vTPM and the host TPM each prove
+// with TPM2_ActivateCredential that they hold their EKs.
 type VTPMEKIssuer struct {
 	ca      *CA
 	cfg     VTPMEKIssuerConfig
@@ -159,17 +175,26 @@ type VTPMEKIssuer struct {
 
 // NewVTPMEKIssuer returns an issuer of vTPM EK certificates over ca.
 func (ca *CA) NewVTPMEKIssuer(cfg VTPMEKIssuerConfig) (*VTPMEKIssuer, error) {
-	if cfg.Signer == nil || cfg.Certificate == nil || cfg.HostResults == nil {
-		return nil, ErrVTPMEKNotConfigured
+	if cfg.HostResults == nil {
+		return nil, &errs.Detail{Err: ErrVTPMEKNotConfigured, Detail: "no host result source"}
+	}
+	switch {
+	case cfg.Signer == nil && cfg.Certificate == nil:
+		if ca.config == nil || ca.config.EndorsementIdentity() == nil {
+			return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: ErrEndorsementIssuerNotConfigured}
+		}
+	case cfg.Signer == nil || cfg.Certificate == nil:
+		return nil, &errs.Detail{Err: ErrVTPMEKNotConfigured, Detail: "signer and certificate are given together"}
+	default:
+		if err := checkExternalEndorsementIssuer(cfg.Signer, cfg.Certificate); err != nil {
+			return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: err}
+		}
 	}
 	if cfg.MaxResultAge <= 0 {
 		cfg.MaxResultAge = DefaultVTPMHostResultMaxAge
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
-	}
-	if cfg.newChallenge == nil {
-		cfg.newChallenge = tpm2.NewCredentialChallenge
 	}
 	return &VTPMEKIssuer{ca: ca, cfg: cfg}, nil
 }
@@ -185,8 +210,14 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	if err != nil {
 		return nil, err
 	}
-	now := v.cfg.Now()
-	if err := v.checkHostResult(ctx, req.TenantID, hostDigest, now); err != nil {
+	// From here on only the issuer's own copy is used: the caller may
+	// change its keys or bytes after Begin returns.
+	req, err = snapshotVTPMEKRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	now, err := v.checkHostResult(ctx, req.TenantID, hostDigest)
+	if err != nil {
 		return nil, err
 	}
 
@@ -194,7 +225,7 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "activation key", Cause: err}
 	}
-	challenge, secret, err := v.cfg.newChallenge(req.EKPublic, akName)
+	challenge, secret, err := tpm2.NewCredentialChallenge(req.EKPublic, akName)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGMakeCredentialFailed, Detail: "vTPM EK " + req.VMID, Cause: err}
 	}
@@ -204,38 +235,59 @@ func (v *VTPMEKIssuer) Begin(ctx context.Context, req *VTPMEKRequest) (*VTPMEKCh
 	secretDigest := sha256.Sum256(secret)
 	clear(secret)
 
-	copied := *req
+	// The host proves it holds the host EK: the host result is looked up
+	// by that key, so without this anyone who knows a healthy host's EK
+	// public key could borrow its result.
+	hostAKName, err := tpm2.ActivationKeyName(req.HostActivationKeyPublic)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host activation key", Cause: err}
+	}
+	hostChallenge, hostSecret, err := tpm2.NewCredentialChallenge(req.HostEKPublic, hostAKName)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrTCGMakeCredentialFailed, Detail: "vTPM host EK " + req.VMID, Cause: err}
+	}
+	if len(hostSecret) == 0 {
+		return nil, &errs.Detail{Err: ErrTCGMakeCredentialFailed, Detail: "empty host credential secret"}
+	}
+	hostSecretDigest := sha256.Sum256(hostSecret)
+	clear(hostSecret)
+
 	expiresAt := now.Add(pendingEnrollmentTTL)
 	id, err := v.pending.put(&pendingEnrollment{
-		vtpmEK:       &copied,
-		tenantID:     req.TenantID,
-		secretDigest: secretDigest,
-		expiresAt:    expiresAt,
+		vtpmEK:           req,
+		tenantID:         req.TenantID,
+		secretDigest:     secretDigest,
+		hostSecretDigest: hostSecretDigest,
+		expiresAt:        expiresAt,
 	}, now)
 	if err != nil {
 		return nil, err
 	}
 	return &VTPMEKChallenge{
-		ChallengeID:     id,
-		CredentialBlob:  challenge.CredentialBlob,
-		EncryptedSecret: challenge.EncryptedSecret,
-		ExpiresAt:       expiresAt,
+		ChallengeID:         id,
+		CredentialBlob:      challenge.CredentialBlob,
+		EncryptedSecret:     challenge.EncryptedSecret,
+		HostCredentialBlob:  hostChallenge.CredentialBlob,
+		HostEncryptedSecret: hostChallenge.EncryptedSecret,
+		ExpiresAt:           expiresAt,
 	}, nil
 }
 
-// Complete takes the secret the vTPM recovered with TPM2_ActivateCredential
-// and, when it matches and the host's result is still fresh and affirming,
-// issues the vTPM EK certificate. A challenge completes at most once,
-// whether or not it succeeds.
-func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (*x509.Certificate, error) {
+// Complete takes the secrets the vTPM and the host TPM recovered with
+// TPM2_ActivateCredential and, when both match and the host's result is
+// still fresh and affirming, issues the vTPM EK certificate. A challenge
+// completes at most once, whether or not it succeeds.
+func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activatedSecret, hostActivatedSecret []byte, tenantID string) (*x509.Certificate, error) {
 	if !v.ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
-	if challengeID == "" || len(activatedSecret) == 0 {
+	if challengeID == "" || len(activatedSecret) == 0 || len(hostActivatedSecret) == 0 {
 		return nil, ErrTCGActivationSecretRequired
 	}
-	p := v.pending.take(challengeID)
-	if p == nil || p.vtpmEK == nil || p.tenantID != tenantID {
+	// Only the owning tenant spends the challenge: another tenant's
+	// attempt must not consume it.
+	p := v.pending.takeForTenant(challengeID, tenantID)
+	if p == nil || p.vtpmEK == nil {
 		return nil, ErrTCGEnrollmentNotFound
 	}
 	now := v.cfg.Now()
@@ -243,7 +295,10 @@ func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activat
 		return nil, ErrTCGEnrollmentExpired
 	}
 	presented := sha256.Sum256(activatedSecret)
-	if subtle.ConstantTimeCompare(presented[:], p.secretDigest[:]) != 1 {
+	hostPresented := sha256.Sum256(hostActivatedSecret)
+	vtpmOK := subtle.ConstantTimeCompare(presented[:], p.secretDigest[:])
+	hostOK := subtle.ConstantTimeCompare(hostPresented[:], p.hostSecretDigest[:])
+	if vtpmOK&hostOK != 1 {
 		return nil, ErrTCGActivationSecretMismatch
 	}
 
@@ -253,54 +308,96 @@ func (v *VTPMEKIssuer) Complete(ctx context.Context, challengeID string, activat
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
 	}
-	if err := v.checkHostResult(ctx, tenantID, hostDigest, now); err != nil {
+	// The lookup may be slow: the challenge expiry and the result's
+	// freshness are judged on the clock read after it returns.
+	now, err = v.checkHostResult(ctx, tenantID, hostDigest)
+	if err != nil {
 		return nil, err
+	}
+	if !now.Before(p.expiresAt) {
+		return nil, ErrTCGEnrollmentExpired
 	}
 	return v.issue(ctx, p.vtpmEK, hostDigest, now)
 }
 
 // checkHostResult refuses unless the host holds an affirming boot-layer
-// result of tenantID that is valid at now and was appraised within the
-// issuer's maximum age.
-func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hostDigest [sha256.Size]byte, now time.Time) error {
+// result of tenantID that is valid now and was appraised within the
+// issuer's maximum age. "Now" is read after the lookup returns, so a slow
+// lookup cannot stretch the result's freshness; it is returned for the
+// caller's own checks.
+func (v *VTPMEKIssuer) checkHostResult(ctx context.Context, tenantID string, hostDigest [sha256.Size]byte) (time.Time, error) {
 	host := hex.EncodeToString(hostDigest[:])
 	r, err := v.cfg.HostResults.HostResult(ctx, tenantID, hostDigest)
+	now := v.cfg.Now()
 	if err != nil {
-		return &errs.Joined{Lead: ErrVTPMHostResultUnavailable, Detail: "host " + host, Cause: err}
+		return now, &errs.Joined{Lead: ErrVTPMHostResultUnavailable, Detail: "host " + host, Cause: err}
 	}
 	if r == nil || r.Tenant != tenantID {
-		return &errs.Detail{Err: ErrVTPMHostResultMissing, Detail: "host " + host}
+		return now, &errs.Detail{Err: ErrVTPMHostResultMissing, Detail: "host " + host}
 	}
 	t := now.Unix()
 	if r.AppraisedAt.IsZero() || t >= r.ExpiresAt || t < r.IssuedAt ||
 		now.Before(r.AppraisedAt) || now.Sub(r.AppraisedAt) > v.cfg.MaxResultAge {
-		return &errs.Detail{Err: ErrVTPMHostResultStale, Detail: fmt.Sprintf("host %s appraised at %s", host, r.AppraisedAt.UTC().Format(time.RFC3339))}
+		return now, &errs.Detail{Err: ErrVTPMHostResultStale, Detail: fmt.Sprintf("host %s appraised at %s", host, r.AppraisedAt.UTC().Format(time.RFC3339))}
 	}
 	if r.Layer != results.LayerBoot || r.Status != results.TierAffirming || r.TrustVector.Status() != results.TierAffirming {
-		return &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s layer %q status %q", host, r.Layer, r.Status)}
+		return now, &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s layer %q status %q", host, r.Layer, r.Status)}
 	}
 	// The boot result's own verdict leaves out stages of the firmware
 	// layer, whose result can fail beside it; every check of the boot
 	// evidence the whole appraisal rests on must pass.
 	for _, c := range r.Basis.Checks {
 		if c.Outcome != appraisal.AppraisalPass {
-			return &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s check %s is %s", host, c.Name, c.Outcome)}
+			return now, &errs.Detail{Err: ErrVTPMHostResultNotAffirming, Detail: fmt.Sprintf("host %s check %s is %s", host, c.Name, c.Outcome)}
 		}
 	}
-	return nil
+	return now, nil
 }
 
 // issue signs the vTPM EK certificate per TCG EK Credential Profile §3.2.
 func (v *VTPMEKIssuer) issue(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*x509.Certificate, error) {
-	spec, err := v.spec(ctx, req, hostDigest, now)
+	iss, err := v.resolveSigner(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.sign(ctx, spec)
+	spec, err := v.spec(ctx, req, hostDigest, now, iss)
+	if err != nil {
+		return nil, err
+	}
+	return v.sign(ctx, spec, iss)
+}
+
+// vtpmEKSigner is the endorsement intermediate that signs one vTPM EK
+// certificate.
+type vtpmEKSigner struct {
+	signer crypto.Signer
+	cert   *x509.Certificate
+
+	// own is true when the signer is this CA's own endorsement
+	// intermediate: the CA then signs under that identity and records the
+	// certificate's tenant itself.
+	own bool
+}
+
+// resolveSigner returns the configured endorsement intermediate, or this
+// CA's own when none is configured.
+func (v *VTPMEKIssuer) resolveSigner(ctx context.Context) (*vtpmEKSigner, error) {
+	if v.cfg.Signer != nil {
+		own := false
+		if ownCert, err := v.ca.EndorsementIssuerCertificate(); err == nil && ownCert.Equal(v.cfg.Certificate) {
+			own = true
+		}
+		return &vtpmEKSigner{signer: v.cfg.Signer, cert: v.cfg.Certificate, own: own}, nil
+	}
+	signer, cert, _, err := v.ca.resolveEndorsementSigner(ctx)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKNotConfigured, Detail: "endorsement intermediate", Cause: err}
+	}
+	return &vtpmEKSigner{signer: signer, cert: cert, own: true}, nil
 }
 
 // spec describes the vTPM EK certificate per TCG EK Credential Profile §3.2.
-func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time) (*CertificateSpec, error) {
+func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest [sha256.Size]byte, now time.Time, iss *vtpmEKSigner) (*CertificateSpec, error) {
 	// §3.2 Key Usage: keyEncipherment for an RSA EK, keyAgreement for an
 	// ECC EK. Extended Key Usage: tcg-kp-EKCertificate alone.
 	keyUsage := x509.KeyUsageKeyEncipherment
@@ -336,10 +433,14 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		return nil, err
 	}
 
-	request := &CertificateRequest{
-		TenantID:   req.TenantID,
-		Signer:     v.cfg.Signer,
-		IssuerCert: v.cfg.Certificate,
+	// The CA's own endorsement intermediate is left implicit, so
+	// issueTCGCertificate signs under its identity and records the tenant;
+	// an external one is named on the request and its tenant recorded by
+	// sign.
+	request := &CertificateRequest{TenantID: req.TenantID}
+	if !iss.own {
+		request.Signer = iss.signer
+		request.IssuerCert = iss.cert
 	}
 	return &CertificateSpec{
 		Serial:             serial,
@@ -347,14 +448,16 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		NotBefore:          now.Add(-1 * time.Minute),
 		NotAfter:           tcgNotAfter,
 		PublicKey:          req.EKPublic,
-		SignatureAlgorithm: determineSignatureAlgorithm(v.cfg.Signer.Public()),
+		SignatureAlgorithm: determineSignatureAlgorithm(iss.signer.Public()),
 		Profile:            profile,
 		Request:            request,
 		ExtraExtensions:    []pkix.Extension{sda},
+		// The TCG attributes are UTF8String; a plain Go string would be
+		// encoded PrintableString.
 		DirectoryNames: []pkix.Name{{ExtraNames: []pkix.AttributeTypeAndValue{
-			{Type: OIDTCGAttributeTPMManufacturer, Value: req.TPMManufacturer},
-			{Type: OIDTCGAttributeTPMModel, Value: req.TPMModel},
-			{Type: OIDTCGAttributeTPMVersion, Value: req.TPMVersion},
+			utf8NameAttribute(OIDTCGAttributeTPMManufacturer, req.TPMManufacturer),
+			utf8NameAttribute(OIDTCGAttributeTPMModel, req.TPMModel),
+			utf8NameAttribute(OIDTCGAttributeTPMVersion, req.TPMVersion),
 		}}},
 	}, nil
 }
@@ -363,22 +466,29 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 // It refuses, before the signer is used, a template without the virtual TPM
 // policy, and checks the signed certificate for it again before storing or
 // returning it.
-func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec) (*x509.Certificate, error) {
-	template, err := (&Issuer{Signer: v.cfg.Signer, Certificate: v.cfg.Certificate}).Template(spec)
+func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec, iss *vtpmEKSigner) (*x509.Certificate, error) {
+	template, err := (&Issuer{Signer: iss.signer, Certificate: iss.cert}).Template(spec)
 	if err != nil {
 		return nil, err
 	}
 	if !slices.ContainsFunc(template.Policies, evidence.OIDVirtualTPMPolicy.Equal) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "template " + template.Subject.CommonName}
 	}
-	cert, err := v.ca.issueTCGCertificate(ctx, v.cfg.Signer, v.cfg.Certificate, spec)
+	cert, err := v.ca.issueTCGCertificate(ctx, iss.signer, iss.cert, spec)
 	if err != nil {
 		return nil, err
 	}
 	if !evidence.HasVirtualTPMPolicy(cert) {
 		return nil, &errs.Detail{Err: ErrVTPMEKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
-	if err := v.ca.certStore.StoreCertificate(cert); err != nil {
+	if !iss.own && spec.Request != nil {
+		// issueTCGCertificate records the tenant only for the CA's own
+		// signer; the tenant must be able to revoke this one too.
+		if err := v.ca.recordCertTenant(ctx, cert.SerialNumber, spec.Request.TenantID); err != nil {
+			return nil, err
+		}
+	}
+	if err := v.ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
 	return cert, nil
@@ -403,11 +513,20 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 	if len(req.ActivationKeyPublic) == 0 {
 		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "activation key"}
 	}
+	if len(req.HostActivationKeyPublic) == 0 {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "host activation key"}
+	}
 	if err := ValidateTCGTPMManufacturer(req.TPMManufacturer); err != nil {
 		return zero, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "TPM manufacturer", Cause: err}
 	}
-	if req.TPMModel == "" || req.TPMVersion == "" || req.TPMSpecRevision <= 0 || req.TPMSpecLevel < 0 {
-		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM model, version and specification"}
+	if strings.TrimSpace(req.TPMModel) == "" {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM model"}
+	}
+	if !isTCGIDCode(req.TPMVersion) {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: fmt.Sprintf("TPM version %q", req.TPMVersion)}
+	}
+	if req.TPMSpecRevision <= 0 || req.TPMSpecLevel < 0 {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "TPM specification"}
 	}
 	switch req.HostEKPublic.(type) {
 	case *rsa.PublicKey, *ecdsa.PublicKey:
@@ -418,11 +537,57 @@ func validateVTPMEKRequest(req *VTPMEKRequest) ([sha256.Size]byte, error) {
 	if err != nil {
 		return zero, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
 	}
+	// A vTPM EK that is the host EK would let the host's own residency
+	// answer stand for the vTPM's.
+	if ekDigest, err := evidence.HostEKDigest(req.EKPublic); err != nil || ekDigest == digest {
+		return zero, &errs.Detail{Err: ErrVTPMEKInvalidRequest, Detail: "vTPM EK is the host EK"}
+	}
 	return digest, nil
 }
 
 // vtpmSubjectDirectoryAttributes encodes the subjectDirectoryAttributes
 // extension of EK Credential Profile §3.2 carrying tcg-at-tpmSpecification.
+// isTCGIDCode reports whether s is "id:" and eight upper-case hex digits,
+// the form the TCG attributes tpmManufacturer and tpmVersion take.
+// snapshotVTPMEKRequest returns a deep copy of req: its keys are
+// re-parsed from their SubjectPublicKeyInfo and its byte slices cloned, so
+// nothing the caller holds is shared with the pending challenge.
+func snapshotVTPMEKRequest(req *VTPMEKRequest) (*VTPMEKRequest, error) {
+	cp := *req
+	var err error
+	if cp.EKPublic, err = clonePublicKey(req.EKPublic); err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "vTPM EK", Cause: err}
+	}
+	if cp.HostEKPublic, err = clonePublicKey(req.HostEKPublic); err != nil {
+		return nil, &errs.Joined{Lead: ErrVTPMEKInvalidRequest, Detail: "host EK", Cause: err}
+	}
+	cp.ActivationKeyPublic = bytes.Clone(req.ActivationKeyPublic)
+	cp.HostActivationKeyPublic = bytes.Clone(req.HostActivationKeyPublic)
+	return &cp, nil
+}
+
+// clonePublicKey returns a copy of pub that shares no memory with it.
+func clonePublicKey(pub crypto.PublicKey) (crypto.PublicKey, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParsePKIXPublicKey(der)
+}
+
+func isTCGIDCode(s string) bool {
+	digits, ok := strings.CutPrefix(s, tcgManufacturerCodePrefix)
+	if !ok || len(digits) != tcgManufacturerCodeDigits {
+		return false
+	}
+	for _, d := range digits {
+		if (d < '0' || d > '9') && (d < 'A' || d > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func vtpmSubjectDirectoryAttributes(level, revision int) (pkix.Extension, error) {
 	spec, err := asn1.Marshal(TCGTPMSpecification{Family: "2.0", Level: level, Revision: revision})
 	if err != nil {

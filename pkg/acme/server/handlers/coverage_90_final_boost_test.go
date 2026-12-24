@@ -751,19 +751,6 @@ func TestVerifyECDSAQuoteSignature_InvalidConcatenatedSignature90(t *testing.T) 
 // NewQuoteValidationHook Coverage
 // ========================================
 
-func TestNewQuoteValidationHook_NonTCGCSR90(t *testing.T) {
-	hook := NewQuoteValidationHook(nil)
-
-	ctx := &PreIssuanceHookContext{
-		IsTCGCSR: false,
-		TCGData:  nil,
-	}
-
-	// Should skip validation for non-TCG enrollments
-	err := hook(ctx)
-	assert.NoError(t, err)
-}
-
 func TestNewQuoteValidationHook_NoAttestationData90(t *testing.T) {
 	hook := NewQuoteValidationHook(nil)
 

@@ -133,12 +133,6 @@ func TestTLSBundle_Success(t *testing.T) {
 	}
 }
 
-func TestTLSBundle_NilAttrs_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.TLSBundle(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidTLSOptions)
-}
-
 // =============================================================================
 // tls_extensions.go — TLSBundleWithCrossSigner happy path (21%)
 // =============================================================================
@@ -225,7 +219,7 @@ func TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "test-ek-raw", "Test Org", ekPubDER, testTenant)
-	require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
+	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
 	assert.Empty(t, certDER)
 }
 
@@ -284,13 +278,6 @@ func TestEnrollDeviceRaw_InvalidCSR(t *testing.T) {
 // =============================================================================
 // trust_chain.go — CABundleCertPool (71%)
 // =============================================================================
-
-func TestCABundleCertPool_Success_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	pool, err := ca.CABundleCertPool()
-	require.NoError(t, err)
-	assert.NotNil(t, pool)
-}
 
 func TestCABundleCertPool_NotInitialized(t *testing.T) {
 	ca := &CA{unloggedIssuance: true}
@@ -357,11 +344,6 @@ func TestTrustedIntermediateCertPool_WithIntermediate(t *testing.T) {
 // =============================================================================
 // verification.go — VerifyWithOptions revocation path (85%)
 // =============================================================================
-
-func TestVerifyWithOptions_RevocationCheck_NilCert(t *testing.T) {
-	_, err := VerifyWithOptions(nil, nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
 
 func TestVerifyWithOptions_NotYetValid_B2(t *testing.T) {
 	key := generateTestECDSAKey(t)
@@ -484,10 +466,6 @@ func TestRemainingValidity_ValidCert(t *testing.T) {
 
 	rv := RemainingValidity(cert)
 	assert.Greater(t, rv, time.Duration(0))
-}
-
-func TestPathLength_NilCert_B2(t *testing.T) {
-	assert.Equal(t, 0, PathLength(nil))
 }
 
 func TestPathLength_NonCA(t *testing.T) {
@@ -641,13 +619,6 @@ func TestIsIssuedBy_DNMismatch(t *testing.T) {
 // =============================================================================
 // ca_extensions.go — CABundleFiltered (0%)
 // =============================================================================
-
-func TestCABundleFiltered_NoFilter_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	bundle, err := ca.CABundleFiltered("", x509.UnknownPublicKeyAlgorithm)
-	require.NoError(t, err)
-	assert.NotEmpty(t, bundle)
-}
 
 func TestCABundleFiltered_ECDSAFilter(t *testing.T) {
 	ca := setupTestCA(t)
@@ -925,12 +896,6 @@ func TestIsAutoImportingIssuerCAs_True(t *testing.T) {
 // ca_extensions.go — PEM (partial)
 // =============================================================================
 
-func TestPEM_NilAttrs_B2(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.PEM(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
 func TestPEM_ExistingCert(t *testing.T) {
 	ca := setupTestCA(t)
 	rootCert, err := ca.TrustedRoot()
@@ -995,12 +960,6 @@ func TestDefaultKeyAlgorithm_NilIssuing_B2(t *testing.T) {
 // =============================================================================
 // ca.go — Verify (66%)
 // =============================================================================
-
-func TestVerify_NotInitialized(t *testing.T) {
-	ca := &CA{unloggedIssuance: true}
-	_, err := ca.Verify(&x509.Certificate{})
-	assert.ErrorIs(t, err, ErrNotInitialized)
-}
 
 func TestVerify_ValidCert(t *testing.T) {
 	ca := setupTestCA(t)

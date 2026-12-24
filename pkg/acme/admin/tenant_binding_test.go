@@ -86,7 +86,7 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	f := &bindingFixture{svc: svc}
 
 	for _, id := range []string{boundTenantA, boundTenantB} {
-		_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
+		_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: id})
 		require.NoError(t, err)
 		require.NoError(t, node.ProvisionTenant(id))
 	}
@@ -374,7 +374,7 @@ func TestTenantBinding_ListTenantsShowsOnlyOwnTenant(t *testing.T) {
 func TestTenantBinding_CreateTenantIsPlatformOnly(t *testing.T) {
 	f := newBindingFixture(t)
 
-	_, err := f.svc.CreateTenant(callerCtx(boundTenantA), CreateTenantRequest{ID: "tenant-c", Name: "C"})
+	_, err := f.svc.CreateTenant(callerCtx(boundTenantA), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-c", Name: "C"})
 	var scopeErr *PlatformScopeError
 	require.ErrorAs(t, err, &scopeErr)
 	assert.ErrorIs(t, err, ErrForbidden)
@@ -382,7 +382,7 @@ func TestTenantBinding_CreateTenantIsPlatformOnly(t *testing.T) {
 	_, err = f.svc.GetTenant(platformCtx(), "tenant-c")
 	assert.ErrorIs(t, err, ErrTenantNotFound, "the refused tenant must not exist")
 
-	_, err = f.svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "tenant-c", Name: "C"})
+	_, err = f.svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-c", Name: "C"})
 	require.NoError(t, err)
 }
 

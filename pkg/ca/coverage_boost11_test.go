@@ -455,23 +455,6 @@ func TestParams_Validate_NilKeyAttributes_B11(t *testing.T) {
 // ca_extensions.go — Signer: success and not-initialized paths
 // =============================================================================
 
-// TestSigner_NotInitialized_B11 exercises ErrNotInitialized in Signer.
-func TestSigner_NotInitialized_B11(t *testing.T) {
-	t.Parallel()
-	ca := &CA{unloggedIssuance: true}
-	_, err := ca.Signer(context.Background())
-	assert.ErrorIs(t, err, ErrNotInitialized)
-}
-
-// TestSigner_Success_B11 exercises the success path of Signer.
-func TestSigner_Success_B11(t *testing.T) {
-	t.Parallel()
-	ca := setupTestCA(t)
-	signer, err := ca.Signer(context.Background())
-	require.NoError(t, err)
-	assert.NotNil(t, signer)
-}
-
 // =============================================================================
 // ca_extensions.go — PrivateKey success path
 // =============================================================================

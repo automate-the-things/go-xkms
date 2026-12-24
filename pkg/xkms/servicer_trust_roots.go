@@ -47,7 +47,9 @@ func (s *XKMSService) trustRootStore(ctx context.Context, op string) (*truststor
 }
 
 // TrustRootList lists the trust roots, sorted by subject, optionally only
-// those of req.Purpose. The PEM is left out.
+// those of req.Purpose. The PEM is left out. The list is the effective root
+// set: a purpose a signed list replaced shows the list's roots, not the
+// ones added to it one by one (truststore.DAOStore.List).
 func (s *XKMSService) TrustRootList(ctx context.Context, req *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	store, err := s.trustRootStore(ctx, "list trust roots")
 	if err != nil {
@@ -76,7 +78,8 @@ func (s *XKMSService) TrustRootList(ctx context.Context, req *transport.TrustRoo
 	return &transport.TrustRootListResponse{Roots: roots}, nil
 }
 
-// TrustRootGet returns one trust root, its PEM included.
+// TrustRootGet returns one trust root of the effective root set, its PEM
+// included.
 func (s *XKMSService) TrustRootGet(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
 	store, err := s.trustRootStore(ctx, "get trust root")
 	if err != nil {
@@ -119,7 +122,9 @@ func (s *XKMSService) TrustRootImport(ctx context.Context, req *transport.TrustR
 
 // TrustRootQuarantine reclassifies a trust root as synced: it stays listed
 // but anchors no verification until it is removed and imported again with a
-// purpose.
+// purpose. A quarantine is never refused because a signed list carries the
+// root: it withdraws the root from every purpose, the list's grant
+// included. Reclassifying into a purpose a signed list replaces is refused.
 func (s *XKMSService) TrustRootQuarantine(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
 	store, err := s.trustRootStore(ctx, "quarantine trust root")
 	if err != nil {
@@ -136,7 +141,9 @@ func (s *XKMSService) TrustRootQuarantine(ctx context.Context, req *transport.Tr
 	return &root, nil
 }
 
-// TrustRootRemove deletes a trust root.
+// TrustRootRemove deletes a trust root. A root only a signed list carries,
+// or a quarantined root a signed list carries, is refused: only a newer list
+// removes it.
 func (s *XKMSService) TrustRootRemove(ctx context.Context, req *transport.TrustRootRequest) error {
 	store, err := s.trustRootStore(ctx, "remove trust root")
 	if err != nil {

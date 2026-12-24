@@ -79,6 +79,10 @@ func GetBarrierRegistry() *seal.BarrierRegistry {
 	return barrierRegistry
 }
 
+// ErrFirstAdminKeyAmbiguous refuses a create naming the first admin's key
+// both by fingerprint and by certificate.
+var ErrFirstAdminKeyAmbiguous = errors.New("give one of admin_key_fingerprint and admin_cert_pem, not both")
+
 // mapTenantError converts a seal/tenant domain error to the appropriate gRPC
 // status error. If the error is a known tenant error, it maps to the
 // corresponding gRPC code. Otherwise, it returns an Internal error.
@@ -92,7 +96,12 @@ func mapTenantError(err error, operation string) error {
 	// go-qrdb tenant entitlement / barrier-mode / quota denials → precise gRPC
 	// codes instead of a generic Internal, so operators see the actual denial.
 	var entErr *qrdbsdk.EntitlementError
+	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
+	case errors.As(err, &firstAdminErr),
+		errors.Is(err, xkms.ErrFirstAdminCertInvalid),
+		errors.Is(err, xkms.ErrFirstAdminCertNotValidNow):
+		return status.Errorf(codes.InvalidArgument, "%s: %v", operation, err)
 	case errors.As(err, &entErr):
 		// Plan does not entitle the requested isolation/barrier mode or feature.
 		return status.Errorf(codes.PermissionDenied, "%s: %v", operation, err)
@@ -133,13 +142,31 @@ func (s *Service) CreateTenant(ctx context.Context, req *pb.CreateTenantRequest)
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
+	if req.GetAdminKeyFingerprint() != "" && req.GetAdminCertPem() != "" {
+		return nil, status.Error(codes.InvalidArgument, ErrFirstAdminKeyAmbiguous.Error())
+	}
+
 	if svc := s.xkmsService; svc != nil {
-		createResp, err := svc.CreateTenant(ctx, &transport.CreateTenantRequest{
+		create := &transport.CreateTenantRequest{
 			ID:                tenantID,
 			Name:              name,
 			IsolationType:     transport.TenantIsolationType(req.GetIsolationType()),
 			BarrierAutoUnseal: req.GetBarrierAutoUnseal(),
-		})
+			AdminUsername:     req.GetAdminUsername(),
+			AdminCertPEM:      req.GetAdminCertPem(),
+		}
+		var (
+			createResp *transport.TenantDetail
+			err        error
+		)
+		if req.GetAdminCertPem() != "" {
+			// The admin's key fingerprint and binding end come from the
+			// certificate (xkms.XKMSService.CreateTenantDetail).
+			createResp, err = svc.CreateTenantDetail(ctx, create, nil)
+		} else {
+			createResp, err = svc.CreateTenantWithAdmin(ctx, create,
+				xkms.TenantFirstAdmin{Username: req.GetAdminUsername(), KeyFingerprint: req.GetAdminKeyFingerprint()}, nil)
+		}
 		if err != nil {
 			return nil, mapTenantError(err, "create tenant")
 		}

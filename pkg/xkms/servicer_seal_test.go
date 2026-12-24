@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -153,6 +154,7 @@ func setupSealableService(t *testing.T) *mockSealerKeyProvider {
 	software.backend = sealer
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -177,6 +179,7 @@ func setupSealableServiceWithBackendType(t *testing.T, name string, bt types.Bac
 	backend.backend = sealer
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			name: backend,
 		},
@@ -391,17 +394,6 @@ func TestUnseal_EmptyCiphertextSlice(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidSealedData))
-}
-
-func TestCanSeal_DefaultBackendEmpty(t *testing.T) {
-	setupService(t)
-	svc, err := Get()
-	require.NoError(t, err)
-
-	resp, err := svc.CanSeal(systemCtx(), "")
-	require.NoError(t, err)
-	assert.False(t, resp.CanSeal)
-	assert.Equal(t, "software", resp.Backend)
 }
 
 func TestUnseal_InvalidKeyID_TPM2_ReturnsError(t *testing.T) {

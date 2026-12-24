@@ -107,7 +107,7 @@ func TestTenantAwareAdminService_TenantLifecycle_NoQRDBFailsClosed(t *testing.T)
 	// No SetTenantService call.
 	ctx := platformCtx()
 
-	_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: "local-only", Name: "Local Only"})
+	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "local-only", Name: "Local Only"})
 	assert.ErrorIs(t, err, ErrTenantServiceUnavailable)
 
 	_, err = svc.GetTenant(ctx, "local-only")

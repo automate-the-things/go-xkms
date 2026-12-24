@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -75,6 +76,7 @@ func TestSign_StalePinsSignNothing(t *testing.T) {
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{"software": signCountingBackend{Backend: ks, signs: &signs}},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
@@ -127,5 +129,6 @@ func TestSign_StalePinsSignNothing(t *testing.T) {
 	resp, err = sign(2, "ECDSA-SHA256")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetKeyVersion())
+	assert.Equal(t, "SHA-256", resp.GetHash(), "the response names the hash the signature covers")
 	assert.Equal(t, int32(2), signs.Load())
 }
