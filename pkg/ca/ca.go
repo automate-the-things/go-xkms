@@ -2592,7 +2592,16 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // #3013). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
 // lookup could answer differently once the alias is re-registered.
+//
+// The publisher profile is refused here too (ErrPublisherProfileRefused),
+// by its name, whatever the case, and by a registry key resolving to it:
+// a publisher certificate names a DNS name whose control only a validated
+// ACME dns-01 authorization proves, and no issuance path consumes one yet
+// (docs/SPEC.md publisher-identity).
 func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
+	if isPublisherProfileName(name) {
+		return nil, ErrPublisherProfileRefused
+	}
 	if isAKProfileName(name) {
 		return nil, ErrAKProfileRefused
 	}
@@ -2609,7 +2618,16 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	if isAKProfileName(provider.Name()) {
 		return nil, ErrAKProfileRefused
 	}
+	if isPublisherProfileName(provider.Name()) {
+		return nil, ErrPublisherProfileRefused
+	}
 	return provider, nil
+}
+
+// isPublisherProfileName reports whether name is the publisher profile name,
+// whatever the case or surrounding space.
+func isPublisherProfileName(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == ProfileNamePublisher
 }
 
 // ProfileExtKeyUsage returns the extended key usages of the profile a

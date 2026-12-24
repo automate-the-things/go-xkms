@@ -442,6 +442,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -814,6 +815,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 

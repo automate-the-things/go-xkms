@@ -664,7 +664,9 @@ func buildChallengeMap(
 			resolver *net.Resolver,
 			_ common.CertificateAuthority,
 			authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-			return dns01.Verify(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
+			// The client's TXT record is read, never written: it may be
+			// published through any DNS provider, not a zone xkmsd holds.
+			return dns01.VerifyRecord(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 		})
 	}
 	// The attestation challenges (enroll-01/endorse-01/device-attest-01) use

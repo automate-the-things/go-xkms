@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/webui"
@@ -369,6 +372,51 @@ func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
 	}
 	s.headSignerProvider = provider
 	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
+}
+
+// ErrCAIssuanceLogUnavailable refuses to build the node's CA when the node
+// has no go-qrdb client to keep its transparency log: the CA never issues
+// without a log entry (#2661).
+var ErrCAIssuanceLogUnavailable = errors.New("server: the CA's transparency log needs the go-qrdb node")
+
+// caIssuanceLog is the node CA's transparency log: the verifiable log
+// tlog.IssuanceLogName in the CA's database (certstore.DatabaseName), on
+// the node's go-qrdb client, in the system tenant under the node's service
+// context: go-qrdb lets that principal reach only the system tenant's logs,
+// so every tenant's entry goes there and names its tenant.
+// Without the node it returns ErrCAIssuanceLogUnavailable, unless a test
+// set s.caIssuanceLogOverride. In a build without the qrdb_vlog tag, which
+// has no verifiable-log service, it reports unlogged: the CA's internal
+// opt-out from the log.
+func (s *Server) caIssuanceLog() (log ca.IssuanceLog, unlogged bool, err error) {
+	if s.caIssuanceLogOverride != nil {
+		return s.caIssuanceLogOverride, false, nil
+	}
+	if s.qrdbClient == nil || s.qrdbNode == nil {
+		return nil, false, ErrCAIssuanceLogUnavailable
+	}
+	if !vlogServiceCompiledIn {
+		// go-qrdb builds its verifiable-log service only under the
+		// qrdb_vlog tag: a binary without it has no log to write to, and
+		// its CA issues through the internal opt-out, which compose.BuildCA
+		// names in a start-up warning. The Makefile's server builds carry
+		// the tag.
+		return nil, true, nil
+	}
+	client, err := s.qrdbClient.DatabaseScoped(certstore.DatabaseName)
+	if err != nil {
+		return nil, false, fmt.Errorf("scope the CA database: %w", err)
+	}
+	bind := s.qrdbNode.ServiceContext
+	// tlog.IssuanceLog asks for tlog.SystemTenant only; the binding sets it
+	// over any tenant the request's context carries.
+	issuanceLog, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("open the CA issuance log: %w", err)
+	}
+	return issuanceLog, false, nil
 }
 
 // tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the

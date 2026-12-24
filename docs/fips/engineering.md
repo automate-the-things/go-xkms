@@ -1,7 +1,13 @@
-# FIPS 140 Strategy
+# FIPS 140 Strategy — Engineering
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `fips` · Repo: `go-xkms` · Last verified: 2026-10-12
 > Cross-cutting reference: how go-xkms defers FIPS 140 enforcement to the Go standard library, and the gaps that remain.
+
+This file merges the former `docs/fips/README.md`, `docs/fips/gcm-sites.md` and
+`docs/fips/xkey.md`. The last two sections, [AES-GCM sites under
+`fips140=only`](#aes-gcm-sites-under-fips140only) and [The xkey module under
+`fips140=only`](#the-xkey-module-under-fips140only), had no Last verified date
+in their source files.
 
 ## Overview
 
@@ -113,7 +119,7 @@ on its own:
 | ML-KEM-768/1024 | `crypto/mlkem` | Approved; unaffected |
 | X25519 | `crypto/ecdh` | Refused: `"use of X25519 is not allowed in FIPS 140-only mode"` |
 
-`pkg/validation.isValidAlgorithm` (`pkg/validation/validation.go:254`) and
+`pkg/validation.isValidAlgorithm` (`pkg/validation/validation.go:258`) and
 `pkg/xkms.validateAlgorithm` (`pkg/xkms/keyid.go:295`) are now grammar checks
 only — is `algo` a spelling either package recognizes —
 never a FIPS policy decision. An algorithm this repository's grammar accepts
@@ -300,7 +306,7 @@ purpose-scoped the way SP 800-131A Rev. 2 is:
   RIPEMD-160 are refused by default. `crypto.allow_weak_hashes` re-admits them
   outside FIPS mode, applied by `server.New` and warned about on every start;
   under `GOFIPS140` / `GODEBUG=fips140` the setting is ignored. See
-  [Weak hash policy](../crypto/weak-hashes.md).
+  [Weak hash policy](../crypto/engineering.md#weak-hash-policy).
 - **Certificate display thumbprints** -- `certstore.ToString` (exported through
   the SDK as `CertToString`) prints a **SHA-256** fingerprint and no SHA-1 one.
   `crypto/sha1.Sum` *panics* under `GODEBUG=fips140=only` rather than returning
@@ -341,7 +347,7 @@ purpose-scoped the way SP 800-131A Rev. 2 is:
   SP 800-56A concatenation KDFs accept SHA-1, SHA-224 and SHA3-224 in a fully
   compliant deployment, because SP 800-56A Rev. 3 approves them for KDF use and
   SP 800-131A Rev. 2 bars SHA-1 only from signature generation. See
-  [Key Derivation Functions](../crypto/kdf.md).
+  [Key Derivation Functions](../crypto/engineering.md#key-derivation-functions).
 
 ## AEAD construction
 
@@ -608,10 +614,141 @@ the wire protocol or reopens an already-settled design decision:
   (`crypto/ecdh`), refused under `fips140=only`, with no approved curve
   pinned; see "xkey AES-GCM call sites" above for why its GCM nonce
   changes with it. `NewSessionCrypto` returns `ErrHandshakeFailed` wrapping
-  that refusal; see [xkey.md](xkey.md).
+  that refusal; see [The xkey module under `fips140=only`](#the-xkey-module-under-fips140only).
+
+## AES-GCM sites under `fips140=only`
+
+> Merged from the former `docs/fips/gcm-sites.md` (no Last verified date in its source).
+
+Under `GODEBUG=fips140=only` the Go Cryptographic Module refuses
+`cipher.NewGCM` because it seals with a caller-chosen IV. It allows only GCM
+whose nonce is generated inside the module. go-xkms refuses exactly what the
+stdlib refuses and keeps no allowlist of its own. This page
+lists every GCM site and how each one behaves in that mode (#23).
+
+### Shared helpers
+
+| Helper | What it does |
+|---|---|
+| `aead.NewGCMForFreshEncrypt` ([random_nonce.go:71](../../pkg/crypto/aead/random_nonce.go#L71)) | Builds a GCM whose nonce comes from the module when the caller supplies none. A caller-supplied nonce under FIPS fails with `aead.ErrArbitraryIVGCMUnavailable` ([random_nonce.go:44](../../pkg/crypto/aead/random_nonce.go#L44)). |
+| `aead.SplitGCMWithRandomNonce` / `JoinGCMWithRandomNonce` ([random_nonce.go:142](../../pkg/crypto/aead/random_nonce.go#L142), [:159](../../pkg/crypto/aead/random_nonce.go#L159)) | Split the module's `nonce‖ciphertext‖tag` output into the wire fields, and join them back. |
+| `fipstest.OutsideFIPSAfterRefusal` ([fipstest.go:58](../../pkg/testing/fipstest/fipstest.go#L58)) | In the FIPS run, a test asserts the refusal: `errors.Is(err, want)`, or the stdlib's "not allowed in FIPS 140-only mode" text when `want` is nil. It then re-runs itself with `fips140=off` to prove the round trip. |
+
+### Production sites
+
+| Site | Behaviour under `fips140=only` |
+|---|---|
+| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:377](../../pkg/backend/azurekv/azurekv_symmetric.go#L377)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
+| TPM symmetric encrypt ([symmetric.go:416](../../pkg/tpm2/symmetric.go#L416)) | Same. |
+| Symmetric key provider ([backend.go:894](../../pkg/keyprovider/symmetric/backend.go#L894)) | Same. |
+| Vault BYOK import ([vault_importexport.go:183](../../pkg/backend/vault/vault_importexport.go#L183)) | Vault's BYOK wrap fixes a zero nonce, so the import is refused with `ErrArbitraryIVGCMUnavailable` before `cipher.NewGCM` runs. |
+| `pkcs11test` mock decrypt ([crypto_mock_client.go:483](../../pkg/testing/pkcs11test/crypto_mock_client.go#L483)) | Opens the construction the request's `GCMNonceMode` names, as the service does. A random-nonce ciphertext opens; an explicit-IV one is refused with `ErrArbitraryIVGCMUnavailable`, after the nonce length is checked. |
+
+Over the API the refusal is a request fault the caller corrects by omitting the
+nonce or the tag length: `apierrors.AEADSentinelClasses`
+([tables.go:110](../../pkg/api/apierrors/tables.go#L110)) classes it, and an
+unapproved tag size, as `ClassInvalidArgument`, so gRPC returns
+`InvalidArgument`, REST `400` and MCP Invalid params, never `Internal`.
+
+JWE `A*GCM` content encryption with ECDH-ES key management (`ECDH-ES`,
+`ECDH-ES+A128KW`, `ECDH-ES+A192KW`, `ECDH-ES+A256KW`) is sealed in
+`pkg/encoding/jwe` with `cipher.NewGCMWithRandomNonce` and works under FIPS
+(#2939). Every other JWE `A*GCM` content encryption goes through go-jose and is
+refused under FIPS; `pkg/encoding/jwe` callers on those algorithms that need
+FIPS use `A256CBC-HS512`.
+
+### Related refusals
+
+These are not GCM, but they come up in the same suite.
+
+- **X25519 (Noise NK).** Refused by the module. go-truststrap reports it as
+  `bootstrap.ErrNoiseFIPSUnsupported`. The Noise tests in
+  `pkg/trust/bootstrap`, `pkg/pairingproto`, `pkg/trust/clusterca` and
+  `cmd/xkmsctl` assert that refusal, then the round trip outside FIPS.
+- **HKDF secrets under 112 bits.** The personal vault derives keys with stdlib
+  `crypto/hkdf` ([vault.go:573](../../pkg/staticpw/vault.go#L573)). That
+  returns the refusal as a `*VaultCryptoError`, where `x/crypto/hkdf`
+  panicked. Real factor secrets are 160 bits or more.
+
+### Not covered here
+
+- The `pkg/testing/pkcs11test` oracle, its other mock mechanisms, and `pkg/pkcs11`: see
+  [AEAD construction](#aead-construction) and [Integration Points](#integration-points) above.
+- The xkey module, including `go-xkey/pkg/nativemsg/crypto.go`: see [The xkey module under `fips140=only`](#the-xkey-module-under-fips140only).
+- `pkg/acme`.
+- SHA-1 refusals inside go-qrdb.
+
+## The xkey module under `fips140=only`
+
+> Merged from the former `docs/fips/xkey.md` (no Last verified date in its source).
+
+Under `GODEBUG=fips140=only` the Go Cryptographic Module refuses X25519, SHA-1
+HMAC, HMAC keys under 112 bits and GCM over a caller-chosen IV. xkey refuses
+exactly what the stdlib refuses and keeps no allowlist of its
+own. This page lists each xkey site that meets one of these refusals and how it
+behaves in that mode (#23). The root-module GCM sites are in
+[AES-GCM sites under `fips140=only`](#aes-gcm-sites-under-fips140only).
+
+### Production sites
+
+| Site | Behaviour under `fips140=only` |
+|---|---|
+| OATH SHA-1 and short-key gate ([fips.go:23](https://github.com/automate-the-things/go-xkey/blob/main/pkg/oath/fips.go#L23)) | Keys on `crypto/fips140.Enforced`, the flag `crypto/hmac` checks. SHA-1 HOTP/TOTP and secrets under 112 bits are refused with a typed error; under `fips140=on` they still work, as they do in the stdlib. |
+| Browser-extension session keys ([crypto.go:75](https://github.com/automate-the-things/go-xkey/blob/main/pkg/nativemsg/crypto.go#L75)) | X25519 is refused. `NewSessionCrypto` returns `ErrHandshakeFailed` wrapping the stdlib's refusal, so the handshake failure says why. |
+| Phone TCP pairing server ([tcp_server.go:252](https://github.com/automate-the-things/go-xkey/blob/main/pkg/phone/tcp_server.go#L252)) | A generated Noise static key is X25519 and is refused. `NewTCPPairingServer` returns `ErrTCPServerStartFailed` wrapping the stdlib's refusal. |
+| Phone backend, pairing, attestation and e2eprobe Noise sessions | The Noise static key is X25519. Session setup fails with `bootstrap.ErrNoiseFIPSUnsupported`. |
+| GUI phone service pairing and connect ([phone_service.go:687](https://github.com/automate-the-things/go-xkey/blob/main/pkg/gui/services/phone_service.go#L687)) | `Pair` and `Connect` join their typed error (`ErrPhonePairFailed`, `ErrPhoneMissingKeys`, `ErrPhoneConnectFailed`) with the cause, so `bootstrap.ErrNoiseFIPSUnsupported` reaches the caller. |
+| GUI certificate fingerprints ([tpm_service.go:3162](https://github.com/automate-the-things/go-xkey/blob/main/pkg/gui/services/tpm_service.go#L3162)) | `ParseCertificate` leaves the SHA-1 and MD5 fingerprints empty, since the module refuses both digests. The SHA-256 fingerprint is unchanged. |
+
+### Tests
+
+Each test that runs one of these primitives asserts the refusal under
+`fips140=only` with `fipstest.OutsideFIPSAfterRefusal`
+([fipstest.go:58](../../pkg/testing/fipstest/fipstest.go#L58)), then re-runs
+itself under `fips140=off` to prove the round trip. The per-package helper is a
+`fips_test.go`: `noiseOutsideFIPS` in `go-xkey/pkg/phone`, `go-xkey/pkg/pairing` and
+`go-xkey/pkg/attestation/attesttest`, `x25519OutsideFIPS` in
+`go-xkey/pkg/nativemsg`, and `noiseOutsideFIPS`, `serviceNoiseOutsideFIPS`,
+`nssdbOutsideFIPS` and `nativeMessagingOutsideFIPS` in
+`go-xkey/pkg/gui/services`.
+
+- **`go-xkey/test/e2esupport/sshechod`.** x/crypto/ssh's default key exchange is
+  curve25519, so `sshClient` asserts the refusal of the handshake. The test
+  pins no algorithm list.
+- **`go-xkey/pkg/pkcs11` embedded transport.** A ciphertext sealed under FIPS
+  carries `GCMNonceMode: "random"`. The round-trip test echoes it back on the
+  `DecryptRequest`, as every caller must, and passes in both modes.
+- **`go-xkey/pkg/gui/services`.** The PKCS#11 IPC round trip echoes
+  `GCMNonceMode` the same way; the caller-nonce and tag-size tests assert
+  `pkcs11svc.ErrEncryptionFailed`, the error that crosses the socket. The
+  secure-browser tests assert `nssdb.ErrFIPSUnsupported`, since cert9.db and
+  key4.db mandate SHA-1. Certificate tests check the legacy fingerprints with
+  `assertLegacyFingerprints`. The password-backup header test expects the KDF
+  of `xkms.NewFIPSAwareHasher`: PBKDF2-SHA256 under FIPS, Argon2id otherwise.
+  OATH fixtures use HMAC-SHA-256.
+- **`go-xkey/pkg/gui`.** The inventory tests seed an HMAC-SHA-256 OATH credential.
+- **`go-xkey/cmd/xkey/cmd` device relay.** `xkey device relay` loads the paired
+  device's local Noise static key, which is X25519, so `runDeviceRelay`
+  returns its `WrappedError` around `bootstrap.ErrNoiseFIPSUnsupported`. The
+  relay tests assert that refusal with `relayOutsideFIPS`. The device-resolution
+  tests run no X25519: their paired-device keys are random 32-byte fixtures,
+  since `resolveListenTargetDevice` only decodes them.
+- **`go-xkey/cmd/xkey/cmd` OATH multi-backend tests.** They add their credentials
+  with SHA-256 instead of the SHA-1 default, because they test backend routing,
+  not the hash. The SHA-1 refusal itself is tested in `go-xkey/pkg/oath`.
+
+### Not covered here
+
+- `TestPKCS11V3Suite` in `go-xkey/pkg/pkcs11` runs the shared root suite
+  (`sdk/go/xkmstest`, the root `pkg/pkcs11/module` and its mock client). It
+  fails the same way as `pkg/pkcs11/module`'s own copy, so the fix belongs to
+  the root module.
+- The five `TestSSHConsoleE2E_*` tests in `go-xkey/pkg/gui/services` fail in the
+  root `pkg/ssh/console`: the RFC 6455 accept key is SHA-1.
+- `go-xkey/pkg/serverid/serveridtest`.
 
 ## See Also
 
-- [Weak hash policy](../crypto/weak-hashes.md) -- signature-side digest policy
-- [Key Derivation Functions](../crypto/kdf.md) -- per-construction hash sets
+- [Weak hash policy](../crypto/engineering.md#weak-hash-policy) -- signature-side digest policy
+- [Key Derivation Functions](../crypto/engineering.md#key-derivation-functions) -- per-construction hash sets
 - [Symmetric Encryption & AEAD](../symmetric-aead/architecture.md) -- symmetric key architecture, AEAD modes and FIPS GCM nonces

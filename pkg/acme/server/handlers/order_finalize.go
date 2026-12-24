@@ -383,11 +383,46 @@ func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo
 		return nil, ErrTenantIssuerCertUnavailable
 	}
 
+	// The KMS service keeps one tenant-intermediate slot, which need not
+	// hold the intermediate the tenant resolved for this purpose (a
+	// code-signing order may find the general intermediate there): the
+	// certificate must be the selected one, or issuance is refused.
+	if err := legacySlotHoldsSelectedCA(signingCAInfo, cert); err != nil {
+		s.logger.Error("Tenant CA certificate from KMS is not the selected intermediate, refusing tenant-bound issuance",
+			"error", err,
+			"tenant_id", signingCAInfo.TenantID)
+		return nil, ErrTenantSignerIssuerMismatch
+	}
+
 	s.logger.Info("Using tenant CA certificate from KMS",
 		"tenant_id", signingCAInfo.TenantID,
 		"signing_ca_type", signingCAInfo.Type)
 
 	return cert, nil
+}
+
+// legacySlotHoldsSelectedCA reports whether cert, read from the KMS
+// service's single tenant-intermediate slot, is the intermediate
+// signingCAInfo selected. Only the selection's own certificate identifies
+// it: a serial number is chosen by whoever issued the intermediate and two
+// issuers may share one, so a selection without a certificate cannot be
+// shown to be in the slot and is refused, whatever its purpose.
+func legacySlotHoldsSelectedCA(signingCAInfo *entities.SigningCAInfo, cert *x509.Certificate) error {
+	if signingCAInfo.Type != entities.SigningCATypeIntermediate || signingCAInfo.IntermediateCA == nil {
+		return nil
+	}
+	selected := signingCAInfo.IntermediateCA
+	if selected.CertificatePEM == "" {
+		return fmt.Errorf("intermediate %q: no certificate to match the KMS slot against", selected.ID)
+	}
+	block, _ := pem.Decode([]byte(selected.CertificatePEM))
+	if block == nil {
+		return fmt.Errorf("intermediate %q: certificate PEM does not decode", selected.ID)
+	}
+	if !bytes.Equal(block.Bytes, cert.Raw) {
+		return fmt.Errorf("intermediate %q: the KMS slot holds another certificate", selected.ID)
+	}
+	return nil
 }
 
 // signerMatchesIssuer reports whether signer's public key matches the
@@ -734,8 +769,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 					return
 				}
 
-				var tcgHookCtx *OrderFinalizeHookContext
-				serialNumber, pem, tcgHookCtx, err = s.finalizeTCGCSR(
+				var (
+					tcgHookCtx *OrderFinalizeHookContext
+					expiresAt  time.Time
+				)
+				serialNumber, expiresAt, pem, tcgHookCtx, err = s.finalizeTCGCSR(
 					order.Identifiers[0].Value, csrDER, r, account, order, validatedChallenges)
 				if err != nil {
 					// finalizeTCGCSR returns *entities.Error or common errors
@@ -748,7 +786,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				}
 
 				// Send the final order response
-				s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, pem, tcgHookCtx, w)
+				s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, expiresAt, pem, tcgHookCtx, w)
 				return
 			}
 		}
@@ -803,7 +841,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var matches bool
 	var matchErr error
 	var svid *spiffe.ID
+	var publisherName string
 	switch {
+	case order.Profile == ca.ProfileNamePublisher:
+		name, problem := s.publisherFinalizeName(ctx, account.ID, order)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		publisherName = name
+		matches, matchErr = matchesIdentifier(csr, order)
 	case order.Profile == ca.ProfileNameX509SVID:
 		id, problem := svidFinalizeIdentity(account, order, csr)
 		if problem != nil {
@@ -823,6 +870,22 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	}
 	if !matches {
 		writeError(w, common.MalformedError("CSR does not match order identifiers", nil))
+		return
+	}
+	// The publisher profile's CSR rules are checked here, before the order
+	// moves, so a correctable request is a badCSR the client may retry
+	// rather than an order failed after its DNS-01 validation.
+	if publisherName != "" {
+		if problem := publisherCSRProblem(csr); problem != nil {
+			writeError(w, problem)
+			return
+		}
+		// docs/SPEC.md publisher-identity: the publisher key is held in the
+		// KMS or a hardware token. A finalize request carries no evidence
+		// naming one, and the CA's generic signing refuses the profile
+		// (ca.ErrPublisherProfileRefused), so the order is refused here,
+		// before it moves, and stays ready.
+		writeError(w, common.Unauthorized(errPublisherResidencyUnproved.Error()))
 		return
 	}
 
@@ -1358,7 +1421,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send the final order response
-	s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, pem, hookCtx, w)
+	s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, cert.NotAfter, pem, hookCtx, w)
 }
 
 // sendFinalizeResponse sends the final order response to the client. It is
@@ -1367,7 +1430,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 // where a completed order stops counting as active and where issuance is
 // recorded as successful: account carries the tenant scope for the
 // tenant-aware counters, and start is when OrderFinalizeHandler began, used
-// to observe the finalize call's total latency.
+// to observe the finalize call's total latency. The stored record expires
+// at expiresAt, the NotAfter of the certificate whose serial is
+// serialNumber: profiles fix lifetimes other than 90 days (publisher: 365),
+// and an enroll-01 response carries the IAK before the IDevID it records.
 func (s *RestService) sendFinalizeResponse(
 	ctx context.Context,
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder],
@@ -1375,6 +1441,7 @@ func (s *RestService) sendFinalizeResponse(
 	account *entities.ACMEAccount,
 	start time.Time,
 	serialNumber string,
+	expiresAt time.Time,
 	pem []byte,
 	hookCtx *OrderFinalizeHookContext,
 	w http.ResponseWriter) {
@@ -1386,7 +1453,7 @@ func (s *RestService) sendFinalizeResponse(
 		CertURL:   certURL,
 		PEM:       string(pem),
 		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
+		ExpiresAt: expiresAt,
 	}
 
 	certDAO, err := s.storageFactory.CertificateDAO()
@@ -1844,14 +1911,14 @@ func (s *RestService) finalizeTCGCSR(
 	account *entities.ACMEAccount,
 	order *entities.ACMEOrder,
 	validatedChallenges []string,
-) (string, []byte, *OrderFinalizeHookContext, error) {
+) (string, time.Time, []byte, *OrderFinalizeHookContext, error) {
 	var pem []byte
 	ctx := r.Context()
 
 	// Unmarshal the TCG-CSR-IDEVID
 	tcgCSR, err := xkmssdk.UnmarshalIDevIDCSR(csrDER)
 	if err != nil {
-		return "", nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
+		return "", time.Time{}, nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
 	}
 
 	// Get the CA's issuing certificate to populate the subject fields
@@ -1860,7 +1927,7 @@ func (s *RestService) finalizeTCGCSR(
 	if err != nil || caCert == nil {
 		caCert, err = s.ca.TrustedRoot()
 		if err != nil {
-			return "", nil, nil, common.ServerInternal("Failed to get CA certificate")
+			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to get CA certificate")
 		}
 	}
 
@@ -1920,7 +1987,7 @@ func (s *RestService) finalizeTCGCSR(
 		// Parse EK certificate for hook context (same as post-issuance hooks)
 		ekcert, ekErr := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
 		if ekErr != nil {
-			return "", nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
+			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
 		}
 
 		// Build TCG enrollment data for hook context
@@ -1960,7 +2027,7 @@ func (s *RestService) finalizeTCGCSR(
 				"order_id", order.ID,
 				"account_id", account.ID,
 				"product_serial", string(tcgCSR.CsrContents.ProdSerial))
-			return "", nil, nil, common.Unauthorized(fmt.Sprintf("Pre-issuance check failed: %v", err))
+			return "", time.Time{}, nil, nil, common.Unauthorized(fmt.Sprintf("Pre-issuance check failed: %v", err))
 		}
 	}
 
@@ -1981,7 +2048,7 @@ func (s *RestService) finalizeTCGCSR(
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
 		if hookErr != nil {
-			return "", nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
+			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
 		}
 		tcgCSRRequest.ExtraExtensions = append(tcgCSRRequest.ExtraExtensions, extraExts...)
 	}
@@ -1996,7 +2063,7 @@ func (s *RestService) finalizeTCGCSR(
 	if issuerErr != nil {
 		s.logger.Error("Failed to resolve cluster CA issuer for enroll-01 issuance",
 			"cluster_ca_cn", s.clusterCACN, "error", issuerErr.Error())
-		return "", nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
 	}
 	if clusterSigner != nil {
 		tcgCSRRequest.Signer = clusterSigner
@@ -2011,12 +2078,12 @@ func (s *RestService) finalizeTCGCSR(
 			"account_id", account.ID,
 			"permanent_identifier", idevidCN,
 			"error", err.Error())
-		return "", nil, nil, common.ServerInternal("Failed to sign TCG-CSR-IDEVID")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to sign TCG-CSR-IDEVID")
 	}
 
 	idevidCert, err := x509.ParseCertificate(idevidDER)
 	if err != nil {
-		return "", nil, nil, common.ServerInternal("Failed to parse certificate")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse certificate")
 	}
 
 	// The IAK certificate's subject is the CA's business: SignTCGCSRIDevID
@@ -2037,7 +2104,7 @@ func (s *RestService) finalizeTCGCSR(
 	// Parse EK certificate for hook context
 	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
 	if err != nil {
-		return "", nil, nil, common.ServerInternal("Failed to parse EK certificate")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate")
 	}
 
 	// enroll-01 binds a device identity to a TPM, so the trail records both the
@@ -2046,7 +2113,7 @@ func (s *RestService) finalizeTCGCSR(
 	if auditErr := s.recordAudit(audit.EventTPMEnrollment, audit.LogTPMEnrollment(auditCtx, s.auditLog,
 		auditAccountID(account.ID), idevidCN,
 		ekcert.Subject.CommonName, idevidCert.Subject.CommonName)); auditErr != nil {
-		return "", nil, nil, common.ServerInternal("Failed to record audit event")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to record audit event")
 	}
 	if auditErr := s.recordAudit(audit.EventCertificateIssued, audit.LogCertificateIssued(auditCtx, s.auditLog,
 		auditAccountID(account.ID),
@@ -2054,7 +2121,7 @@ func (s *RestService) finalizeTCGCSR(
 		idevidCert.Subject.CommonName,
 		auditValidityDays(idevidCert),
 		idevidCert.SerialNumber.String())); auditErr != nil {
-		return "", nil, nil, common.ServerInternal("Failed to record audit event")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to record audit event")
 	}
 
 	// The hook context is built whenever finalize or commit hooks are
@@ -2099,7 +2166,7 @@ func (s *RestService) finalizeTCGCSR(
 			// A hook vetoed issuance: an earlier hook may have staged
 			// state, so the commit hooks undo it with the veto error.
 			s.runOrderFinalizeCommitHooks(hookCtx, err)
-			return "", nil, nil, common.ServerInternal(fmt.Sprintf("Order finalization hook failed: %v", err))
+			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Order finalization hook failed: %v", err))
 		}
 	} else {
 		s.logger.Warn("No order finalization hooks registered for TCG CSR")
@@ -2119,11 +2186,11 @@ func (s *RestService) finalizeTCGCSR(
 	// identical treatment in OrderFinalizeHandler above.
 	if idevidCert.SerialNumber == nil {
 		s.runOrderFinalizeCommitHooks(hookCtx, errors.New("certificate serial number is nil"))
-		return "", nil, nil, common.ServerInternal("Certificate serial number is nil")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Certificate serial number is nil")
 	}
 	serialNumber := idevidCert.SerialNumber.Text(16)
 
-	return serialNumber, pem, hookCtx, nil
+	return serialNumber, idevidCert.NotAfter, pem, hookCtx, nil
 }
 
 // encodeCertificatePEM encodes DER-encoded certificate data to PEM format.

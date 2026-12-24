@@ -525,6 +525,11 @@ type Server struct {
 	// during Shutdown.
 	qrdbNode *qrdbnode.Node
 
+	// caIssuanceLogOverride, when set, is the CA's issuance log in place of
+	// the node's verifiable log: tests of a server without a go-qrdb node
+	// set it. Production code never sets it.
+	caIssuanceLogOverride ca.IssuanceLog
+
 	// raftClusterAdvertiser holds the running Noise NK bootstrap advertiser
 	// started by the first node of a clustered deployment when Raft mTLS is
 	// auto-provisioned (raft builds only), so Shutdown can stop it. It is nil
@@ -1508,6 +1513,10 @@ func (s *Server) initializeBackends() error {
 
 	if err := s.initPhoneBackend(); err != nil {
 		return &ErrBackendInit{Backend: "phone", Err: err}
+	}
+
+	if err := s.initIMXEdgeLockBackend(); err != nil {
+		return &ErrBackendInit{Backend: "i.MX EdgeLock", Err: err}
 	}
 
 	// FROST initializes last: backends.frost.secret_backend names one of the
@@ -2740,6 +2749,10 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA database", Err: err}
 	}
+	issuanceLog, unlogged, err := s.caIssuanceLog()
+	if err != nil {
+		return &ErrCAInit{Operation: "open CA issuance log", Err: err}
+	}
 	trustedCA, err := compose.BuildCA(s.ctx, compose.CAParams{
 		Config:          s.config.CA,
 		DAOs:            daos,
@@ -2749,15 +2762,12 @@ func (s *Server) initializeCA() error {
 		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
-		// Internal opt-out, never set from configuration: the CA's
-		// fail-closed IssuanceLog (#2661) is not connected to the node's
-		// verifiable log yet, so BuildCA warns on s.logger. The node log
-		// above (TransparencyLog) receives the cert-issued, revoked and
-		// image-signed entries; it turns itself off, and issuance goes on,
-		// for a CA key no log checkpoint can be signed with. Connecting it
-		// as the IssuanceLog, which refuses an issuance it cannot log,
-		// removes this opt-out.
-		UnloggedIssuance: true,
+		// Every certificate the node's CA issues has its cert-issued
+		// entry in the CA database's verifiable log (#2661); a build
+		// without the qrdb_vlog tag has none and issues through the
+		// internal opt-out, which BuildCA warns of.
+		IssuanceLog:      issuanceLog,
+		UnloggedIssuance: unlogged,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}

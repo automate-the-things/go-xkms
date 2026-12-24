@@ -620,7 +620,8 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //     used up a resource and must be rotated.
 //   - A policy record that kept changing under the request is a concurrent
 //     write conflict, classified like a key-version conflict; the caller
-//     retries.
+//     retries. So are crypto-agility policies that changed during every read
+//     a key operation made of them.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
@@ -647,6 +648,7 @@ var KeyPolicySentinelClasses = []SentinelClass{
 	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
 	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
 	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
+	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

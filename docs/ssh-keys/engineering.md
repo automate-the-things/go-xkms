@@ -1,6 +1,6 @@
 # SSH Keys, Known Hosts & Authorized Keys — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 No build tag gates any symbol in this document — see
 [`architecture.md`](architecture.md).
@@ -283,10 +283,7 @@ error: it answers the fixed message `"ssh: internal error"`
   `pkg/api/grpc/service_ssh_test.go`, `pkg/api/rest/handlers_ssh_test.go`,
   `pkg/api/mcp/handlers_ssh_test.go`).
 - Integration (devcontainer only, per this repo's testing rules):
-  `make integration-test-api-ssh` drives the CLI against a dockerized
-  `xkmsd` over embedded/REST/gRPC/QUIC/MCP/unix (generate → list → export →
-  delete, plus a backend-selection check).
   `make integration-test-ssh-backends` runs `./test/integration/sshbackend/...`
   with the `tpm_simulator pkcs11 awskms gcpkms azurekv` tags against a Floci
-  AWS KMS emulator (`Makefile:4503-4519`), confirming generate → derive
+  AWS KMS emulator (`Makefile:5564`), confirming generate → derive
   public key → sign → verify per backend.
