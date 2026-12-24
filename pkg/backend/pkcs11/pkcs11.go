@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -106,6 +107,10 @@ type Backend struct {
 	tracker       types.AEADSafetyTracker
 	supportsMLDSA bool // dynamically detected ML-DSA mechanism support
 	supportsMLKEM bool // dynamically detected ML-KEM mechanism support
+
+	// mldsaSets holds the ML-DSA parameter sets the token reported it can
+	// generate and sign with; empty when the token reported none.
+	mldsaSets []types.QuantumAlgorithm
 
 	// supportsAESCBC, supportsAESCBCPad and supportsAESECB record whether the
 	// token advertised CKM_AES_CBC, CKM_AES_CBC_PAD and CKM_AES_ECB in its
@@ -215,7 +220,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 	caps.SymmetricEncryption = true
 	caps.Import = true // PKCS#11 supports key import
 	caps.Export = true // PKCS#11 supports key export (if CKA_EXTRACTABLE=true)
-	caps.QuantumSigning = b.supportsMLDSA
+	caps.QuantumSigning = len(b.mldsaSets) > 0
 
 	// KeyEncapsulation stays false even on a token that advertises ML-KEM.
 	//
@@ -243,13 +248,9 @@ func (b *Backend) Capabilities() types.Capabilities {
 		Ed25519:     true,
 		Symmetric:   []types.SymmetricAlgorithm{types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM},
 	}
-	// ML-DSA keys sign when the token has the mechanism; ML-KEM keys are
+	// Only the ML-DSA sets the token reported are declared; ML-KEM keys are
 	// not declared, for the reason KeyEncapsulation is false above.
-	if b.supportsMLDSA {
-		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{
-			types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
-		}
-	}
+	caps.KeyAlgorithms.MLDSA = slices.Clone(b.mldsaSets)
 	return caps
 }
 
@@ -259,7 +260,12 @@ func (b *Backend) Capabilities() types.Capabilities {
 // symmetric encrypter's non-AEAD modes need. Results are stored in
 // supportsMLDSA, supportsMLKEM, supportsAESCBC, supportsAESCBCPad and
 // supportsAESECB. This method is safe to call when p11ctx is nil (no-op).
+//
+// mldsaSets receives the ML-DSA parameter sets inside the size range the token
+// reports for CKM_ML_DSA_KEY_PAIR_GEN, and only when the token also lists
+// CKM_ML_DSA to sign with. It stays empty when any query fails.
 func (b *Backend) probeQuantumMechanisms() {
+	b.mldsaSets = nil
 	if b.p11ctx == nil {
 		return
 	}
@@ -281,10 +287,14 @@ func (b *Backend) probeQuantumMechanisms() {
 		return
 	}
 
+	var generatesMLDSA, signsMLDSA bool
 	for _, mech := range mechs {
 		switch mech.Mechanism {
 		case CKM_ML_DSA_KEY_PAIR_GEN:
 			b.supportsMLDSA = true
+			generatesMLDSA = true
+		case CKM_ML_DSA:
+			signsMLDSA = true
 		case CKM_ML_KEM_KEY_PAIR_GEN:
 			b.supportsMLKEM = true
 		case pkcs11.CKM_AES_CBC:
@@ -295,6 +305,39 @@ func (b *Backend) probeQuantumMechanisms() {
 			b.supportsAESECB = true
 		}
 	}
+
+	if !generatesMLDSA || !signsMLDSA {
+		return
+	}
+	info, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)})
+	if err != nil {
+		return
+	}
+	b.mldsaSets = mldsaSetsInRange(info.MinKeySize, info.MaxKeySize)
+}
+
+// mldsaSetsInRange returns the ML-DSA parameter sets whose public-key size lies
+// between min and max, both included, smallest first.
+//
+// The unit is the public-key size in bytes: PKCS#11 v3.2 section 6.67 defines
+// ulMinKeySize and ulMaxKeySize of the ML-DSA mechanisms that way, and FIPS 204
+// fixes the sizes at 1312, 1952 and 2592 bytes. A range that holds none of the
+// three, such as one reported in another unit, yields no set.
+func mldsaSetsInRange(min, max uint) []types.QuantumAlgorithm {
+	var sets []types.QuantumAlgorithm
+	for _, set := range []struct {
+		algorithm     types.QuantumAlgorithm
+		publicKeySize uint
+	}{
+		{types.QuantumAlgorithmMLDSA44, 1312},
+		{types.QuantumAlgorithmMLDSA65, 1952},
+		{types.QuantumAlgorithmMLDSA87, 2592},
+	} {
+		if min <= set.publicKeySize && set.publicKeySize <= max {
+			sets = append(sets, set.algorithm)
+		}
+	}
+	return sets
 }
 
 // Get reports that key material cannot be read out of a PKCS#11 token through
