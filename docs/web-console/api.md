@@ -92,7 +92,7 @@ and the console screen.
 | Attest / export raw material | `/api/v1/attest`, `/keys/{id}/export-material` | `key attest\|export-material` | Key detail → Advanced |
 | Certificates (+chain, TLS bundle) | `/api/v1/certs*`, `/tls/{id}` | `cert`, `tls` | Certificates |
 | CA (issue/revoke/CRL/bundle) | `/api/v1/ca/*` | `ca` | Certificate Authority |
-| CA TCG (EK/AK/enroll) | `/api/v1/ca/tcg/*` | `ca tcg` | CLI-only (device provisioning) |
+| CA TCG (sign-csr/enroll/LAK) | `/api/v1/ca/tcg/*` | `ca tcg` | CLI-only (device provisioning) |
 | PIN | `/api/v1/pin/*` | `pin` | PIN |
 | PIV | `/api/v1/piv/slots/*` | `piv` | PIV (slot view only; cert ops via CLI) |
 | SSH keys | `/xkms/v1/ssh/keys*` | `ssh keys` | SSH (list/generate/delete only) |
