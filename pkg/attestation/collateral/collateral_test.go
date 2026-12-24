@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"math/big"
 	"net/http"
@@ -241,6 +242,29 @@ func TestRevokedKeyIsRefused(t *testing.T) {
 	}
 }
 
+// Extensions of a list that need not name every certificate its issuer
+// revoked.
+var (
+	deltaIndicator = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: []byte{0x02, 0x01, 0x01}}             // BaseCRLNumber 1
+	limitedScope   = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: []byte{0x30, 0x03, 0x81, 0x01, 0xFF}} // onlyContainsUserCerts TRUE
+	lenientScope   = pkix.Extension{Id: limitedScope.Id, Value: limitedScope.Value}
+)
+
+// crlWith is a list of issuer that revokes nothing and carries ext.
+func crlWith(t *testing.T, issuer *x509.Certificate, key *ecdsa.PrivateKey, from, to time.Time, ext pkix.Extension) []byte {
+	t.Helper()
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:          big.NewInt(1),
+		ThisUpdate:      from,
+		NextUpdate:      to,
+		ExtraExtensions: []pkix.Extension{ext},
+	}, issuer, key)
+	if err != nil {
+		t.Fatalf("create revocation list: %v", err)
+	}
+	return der
+}
+
 func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 	p := newPKI(t)
 	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
@@ -268,6 +292,33 @@ func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 		{"no PCK list", func(b *collateral.Bundle) { b.RevocationLists = b.RevocationLists[:2] }},
 		{"the PCK list expired", func(b *collateral.Bundle) {
 			b.RevocationLists[2] = collateraltest.CRL(t, p.pcs, p.pcsKey, stale, ended)
+		}},
+		{"the AMD list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, deltaIndicator)
+		}},
+		{"the AMD list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, limitedScope)
+		}},
+		{"the AMD list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, lenientScope)
+		}},
+		{"the Intel root list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, deltaIndicator)
+		}},
+		{"the Intel root list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, limitedScope)
+		}},
+		{"the Intel root list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, lenientScope)
+		}},
+		{"the PCK list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, deltaIndicator)
+		}},
+		{"the PCK list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, limitedScope)
+		}},
+		{"the PCK list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, lenientScope)
 		}},
 		{"no TCB info", func(b *collateral.Bundle) { b.TCBInfo = nil }},
 		{"TCB info for another FMSPC", func(b *collateral.Bundle) {
