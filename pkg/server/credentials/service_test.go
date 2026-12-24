@@ -756,6 +756,52 @@ func TestStoreCredential_Barrier_Overwrite(t *testing.T) {
 	}
 }
 
+// A store over an existing value is the credential's next version, and the
+// replaced version number no longer reads, so one number never names two
+// values (go-qrdb#2577).
+func TestStoreCredential_OverwriteTakesTheNextVersion(t *testing.T) {
+	for _, strategy := range []string{StrategyManual, "barrier"} {
+		t.Run(strategy, func(t *testing.T) {
+			var barrier *seal.Barrier
+			if strategy == "barrier" {
+				barrier = newTestBarrier(t)
+			}
+			svc, err := New(&Config{Strategy: strategy}, nil, barrier, testLogger())
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			store, ok := svc.store.(*qrdbsdk.VersionedCredentialService)
+			if !ok {
+				t.Fatalf("store is %T, want *VersionedCredentialService", svc.store)
+			}
+
+			ctx := context.Background()
+			for i, value := range []string{"old", "new"} {
+				if err := svc.StoreCredential(ctx, "cred", []byte(value)); err != nil {
+					t.Fatalf("StoreCredential(%s): %v", value, err)
+				}
+				versions, err := store.ListCredentialVersions(ctx, "cred")
+				if err != nil {
+					t.Fatalf("ListCredentialVersions after %s: %v", value, err)
+				}
+				current := slices.IndexFunc(versions, func(v qrdbsdk.CredentialVersion) bool { return v.IsCurrent })
+				if current < 0 {
+					t.Fatalf("no current version after %s: %+v", value, versions)
+				}
+				if got, want := versions[current].Version, uint64(i+1); got != want {
+					t.Errorf("current version after %s = %d, want %d", value, got, want)
+				}
+			}
+
+			replaced, err := store.RetrieveCredentialVersionBuffer(ctx, "cred", 1)
+			if err == nil {
+				replaced.Destroy()
+				t.Fatal("the replaced version 1 still reads")
+			}
+		})
+	}
+}
+
 // --- isPlatformStrategy test ---
 
 func TestIsPlatformStrategy(t *testing.T) {
