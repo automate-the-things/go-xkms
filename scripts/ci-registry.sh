@@ -1072,14 +1072,16 @@ handoff_push() {
 # up by its digest reference, never by a tag, so only the exact content
 # counts. A miss pulls. The image also gets a host tag, <prefix>handoff:
 # <digest hex>. This job's handoff release removes it with the digest
-# reference (#3838); after a job killed before that step it is the name
-# scripts/reap-stale-ci-stacks.sh finds the image by, and removes it with,
-# once no job has tagged it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags
-# are one step: the reaper, or the release of another job on this host that
-# took the same digest, can remove the digest reference between them, so
-# when either tag fails the look-up starts over and pulls. Every job tags
-# its own <image>:<job tag>, so concurrent runs never share a name the
-# suites start, and no other job's release removes the image under them.
+# reference (#3838). After a job killed before that step
+# scripts/reap-stale-ci-stacks.sh finds the host tag, and removes it with the
+# digest reference once no job has tagged it for REAP_IMAGE_MIN_AGE; the
+# killed job's own <image>:<job tag> it finds by the tag's prefix. Look-up,
+# pull and tags are one step: the reaper, or the release of another job on
+# this host that took the same digest, can remove the digest reference
+# between them, so when either tag fails the look-up starts over and pulls.
+# Every job tags its own <image>:<job tag>, so concurrent runs never share a
+# name the suites start, and no other job's release removes the image under
+# them.
 handoff_take() {
   local image=$1 ref=$2 keep try how start ct
   keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
@@ -1132,16 +1134,25 @@ handoff_note() {
 # tag $1 recorded, the two names jobs share: the digest reference and the host
 # tag (#3838). The job's own <image>:<job tag> went with its teardown, so the
 # image goes with its last name, unless a content tag or another job still
-# names it: a removal by name, never forced, only untags such an image.
+# names it: a removal by name, never forced, only untags such an image. After
+# a teardown that failed the job tag is the reaper's.
 #
 # The host tag goes last: whatever stops the release before it leaves the
 # reaper its handle. A name already gone is done. An image in use, or any
 # other refusal, is a warning. One removal gets CI_IMAGE_TIMEOUT seconds, 60 at
 # most; when the daemon does not answer in that time the rest is the reaper's.
+#
+# The whole release gets HANDOFF_RELEASE_BUDGET seconds, 200 by default, as
+# REAP_BUDGET bounds the reaper: it starts no removal once they have passed and
+# cuts a removal's limit to what is left of them. The names it leaves are one
+# warning, never a failure. The budget and the last removal's kill delay end
+# before the step's timeout-minutes, which would fail the job
+# (internal/buildgates, TestHandoffReleaseEndsBeforeItsStep).
 handoff_release() {
-  local record line ref name out rc limit n=0 done_refs=0
-  local -a lines=()
+  local record line ref name out rc limit left n=0 i start=$SECONDS budget=${HANDOFF_RELEASE_BUDGET:-200}
+  local -a lines=() taken=()
   local -A seen=()
+  [[ $budget =~ ^(0|[1-9][0-9]{0,5})$ ]] || budget=200
   record=$(handoff_record "$1")
   if [ ! -e "$record" ] && [ ! -L "$record" ]; then
     echo "==> handoff release: this job took no handed-over image" >&2
@@ -1151,8 +1162,6 @@ handoff_release() {
     warn "handoff release: this job's record is not a file of its own; its images are left to the reaper"
     return 0
   fi
-  limit=$(lan_timeout)
-  [ "$limit" -le 60 ] || limit=60
   mapfile -t lines <"$record"
   for line in "${lines[@]}"; do
     n=$((n + 1))
@@ -1163,26 +1172,38 @@ handoff_release() {
     ref=$line
     [ -z "${seen[$ref]:-}" ] || continue
     seen[$ref]=1
-    for name in "$ref" "${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}"; do
-      rc=0
-      out=$(timeout -k 5 "$limit" docker rmi "$name" 2>&1) || rc=$?
-      case $rc in
-        0) continue ;;
-        124 | 137)
-          warn "handoff release: the removal of $name did not answer within $limit s; the rest is left to the reaper"
-          rm -f -- "$record"
-          return 0
-          ;;
-      esac
-      case $out in
-        *[Nn]"o such image"* | *"reference does not exist"*) ;;
-        *) warn "handoff release: cannot remove $name: ${out//$'\n'/ }" ;;
-      esac
-    done
-    done_refs=$((done_refs + 1))
+    taken+=("$ref" "${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}")
+  done
+  for ((i = 0; i < ${#taken[@]}; i++)); do
+    name=${taken[i]}
+    limit=$(lan_timeout)
+    [ "$limit" -le 60 ] || limit=60
+    left=$((budget - (SECONDS - start)))
+    [ "$left" -gt 0 ] || break
+    [ "$limit" -le "$left" ] || limit=$left
+    rc=0
+    out=$(timeout -k 5 "$limit" docker rmi "$name" 2>&1) || rc=$?
+    case $rc in
+      0) continue ;;
+      124 | 137)
+        # A removal the budget cut short is one of the names left.
+        [ "$limit" -lt "$left" ] || break
+        warn "handoff release: the removal of $name did not answer within $limit s; the rest is left to the reaper"
+        rm -f -- "$record"
+        return 0
+        ;;
+    esac
+    case $out in
+      *[Nn]"o such image"* | *"reference does not exist"*) ;;
+      *) warn "handoff release: cannot remove $name: ${out//$'\n'/ }" ;;
+    esac
   done
   rm -f -- "$record"
-  echo "==> handoff release: released $done_refs handed-over image(s)" >&2
+  if [ "$i" -lt "${#taken[@]}" ]; then
+    warn "handoff release: the $budget s budget is spent; $((${#taken[@]} - i)) name(s) are left to the reaper"
+    return 0
+  fi
+  echo "==> handoff release: released $((${#taken[@]} / 2)) handed-over image(s)" >&2
 }
 
 handoff() {

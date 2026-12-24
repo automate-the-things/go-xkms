@@ -878,8 +878,8 @@ func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, strin
 // hold that digest, tags it for the job's suites and with the host tag
 // go-xkms-ci-handoff:<digest hex>, and never untags the digest reference: the
 // job's suites run on it. The same job's `handoff release` (#3838) removes
-// the digest reference and the host tag, and nothing else; the host tag is
-// what scripts/reap-stale-ci-stacks.sh finds after a job that never got there.
+// the digest reference and the host tag, and nothing else; after a job that
+// never got there scripts/reap-stale-ci-stacks.sh finds both by the host tag.
 func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
 	hex := strings.Repeat("ab", 32)
 	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + hex

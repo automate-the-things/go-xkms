@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,6 +23,7 @@ const (
 	handoffReleaseCall = "scripts/ci-registry.sh handoff release"
 	alwaysTerm         = "always()"
 	selfHostedTerm     = "runner.environment=='self-hosted'"
+	handoffBudgetVar   = "HANDOFF_RELEASE_BUDGET"
 )
 
 var (
@@ -30,6 +32,14 @@ var (
 	handoffRefsVar = regexp.MustCompile(`ci-registry\.sh handoff use \$\((?:strip \$\()?([A-Z_]+)\)`)
 	runsMake       = regexp.MustCompile(`(?m)(^|[\s;&|($])make\s`)
 	ifExpression   = regexp.MustCompile(`^\$\{\{(.*)\}\}$`)
+
+	// The bounds of handoff_release in scripts/ci-registry.sh, in seconds:
+	// its budget (the default, and what a bad value falls back to) and the
+	// kill delay of a removal that does not end at its limit.
+	releaseBudget    = regexp.MustCompile(handoffBudgetVar + `:-(\d+)\}`)
+	releaseFallback  = regexp.MustCompile(`\|\| budget=(\d+)\n`)
+	releaseBudgetSet = regexp.MustCompile(handoffBudgetVar + `["']?\s*[:=]`)
+	releaseKillDelay = regexp.MustCompile(`timeout -k (\d+) "\$limit" docker rmi `)
 )
 
 // releaseStep is the part of a workflow step handoffReleaseProblems reads.
@@ -134,6 +144,116 @@ func handoffReleaseProblems(body []byte, refsVars []string) (jobs, problems []st
 	}
 	slices.Sort(jobs)
 	return jobs, problems
+}
+
+// handoffReleaseEnd returns the seconds after which handoff release in the
+// text of scripts/ci-registry.sh has ended whatever the daemon does: its
+// budget plus the kill delay of its last removal.
+func handoffReleaseEnd(script string) (int, error) {
+	one := func(re *regexp.Regexp) (int, error) {
+		m := re.FindAllStringSubmatch(script, -1)
+		if len(m) != 1 {
+			return 0, fmt.Errorf("scripts/ci-registry.sh matches %q %d times, want once", re, len(m))
+		}
+		return strconv.Atoi(m[0][1])
+	}
+	budget, err := one(releaseBudget)
+	if err != nil {
+		return 0, err
+	}
+	fallback, err := one(releaseFallback)
+	if err != nil {
+		return 0, err
+	}
+	delay, err := one(releaseKillDelay)
+	if err != nil {
+		return 0, err
+	}
+	return max(budget, fallback) + delay, nil
+}
+
+// handoffReleaseTimeProblems returns the steps of a workflow that run handoff
+// release and can reach their timeout-minutes, which fails the job, before
+// the release has ended by itself after end seconds.
+func handoffReleaseTimeProblems(body []byte, end int) (steps int, problems []string) {
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []releaseStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		return 0, []string{"ci.yml does not parse: " + err.Error()}
+	}
+	if releaseBudgetSet.Match(body) {
+		problems = append(problems, "ci.yml sets "+handoffBudgetVar+": this check reads the script's default")
+	}
+	for name, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			if !strings.Contains(s.Run, handoffReleaseCall) {
+				continue
+			}
+			steps++
+			if end >= s.Timeout*60 {
+				problems = append(problems, fmt.Sprintf("%s: %q has %d minute(s), and handoff release can take %d s", name, s.Name, s.Timeout, end))
+			}
+		}
+	}
+	return steps, problems
+}
+
+// TestHandoffReleaseEndsBeforeItsStep: slow removals end in the release's own
+// warning, never in the step's timeout, which would turn a green job red.
+func TestHandoffReleaseEndsBeforeItsStep(t *testing.T) {
+	end, err := handoffReleaseEnd(readCacheFile(t, "scripts/ci-registry.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, problems := handoffReleaseTimeProblems([]byte(readCacheFile(t, ".github/workflows/ci.yml")), end)
+	if steps == 0 {
+		t.Error("no step of ci.yml runs handoff release: the parse found nothing to check")
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+// TestHandoffReleaseTimeChecksCatchARegression: each check fails one broken
+// form.
+func TestHandoffReleaseTimeChecksCatchARegression(t *testing.T) {
+	const script = "budget=${HANDOFF_RELEASE_BUDGET:-200}\n[[ x ]] || budget=200\ntimeout -k 5 \"$limit\" docker rmi \"$name\"\n"
+	if end, err := handoffReleaseEnd(script); err != nil || end != 205 {
+		t.Errorf("a correct script ends after %d s, %v; want 205", end, err)
+	}
+	if end, err := handoffReleaseEnd(strings.Replace(script, "|| budget=200", "|| budget=400", 1)); err != nil || end != 405 {
+		t.Errorf("a longer fallback ends after %d s, %v; want 405", end, err)
+	}
+	for name, bad := range map[string]string{
+		"no budget":     strings.Replace(script, ":-200", "", 1),
+		"no fallback":   strings.Replace(script, "|| budget=200", "", 1),
+		"no kill delay": strings.Replace(script, "-k 5 ", "", 1),
+		"two removals":  script + script,
+	} {
+		if end, err := handoffReleaseEnd(bad); err == nil {
+			t.Errorf("%s passed with %d s", name, end)
+		}
+	}
+	wf := func(minutes int, env string) []byte {
+		return fmt.Appendf(nil, "jobs:\n  integration:\n    steps:\n      - name: Remove\n        timeout-minutes: %d\n%s        run: %s\n", minutes, env, handoffReleaseCall)
+	}
+	if steps, p := handoffReleaseTimeProblems(append([]byte("# "+handoffBudgetVar+", 200 s\n"), wf(5, "")...), 299); steps != 1 || len(p) != 0 {
+		t.Errorf("a release that ends in time: %d step(s), problems %q", steps, p)
+	}
+	for name, bad := range map[string][]byte{
+		"ends with the step":             wf(5, ""),
+		"a shorter step":                 wf(3, ""),
+		"a budget set in the workflow":   wf(60, "        env:\n          "+handoffBudgetVar+": 900\n"),
+		"a budget set in a command":      []byte(strings.Replace(string(wf(60, "")), "run: ", "run: "+handoffBudgetVar+"=900 ", 1)),
+		"a workflow that does not parse": []byte("jobs: ["),
+	} {
+		if _, p := handoffReleaseTimeProblems(bad, 300); len(p) == 0 {
+			t.Errorf("%s passed", name)
+		}
+	}
 }
 
 func TestJobsReleaseTheHandedOverImages(t *testing.T) {
