@@ -90,6 +90,11 @@ var (
 	// ErrInvalidPermanentIdentifier is returned when an invalid permanent identifier is provided.
 	ErrInvalidPermanentIdentifier = errors.New("invalid permanent identifier")
 
+	// ErrInvalidTPMPersistentHandle is returned when a key names a TPM
+	// persistent handle outside the owner hierarchy's range, or names one
+	// while its key is not held in the TPM.
+	ErrInvalidTPMPersistentHandle = errors.New("invalid TPM persistent handle")
+
 	// ErrEnclaveUnavailable is returned when a non-empty password cannot get
 	// its locked buffer: the process locked-memory budget refuses it, or the
 	// kernel will not lock the pages (RLIMIT_MEMLOCK). Callers MUST
@@ -304,17 +309,18 @@ type StoreType string
 
 const (
 	// Store type constants
-	StoreSoftware StoreType = "software"
-	StorePKCS11   StoreType = "pkcs11"
-	StoreTPM2     StoreType = "tpm2"
-	StoreAWSKMS   StoreType = "awskms"
-	StoreGCPKMS   StoreType = "gcpkms"
-	StoreAzureKV  StoreType = "azurekv"
-	StoreVault    StoreType = "vault"
-	StoreQuantum  StoreType = "quantum"
-	StoreFrost    StoreType = "frost"
-	StorePhone    StoreType = "phone"
-	StoreUnknown  StoreType = "unknown"
+	StoreSoftware    StoreType = "software"
+	StorePKCS11      StoreType = "pkcs11"
+	StoreTPM2        StoreType = "tpm2"
+	StoreAWSKMS      StoreType = "awskms"
+	StoreGCPKMS      StoreType = "gcpkms"
+	StoreAzureKV     StoreType = "azurekv"
+	StoreVault       StoreType = "vault"
+	StoreQuantum     StoreType = "quantum"
+	StoreFrost       StoreType = "frost"
+	StorePhone       StoreType = "phone"
+	StoreIMXEdgeLock StoreType = "imxedgelock" // NXP EdgeLock Enclave (i.MX 95)
+	StoreUnknown     StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -332,7 +338,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreIMXEdgeLock:
 		return true
 	default:
 		return false
@@ -364,6 +370,8 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
+	case "imxedgelock":
+		return StoreIMXEdgeLock
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -394,6 +402,7 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
+	BackendTypeIMXEdgeLock  BackendType = "imxedgelock"  // NXP EdgeLock Enclave (i.MX 95)
 )
 
 // =============================================================================
@@ -828,6 +837,13 @@ type TPMAttributes struct {
 
 	// HandleType specifies the type of TPM handle
 	HandleType tpm2.TPMHT
+
+	// PersistentHandle, when not zero, is the owner-hierarchy persistent
+	// handle a key is kept at besides its blobs: the TPM backend persists
+	// the key there when it creates it, and finds and signs with it there
+	// after the blobs are lost. Handle is the object's current handle and
+	// may be transient; this one is fixed by configuration.
+	PersistentHandle tpm2.TPMHandle
 
 	// Hierarchy specifies the TPM hierarchy (owner, endorsement, platform)
 	Hierarchy tpm2.TPMHandle
@@ -1288,6 +1304,11 @@ type KeyAttributes struct {
 	// yet set it, reads back the zero value, AttestLevelUnattested — the
 	// absence of a claim, not a claim that the key is software-backed.
 	AttestLevel AttestLevel `json:"attest_level,omitempty" yaml:"attest_level,omitempty"`
+
+	// Custody says where the private half is held; see KeyCustodyMode. A
+	// backend that holds keys remotely refuses to create a key in external
+	// custody it could not find again by name.
+	Custody KeyCustodyMode `json:"custody,omitempty" yaml:"custody,omitempty"`
 
 	// WrapAttributes specifies key wrapping configuration
 	WrapAttributes *KeyAttributes
@@ -2495,8 +2516,12 @@ const (
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
 	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, a slot the module
-	// flags CKF_HW_SLOT).
+	// it in hardware it has trusted evidence of: provenance verified
+	// against the device manufacturer (for a TPM, an endorsement key
+	// certified by its manufacturer and proven held by the TPM that holds
+	// the key). A device's own statement about itself is no such evidence:
+	// a PKCS#11 module's CKF_HW flag and an opened TPM character device are
+	// both claims a software module or vTPM can make.
 	KeyCustodyNonExportable
 
 	// KeyCustodySoftwareNonExportable is an explicit answer that the
@@ -2530,6 +2555,35 @@ type KeyCustodyReporter interface {
 	// single key object for attrs, returns KeyCustodyUnknown with the
 	// reason; it never reads missing evidence as non-exportable.
 	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustody, error)
+}
+
+// KeyCustodyMode says where a key's private half is held, and so what a
+// lost metadata record means. A key in local custody (the default) lives
+// in the node's own store: losing its record loses the key. A key in
+// external custody lives in a remote service (a cloud KMS) under a fixed
+// name, and outlives its record: it is adopted again, never replaced.
+type KeyCustodyMode string
+
+const (
+	// KeyCustodyModeLocal is a key held by the node; the empty value means
+	// the same.
+	KeyCustodyModeLocal KeyCustodyMode = "local"
+	// KeyCustodyModeExternal is a key held by a remote service under a
+	// fixed name, found again by that name after its record is lost.
+	KeyCustodyModeExternal KeyCustodyMode = "external"
+)
+
+// IsExternal reports whether the key is held by a remote service.
+func (m KeyCustodyMode) IsExternal() bool { return m == KeyCustodyModeExternal }
+
+// KeyAdopter is a backend whose keys outlive their metadata records. After
+// the record of attrs is lost, AdoptKey looks the key up by its fixed
+// remote name, checks it has the algorithm and usage attrs ask for, and
+// writes the record back; it never creates a key. It returns an error
+// matching ErrKeyNotFound when no such remote key exists, and an error
+// when the remote key is not the one attrs describe.
+type KeyAdopter interface {
+	AdoptKey(ctx context.Context, attrs *KeyAttributes) error
 }
 
 // =============================================================================
@@ -3770,7 +3824,23 @@ type KeyConfig struct {
 	TPMPolicy string       `yaml:"tpm-policy,omitempty" json:"tpm_policy,omitempty" mapstructure:"tpm-policy"`
 	Debug     bool         `yaml:"debug,omitempty" json:"debug,omitempty" mapstructure:"debug"`
 	Default   bool         `yaml:"default,omitempty" json:"default,omitempty" mapstructure:"default"`
+	// Custody is "local" (the default) or "external": a key held by a
+	// remote service, adopted again by name after its record is lost.
+	Custody KeyCustodyMode `yaml:"custody,omitempty" json:"custody,omitempty" mapstructure:"custody"`
+	// TPMPersistentHandle, when not zero, keeps a TPM key at this
+	// owner-hierarchy persistent handle (0x81000000-0x817FFFFF) as well as in
+	// its blobs, so the key outlives a wipe of the data directory. Only a key
+	// with store tpm2 may name one.
+	TPMPersistentHandle uint32 `yaml:"tpm-persistent-handle,omitempty" json:"tpm-persistent-handle,omitempty" mapstructure:"tpm-persistent-handle"`
 }
+
+// Owner-hierarchy persistent handles (TCG "Registry of Reserved TPM 2.0
+// Handles and Localities", section 2.3.1): the range a TPM key named by
+// KeyConfig.TPMPersistentHandle may take.
+const (
+	TPMOwnerPersistentFirst uint32 = 0x81000000
+	TPMOwnerPersistentLast  uint32 = 0x817FFFFF
+)
 
 // KeySerializer provides key serialization capabilities
 type KeySerializer interface {
@@ -3785,6 +3855,21 @@ type KeySerializer interface {
 func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttributes, error) {
 	if config == nil {
 		return nil, &errs.Message{Msg: "config is nil"}
+	}
+
+	switch config.Custody {
+	case "", KeyCustodyModeLocal, KeyCustodyModeExternal:
+	default:
+		return nil, &errs.Message{Msg: fmt.Sprintf("key custody %q is neither %q nor %q", config.Custody, KeyCustodyModeLocal, KeyCustodyModeExternal)}
+	}
+
+	if h := config.TPMPersistentHandle; h != 0 {
+		if h < TPMOwnerPersistentFirst || h > TPMOwnerPersistentLast {
+			return nil, &errs.Detail{Err: ErrInvalidTPMPersistentHandle, Detail: fmt.Sprintf("%#x is outside the owner persistent range %#x-%#x", h, TPMOwnerPersistentFirst, TPMOwnerPersistentLast)}
+		}
+		if config.StoreType != StoreTPM2 {
+			return nil, &errs.Detail{Err: ErrInvalidTPMPersistentHandle, Detail: fmt.Sprintf("%#x names a handle for a key in store %q, not %q", h, config.StoreType, StoreTPM2)}
+		}
 	}
 
 	keyAlgo, err := ParseKeyAlgorithm(string(config.KeyAlgorithm))
@@ -3816,6 +3901,10 @@ func KeyAttributesFromConfig(ctx context.Context, config *KeyConfig) (*KeyAttrib
 		SignatureAlgorithm: sigAlgo,
 		StoreType:          storeType,
 		KeyType:            ParseKeyType(string(config.KeyType)),
+		Custody:            config.Custody,
+	}
+	if config.TPMPersistentHandle != 0 {
+		attrs.TPMAttributes = &TPMAttributes{PersistentHandle: tpm2.TPMHandle(config.TPMPersistentHandle)}
 	}
 
 	// Wire password from config so software (PKCS#8) backends write

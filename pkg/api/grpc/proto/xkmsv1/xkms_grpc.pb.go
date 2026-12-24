@@ -124,6 +124,8 @@ const (
 	KeystoreService_RevokeCertificate_FullMethodName                = "/xkms.v1.KeystoreService/RevokeCertificate"
 	KeystoreService_GenerateCRL_FullMethodName                      = "/xkms.v1.KeystoreService/GenerateCRL"
 	KeystoreService_IsRevoked_FullMethodName                        = "/xkms.v1.KeystoreService/IsRevoked"
+	KeystoreService_OfflineSigningRequests_FullMethodName           = "/xkms.v1.KeystoreService/OfflineSigningRequests"
+	KeystoreService_ImportIssuedCA_FullMethodName                   = "/xkms.v1.KeystoreService/ImportIssuedCA"
 	KeystoreService_IssueEKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueEKCertificate"
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
@@ -191,6 +193,8 @@ const (
 	KeystoreService_TrustRootImport_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootImport"
 	KeystoreService_TrustRootQuarantine_FullMethodName              = "/xkms.v1.KeystoreService/TrustRootQuarantine"
 	KeystoreService_TrustRootRemove_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootRemove"
+	KeystoreService_CryptoPolicyGet_FullMethodName                  = "/xkms.v1.KeystoreService/CryptoPolicyGet"
+	KeystoreService_CryptoPolicySet_FullMethodName                  = "/xkms.v1.KeystoreService/CryptoPolicySet"
 	KeystoreService_OIDCCredentialCreate_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialCreate"
 	KeystoreService_OIDCCredentialImport_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialImport"
 	KeystoreService_OIDCCredentialGet_FullMethodName                = "/xkms.v1.KeystoreService/OIDCCredentialGet"
@@ -527,6 +531,11 @@ type KeystoreServiceClient interface {
 	GenerateCRL(ctx context.Context, in *GenerateCRLRequest, opts ...grpc.CallOption) (*GenerateCRLResponse, error)
 	// IsRevoked checks if a certificate is revoked.
 	IsRevoked(ctx context.Context, in *IsRevokedRequest, opts ...grpc.CallOption) (*IsRevokedResponse, error)
+	// OfflineSigningRequests lists the signing requests of the children of an
+	// offline root still waiting for their certificate.
+	OfflineSigningRequests(ctx context.Context, in *OfflineSigningRequestsRequest, opts ...grpc.CallOption) (*OfflineSigningRequestsResponse, error)
+	// ImportIssuedCA imports one CA certificate the offline root signed.
+	ImportIssuedCA(ctx context.Context, in *ImportIssuedCARequest, opts ...grpc.CallOption) (*ImportIssuedCAResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
@@ -585,8 +594,8 @@ type KeystoreServiceClient interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(ctx context.Context, in *GeneratePIVCSRRequest, opts ...grpc.CallOption) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(ctx context.Context, in *AlgorithmsRequest, opts ...grpc.CallOption) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*CreateTenantResponse, error)
@@ -693,6 +702,10 @@ type KeystoreServiceClient interface {
 	TrustRootQuarantine(ctx context.Context, in *TrustRootRequest, opts ...grpc.CallOption) (*TrustRoot, error)
 	// TrustRootRemove deletes a root.
 	TrustRootRemove(ctx context.Context, in *TrustRootRequest, opts ...grpc.CallOption) (*TrustRootRemoveResponse, error)
+	// CryptoPolicyGet returns one policy and its revision.
+	CryptoPolicyGet(ctx context.Context, in *CryptoPolicyRequest, opts ...grpc.CallOption) (*CryptoPolicy, error)
+	// CryptoPolicySet replaces one policy at the stored revision.
+	CryptoPolicySet(ctx context.Context, in *CryptoPolicySetRequest, opts ...grpc.CallOption) (*CryptoPolicy, error)
 	// OIDCCredentialCreate creates a credential, with tokens when they are at
 	// hand or pending a device login or an import otherwise.
 	OIDCCredentialCreate(ctx context.Context, in *OIDCCredentialCreateRequest, opts ...grpc.CallOption) (*OIDCCredential, error)
@@ -795,9 +808,14 @@ type KeystoreServiceClient interface {
 	BeginAuthentication(ctx context.Context, in *BeginAuthenticationRequest, opts ...grpc.CallOption) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(ctx context.Context, in *FinishAuthenticationRequest, opts ...grpc.CallOption) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(ctx context.Context, in *GetInviteRequest, opts ...grpc.CallOption) (*GetInviteResponse, error)
 	BeginInviteRegistration(ctx context.Context, in *BeginInviteRegistrationRequest, opts ...grpc.CallOption) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, in *FinishInviteRegistrationRequest, opts ...grpc.CallOption) (*FinishInviteRegistrationResponse, error)
@@ -1851,6 +1869,26 @@ func (c *keystoreServiceClient) IsRevoked(ctx context.Context, in *IsRevokedRequ
 	return out, nil
 }
 
+func (c *keystoreServiceClient) OfflineSigningRequests(ctx context.Context, in *OfflineSigningRequestsRequest, opts ...grpc.CallOption) (*OfflineSigningRequestsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OfflineSigningRequestsResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_OfflineSigningRequests_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ImportIssuedCA(ctx context.Context, in *ImportIssuedCARequest, opts ...grpc.CallOption) (*ImportIssuedCAResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ImportIssuedCAResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ImportIssuedCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(IssueEKCertificateResponse)
@@ -2515,6 +2553,26 @@ func (c *keystoreServiceClient) TrustRootRemove(ctx context.Context, in *TrustRo
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TrustRootRemoveResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_TrustRootRemove_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CryptoPolicyGet(ctx context.Context, in *CryptoPolicyRequest, opts ...grpc.CallOption) (*CryptoPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CryptoPolicy)
+	err := c.cc.Invoke(ctx, KeystoreService_CryptoPolicyGet_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CryptoPolicySet(ctx context.Context, in *CryptoPolicySetRequest, opts ...grpc.CallOption) (*CryptoPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CryptoPolicy)
+	err := c.cc.Invoke(ctx, KeystoreService_CryptoPolicySet_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3467,6 +3525,11 @@ type KeystoreServiceServer interface {
 	GenerateCRL(context.Context, *GenerateCRLRequest) (*GenerateCRLResponse, error)
 	// IsRevoked checks if a certificate is revoked.
 	IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error)
+	// OfflineSigningRequests lists the signing requests of the children of an
+	// offline root still waiting for their certificate.
+	OfflineSigningRequests(context.Context, *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
+	// ImportIssuedCA imports one CA certificate the offline root signed.
+	ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
@@ -3525,8 +3588,8 @@ type KeystoreServiceServer interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(context.Context, *GeneratePIVCSRRequest) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(context.Context, *AlgorithmsRequest) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(context.Context, *CreateTenantRequest) (*CreateTenantResponse, error)
@@ -3633,6 +3696,10 @@ type KeystoreServiceServer interface {
 	TrustRootQuarantine(context.Context, *TrustRootRequest) (*TrustRoot, error)
 	// TrustRootRemove deletes a root.
 	TrustRootRemove(context.Context, *TrustRootRequest) (*TrustRootRemoveResponse, error)
+	// CryptoPolicyGet returns one policy and its revision.
+	CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error)
+	// CryptoPolicySet replaces one policy at the stored revision.
+	CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error)
 	// OIDCCredentialCreate creates a credential, with tokens when they are at
 	// hand or pending a device login or an import otherwise.
 	OIDCCredentialCreate(context.Context, *OIDCCredentialCreateRequest) (*OIDCCredential, error)
@@ -3735,9 +3802,14 @@ type KeystoreServiceServer interface {
 	BeginAuthentication(context.Context, *BeginAuthenticationRequest) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(context.Context, *FinishAuthenticationRequest) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(context.Context, *GetInviteRequest) (*GetInviteResponse, error)
 	BeginInviteRegistration(context.Context, *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(context.Context, *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)
@@ -4084,6 +4156,12 @@ func (UnimplementedKeystoreServiceServer) GenerateCRL(context.Context, *Generate
 func (UnimplementedKeystoreServiceServer) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IsRevoked not implemented")
 }
+func (UnimplementedKeystoreServiceServer) OfflineSigningRequests(context.Context, *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method OfflineSigningRequests not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportIssuedCA not implemented")
+}
 func (UnimplementedKeystoreServiceServer) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueEKCertificate not implemented")
 }
@@ -4284,6 +4362,12 @@ func (UnimplementedKeystoreServiceServer) TrustRootQuarantine(context.Context, *
 }
 func (UnimplementedKeystoreServiceServer) TrustRootRemove(context.Context, *TrustRootRequest) (*TrustRootRemoveResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TrustRootRemove not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method CryptoPolicyGet not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method CryptoPolicySet not implemented")
 }
 func (UnimplementedKeystoreServiceServer) OIDCCredentialCreate(context.Context, *OIDCCredentialCreateRequest) (*OIDCCredential, error) {
 	return nil, status.Error(codes.Unimplemented, "method OIDCCredentialCreate not implemented")
@@ -6328,6 +6412,42 @@ func _KeystoreService_IsRevoked_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_OfflineSigningRequests_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OfflineSigningRequestsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).OfflineSigningRequests(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_OfflineSigningRequests_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).OfflineSigningRequests(ctx, req.(*OfflineSigningRequestsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ImportIssuedCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportIssuedCARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ImportIssuedCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ImportIssuedCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ImportIssuedCA(ctx, req.(*ImportIssuedCARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_IssueEKCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(IssueEKCertificateRequest)
 	if err := dec(in); err != nil {
@@ -7530,6 +7650,42 @@ func _KeystoreService_TrustRootRemove_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).TrustRootRemove(ctx, req.(*TrustRootRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CryptoPolicyGet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CryptoPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CryptoPolicyGet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CryptoPolicyGet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CryptoPolicyGet(ctx, req.(*CryptoPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CryptoPolicySet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CryptoPolicySetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CryptoPolicySet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CryptoPolicySet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CryptoPolicySet(ctx, req.(*CryptoPolicySetRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -9170,6 +9326,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_IsRevoked_Handler,
 		},
 		{
+			MethodName: "OfflineSigningRequests",
+			Handler:    _KeystoreService_OfflineSigningRequests_Handler,
+		},
+		{
+			MethodName: "ImportIssuedCA",
+			Handler:    _KeystoreService_ImportIssuedCA_Handler,
+		},
+		{
 			MethodName: "IssueEKCertificate",
 			Handler:    _KeystoreService_IssueEKCertificate_Handler,
 		},
@@ -9436,6 +9600,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TrustRootRemove",
 			Handler:    _KeystoreService_TrustRootRemove_Handler,
+		},
+		{
+			MethodName: "CryptoPolicyGet",
+			Handler:    _KeystoreService_CryptoPolicyGet_Handler,
+		},
+		{
+			MethodName: "CryptoPolicySet",
+			Handler:    _KeystoreService_CryptoPolicySet_Handler,
 		},
 		{
 			MethodName: "OIDCCredentialCreate",

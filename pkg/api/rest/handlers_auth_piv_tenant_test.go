@@ -169,8 +169,9 @@ func pivIssuingCA(t *testing.T) ca.TrustedCA {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: storage.NewMemory(),
-		CertStore:       certs,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, issuer.Init(context.Background()))

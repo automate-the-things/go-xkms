@@ -184,6 +184,8 @@ func (ec *EnrollmentConfig) Validate() error {
 // endorsement.Request), which the device shows an admin to approve and then
 // presents to endorse-01 as EnrollmentConfig.EndorsementRequest
 // (RequestEndorsementKeyCertificate). It wraps ErrNoDeviceConfiguration.
+// Error() never carries the request: it reaches logs and HTTP answers, and
+// the request is shown only from the EndorsementRequest field.
 type NoDeviceConfigurationError struct {
 	// MAC is the device's MAC address, in canonical form.
 	MAC string
@@ -203,7 +205,10 @@ func (e *NoDeviceConfigurationError) Error() string {
 	if e.EndorsementRequest == "" {
 		return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued, and no endorse-01 endorsement request was built: %v", e.MAC, e.OrderURL, e.Err)
 	}
-	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued; the device goes to endorse-01 with endorsement request %s: %v", e.MAC, e.OrderURL, e.EndorsementRequest, e.Err)
+	// The request (the EK, the MAC and the approval nonce) stays out of the
+	// text: Error() reaches logs and HTTP answers, and the request is only
+	// shown on purpose, from the EndorsementRequest field.
+	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued; the device goes to endorse-01 with the endorsement request in NoDeviceConfigurationError.EndorsementRequest: %v", e.MAC, e.OrderURL, e.Err)
 }
 
 // Unwrap returns the server's answer, so errors.Is matches
@@ -775,15 +780,25 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	subject := pkix.Name{CommonName: commonName}
 
-	// Ask for the TPM's manufacturer code to be recorded in the EK
-	// certificate. A later enroll-01 names the TPM by it (TCG DevID v1 r12
-	// §8.1), and a TPM that needs endorse-01 has no manufacturer EK
-	// certificate to supply it from.
+	// Ask for the TPM's manufacturer, model and firmware version to be
+	// recorded in the EK certificate's subjectAltName (TCG EK Credential
+	// Profile v2.6 §3.2.9) and for its TPM specification attribute. A later
+	// enroll-01 names the TPM by its manufacturer (TCG DevID v1 r12 §8.1),
+	// and a TPM that needs endorse-01 has no manufacturer EK certificate to
+	// supply any of them from. The CA refuses a request missing any of them.
 	manufacturer, err := config.TPMModule.TPMManufacturer()
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
-	manufacturerSAN, err := ca.TCGTPMManufacturerSubjectAltName(subject, manufacturer)
+	description, err := config.TPMModule.TPMDescription()
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	identitySAN, err := ca.TCGTPMIdentitySubjectAltName(subject, manufacturer, description.Model, description.FirmwareVersion)
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	specificationExt, err := ca.CreateTPMSpecificationExtension(description.Specification)
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
@@ -831,11 +846,15 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 			"token", endorseChallenge.Token,
 			"uri", endorseChallenge.URI)
 
-		// Accept the challenge - endorse-01 verification is handled by EAB/server policy
-		// (the verifier returns nil), so no HTTP server setup is needed
-		_, err = c.client.Accept(ctx, endorseChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("endorsement failed: failed to accept challenge: %v", err)
+		// Answer the challenge with EK credential activation (#2875): the
+		// server issues no EK certificate until the TPM proved it holds the
+		// EK. Both steps are POSTs to the challenge, so no listener is opened.
+		activator, ok := config.TPMModule.(EKActivator)
+		if !ok {
+			return nil, caerrors.Wrap(caerrors.Malformed, ErrEKActivationUnsupported, "endorsement failed")
+		}
+		if err := c.activateEndorsement(ctx, activator, endorseChallenge); err != nil {
+			return nil, caerrors.InternalServerError("endorsement failed: EK credential activation: %v", err)
 		}
 
 		c.logger.Debug("endorse-01 challenge accepted, waiting for authorization")
@@ -867,7 +886,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 	// EK public key named by the order's permanent identifier.
 	template := &x509.CertificateRequest{
 		Subject:         subject,
-		ExtraExtensions: []pkix.Extension{manufacturerSAN},
+		ExtraExtensions: []pkix.Extension{identitySAN, specificationExt},
 	}
 
 	// Create CSR with the account signer (the CA will issue a certificate

@@ -28,9 +28,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 )
 
@@ -150,9 +154,16 @@ func mintAlias(t *testing.T, subject *ecdsa.PublicKey, signer *ecdsa.PrivateKey,
 // issued by parent; a nil parent makes it self-signed.
 func mintAliasWithTcbInfo(t *testing.T, subject *ecdsa.PublicKey, parent *x509.Certificate, signer *ecdsa.PrivateKey, algorithm x509.SignatureAlgorithm, info *dice.TcbInfo) *x509.Certificate {
 	t.Helper()
+	return mintSignedAliasWithClaims(t, subject, parent, signer, algorithm, info, &dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+}
+
+// mintSignedAliasWithClaims is mintAliasWithTcbInfo with claims as the alias's UCCS
+// claims set.
+func mintSignedAliasWithClaims(t *testing.T, subject *ecdsa.PublicKey, parent *x509.Certificate, signer *ecdsa.PrivateKey, algorithm x509.SignatureAlgorithm, info *dice.TcbInfo, claims *dice.ClaimsSet) *x509.Certificate {
+	t.Helper()
 	tcbInfo, err := dice.CreateTcbInfoExtension(info)
 	require.NoError(t, err)
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 
 	template := &x509.Certificate{
@@ -243,6 +254,180 @@ func TestVerifyRegisteredDeviceRawKey(t *testing.T) {
 	})
 }
 
+// mintDeviceIDCertificate is a CN=tfw DeviceID certificate for key, the
+// issuer of the two-tier chain trusted-firmware's TF-M partition path emits
+// (issue #2673). The raw-key record never holds it; it only names the
+// alias's issuer.
+func mintDeviceIDCertificate(t *testing.T, key *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "tfw DeviceID"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// mintTwoTierAlias is a CN=tfw Alias certificate for alias, issued by
+// deviceID and signed by signer.
+func mintTwoTierAlias(t *testing.T, alias *ecdsa.PublicKey, deviceID *x509.Certificate, signer *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	return mintAliasWithTcbInfo(t, alias, deviceID, signer, x509.ECDSAWithSHA256, &dice.TcbInfo{
+		Vendor: "Automate The Things",
+		FWIDs:  []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}},
+	})
+}
+
+// TestVerifyRegisteredDeviceRawKeyAlias pins issue #2673: on a raw
+// DeviceIDKey record, an alias for another key that the provisioned DeviceID
+// key signed is anchored, and the attested key is the alias key.
+func TestVerifyRegisteredDeviceRawKeyAlias(t *testing.T) {
+	ctx := context.Background()
+	deviceKey := newP256Key(t)
+	aliasKey := newP256Key(t)
+	deviceID := mintDeviceIDCertificate(t, deviceKey)
+	verifier := provisionedFor(t, deviceKey)
+	ueid := hex.EncodeToString(diceUeid)
+
+	t.Run("an alias the provisioned DeviceID key signed is accepted for the alias key", func(t *testing.T) {
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		attested, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err)
+		assert.Equal(t, spkiOf(t, aliasKey), attested.AttestedSPKI, "the possession CSR carries the alias key")
+		assert.Same(t, leaf, attested.Leaf)
+		assert.Equal(t, dice.RootTypeUnreported, attested.RootType, "no root vouched for the chain")
+
+		require.NoError(t, verifier.ConfirmRegisteredDevice(ctx, nil, ueid, attested.AttestedSPKI, leaf), "finalization confirms the alias")
+		err = verifier.ConfirmRegisteredDevice(ctx, nil, ueid, spkiOf(t, deviceKey), leaf)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch, "the DeviceID key is not the attested key on this shape")
+		err = provisionedFor(t, newP256Key(t)).ConfirmRegisteredDevice(ctx, nil, ueid, attested.AttestedSPKI, leaf)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized, "a re-keyed device is refused at finalization")
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+
+	t.Run("an alias for the challenge of another order is refused", func(t *testing.T) {
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		_, err := verifier.VerifyRegisteredDevice(ctx, leaf, "another-token.thumbprint")
+		assert.ErrorIs(t, err, ErrCertificateChainInvalid)
+		assert.ErrorIs(t, err, dice.ErrNonceMismatch)
+	})
+
+	t.Run("an alias the DeviceID key did not sign is refused", func(t *testing.T) {
+		// Same issuer name and alias key, another signer: a host cannot
+		// mint an alias for a key of its own under a device's UEID.
+		impostor := &x509.Certificate{Subject: deviceID.Subject}
+		leaf := mintTwoTierAlias(t, &aliasKey.PublicKey, impostor, newP256Key(t))
+		require.Equal(t, deviceID.RawSubject, leaf.RawIssuer, "the fixture must name the DeviceID issuer")
+		_, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+		assert.ErrorIs(t, err, ErrAliasSignatureInvalid)
+
+		err = verifier.ConfirmRegisteredDevice(ctx, nil, ueid, spkiOf(t, aliasKey), leaf)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch, "finalization holds the alias to the same anchor")
+	})
+
+	t.Run("an alias changed after the DeviceID key signed it is refused", func(t *testing.T) {
+		signed := mintTwoTierAlias(t, &aliasKey.PublicKey, deviceID, deviceKey)
+		other := newP256Key(t)
+		forged := mintTwoTierAlias(t, &other.PublicKey, &x509.Certificate{Subject: deviceID.Subject}, other)
+		// The forged alias keeps the genuine signature over its own key.
+		forged.Signature = signed.Signature
+		_, err := verifier.VerifyRegisteredDevice(ctx, forged, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+
+	t.Run("an alias for a key other than ECDSA P-256 is refused", func(t *testing.T) {
+		p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		require.NoError(t, err)
+		leaf := mintTwoTierAlias(t, &p384.PublicKey, deviceID, deviceKey)
+		_, err = verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAttestedKeyMismatch)
+	})
+}
+
+// TestFinalizeRawKeyTwoTierAlias drives a two-tier alias on a raw DeviceIDKey
+// record through finalization (issue #2673): the alias carries the possession
+// claims (eat_nonce 10, ueid 256, measurements 273) and the record the
+// application reference docs/SPEC.md's acme-issuance row requires. A
+// possession request the alias key signed is accepted; one for the DeviceID
+// key is refused, and so is a record without an application reference.
+func TestFinalizeRawKeyTwoTierAlias(t *testing.T) {
+	ctx := context.Background()
+	deviceKey := newP256Key(t)
+	aliasKey := newP256Key(t)
+	deviceID := mintDeviceIDCertificate(t, deviceKey)
+	registered := bytes.Repeat([]byte{0xa5}, ApplicationReferenceSize)
+
+	// The vector's claims, naming the registered device (diceUeid) in claim
+	// 256 as its tcg-dice-Ueid extension does.
+	ueidClaim, err := cbor.Marshal(diceUeid)
+	require.NoError(t, err)
+	deviceClaims := func() *dice.ClaimsSet {
+		claims := claimsWithEvidence(t, registered)
+		claims.Other[256] = ueidClaim
+		return claims
+	}
+	aliasClaims := deviceClaims()
+	aliasClaims.Nonce = DICENonce(diceKeyAuth)
+	require.NotEmpty(t, aliasClaims.Nonce, "the alias fixture carries eat_nonce (10)")
+	for _, claim := range []int64{256, dice.ClaimMeasurements} {
+		require.Containsf(t, aliasClaims.Other, claim, "the alias fixture carries claim %d", claim)
+	}
+	leaf := mintSignedAliasWithClaims(t, &aliasKey.PublicKey, deviceID, deviceKey, x509.ECDSAWithSHA256, &dice.TcbInfo{
+		Vendor: "Automate The Things",
+		FWIDs:  []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}},
+	}, aliasClaims)
+	require.Equal(t, deviceID.RawSubject, leaf.RawIssuer, "the alias is issued under the DeviceID")
+
+	verifier := referencedFor(t, deviceKey, registered)
+	validated, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	require.NoError(t, err)
+	require.Equal(t, spkiOf(t, aliasKey), validated.AttestedSPKI, "the attested key is the alias key")
+	verified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leaf.Raw, AttestedSPKI: validated.AttestedSPKI}
+	order := []entities.ACMEIdentifier{{Type: common.AuthzTypePermanentIdentifier, Value: hex.EncodeToString(diceUeid)}}
+
+	record, err := verified.RegistrySnapshot(ctx, verifier)
+	require.NoError(t, err)
+	reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
+	require.NoError(t, err)
+	require.Equal(t, registered, reference)
+
+	t.Run("a possession request the alias key signed is accepted", func(t *testing.T) {
+		csr := possessionRequest(t, aliasKey, deviceClaims(), diceKeyAuth)
+		require.NoError(t, verified.VerifyPossessionCSR(csr, order, reference))
+		require.NoError(t, verified.BindCSRKey(csr))
+		require.NoError(t, verified.ConfirmRegistration(ctx, verifier, record))
+	})
+
+	t.Run("a possession request for the DeviceID key is refused", func(t *testing.T) {
+		csr := possessionRequest(t, deviceKey, deviceClaims(), diceKeyAuth)
+		assert.ErrorIs(t, verified.VerifyPossessionCSR(csr, order, reference), ErrPossessionKeyMismatch)
+		assert.ErrorIs(t, verified.BindCSRKey(csr), attestation.ErrKeyNotBound)
+	})
+
+	t.Run("a record without an application reference is refused at finalization", func(t *testing.T) {
+		bare := provisionedFor(t, deviceKey)
+		validated, err := bare.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err, "the challenge alone does not read the reference")
+		bareVerified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leaf.Raw, AttestedSPKI: validated.AttestedSPKI}
+		record, err := bareVerified.RegistrySnapshot(ctx, bare)
+		require.NoError(t, err)
+		_, err = bareVerified.ApplicationReferenceIn(ctx, bare, record)
+		assert.ErrorIs(t, err, ErrPossessionApplicationEvidenceMismatch)
+	})
+}
+
 func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 	ctx := context.Background()
 	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
@@ -252,7 +437,7 @@ func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 	t.Run("an alias endorsed by the provisioned DeviceID certificate is accepted", func(t *testing.T) {
 		attested, err := fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
 		require.NoError(t, err)
-		assert.Equal(t, fixture.deviceID.RawSubjectPublicKeyInfo, attested.AttestedSPKI)
+		assert.Equal(t, leaf.RawSubjectPublicKeyInfo, attested.AttestedSPKI)
 		assert.Same(t, leaf, attested.Leaf)
 	})
 
@@ -292,6 +477,278 @@ func TestVerifyRegisteredDeviceEndorsed(t *testing.T) {
 		_, err := v.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
 		assert.ErrorIs(t, err, ErrProvisioningRecordInvalid)
 	})
+}
+
+// On the DeviceID certificate path the registered DeviceID certificate must
+// be the alias's issuer: an alias the configured root signed directly
+// anchors in the roots without it, so verifying the path alone does not show
+// that the registered DeviceID key signed the alias (eat-profile.md §6.3.9).
+// The documented endorsement has the DeviceID key sign an alias certificate
+// for a distinct alias key (eat-profile.md §6.3.9). The alias key is the one
+// the device proves possession of in its CSR, so it is the attested key, and
+// finalization binds and confirms it.
+func TestVerifyRegisteredDeviceEndorsedDistinctAliasKey(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, nil, true, true, true)
+	aliasKey := newP256Key(t)
+	// The device the possession request names: the alias, its DeviceID
+	// certificate and the registry record name it too.
+	ueidHex := vectorDeviceID
+	vectorUeid := mustHex(t, vectorDeviceID)
+	deviceID := fixture.issueDeviceID(t, vectorUeid)
+	registered := bytes.Repeat([]byte{0xa5}, 32)
+
+	info := &dice.TcbInfo{Vendor: "Automate The Things", Model: "AVR-DICE", Version: "1.0.0",
+		FWIDs: []dice.FWID{{HashAlg: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, Digest: make([]byte, 32)}}}
+	tcbInfo, err := dice.CreateTcbInfoExtension(info)
+	require.NoError(t, err)
+	ueid, err := dice.CreateUeidExtension(vectorUeid)
+	require.NoError(t, err)
+	// The one claims set the alias carries and the possession request
+	// repeats.
+	claims := claimsWithEvidence(t, registered)
+	claims.Nonce = DICENonce(diceKeyAuth)
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(4),
+		Subject:         pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{tcbInfo, ueid, uccs},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, template, deviceID, aliasKey.Public(), fixture.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	registry := testRegistry{ueidHex: {DeviceIDCertificate: deviceID.Raw, ApplicationReference: registered}}
+	verifier := registryVerifier(t, TrustAnchors{DICERoots: []*x509.Certificate{fixture.root}, Devices: registry})
+	attested, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	require.NoError(t, err)
+	assert.Equal(t, leaf.RawSubjectPublicKeyInfo, attested.AttestedSPKI, "the attested key is the alias key the CSR carries")
+
+	// Finalization's own steps, in its order: the device's possession
+	// request under the alias key binds, is the possession template for the
+	// registered application, and the record still endorses the alias.
+	verified := &VerifiedAttestation{Format: FormatDICE, KeyAuthorization: diceKeyAuth, LeafDER: leafDER, AttestedSPKI: attested.AttestedSPKI}
+	csr := possessionRequest(t, aliasKey, claims, diceKeyAuth)
+	aliasClaims, err := dice.UccsFromCertificate(leaf)
+	require.NoError(t, err)
+	require.Equal(t, claims.Other, aliasClaims.Other, "the possession request carries the alias's own claims")
+	require.NoError(t, verified.BindCSRKey(csr), "finalization binds the alias key")
+	record, err := verified.RegistrySnapshot(ctx, verifier)
+	require.NoError(t, err)
+	reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
+	require.NoError(t, err)
+	order := []entities.ACMEIdentifier{{Type: common.AuthzTypePermanentIdentifier, Value: vectorDeviceID}}
+	request, err := ParsePossessionCSR(csr)
+	require.NoError(t, err)
+	aliasUeid, err := dice.DeviceUeid(leaf)
+	require.NoError(t, err)
+	require.Equal(t, entities.ACMEIdentifier{Type: PossessionIdentifierType, Value: hex.EncodeToString(aliasUeid)}, request.Identifier(),
+		"the possession request and the alias name one device")
+	require.NoError(t, verified.VerifyPossessionCSR(csr, order, reference), "the alias key's possession request is accepted")
+	require.NoError(t, verified.ConfirmRegistration(ctx, verifier, record), "the registered DeviceID certificate still endorses the alias")
+
+	confirmWith := func(t *testing.T, record *ProvisionedDevice) error {
+		t.Helper()
+		v := registryVerifier(t, TrustAnchors{DICERoots: []*x509.Certificate{fixture.root}, Devices: testRegistry{ueidHex: record}})
+		return verified.ConfirmRegistration(ctx, v, nil)
+	}
+
+	t.Run("a DeviceID certificate that no longer issued the alias is refused", func(t *testing.T) {
+		// The device's UEID under the configured root, for another DeviceID key.
+		rekeyed := &diceFixture{root: fixture.root, rootKey: fixture.rootKey, key: newP256Key(t)}
+		err := confirmWith(t, &ProvisionedDevice{DeviceIDCertificate: rekeyed.issueDeviceID(t, vectorUeid).Raw})
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+	})
+
+	t.Run("a replacement DeviceID certificate outside the DICE roots is refused", func(t *testing.T) {
+		// The device's subject, key and UEID, issued by nothing configured.
+		selfTemplate := &x509.Certificate{
+			SerialNumber:          big.NewInt(5),
+			Subject:               fixture.deviceID.Subject,
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			ExtraExtensions:       []pkix.Extension{ueid},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, selfTemplate, selfTemplate, fixture.key.Public(), fixture.key)
+		require.NoError(t, err)
+		err = confirmWith(t, &ProvisionedDevice{DeviceIDCertificate: der})
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+	})
+
+	t.Run("a replacement DeviceID certificate naming another UEID is refused", func(t *testing.T) {
+		other := fixture.issueDeviceID(t, []byte{0x01, 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00})
+		err := confirmWith(t, &ProvisionedDevice{DeviceIDCertificate: other.Raw})
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+	})
+
+	t.Run("a replacement DeviceID certificate declaring a software root is held to the root-type policy", func(t *testing.T) {
+		// The device's subject, key and UEID under the configured root, now
+		// declaring notSecure: a software root, which the challenge's
+		// policy refuses unless it permits notSecure.
+		notSecure, err := dice.CreateTcbInfoExtension(&dice.TcbInfo{Vendor: "Automate The Things", Model: "AVR-DICE", Flags: &dice.OperationalFlags{NotSecure: true}})
+		require.NoError(t, err)
+		softTemplate := &x509.Certificate{
+			SerialNumber:          big.NewInt(6),
+			Subject:               fixture.deviceID.Subject,
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			ExtraExtensions:       []pkix.Extension{ueid, notSecure},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, softTemplate, fixture.root, fixture.key.Public(), fixture.rootKey)
+		require.NoError(t, err)
+		record := &ProvisionedDevice{DeviceIDCertificate: der}
+
+		err = confirmWith(t, record)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, dice.ErrOperationalStateNotPermitted)
+
+		permissive := registryVerifier(t, TrustAnchors{
+			DICERoots: []*x509.Certificate{fixture.root},
+			Devices:   testRegistry{ueidHex: record},
+			DICE:      DICEPolicy{PermittedFlags: dice.OperationalFlags{NotSecure: true}},
+		})
+		require.NoError(t, verified.ConfirmRegistration(ctx, permissive, nil), "a policy permitting notSecure accepts it")
+	})
+
+	t.Run("a raw-key record for the alias key holds the alias to its signature", func(t *testing.T) {
+		// The DeviceID key signed the alias, not the alias key the record
+		// now registers, so the raw-key path's anchor is missing.
+		err := confirmWith(t, &ProvisionedDevice{DeviceIDKey: spkiOf(t, aliasKey)})
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrAliasSignatureInvalid)
+	})
+}
+
+func TestVerifyRegisteredDeviceEndorsedAliasIssuedByTheDeviceID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
+
+	ueidExtension, err := dice.CreateUeidExtension(diceUeid)
+	require.NoError(t, err)
+	uccsExtension, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:       big.NewInt(4),
+		Subject:            pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:          time.Now().Add(-time.Hour),
+		NotAfter:           time.Now().Add(time.Hour),
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		ExtraExtensions:    []pkix.Extension{ueidExtension, uccsExtension},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, fixture.root, fixture.key.Public(), fixture.rootKey)
+	require.NoError(t, err)
+	byRoot, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	t.Run("an alias the root signed is refused", func(t *testing.T) {
+		attested, err := fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, byRoot, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+		assert.Nil(t, attested)
+	})
+
+	t.Run("an alias the registered DeviceID signed is accepted", func(t *testing.T) {
+		leaf, err := x509.ParseCertificate(fixture.leafDER)
+		require.NoError(t, err)
+		_, err = fixture.verifier(t, DICEPolicy{}).VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+		require.NoError(t, err)
+	})
+}
+
+// Every path that anchors the alias runs through the registered DeviceID
+// certificate: a configured root with that certificate's subject and key
+// anchors the alias on its own, and would leave the registered
+// certificate, the one naming the device's UEID, unanchored.
+func TestVerifyRegisteredDeviceEndorsedPathCarriesTheDeviceID(t *testing.T) {
+	ctx := context.Background()
+	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
+	leaf, err := x509.ParseCertificate(fixture.leafDER)
+	require.NoError(t, err)
+
+	selfSigned := func(subject pkix.Name, key *ecdsa.PrivateKey, ueid []byte) *x509.Certificate {
+		template := &x509.Certificate{
+			SerialNumber:          big.NewInt(5),
+			Subject:               subject,
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		if ueid != nil {
+			extension, err := dice.CreateUeidExtension(ueid)
+			require.NoError(t, err)
+			template.ExtraExtensions = []pkix.Extension{extension}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert
+	}
+	// The registered DeviceID certificate: the device's subject, key and
+	// UEID, issued by nothing configured.
+	registered := selfSigned(fixture.deviceID.Subject, fixture.key, diceUeid)
+	// A configured root with the same subject and key, naming no UEID.
+	root := selfSigned(fixture.deviceID.Subject, fixture.key, nil)
+	require.False(t, registered.Equal(root))
+
+	v := registryVerifier(t, TrustAnchors{
+		DICERoots: []*x509.Certificate{root},
+		Devices:   testRegistry{hex.EncodeToString(diceUeid): {DeviceIDCertificate: registered.Raw}},
+	})
+	attested, err := v.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
+	assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
+	assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
+	assert.Nil(t, attested)
+}
+
+// TestVerifyRegisteredDeviceEndorsedMalformedEvidence: an alias whose critical
+// DICE evidence does not decode is a malformed attestation, not a fault in
+// the device's registration, on the endorsed path as on the raw-key path.
+func TestVerifyRegisteredDeviceEndorsedMalformedEvidence(t *testing.T) {
+	fixture := newDICEFixture(t, nil, true, true, true)
+	vectorUeid := mustHex(t, vectorDeviceID)
+	deviceID := fixture.issueDeviceID(t, vectorUeid)
+	ueid, err := dice.CreateUeidExtension(vectorUeid)
+	require.NoError(t, err)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: DICENonce(diceKeyAuth)})
+	require.NoError(t, err)
+	// A critical DiceTcbInfo whose value is an OCTET STRING, not the
+	// structure's SEQUENCE.
+	malformed := pkix.Extension{Id: dice.OIDTcbInfo, Critical: true, Value: []byte{0x04, 0x01, 0xff}}
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(7),
+		Subject:         pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{ueid, uccs, malformed},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, template, deviceID, newP256Key(t).Public(), fixture.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	registry := testRegistry{vectorDeviceID: {DeviceIDCertificate: deviceID.Raw}}
+	verifier := registryVerifier(t, TrustAnchors{DICERoots: []*x509.Certificate{fixture.root}, Devices: registry})
+	_, err = verifier.VerifyRegisteredDevice(context.Background(), leaf, diceKeyAuth)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCertificateChainInvalid, "the alias's evidence is malformed")
+	assert.NotErrorIs(t, err, ErrDeviceEndorsementInvalid, "the registration is not at fault")
+	assert.NotErrorIs(t, err, ErrDeviceNotAuthorized, "the registration is not at fault")
 }
 
 func TestVerifyRegisteredDeviceRegistryFailures(t *testing.T) {
@@ -361,10 +818,16 @@ func TestConfirmRegisteredDevice(t *testing.T) {
 		require.NoError(t, provisionedFor(t, deviceKey).ConfirmRegisteredDevice(ctx, nil, ueid, spki, nil))
 	})
 
-	t.Run("an unchanged DeviceID certificate confirms", func(t *testing.T) {
+	t.Run("an unchanged DeviceID certificate confirms the alias it issued", func(t *testing.T) {
 		fixture := newDICEFixture(t, nil, true, true, true)
+		leaf, err := x509.ParseCertificate(fixture.leafDER)
+		require.NoError(t, err)
 		v := fixture.verifier(t, DICEPolicy{})
-		require.NoError(t, v.ConfirmRegisteredDevice(ctx, nil, ueid, fixture.deviceID.RawSubjectPublicKeyInfo, nil))
+		require.NoError(t, v.ConfirmRegisteredDevice(ctx, nil, ueid, leaf.RawSubjectPublicKeyInfo, leaf))
+
+		err = v.ConfirmRegisteredDevice(ctx, nil, ueid, leaf.RawSubjectPublicKeyInfo, nil)
+		assert.ErrorIs(t, err, ErrDeviceNotAuthorized, "no alias to confirm the endorsement of")
+		assert.ErrorIs(t, err, ErrDeviceEndorsementInvalid)
 	})
 
 	t.Run("a withdrawn device is refused", func(t *testing.T) {
