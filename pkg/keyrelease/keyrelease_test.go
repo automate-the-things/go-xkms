@@ -1585,6 +1585,75 @@ func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
 	}
 }
 
+// The bound-vTPM path authenticates the algorithm parameters and the nonce as
+// the plain path does: report data binding the right attestation key, with
+// the right key certified, is refused when it was made for another suite
+// offer, hash name or nonce than the request presents.
+func TestReleaseKey_BoundVTPMParamsNotBoundRefused(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	for name, change := range map[string]func(t *testing.T, f *fixture, p *Params, nonce *[]byte){
+		"hybrid stripped from the offer": func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) {
+			p.Suites = append([]Suite{hybrid}, p.Suites...)
+		},
+		"offer dropped":  func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.Suites = nil },
+		"hash name":      func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.BindingHash = "SHA-384" },
+		"nonce replaced": func(t *testing.T, f *fixture, _ *Params, nonce *[]byte) { *nonce = f.issue(t, testKeyID, testNow) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrEvidenceNotBound, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+				req.Suites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+				p := Params{BindingHash: DefaultBindingHash, Suites: req.Suites}
+				nonce := req.Nonce
+				change(t, f, &p, &nonce)
+				ak := attestationKeySPKI(t)
+				d, err := VTPMBindingDigest(p, nonce, ak)
+				require.NoError(t, err)
+				a.binding = d
+				req.Appraisal = &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certifiedDigest(req.RecipientPublicKey)}
+			})
+		})
+	}
+}
+
+// A policy that allows a hybrid suite this build cannot seal with releases
+// with the next allowed offer, never under the hybrid's name, and refuses an
+// offer of the hybrid alone; a policy that allows only the hybrid refuses
+// the classical suite too.
+func TestReleaseKey_HybridSuiteUnderPolicy(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	classical := SuiteDHKEMP256HKDFSHA256AES256GCM
+	both := cryptoagility.NewSet(cryptoagility.Name(hybrid), cryptoagility.Name(classical))
+	hybridOnly := cryptoagility.NewSet(cryptoagility.Name(hybrid))
+	for name, tc := range map[string]struct {
+		allowed cryptoagility.Set
+		offer   []Suite
+		want    Suite // empty when the release is refused
+	}{
+		"hybrid first, classical next": {both, []Suite{hybrid, classical}, classical},
+		"hybrid alone":                 {both, []Suite{hybrid}, ""},
+		"policy allows hybrid only":    {hybridOnly, []Suite{hybrid, classical}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, WithAllowed(tc.allowed, nil))
+			req, a := f.request(t)
+			req.Suites = tc.offer
+			ak := attestationKeySPKI(t)
+			bindVTPM(t, &req, a, ak, ak, certifiedDigest(req.RecipientPublicKey))
+			rel, err := f.r.ReleaseKey(context.Background(), req)
+			if tc.want == "" {
+				require.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+				assert.Nil(t, rel)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rel.Suite)
+			opened, err := openRelease(t, f.priv, rel.Info, rel)
+			require.NoError(t, err)
+			assert.Equal(t, req.Material, opened)
+		})
+	}
+}
+
 // The root class and boundary are judged at step 7 with the platform
 // class: after the reference values (step 5) and the binding (step 6),
 // before the launch measurements (step 8) and policy exceptions (step 9).
