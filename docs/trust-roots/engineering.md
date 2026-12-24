@@ -60,6 +60,7 @@ One table, `apierrors.TrustRootSentinelClasses`
 | `xkms.ErrNilRequest`, `ErrInvalidCertificate`, `ErrInvalidFingerprint`, `ErrInvalidPurpose` | InvalidArgument | 400 | `InvalidArgument` | invalid params |
 | `ErrCertificateNotFound` | NotFound | 404 | `NotFound` | not found |
 | `ErrCertificateExists` | AlreadyExists | 409 | `AlreadyExists` | duplicate |
+| `errTrustRootListManaged` (`pkg/api/apierrors/trust_root.go:22`): a change to a root a signed trust-root list manages, or an import to a purpose the list replaces | FailedPrecondition | 409 | `FailedPrecondition` | internal error |
 | tenant-scoped caller (`*xkms.TenantBindingError`, unwraps to `qrdbsdk.ErrTenantMissing`) | NotFound | 404 | `NotFound` | not found |
 
 A malformed REST import body is 400 before the service is called. Anything

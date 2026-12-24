@@ -68,8 +68,7 @@ challenge first anchors it in the device's provisioning record, which an
 injected device registry (`DeviceResolver`) returns by UEID: either the
 provisioned DeviceID key signed the leaf, which carries that key or an ECDSA
 P-256 alias key it certified, or a provisioned DeviceID certificate endorses the
-leaf and anchors in `dice_roots`. No registry, no record, or
-a record that does not vouch for the key is `unauthorized`; the server never
+leaf and anchors in `dice_roots`. No registry, no record, or a record that does not vouch for the key is `unauthorized`; the server never
 falls back to a root pool alone. The binding then requires the CSR's key to be
 the key the record vouched for (the persisted attested SPKI), finalization
 re-queries the registry so a device withdrawn in between is refused, and the
