@@ -15,10 +15,8 @@ package policy
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"errors"
 	"log/slog"
-	"math/big"
 	"sync"
 	"time"
 
@@ -270,7 +268,10 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 		}
 	}()
 	p.Index = uint32(index)
-	if p.IndexName, err = s.writePolicyIndex(st, p, &scope.Authority); err != nil {
+	if p.IndexName, err = s.writePolicyIndex(st, index, p.Name, &scope.Authority); err != nil {
+		return nil, err
+	}
+	if err = s.signDefinition(st, p, &scope.Authority); err != nil {
 		return nil, err
 	}
 	if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, scope.Epoch, allBranches); err != nil {
@@ -287,18 +288,30 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	return p, nil
 }
 
-// writePolicyIndex writes p's NV index to name authority and the reference p's
-// scope and name give, and returns the index's Name once written.
-func (s *Service) writePolicyIndex(st *scopeState, p *Policy, authority *Authority) ([]byte, error) {
-	digest, err := pkgtpm2.AuthorizeDigest(policyHashAlg, tpm2.TPM2BName{Buffer: authority.Name}, pkgtpm2.PolicyRef(st.name, p.Name))
+// authorizeDigest returns what the NV index of the scope's policy name holds
+// under authority: the digest of PolicyAuthorize(authority, the policy's own
+// reference).
+func authorizeDigest(st *scopeState, name string, authority *Authority) ([]byte, error) {
+	digest, err := pkgtpm2.AuthorizeDigest(policyHashAlg, tpm2.TPM2BName{Buffer: authority.Name}, pkgtpm2.PolicyRef(st.name, name))
 	if err != nil {
 		return nil, &TPMError{Scope: st.name, Op: "authorize digest", Err: err}
 	}
-	name, err := st.tpm.TPM.WritePolicyIndex(tpm2.TPMHandle(p.Index), st.secrets.NVWriteAuth, digest, policyHashAlg)
+	return digest, nil
+}
+
+// writePolicyIndex writes index, the NV index of the scope's policy name, to
+// name authority and the policy's own reference, and returns the index's Name
+// once written.
+func (s *Service) writePolicyIndex(st *scopeState, index tpm2.TPMHandle, name string, authority *Authority) ([]byte, error) {
+	digest, err := authorizeDigest(st, name, authority)
+	if err != nil {
+		return nil, err
+	}
+	written, err := st.tpm.TPM.WritePolicyIndex(index, st.secrets.NVWriteAuth, digest, policyHashAlg)
 	if err != nil {
 		return nil, &TPMError{Scope: st.name, Op: "write policy index", Err: err}
 	}
-	return name.Buffer, nil
+	return written.Buffer, nil
 }
 
 // approve signs, with authority, an approval of every branch i of p that
@@ -358,8 +371,9 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 // epoch, the one a re-sign interrupted part-way signed at. Only these are
 // re-signed, so neither a stored approval no authority signed nor a genuine
 // one of an earlier epoch receives a fresh signature. Only an
-// approval of a branch in its stored form, under the policy's own reference,
-// is re-signed. Any other is dropped and logged, so the re-sign completes.
+// approval of a branch in its stored form, whose name no other branch of p
+// has and whose PCR values give its PCR digest, under the policy's own
+// reference, is re-signed. Any other is dropped and logged, so the re-sign completes.
 func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy, epoch uint64) (func(i int) bool, error) {
 	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
@@ -373,6 +387,12 @@ func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy, epoch 
 		err := refErr
 		if err == nil {
 			err = checkStoredStructure(p.Branches[i : i+1])
+		}
+		if err == nil {
+			err = checkUniqueName(p.Branches, i)
+		}
+		if err == nil {
+			err = checkStoredValues(&p.Branches[i])
 		}
 		if err == nil && !approvalSigned(scope, counterName, p, i, epoch) {
 			err = errStoredApproval
@@ -406,14 +426,6 @@ func approvalSigned(scope *Scope, counterName tpm2.TPM2BName, p *Policy, i int, 
 	if err != nil {
 		return false
 	}
-	key, err := tpm2.Pub(*pub)
-	if err != nil {
-		return false
-	}
-	ecKey, ok := key.(*ecdsa.PublicKey)
-	if !ok {
-		return false
-	}
 	branch, err := tpmBranch(p.Branches[i])
 	if err != nil {
 		return false
@@ -426,17 +438,7 @@ func approvalSigned(scope *Scope, counterName tpm2.TPM2BName, p *Policy, i int, 
 	if err != nil {
 		return false
 	}
-	signature, err := tpm2.Unmarshal[tpm2.TPMTSignature](approval.Signature)
-	if err != nil || signature.SigAlg != tpm2.TPMAlgECDSA {
-		return false
-	}
-	ecc, err := signature.Signature.ECDSA()
-	if err != nil {
-		return false
-	}
-	r := new(big.Int).SetBytes(ecc.SignatureR.Buffer)
-	sv := new(big.Int).SetBytes(ecc.SignatureS.Buffer)
-	return ecdsa.Verify(ecKey, aHash, r, sv)
+	return authoritySigned(authority, aHash, approval.Signature)
 }
 
 // resignAll re-signs, at epoch and with the scope's current authority, every
@@ -546,6 +548,12 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 	if err != nil {
 		return nil, err
 	}
+	if checkStoredPolicyRef(st.name, p) != nil {
+		// The record is not the policy's own, so it does not tell whether a
+		// revoke of the policy is complete.
+		unlock()
+		return s.revokeName(ctx, tenant, name)
+	}
 	defer unlock()
 	// The revocation is stored before the counter moves, so a crash in
 	// between cannot let reconcile re-sign the revoked policy. It records
@@ -599,7 +607,7 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 }
 
 // revokeName revokes the policy name when the record stored under it is not
-// that policy's own: the scope records the revoke, its counter moves to its
+// that policy's own, by its name or its policy reference: the scope records the revoke, its counter moves to its
 // next epoch and every policy stored under its own name is re-signed at it. No
 // record tells a completed revoke from a new one, so every call moves the
 // counter. The policy returned holds only its name and reference.
@@ -725,7 +733,7 @@ func (s *Service) ListPolicies(ctx context.Context, tenant string) ([]*Policy, e
 	if err != nil {
 		return nil, err
 	}
-	return s.registry.ListPolicies(ctx, scope)
+	return s.storedPolicies(ctx, scope)
 }
 
 // SetAutoUnseal sets or clears the policy's auto-unseal mark. Setting it
@@ -791,7 +799,9 @@ func (s *Service) AutoUnsealPolicy(ctx context.Context, tenant string) (*Policy,
 // approval re-signed by it, so approvals by the old authority no longer
 // authorize anything. No object is re-keyed. The rotation is recorded on the
 // scope first, so a crash part-way is finished when the scope is next
-// opened.
+// opened. A policy whose record names an NV index that does not hold the
+// policy's own authorization is refused with *StoredPolicyError before
+// anything changes.
 func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, error) {
 	st, unlock, err := s.lockScope(tenant)
 	if err != nil {
@@ -800,6 +810,9 @@ func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, e
 	defer unlock()
 	scope, err := s.loadActive(ctx, st, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkIndexes(ctx, st, scope); err != nil {
 		return nil, err
 	}
 	next, err := s.createAuthority(st, scope.Authority.Generation+1)
@@ -817,11 +830,15 @@ func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, e
 	return scope, nil
 }
 
-// finishRotation completes the rotation to scope.Rotating: it rewrites every
-// policy index to name the new authority, re-signs every branch of every
-// approved policy with it, records it as the scope's authority, and deletes the old one. Each
-// step is safe to repeat, and a failure releases the open scope, so its next
-// use finishes the rotation. The caller holds st.mu.
+// finishRotation completes the rotation to scope.Rotating: it rewrites the NV
+// index of every policy the scope's records name to name the new authority,
+// re-signs with it the definition of every policy and every approved branch,
+// records it as the scope's authority, and deletes the old one. The TPM says
+// which index is a policy's (see policyIndexes), so an index is rewritten
+// although its policy's record is damaged, and no policy's reference is
+// written to the index of another. Each step is safe to repeat, and a failure
+// releases the open scope, so its next use finishes the rotation. The caller
+// holds st.mu.
 func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Scope) (err error) {
 	defer func() {
 		if err != nil {
@@ -829,14 +846,42 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 		}
 	}()
 	next := scope.Rotating
-	policies, err := s.storedPolicies(ctx, st.name)
+	policies, strays, err := s.registry.policyRecords(ctx, st.name)
 	if err != nil {
 		return err
 	}
+	s.logStrays(st.name, strays)
+	indexes, err := s.policyIndexes(st)
+	if err != nil {
+		return err
+	}
+	bound, err := s.boundPolicies(ctx, st.name, policies, strays)
+	if err != nil {
+		return err
+	}
+	for _, name := range bound {
+		if _, _, err := s.rotateIndexes(st, scope, indexes, name, 0); err != nil {
+			return err
+		}
+	}
 	now := s.clock()
 	for _, p := range policies {
-		if p.IndexName, err = s.writePolicyIndex(st, p, next); err != nil {
+		indexName, own, err := s.rotateIndexes(st, scope, indexes, p.Name, tpm2.TPMHandle(p.Index))
+		if err != nil {
 			return err
+		}
+		if own {
+			p.IndexName = indexName
+		} else {
+			s.logger.Warn("tpmpolicy: dropped the approvals of a policy whose record names another index",
+				slog.String("scope", st.name),
+				slog.String("policy", p.Name))
+			p.revoke()
+		}
+		if definitionSigned(scope, st.name, p) {
+			if err := s.signDefinition(st, p, next); err != nil {
+				return err
+			}
 		}
 		if p.approved() {
 			var signed func(i int) bool
@@ -869,6 +914,26 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 		slog.String("scope", st.name),
 		slog.Uint64("generation", scope.Authority.Generation))
 	return s.deleteAuthority(st, &old)
+}
+
+// rotateIndexes writes every index of the scope's policy name, among indexes,
+// to name the authority a rotation is moving to. It returns the Name of index
+// and true when index is one of them.
+func (s *Service) rotateIndexes(st *scopeState, scope *Scope, indexes map[string][]tpm2.TPMHandle, name string, index tpm2.TPMHandle) (indexName []byte, own bool, err error) {
+	handles, err := indexesOf(scope, st, indexes, name)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, h := range handles {
+		written, err := s.writePolicyIndex(st, h, name, scope.Rotating)
+		if err != nil {
+			return nil, false, err
+		}
+		if h == index {
+			indexName, own = written, true
+		}
+	}
+	return indexName, own, nil
 }
 
 // PolicyIndex implements pkgtpm2.PolicyBindingResolver: the NV index objects

@@ -61,10 +61,10 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
-	if err := checkStoredPolicy(st.name, p); err != nil {
+	idx := p.branchIndex(branch)
+	if err := s.checkStoredPolicy(st, scope, p, func(i int) bool { return i == idx }); err != nil {
 		return nil, err
 	}
-	idx := p.branchIndex(branch)
 	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
 	}
@@ -130,7 +130,7 @@ func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Po
 		return nil, err
 	}
 	defer unlock()
-	if err := checkStoredPolicy(st.name, p); err != nil {
+	if err := s.checkStoredPolicy(st, scope, p, allBranches); err != nil {
 		return nil, err
 	}
 	for i := range p.Branches {
@@ -184,6 +184,11 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 	predictBank, predictName := bank, c.Bank
 	legacy := bank == tpm2.TPMAlgSHA1
 	if legacy {
+		// The branch's own bank is checked before anything is predicted: no
+		// SHA-256 prediction serves a CoRIM that states no SHA-1 values.
+		if _, err := statedDigests(c, m, bank); err != nil {
+			return nil, err
+		}
 		predictBank, predictName = tpm2.TPMAlgSHA256, "sha256"
 	}
 	hash, err := predictBank.Hash()
@@ -233,7 +238,7 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 // c's stored values are the ones that approval covers: the PolicyPCR digest it
 // signs is the digest over them. Only then may a signed update carry an
 // uncovered PCR's stored value forward; a revoked branch holds no approval.
-func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
+func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, _ *Condition) (bool, error) {
 	if !p.approvedAt(i) {
 		return false, nil
 	}
@@ -244,7 +249,7 @@ func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i
 	if !approvalSigned(scope, counterName, p, i, scope.Epoch) {
 		return false, nil
 	}
-	return completeValues(c) && bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
+	return checkStoredValues(&p.Branches[i]) == nil, nil
 }
 
 // predictBank runs attestation.PredictPCRs for pcrs in bank (named name)
@@ -293,17 +298,10 @@ func sha1BankValues(st *scopeState, c *Condition, m *refvalue.Manifest, bank tpm
 		}
 	}
 	op := "update a " + c.Bank + " branch"
-	unauthenticated := errors.New("the CoRIM does not authenticate the " + c.Bank + " bank")
-	hash, err := bank.Hash()
+	unauthenticated := errUnauthenticatedBank(c.Bank)
+	stated, err := statedDigests(c, m, bank)
 	if err != nil {
-		return nil, &InvalidPCRBankError{Bank: c.Bank}
-	}
-	stated, err := m.PCRDigests(hash)
-	if errors.Is(err, refvalue.ErrUnsupportedHash) {
-		err = errors.Join(ErrPCRBankNotReferenced, err)
-	}
-	if err != nil {
-		return nil, &ReferenceValuesError{Op: op, Err: errors.Join(unauthenticated, err)}
+		return nil, err
 	}
 	for _, pcr := range pcrs {
 		if len(stated[int(pcr)]) == 0 {
@@ -340,6 +338,28 @@ func sha1BankValues(st *scopeState, c *Condition, m *refvalue.Manifest, bank tpm
 		}
 	}
 	return live, nil
+}
+
+// errUnauthenticatedBank says that a CoRIM does not authenticate bank.
+func errUnauthenticatedBank(bank string) error {
+	return errors.New("the CoRIM does not authenticate the " + bank + " bank")
+}
+
+// statedDigests returns the final PCR values m states in bank (c's bank), or
+// a ReferenceValuesError when refvalue selects no digest of it.
+func statedDigests(c *Condition, m *refvalue.Manifest, bank tpm2.TPMAlgID) (map[int][][]byte, error) {
+	hash, err := bank.Hash()
+	if err != nil {
+		return nil, &InvalidPCRBankError{Bank: c.Bank}
+	}
+	stated, err := m.PCRDigests(hash)
+	if errors.Is(err, refvalue.ErrUnsupportedHash) {
+		err = errors.Join(ErrPCRBankNotReferenced, err)
+	}
+	if err != nil {
+		return nil, &ReferenceValuesError{Op: "update a " + c.Bank + " branch", Err: errors.Join(errUnauthenticatedBank(c.Bank), err)}
+	}
+	return stated, nil
 }
 
 // containsDigest reports whether want is one of values.

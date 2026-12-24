@@ -170,12 +170,18 @@ var (
 	// PCRs in SHA-256.
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
 
-	// errStoredName, errStoredPolicyRef and errStoredCondition are the
-	// faults of a stored policy record (in a StoredPolicyError) that no
-	// create request can have.
-	errStoredName      = errors.New("tpmpolicy: the record holds a policy of another name")
-	errStoredPolicyRef = errors.New("tpmpolicy: the record's policy reference is not the policy's own")
-	errStoredCondition = errors.New("tpmpolicy: a condition is not in its stored form")
+	// errStoredName, errStoredPolicyRef, errStoredCondition,
+	// errStoredDefinition and errStoredIndex are the faults of a stored
+	// policy record (in a StoredPolicyError) that no create request can have.
+	errStoredName       = errors.New("tpmpolicy: the record holds a policy of another name")
+	errStoredPolicyRef  = errors.New("tpmpolicy: the record's policy reference is not the policy's own")
+	errStoredCondition  = errors.New("tpmpolicy: a condition is not in its stored form")
+	errStoredDefinition = errors.New("tpmpolicy: the policy authority did not sign the record's branches as the ones the policy was created with")
+	errStoredIndex      = errors.New("tpmpolicy: the record's NV index does not hold the policy's own authorization")
+
+	// errStoredValues is logged for an approval that is not signed again
+	// because the branch's PCR values are not the ones its digest covers.
+	errStoredValues = errors.New("tpmpolicy: the branch's PCR values do not give its PCR digest")
 
 	// errStoredApproval is logged for a stored approval that is not signed
 	// again (see Service.signedBranches).
