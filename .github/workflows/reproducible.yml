@@ -44,7 +44,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
+          # refs/pull/3631/head holds this commit, so it stays fetchable after
+          # the pull request is squashed and its branch deleted.
+          ref: fe07909d4750fbfb9c173142fea38f0c5410bc5e
           path: .release-tools
           sparse-checkout: scripts
 
@@ -158,7 +160,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
+          ref: fe07909d4750fbfb9c173142fea38f0c5410bc5e
           path: .release-tools
           sparse-checkout: scripts
 
@@ -234,7 +236,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
+          ref: fe07909d4750fbfb9c173142fea38f0c5410bc5e
           path: .release-tools
           sparse-checkout: scripts
 

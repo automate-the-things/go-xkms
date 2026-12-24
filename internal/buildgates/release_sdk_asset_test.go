@@ -254,7 +254,7 @@ func TestReproducibleBuildPrefersTheTargetsTooling(t *testing.T) {
 		for _, s := range jobs[name].Steps {
 			if s.With["path"] == ".release-tools" {
 				fallbacks++
-				const fallback = "0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6"
+				const fallback = "fe07909d4750fbfb9c173142fea38f0c5410bc5e"
 				if got := s.With["ref"]; got != fallback || !strings.HasPrefix(s.Uses, "actions/checkout@") {
 					t.Errorf("%s job %s checks out legacy tooling with %q at %q, want actions/checkout at %s", reproducibleWorkflow, name, s.Uses, got, fallback)
 				}
