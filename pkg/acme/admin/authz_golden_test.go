@@ -143,8 +143,8 @@ func TestAdminPermissions_NoRawLiterals(t *testing.T) {
 // tenant users and roles routes name go-qrdb's own permission constants
 // (qrdbsdk.PermissionUsers*/PermissionRoles*) through the tenantPermissionRoute
 // permission seam, not an xkms resource/action pair (row #2610). The scan
-// reads only that seam, so a route that falls back to tenantRoute with
-// auth.ResourceUsers or auth.ResourceRoles drops out of got and fails here.
+// reads only that seam, so a route that falls back to tenantRoute with a
+// users or roles resource/action pair drops out of got and fails here.
 func TestAdminPermissions_TenantUserRoleRoutesNameQRDBPermissions(t *testing.T) {
 	seams := []authzscan.Seam{
 		{Method: "tenantPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},

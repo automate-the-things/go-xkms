@@ -98,8 +98,8 @@ func TestCrossSurface_UsesCanonicalVocabulary(t *testing.T) {
 	canonicalResources := map[string]bool{
 		auth.ResourceCerts:        true,
 		auth.ResourceTenants:      true,
-		auth.ResourceRoles:        true,
-		auth.ResourceUsers:        true,
+		"roles":                   true,
+		"users":                   true,
 		auth.ResourceAdmin:        true,
 		auth.ResourceAudit:        true,
 		auth.ResourceSeal:         true,

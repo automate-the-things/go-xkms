@@ -66,7 +66,7 @@ func TestMethodPermissions_ScanMatchesWireContract(t *testing.T) {
 // methods to go-qrdb's own users permissions (row #2610): scanning only the
 // handlePermission registrations, which name a qrdbsdk.Permission* constant,
 // must find every user.* method with its wire-contract pair. A user method
-// registered through handle(auth.ResourceUsers, ...) is missing here.
+// registered through handle with a resource/action pair is missing here.
 func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
 	require.NoError(t, err, "scanning the user methods for go-qrdb permission constants must succeed")
