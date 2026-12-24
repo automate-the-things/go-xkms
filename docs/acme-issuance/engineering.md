@@ -340,8 +340,8 @@ KeyChange:  baseRESTURI + "/acme/key-change"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`service.go:581` documents the trap it prevents: a mis-set base produces
-doubled prefixes such as `https://host/acme/acme/new-account`. `xkmsd` takes it
+`pkg/acme/server/handlers/service.go:1335` documents the trap it prevents: a
+mis-set base produces doubled prefixes such as `https://host/acme/acme/new-account`. `xkmsd` takes it
 from `acme.external_url`: set that once, to the externally visible scheme, host
 and port, without the ACME path.
 
