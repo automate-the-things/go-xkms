@@ -106,6 +106,7 @@ func TestRegistry_RefusesInvalidEntry(t *testing.T) {
 		"unknown claim":     func(e *format.Entry) { e.Claims["no_such_claim"] = claims.ClassMeasured },
 		"class not allowed": func(e *format.Entry) { e.Claims["pcrs"] = claims.ClassEndorsed },
 		"blank purpose":     func(e *format.Entry) { e.RootPurposes = []string{""} },
+		"reference signer":  func(e *format.Entry) { e.RootPurposes = []string{"ak-root", "reference-signer"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

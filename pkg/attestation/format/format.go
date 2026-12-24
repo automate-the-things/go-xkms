@@ -150,6 +150,12 @@ func (e *Error) Error() string {
 // Unwrap returns the sentinel.
 func (e *Error) Unwrap() error { return e.Err }
 
+// referenceSignerPurpose is the endorsement kind of the key or CA that signs
+// reference values (appraisal.EndorsementReferenceSigner). A root purpose
+// anchors evidence with a CA certificate only, so a format that declared this
+// one would make the pinned reference signer key unstorable.
+const referenceSignerPurpose = "reference-signer"
+
 // Registry holds the registered formats. It is safe for concurrent use.
 type Registry struct {
 	mu      sync.RWMutex
@@ -165,7 +171,8 @@ func NewRegistry() *Registry {
 // Register adds e. It refuses an entry without a name or class
 // (ErrInvalidEntry), without claim declarations (ErrNoClaimDeclarations), with
 // a claim the manifest claims registry does not know or allow under the
-// declared class (ErrInvalidEntry), and a format already registered
+// declared class (ErrInvalidEntry), with a root purpose that is blank or
+// "reference-signer" (ErrInvalidEntry), and a format already registered
 // (ErrClassConflict under another class, ErrDuplicateFormat otherwise).
 func (r *Registry) Register(e Entry) error {
 	if strings.TrimSpace(string(e.Name)) == "" {
@@ -190,6 +197,9 @@ func (r *Registry) Register(e Entry) error {
 	for _, purpose := range e.RootPurposes {
 		if strings.TrimSpace(purpose) == "" {
 			return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: "a root purpose is blank"}
+		}
+		if purpose == referenceSignerPurpose {
+			return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: fmt.Sprintf("%q is the kind of a pinned reference signer key, not a root purpose", purpose)}
 		}
 	}
 	e.Claims = maps.Clone(e.Claims)
