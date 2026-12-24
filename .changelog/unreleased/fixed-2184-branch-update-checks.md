@@ -1,0 +1,1 @@
+- **Signed TPM branch updates check the stored branch (#2184)** — A signed branch update and a re-approval check the structure of the stored branch before anything is signed: one condition of each type and a normalized PCR selection. A PCR the CoRIM leaves out keeps its approved value only when the branch stores exactly one value of the right size for each selected PCR.
