@@ -93,7 +93,9 @@ fi
 
 # A builder path in either image can survive a byte-for-byte comparison.
 for name in xkmsd xkmsctl; do
-    pack_layer apt "$tmp/clean.tar" both "$name" >/dev/null
+    # Both binaries link the Vault API, whose sudo paths contain /pki/root/.
+    pack_layer apt "$tmp/clean.tar" both "$name" \
+        '\x7fELFgo/build/constraint\0/pki/root/sign-self-issued\0^/pki/root/sign-self-issued$' >/dev/null
     bash scripts/repro-compare-images.sh "$name" "$tmp/clean.tar" "$tmp/clean.tar"
     pack_layer apt "$tmp/leaky.tar" both "$name" '\x7fELF\0/build/cmd/leak.go' >/dev/null
     cp "$tmp/leaky.tar" "$tmp/leaky-copy.tar"
@@ -102,6 +104,12 @@ for name in xkmsd xkmsctl; do
         exit 1
     fi
     [[ "$result" == *"linux/arm64 layer "*"usr/local/bin/$name contains builder string '/build/'"* ]]
+    pack_layer apt "$tmp/leaky.tar" both "$name" '\x7fELF\0/root/go/leak.go' >/dev/null
+    if result=$(bash scripts/repro-compare-images.sh "$name" "$tmp/leaky.tar" "$tmp/leaky.tar" 2>&1); then
+        echo "Accepted identical OCI archives with a root home path in $name" >&2
+        exit 1
+    fi
+    [[ "$result" == *"linux/arm64 layer "*"usr/local/bin/$name contains builder string '/root/'"* ]]
 done
 
 pack_layer apt "$tmp/missing.tar" both xkmsd missing >/dev/null

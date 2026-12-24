@@ -12,11 +12,12 @@ import tarfile
 import zlib
 
 
-# Paths used by the image build stages and the Go toolchain. The /build/
-# check distinguishes an absolute path from Go package names like go/build.
-BUILD_PATH = re.compile(rb"(?<![A-Za-z0-9_./@+-])/build/")
+# Paths used by the image build stages and the Go toolchain. The /build/ and
+# /root/ checks distinguish an absolute path from Go package names like
+# go/build and Vault API paths like /pki/root/sign-self-issued.
+BUILDER_PATH = re.compile(rb"(?<![A-Za-z0-9_./@+-])/(?:build|root)/")
 BUILDER_STRINGS = (
-    b"/usr/local/go/", b"/go/pkg/mod/", b"/root/", b"/tmp/go-build",
+    b"/usr/local/go/", b"/go/pkg/mod/", b"/tmp/go-build",
     b"/repro-checkout-", b"xkms-repro-user-", b"xkms-repro-host-",
 )
 
@@ -37,8 +38,8 @@ def scan_layer(package, member, binary, subject):
                 for marker in BUILDER_STRINGS:
                     if marker in data:
                         raise ValueError(f"{subject}: {binary} contains builder string {marker.decode()!r}")
-                if BUILD_PATH.search(data):
-                    raise ValueError(f"{subject}: {binary} contains builder string '/build/'")
+                if match := BUILDER_PATH.search(data):
+                    raise ValueError(f"{subject}: {binary} contains builder string {match.group().decode()!r}")
                 found = True
     except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
         raise ValueError(f"{subject}: cannot read OCI layer: {exc}") from exc
