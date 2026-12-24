@@ -657,12 +657,12 @@ func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.M
 			continue
 		}
 		if env.Model != SNPProductModel(product) {
-			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product", ErrReference, name)
+			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product, want model %q", ErrReference, name, SNPProductModel(product))
 		}
 		floor = floor.raise(snpTCBFromReported(*m.MinSVN))
 	}
 	if floor == (SNPTCB{}) {
-		return floor, fmt.Errorf("%w: reference values %q: the triple signs no TCB minimum for AMD product %q", ErrReference, name, product)
+		return floor, fmt.Errorf("%w: reference values %q: the triple signs no TCB minimum for AMD product %q, want one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
 	}
 	if policyFloor != nil {
 		floor = floor.raise(*policyFloor)
