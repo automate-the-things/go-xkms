@@ -193,7 +193,11 @@ func TestGenerateRandom_LengthAndVariation(t *testing.T) {
 		if len(buf) != n {
 			t.Errorf("C_GenerateRandom(%d) returned %d bytes", n, len(buf))
 		}
-		if allZero(buf) {
+		// A random read of n bytes is all zero with probability 2^-8n: one
+		// 1-byte read in 256 legitimately returns 0x00, so only reads of 16
+		// bytes and more, where that chance is 2^-128, may call all-zero a
+		// broken generator.
+		if n >= 16 && allZero(buf) {
 			t.Errorf("C_GenerateRandom(%d) returned an all-zero buffer, which means "+
 				"the generator is not producing output", n)
 		}

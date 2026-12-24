@@ -35,7 +35,10 @@ type TenantHandlers struct {
 	// endorsements keeps the device endorsement approvals admins record
 	// (#2616); nil when the host has no approval store.
 	endorsements EndorsementApprovalStore
-	now          func() time.Time
+	// deviceConfigurations keeps the device configurations admins define
+	// for enroll-01 (#2615); nil when the host has no configuration store.
+	deviceConfigurations DeviceConfigurationStore
+	now                  func() time.Time
 }
 
 // NewTenantHandlers creates a new tenant handlers instance

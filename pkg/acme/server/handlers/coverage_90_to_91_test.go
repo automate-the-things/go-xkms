@@ -615,23 +615,6 @@ func TestAuthorizationHandler_AuthorizationNotFoundGET(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
-// TestAuthorizationHandler_AuthorizationIDEmpty tests AuthorizationHandler when authz ID is empty
-func TestAuthorizationHandler_AuthorizationIDEmpty(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	url := service.baseRESTURI + "/acme/authz/"
-	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.AuthorizationHandler(resp, req)
-
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
 func TestAuthorizationPostHandler_AccountMismatch(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()

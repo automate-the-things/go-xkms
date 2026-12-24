@@ -6,6 +6,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -134,5 +136,38 @@ func TestAccountManager_Client_SoftwareStoreStillWorks(t *testing.T) {
 				t.Fatalf("Client with key store %q: %v", store, err)
 			}
 		})
+	}
+}
+
+// TestAccountManager_Client_TrustedRootsRequireHTTPS proves an account that
+// pins trusted roots never sends its enrolment over plain HTTP: a plain-HTTP
+// directory is refused before any request reaches the server.
+func TestAccountManager_Client_TrustedRootsRequireHTTPS(t *testing.T) {
+	srv, hits := countingACMEServer(t)
+	tlsSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(tlsSrv.Close)
+	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}))
+
+	cfg := testConfig()
+	cfg.Storage = StorageConfig{Backend: "local", Options: map[string]interface{}{"path": t.TempDir()}}
+	acct := validAccountConfig()
+	acct.DirectoryURL = srv.URL + "/directory"
+	acct.TrustedRoots = []string{rootPEM}
+	cfg.Accounts["pinned"] = acct
+	am := NewAccountManager(cfg, slog.Default())
+
+	c, err := am.Client(context.Background(), "pinned")
+	if err == nil || !strings.Contains(err.Error(), "directory URL must be https") {
+		t.Fatalf("Client with trusted roots and an http directory: client = %v, err = %v, want the https refusal", c, err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("plain-HTTP server contacted %d times", n)
+	}
+
+	// The same account over https is accepted.
+	acct.DirectoryURL = tlsSrv.URL + "/directory"
+	cfg.Accounts["pinned-https"] = acct
+	if _, err := NewAccountManager(cfg, slog.Default()).Client(context.Background(), "pinned-https"); err != nil {
+		t.Fatalf("Client with trusted roots and an https directory: %v", err)
 	}
 }

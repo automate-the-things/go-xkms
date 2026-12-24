@@ -18,6 +18,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
 // The attestation Verifier routes (go-xkms#1660). Endorsements and reference
@@ -136,6 +137,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	var resp transport.AttestationResult
 	if err := callJSON(ctx, c.Do, http.MethodPost, AttestationAppraisePath, req, &resp); err != nil {
+		return nil, err
+	}
+	// A server that predates the IMA list ignores the member and may
+	// return a verified verdict that never read it.
+	if err := appraisal.CheckIMALogAcknowledged(req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

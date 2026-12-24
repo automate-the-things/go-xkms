@@ -79,8 +79,8 @@ func TestPermissionGate_AdminRoleCreatesAndUpdatesRolesPerQrdb(t *testing.T) {
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
 				Subject: "tester", TenantID: "t1", Roles: []string{role},
 			})
-			assert.NoError(t, granting.Authorize(ctx, auth.ResourceRoles, action), "granted %s %s", role, action)
-			assert.Error(t, denying.Authorize(ctx, auth.ResourceRoles, action), "denied %s %s", role, action)
+			assert.NoError(t, granting.Authorize(ctx, "roles", action), "granted %s %s", role, action)
+			assert.Error(t, denying.Authorize(ctx, "roles", action), "denied %s %s", role, action)
 		}
 	}
 }

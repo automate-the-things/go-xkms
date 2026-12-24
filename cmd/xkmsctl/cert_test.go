@@ -347,6 +347,14 @@ func (m *mockCertClient) GenerateCRL(ctx context.Context, req *transport.Generat
 	return nil, nil
 }
 
+func (m *mockCertClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockCertClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockCertClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -365,6 +373,10 @@ func (m *mockCertClient) SignTCGCSR(ctx context.Context, req *transport.SignTCGC
 }
 
 func (m *mockCertClient) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCertClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
 	return nil, nil
 }
 
@@ -3155,6 +3167,12 @@ func (*mockCertClient) OIDCCredentialGet(context.Context, *transport.OIDCCredent
 func (*mockCertClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockCertClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockCertClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockCertClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }
@@ -3245,6 +3263,23 @@ func (m *mockCertClient) ListTenants(_ context.Context) (*transport.ListTenantsR
 
 func (m *mockCertClient) DeleteTenant(_ context.Context, _ string) error {
 	return nil
+}
+
+func (m *mockCertClient) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCertClient) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockCertClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCertClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockCertClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockCertClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

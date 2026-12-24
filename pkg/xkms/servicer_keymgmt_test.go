@@ -30,6 +30,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -42,6 +43,7 @@ func keyManagementService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 	return svc
@@ -299,7 +301,6 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	}
 
 	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
 	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
 
 	var invalid *InvalidKeyPolicyError

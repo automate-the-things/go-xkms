@@ -15,6 +15,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // fakeRepositorySigners hands out one signer per repository, like a
@@ -35,7 +40,7 @@ func (f *fakeRepositorySigners) RepositorySigner(_ context.Context, repository s
 
 func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	release := newECDSAKey(t)
+	release := kms(newECDSAKey(t))
 	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
@@ -44,14 +49,14 @@ func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"acme/app"}, source.asked)
-	assert.Same(t, release, signer.signer, "the repository's resolved key signs")
+	assert.Equal(t, release, signer.signer, "the repository's resolved key signs")
 }
 
 // A repository signer signs and pushes only images of its own repository.
 func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	other, _ := f.registry.seedImage(t, "acme/other", "v1")
-	release := newECDSAKey(t)
+	release := kms(newECDSAKey(t))
 	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
@@ -66,14 +71,14 @@ func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
 
 func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	own := newECDSAKey(t)
-	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	own := kms(newECDSAKey(t))
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": kms(newECDSAKey(t))}}
 	cfg := &SignerConfig{Signer: own, Certificate: f.pki.codeSigning(t, own.Public()), Registry: f.client}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", cfg)
 	require.NoError(t, err)
 	assert.Empty(t, source.asked, "a signer the caller set is never replaced")
-	assert.Same(t, own, signer.signer)
+	assert.Equal(t, own, signer.signer)
 }
 
 func TestNewRepositorySigner_Refusals(t *testing.T) {
@@ -97,10 +102,47 @@ func TestNewRepositorySigner_Refusals(t *testing.T) {
 	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrSignerRequired, "a source that names no signer")
 
-	other := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": newECDSAKey(t)}}
+	other := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": kms(newECDSAKey(t))}}
 	_, err = NewRepositorySigner(t.Context(), other, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrKeyMismatch, "the certificate must certify the resolved key")
 	assert.Nil(t, cfg.Signer, "the caller's config is not modified")
+
+	software := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": key}}
+	_, err = NewRepositorySigner(t.Context(), software, "acme/app", cfg)
+	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key resolved to a software key is refused")
+
+	own := &SignerConfig{Signer: key, Certificate: cfg.Certificate, Registry: f.client}
+	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", own)
+	require.ErrorIs(t, err, ErrSoftwareKey, "a caller's software key is refused")
+}
+
+// TestNewRepositorySigner_RefusesASoftwareBackedServiceKey checks the row's
+// KMS-only clause through the real boundary: XKMSService.RepositorySigner
+// resolves the tenant's release key held by the software backend, and its
+// opaque signer, which no concrete-type check can see through, names the
+// software store, so NewRepositorySigner refuses it. pkg/signing's wrapper
+// of that signer names no store and is refused too.
+func TestNewRepositorySigner_RefusesASoftwareBackedServiceKey(t *testing.T) {
+	fx := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
+	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
+	f := newSignerFixture(t, registryConfig{})
+
+	resolved, err := fx.Service.RepositorySigner(ctx, releasesigningtest.Repository)
+	require.NoError(t, err)
+	held, ok := resolved.(KMSSigner)
+	require.True(t, ok, "the service's repository signer names the store of the backend holding its key")
+	assert.Equal(t, types.StoreSoftware, held.KMSKey().Store())
+	certificate := f.pki.codeSigning(t, resolved.Public())
+
+	signer, err := NewRepositorySigner(ctx, fx.Service, releasesigningtest.Repository, &SignerConfig{Certificate: certificate, Registry: f.client})
+	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key the software backend holds is refused")
+	assert.Nil(t, signer)
+
+	wrapped, err := signing.NewSigner(resolved)
+	require.NoError(t, err)
+	signer, err = NewSigner(&SignerConfig{Signer: wrapped, Certificate: certificate, Registry: f.client})
+	require.ErrorIs(t, err, ErrSoftwareKey, "a wrapper that names no store is refused")
+	assert.Nil(t, signer)
 }
 
 // strictCurveSigner mirrors Azure Key Vault, which signs a P-384 key only
@@ -111,6 +153,8 @@ type strictCurveSigner struct {
 }
 
 func (s *strictCurveSigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s *strictCurveSigner) KeyStore() types.StoreType { return types.StoreAzureKV }
 
 func (s *strictCurveSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	s.seen = opts.HashFunc()
@@ -123,6 +167,12 @@ func (s *strictCurveSigner) Sign(random io.Reader, digest []byte, opts crypto.Si
 		return nil, fmt.Errorf("strict %s signer: refuses %v over a %d-byte digest", s.key.Curve.Params().Name, opts.HashFunc(), len(digest))
 	}
 	return s.key.Sign(random, digest, opts)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *strictCurveSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 func TestNewRepositorySigner_SignsImagesWithAStrictP384Key(t *testing.T) {
@@ -167,7 +217,7 @@ func TestNewSigner_SignsImagesWithAP224Key(t *testing.T) {
 	require.NoError(t, err)
 
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
@@ -217,8 +267,16 @@ type fixedHashSigner struct {
 
 func (s *fixedHashSigner) Public() crypto.PublicKey { return &s.key.PublicKey }
 
+func (s *fixedHashSigner) KeyStore() types.StoreType { return types.StoreGCPKMS }
+
 func (s *fixedHashSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	return rsa.SignPKCS1v15(r, s.key, s.hash, digest)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *fixedHashSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 func (s *fixedHashSigner) SignsPKCS1v15() bool { return true }

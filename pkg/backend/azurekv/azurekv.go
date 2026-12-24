@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -624,7 +625,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if resp.Value == nil || !*resp.Value {
-		return ErrSignatureFailed
+		return backend.RejectSignature(ErrSignatureFailed)
 	}
 
 	return nil
@@ -1027,6 +1028,18 @@ type azurekvSigner struct {
 	attrs     *types.KeyAttributes
 	publicKey crypto.PublicKey
 	version   string
+}
+
+// KeyStore names the store that holds the key, Azure Key Vault, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *azurekvSigner) KeyStore() types.StoreType {
+	return types.StoreAzureKV
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *azurekvSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // azurekvDecrypter implements crypto.Decrypter using Azure Key Vault. It
@@ -1432,4 +1445,86 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 	}
 
 	return publicKey, nil
+}
+
+// AdoptKey takes back a Key Vault key whose metadata record was lost, for a
+// key under external custody. It finds the key by its name (attrs.CN),
+// checks that it is enabled and of the expected type, size or curve, and
+// writes the record CreateKey would have written. It never creates a key:
+// with no key under the name it returns backend.ErrKeyNotFound, and a key of
+// another algorithm, size or curve is refused with ErrAdoptedKeyMismatch.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+	}
+	if exists {
+		return nil
+	}
+
+	params, err := b.getKeyParameters(attrs)
+	if err != nil {
+		return err
+	}
+
+	resp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
+	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	}
+	if resp.Key == nil || resp.Key.KID == nil {
+		return &errs.Message{Msg: "invalid response from Azure Key Vault"}
+	}
+	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
+	}
+
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to get public key", Err: err}
+	}
+	publicKey, err := parsePublicKey(pubKeyBytes)
+	if err != nil {
+		return err
+	}
+	switch pub := publicKey.(type) {
+	case *rsa.PublicKey:
+		if params.Kty == nil || *params.Kty != azkeys.KeyTypeRSA || params.KeySize == nil || pub.N.BitLen() != int(*params.KeySize) {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is RSA-%d", attrs.CN, pub.N.BitLen())}
+		}
+	case *ecdsa.PublicKey:
+		if params.Kty == nil || *params.Kty != azkeys.KeyTypeEC || params.Curve == nil || pub.Curve.Params().Name != string(*params.Curve) {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is ECDSA %s", attrs.CN, pub.Curve.Params().Name)}
+		}
+	default:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s has public key type %T", attrs.CN, publicKey)}
+	}
+
+	metadata := map[string]interface{}{
+		"key_id":    *resp.Key.KID,
+		"key_type":  attrs.KeyType.String(),
+		"cn":        attrs.CN,
+		"algorithm": attrs.KeyAlgorithm.String(),
+	}
+	metadataBytes, err := json.Marshal(metadata)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+	}
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+	}
+	return nil
 }

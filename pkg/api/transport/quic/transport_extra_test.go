@@ -37,8 +37,10 @@ func fullMockHandler() http.Handler {
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert"), SerialNumber: "AK1234"})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
 			respond(transport.SignTCGCSRResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
+		case strings.Contains(path, "/ca/tcg/enroll/complete"):
+			respond(transport.CompleteDeviceEnrollmentResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
 		case strings.Contains(path, "/ca/tcg/enroll"):
-			respond(transport.EnrollDeviceResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
+			respond(transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1", CredentialBlob: []byte("blob"), EncryptedSecret: []byte("secret")})
 
 		// PIV
 		case strings.Contains(path, "/piv/slots") && strings.HasSuffix(path, "/generate"):
@@ -93,7 +95,7 @@ func fullMockHandler() http.Handler {
 			respond(map[string]interface{}{"id": "t1", "name": "test-tenant"})
 		case strings.Contains(path, "/tenants") && r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/tenants":
+		case path == "/api/v1/tenants/":
 			respond(transport.ListTenantsResponse{
 				Tenants: []transport.TenantInfo{{ID: "t1", Name: "test-tenant"}},
 			})
@@ -114,7 +116,7 @@ func fullMockHandler() http.Handler {
 			respond(transport.PasswordStoreStatusResponse{AccessMode: "private", PasswordCount: 5})
 		case strings.Contains(path, "/password-vault/unlock"), strings.Contains(path, "/password-vault/lock"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})
@@ -207,7 +209,7 @@ func fullMockHandler() http.Handler {
 			if r.Method == http.MethodPost {
 				respond(map[string]bool{"success": true})
 			} else {
-				respond(transport.GetCertificateChainResponse{ChainPEM: []string{"cert-pem"}})
+				respond(wire.GetCertChainResponse{CertChainPEM: []string{"cert-pem"}})
 			}
 		case strings.HasPrefix(path, "/api/v1/tls/"):
 			respond(transport.GetTLSCertificateResponse{CertificatePEM: "cert", ChainPEM: []string{"chain"}})
@@ -278,7 +280,16 @@ func TestEnrollDevice_Connected(t *testing.T) {
 	defer cleanup()
 	resp, err := tr.EnrollDevice(context.Background(), &transport.EnrollDeviceRequest{CommonName: "test", Organization: "org", PackedCSR: []byte("csr")})
 	require.NoError(t, err)
-	assert.NotNil(t, resp.IAKCertDER)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
+}
+
+func TestCompleteDeviceEnrollment_Connected(t *testing.T) {
+	tr, cleanup := newFullMockTransport(t)
+	defer cleanup()
+	resp, err := tr.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{EnrollmentID: "enrollment-1", ActivatedSecret: []byte("secret"), TenantID: "t1"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("iak"), resp.IAKCertDER)
+	assert.Equal(t, []byte("idevid"), resp.IDevIDCertDER)
 }
 
 // --- PIV tests ---

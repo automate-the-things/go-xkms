@@ -31,13 +31,16 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/internal/adminfields"
 )
 
-// The ACME admin plane over MCP is the unified listener's MCP session: xkmsd
-// registers one tool per AdminService RPC (pkg/apimodule RegisterMCP), named
-// mcptool.ToolName("admin." + the RPC with a lower-case first letter), whose
-// params_json argument and text result are the RPC's request and response in
-// protojson. adminRequest calls those tools through pkg/mcptool's client and
+// The ACME admin plane over MCP is the unified listener's MCP session: go-qrdb
+// derives one tool per AdminService RPC from the gRPC service xkmsd
+// registers, named after the RPC's full method with "/" and "." replaced by
+// "_" (trustedca_admin_v1_AdminService_<Rpc>), whose arguments object and
+// text result are the RPC's request and response in protojson, and which
+// go-qrdb authorizes by the RPC's permission option. adminRequest calls
+// those tools through pkg/mcptool's client and
 // converts each side through the RPC's proto messages, as xkmsd's gRPC codec
 // does (pkg/acme/api/server/codec.go): request fields the proto lacks are
 // dropped and the response carries proto field names, the names the SDK admin
@@ -86,11 +89,15 @@ func adminMethod(service, method string) (protoreflect.MethodDescriptor, error) 
 	return md, nil
 }
 
-// adminToolMethod is the method name pkg/mcptool turns into the RPC's tool
-// name: "admin." + the RPC with a lower-case first letter.
-func adminToolMethod(md protoreflect.MethodDescriptor) string {
-	rpc := string(md.Name())
-	return "admin." + strings.ToLower(rpc[:1]) + rpc[1:]
+// adminToolNamer turns an RPC's full method into the name of the MCP tool
+// go-qrdb derives for it.
+var adminToolNamer = strings.NewReplacer("/", "_", ".", "_")
+
+// adminToolName is the MCP tool go-qrdb derives for the RPC md: its full
+// method "/trustedca.admin.v1.AdminService/<Rpc>" without the leading "/",
+// with "/" and "." replaced by "_".
+func adminToolName(md protoreflect.MethodDescriptor) string {
+	return adminToolNamer.Replace(string(md.Parent().FullName()) + "/" + string(md.Name()))
 }
 
 // encodeAdminRequest converts an SDK admin request into the RPC's request
@@ -99,6 +106,12 @@ func encodeAdminRequest(md protoreflect.MethodDescriptor, req interface{}) (json
 	const op = "mcp.encodeAdminRequest"
 	msg := dynamicpb.NewMessage(md.Input())
 	if req != nil {
+		// The SDK's REST-shaped RBAC names map to the RPC's fields as
+		// they do over gRPC (adminfields.Request).
+		req, err := adminfields.Request(string(md.Name()), req)
+		if err != nil {
+			return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to rename request fields")
+		}
 		raw, err := json.Marshal(req)
 		if err != nil {
 			return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to marshal request")
@@ -116,7 +129,8 @@ func encodeAdminRequest(md protoreflect.MethodDescriptor, req interface{}) (json
 }
 
 // decodeAdminResponse converts a tool's protojson result into the map the
-// SDK admin client decodes, keyed by proto field names.
+// SDK admin client decodes, keyed by proto field names; the RBAC RPCs'
+// fields carry the names the SDK's Role and User types read, as over gRPC.
 func decodeAdminResponse(md protoreflect.MethodDescriptor, result json.RawMessage) (map[string]interface{}, error) {
 	const op = "mcp.decodeAdminResponse"
 	msg := dynamicpb.NewMessage(md.Output())
@@ -132,6 +146,7 @@ func decodeAdminResponse(md protoreflect.MethodDescriptor, result json.RawMessag
 	if err := json.Unmarshal(out, &data); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
 	}
+	adminfields.RenameResponse(string(md.Name()), data)
 	return data, nil
 }
 
@@ -152,7 +167,7 @@ func (t *Transport) adminRequest(ctx context.Context, service, method string, re
 		return nil, err
 	}
 	var result json.RawMessage
-	if err := session.Call(ctx, adminToolMethod(md), params, &result); err != nil {
+	if err := session.CallTool(ctx, adminToolName(md), params, &result); err != nil {
 		return nil, adminCallError(ctx, op, err)
 	}
 	return decodeAdminResponse(md, result)

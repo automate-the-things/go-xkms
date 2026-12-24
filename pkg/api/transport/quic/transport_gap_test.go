@@ -79,8 +79,10 @@ func gapMockHandler() http.Handler {
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert")})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
 			respond(transport.SignTCGCSRResponse{IAKCertDER: []byte("iak")})
+		case strings.Contains(path, "/ca/tcg/enroll/complete"):
+			respond(transport.CompleteDeviceEnrollmentResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
 		case strings.Contains(path, "/ca/tcg/enroll"):
-			respond(transport.EnrollDeviceResponse{IAKCertDER: []byte("iak")})
+			respond(transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1", CredentialBlob: []byte("blob"), EncryptedSecret: []byte("secret")})
 
 		// PIV
 		case strings.Contains(path, "/piv/slots") && strings.HasSuffix(path, "/certificate") && r.Method == http.MethodPost:
@@ -131,7 +133,7 @@ func gapMockHandler() http.Handler {
 			respond(transport.PasswordGenerateResponse{Password: "gen-pw"})
 		case strings.Contains(path, "/passwords/access-mode"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})
@@ -428,7 +430,7 @@ func TestEnrollDevice_WithParams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := tr.EnrollDevice(context.Background(), tc.req)
 			require.NoError(t, err)
-			assert.NotEmpty(t, resp.IAKCertDER)
+			assert.NotEmpty(t, resp.EnrollmentID)
 		})
 	}
 }

@@ -34,6 +34,11 @@ var (
 	// ErrSignerRequired indicates a missing KMS crypto.Signer.
 	ErrSignerRequired = errors.New("image: crypto.Signer is required")
 
+	// ErrSoftwareKey indicates a signer whose key is not held by a KMS: a
+	// software private key (what a parsed key file is), a key of the
+	// software backend, or any signer that is not a KMSSigner naming a TPM,
+	// PKCS#11 or cloud KMS store.
+	ErrSoftwareKey = errors.New("image: signer is not a KMS key, sign with a TPM, PKCS#11 or cloud KMS crypto.Signer")
 	// ErrRepositoryRequired indicates a repository signer asked for no
 	// repository.
 	ErrRepositoryRequired = errors.New("image: repository is required")
@@ -77,6 +82,10 @@ var (
 
 	// ErrSigningFailed indicates the signer could not sign the envelope.
 	ErrSigningFailed = errors.New("image: signing failed")
+
+	// ErrTransparencyLogFailed indicates the caller's transparency log
+	// refused the signed attestation; nothing was pushed.
+	ErrTransparencyLogFailed = errors.New("image: transparency log append failed")
 
 	// ErrEncodingFailed indicates a statement, envelope or manifest could
 	// not be encoded.
