@@ -567,6 +567,10 @@ func TestRun_ConfigRefused(t *testing.T) {
 	cases := []refusal{
 		{"unknown key", file("") + "operater_policy: p.json\n", "operater_policy"},
 		{"max_token_lifetime not a duration", file("max_token_lifetime") + "max_token_lifetime: soon\n", `max_token_lifetime "soon"`},
+		{"policy in a second document", file("") + "---\noperator_policy: p.json\n", "more than one YAML document"},
+		{"empty second document", file("") + "---\n", "more than one YAML document"},
+		{"second document after an end marker", file("") + "...\n---\nkey: other\n", "more than one YAML document"},
+		{"malformed second document", file("") + "---\nkey: [\n", "after the first YAML document"},
 	}
 	for _, l := range lines {
 		cases = append(cases, refusal{"missing " + l.key, file(l.key), ": " + l.key + " is required"})
@@ -581,6 +585,36 @@ func TestRun_ConfigRefused(t *testing.T) {
 		})
 	}
 	t.Run("no -config", func(t *testing.T) { refused(t, nil, "-config is required", sock) })
+}
+
+// TestLoadConfig_OneDocument accepts the markers and comments that may
+// surround a file's one YAML document.
+func TestLoadConfig_OneDocument(t *testing.T) {
+	const body = `server: "localhost:1"
+tls: {cert: c.pem, key: k.pem, ca: ca.pem}
+key: sa-signer
+max_token_lifetime: 24h
+socket: signer.sock
+`
+	for _, tc := range []struct{ name, body string }{
+		{"plain", body},
+		{"start marker", "# the signer\n---\n" + body},
+		{"end marker and comment", "---\n" + body + "...\n# the end\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "signer.yaml")
+			if err := os.WriteFile(config, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Key != "sa-signer" {
+				t.Fatalf("key %q, want sa-signer", cfg.Key)
+			}
+		})
+	}
 }
 
 // refused checks that run with args fails with an error holding want and
