@@ -912,6 +912,7 @@ field xkms.v1.OperationParams 2 iv json=iv singular bytes
 field xkms.v1.OperationParams 3 aad json=aad singular bytes
 field xkms.v1.OperationParams 4 tag_length json=tagLength singular int32
 field xkms.v1.PIVSlotStatus 1 slot json=slot singular string
+field xkms.v1.PIVSlotStatus 10 has_key json=hasKey singular bool
 field xkms.v1.PIVSlotStatus 2 name json=name singular string
 field xkms.v1.PIVSlotStatus 3 description json=description singular string
 field xkms.v1.PIVSlotStatus 4 has_cert json=hasCert singular bool

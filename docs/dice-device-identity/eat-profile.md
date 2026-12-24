@@ -1,6 +1,6 @@
 # DICE Device Identity — EAT Profile for trusted-firmware Devices
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Issue: #2933 · Last verified: 2026-12-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Issue: #2933 · Last verified: 2026-12-23
 
 go-xkms is the Verifier (RFC 9334 §3) for trusted-firmware's DICE devices.
 This document is the EAT profile (RFC 9711 §6) those devices declare: what a
@@ -10,8 +10,10 @@ that follows it can decode, verify and check the freshness of every claims
 set a conforming device sends, so it may be named in `eat_profile`.
 
 `pkg/attestation/dice` reads and appraises claims sets of this profile
-(`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`); the tier
-endorsement (§4.4) is a later slice of the same row. ACME's device-attest-01
+(`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`) and appraises a
+device's hardware against the tier endorsements the caller gives it
+(`AppraiseHardware`, §4.4); reading the endorsement from a CoRIM is a later
+slice of the same row. ACME's device-attest-01
 does not accept this profile yet (see [Migration](#migration)).
 
 ## 1. Identifier
@@ -270,6 +272,18 @@ model it claims. The endorsed tier itself travels
 beside it in the EAR as the appraised tier. Whether a fleet accepts a given
 tier is the relying party's policy.
 
+`AppraiseHardware` (`pkg/attestation/dice/crypto_tier.go`) decides the
+claim from a verified claims set, the chain's root type, the bound model and
+the endorsements the caller holds; it takes each endorsement it is given as
+authorized (point 1 is the caller's, made when it verifies the endorsing
+CoRIM). An endorsement naming a tier the Verifier does not know is refused
+(`ErrUnknownCryptoTier`), as are two endorsements giving the bound model
+different tiers (`ErrConflictingTierEndorsement`). `dice.Verify` runs it on
+every trusted-firmware claims set, binding the device to the model of
+`VerifyOptions.LayerReferences` and reading `VerifyOptions.TierEndorsements`,
+and returns the result in `Evidence.Hardware`; `sdk/go` re-exports it
+(`DICEAppraiseHardware`, `DICETierEndorsement`, `DICEHardwareAppraisal`).
+
 ## 5. Profile checklist (RFC 9711 §6.3)
 
 | Item | This profile |
@@ -479,7 +493,12 @@ through ACME keeps sending version 1 or 2 until then.
   adds rows.
 - **Writer cap** — widening trusted-firmware's 255-byte length (§9) is
   trusted-firmware's, and an owner question there.
-- **Verifier** — the code that reads the tier endorsement, checks the
-  endorser's authorization and the device-to-model binding (§4.4), and
-  reports EAR `hardware` is the next slice; the provisioning record gains its
-  (`oemid`, `hwmodel`) field there.
+- **Verifier** — the appraisal of §4.4 ships (`AppraiseHardware`). Still to
+  come: the reader that takes the tier endorsement out of a CoRIM verified
+  under the endorser trusted for the model, the EAR that carries the
+  `hardware` claim and the tier, and the provisioning record's (`oemid`,
+  `hwmodel`) field. The reader waits on a format question: the CoRIM library
+  go-xkms uses (veraison/corim v1.1.2) drops key -1 from a
+  `measurement-values-map` and then refuses the endorsed triple as carrying
+  no value, and refuses a `profile` written as a tagged OID (§4.3), so
+  `refvalue.VerifySigned` cannot read the endorsement as §4.3 writes it.
