@@ -25,7 +25,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -178,9 +180,17 @@ func verificationInput(publicKey crypto.PublicKey, message []byte) ([]byte, cryp
 	return signatureInput(publicKey, message)
 }
 
+// envelopeDigest is one digest an envelope may have been signed over.
+type envelopeDigest struct {
+	hash   crypto.Hash
+	digest []byte
+}
+
 // verifyEnvelope returns nil when any of env's signatures verifies under
-// publicKey. Every check runs through types.SimpleVerifier.
-func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey) error {
+// publicKey. Every check runs through types.SimpleVerifier, and only for a
+// signature every policy permits now (permitSignature): with none permitted
+// it returns the refusal and verifies nothing.
+func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey, policies ...*cryptoagility.Policy) error {
 	if len(env.Signatures) == 0 {
 		return &errs.Detail{Err: ErrInvalidEnvelope, Detail: "no signatures"}
 	}
@@ -189,24 +199,33 @@ func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	verifier := types.NewVerifier(&types.VerifyOpts{Hash: hash})
+	candidates := []envelopeDigest{{hash: hash, digest: digest}}
 	// ECDSA envelopes signed before the per-curve digest used SHA-256 on every curve.
-	var legacy types.Verifier
-	var legacyDigest []byte
 	if _, ok := publicKey.(*ecdsa.PublicKey); ok && hash != crypto.SHA256 {
-		legacy = types.NewVerifier(&types.VerifyOpts{Hash: crypto.SHA256})
-		legacyDigest = sha256Sum(message)
+		candidates = append(candidates, envelopeDigest{hash: crypto.SHA256, digest: sha256Sum(message)})
 	}
-	failures := make([]error, 0, len(env.Signatures))
+	// Each digest is a signature name of its own, so the policies judge each.
+	now := time.Now()
+	permitted := make([]envelopeDigest, 0, len(candidates))
+	var failures []error
+	for _, candidate := range candidates {
+		if err := permitSignature(signatureName(publicKey, candidate.hash), publicKey, now, policies...); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		permitted = append(permitted, candidate)
+	}
+	if len(permitted) == 0 {
+		return errors.Join(failures...)
+	}
 	for _, signature := range env.Signatures {
-		err := verifier.Verify(publicKey, digest, signature.Sig)
-		if err == nil {
-			return nil
+		for _, candidate := range permitted {
+			err := types.NewVerifier(&types.VerifyOpts{Hash: candidate.hash}).Verify(publicKey, candidate.digest, signature.Sig)
+			if err == nil {
+				return nil
+			}
+			failures = append(failures, err)
 		}
-		if legacy != nil && legacy.Verify(publicKey, legacyDigest, signature.Sig) == nil {
-			return nil
-		}
-		failures = append(failures, err)
 	}
 	return &errs.Joined{Lead: ErrSignatureInvalid, Cause: errors.Join(failures...)}
 }
