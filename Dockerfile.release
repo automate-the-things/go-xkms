@@ -76,9 +76,6 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
 FROM ${RUNTIME_IMAGE}
 ARG SOURCE_DATE_EPOCH
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY scripts/release-apt-sources.sh /tmp/release-apt-sources.sh
-RUN sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.d/release-snapshot.sources && \
-    printf 'Dir::Etc::sourcelist "sources.list.d/release-snapshot.sources";\nDir::Etc::sourceparts "-";\n' > /etc/apt/apt.conf.d/99release-snapshot
 
 # Install runtime dependencies.
 #
@@ -99,16 +96,24 @@ RUN sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.
 # CRITICAL/HIGH in a base package fails the release outright. With
 # the upgrade, such a CVE is patched at build time instead of
 # blocking a release on something the build could have fixed itself.
+#
+# The commit-time snapshot is the package source of this step alone: the image
+# keeps the base image's own sources, so the step mounts the script and removes
+# the two files it writes.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    --mount=type=bind,source=scripts/release-apt-sources.sh,target=/tmp/release-apt-sources.sh \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.d/release-snapshot.sources && \
+    printf 'Dir::Etc::sourcelist "sources.list.d/release-snapshot.sources";\nDir::Etc::sourceparts "-";\n' > /etc/apt/apt.conf.d/99release-snapshot && \
     aptx update && aptx upgrade -y && \
     aptx install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
     libtss2-esys-3.0.2-0 \
     libtss2-tcti-device0 \
-    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache \
+       /etc/apt/sources.list.d/release-snapshot.sources /etc/apt/apt.conf.d/99release-snapshot
 
 # Create non-root user
 RUN useradd --no-log-init -m -u 1000 xkms && chage -d "$((SOURCE_DATE_EPOCH / 86400))" xkms
