@@ -30,6 +30,7 @@ package main
 import "C"
 
 import (
+	"log/slog"
 	"math"
 	"unsafe"
 
@@ -228,7 +229,13 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		return C.CK_RV(initializeOffline())
 	}
 
-	mrv := module.GetGlobalModule().Initialize(nil)
+	m := module.GetGlobalModule()
+	mrv := m.Initialize(nil)
+	// A CK_RV cannot say why, and an application such as jarsigner prints only
+	// its own "Initialization failed", so the reason goes to the log.
+	if mrv != module.CKR_OK && mrv != module.CKR_CRYPTOKI_ALREADY_INITIALIZED {
+		slog.Error("pkcs11: cannot initialize the module", "error", m.LastInitError())
+	}
 	return C.CK_RV(mrv)
 }
 
@@ -722,6 +729,11 @@ func C_Login(hSession C.CK_SESSION_HANDLE, userType C.CK_USER_TYPE, pPin C.CK_UT
 	}
 
 	mrv := module.GetGlobalModule().Login(module.SessionHandle(hSession), module.UserType(userType), pin)
+	// Java's keytool and jarsigner print only "load failed" for a refused
+	// PIN; the return value's name on stderr says which refusal it was.
+	if mrv != module.CKR_OK && mrv != module.CKR_USER_ALREADY_LOGGED_IN {
+		slog.Error("pkcs11: login refused", "reason", mrv.String())
+	}
 	return C.CK_RV(mrv)
 }
 
@@ -2159,9 +2171,13 @@ func C_MessageEncryptInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANIS
 // with CKR_MECHANISM_PARAM_INVALID before anything reads it. A buffer long enough
 // is passed on through signMessageContext, and the module refuses it, unread, for
 // every other mechanism. Ignoring it would return a signature made under a
-// different context than the caller asked for. A NULL/empty parameter is the
-// parameterless case and passes.
+// different context than the caller asked for. A NULL parameter with a length is
+// malformed and refused with CKR_ARGUMENTS_BAD, as the init calls do. A zero
+// length is the parameterless case and passes.
 func rejectSignMessageParam(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) C.CK_RV {
+	if pParameter == nil && ulParameterLen != 0 {
+		return C.CKR_ARGUMENTS_BAD
+	}
 	if signMessageParamPresent(pParameter, ulParameterLen) &&
 		ulParameterLen < C.CK_ULONG(unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{})) {
 		return C.CKR_MECHANISM_PARAM_INVALID
@@ -2756,25 +2772,23 @@ func C_SignMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, u
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	// A parameter on a part replaces the context the message has; a part without
-	// one leaves the context C_SignMessageBegin set.
-	if signMessageParamPresent(pParameter, ulParameterLen) {
-		if mrv := module.GetGlobalModule().SignMessageBegin(
-			module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, true)); mrv != module.CKR_OK {
-			return C.CK_RV(mrv)
-		}
-	}
+	// The parameter of the first part may name the context of the message. A part
+	// without one leaves the context C_SignMessageBegin set, and a later part
+	// cannot change it.
+	messageContext := signMessageContext(pParameter, ulParameterLen, true)
 
 	// For SignMessageNext, signature is only returned on final call
 	// Check if pulSignatureLen is non-nil to determine if this is final
 	if pulSignatureLen == nil {
 		// Non-final call - just update with data
-		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false)
+		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false, messageContext)
 		return C.CK_RV(mrv)
 	}
 
-	// Final call - get signature
-	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true)
+	// Final call - get signature. The module keeps it until it is released below,
+	// so the call that follows a length query or CKR_BUFFER_TOO_SMALL gets the
+	// same one.
+	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true, messageContext)
 	if mrv != module.CKR_OK {
 		return C.CK_RV(mrv)
 	}
@@ -2900,16 +2914,9 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	// A parameter on a part replaces the context the message has; a part without
-	// one leaves the context C_VerifyMessageBegin set.
-	if signMessageParamPresent(pParameter, ulParameterLen) {
-		if mrv := module.GetGlobalModule().VerifyMessageBegin(
-			module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, false)); mrv != module.CKR_OK {
-			return C.CK_RV(mrv)
-		}
-	}
-
-	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final)
+	// The parameter has the meaning it has for C_SignMessageNext.
+	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final,
+		signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
