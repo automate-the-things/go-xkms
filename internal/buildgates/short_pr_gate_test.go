@@ -399,13 +399,19 @@ func TestUnitStepRunsTheSelection(t *testing.T) {
 		wantNested                bool
 	}{
 		{"scoped", "scoped", "./pkg/a ./cmd/b-c", "none", "./pkg/a ./cmd/b-c", false},
-		{"scoped with sdk/go", "scoped", "./pkg/a", "test-sdk-go", "./pkg/a", true},
-		{"full", "full", all, "none", all, false},
-		{"full scope with a list", "full", "./pkg/a", "none", all, false},
+		{"scoped, sdk/go changed", "scoped", "./pkg/a", "test-sdk-go", "./pkg/a", true},
+		{"an importer in sdk/go", "scoped", "./cmd/b ./sdk/go/client ./pkg/a", "none", "./cmd/b ./pkg/a", true},
+		{"the root package of sdk/go", "scoped", "./pkg/a ./sdk/go", "none", "./pkg/a", true},
+		{"sdk/go alone", "scoped", "./sdk/go/client ./sdk/go/acme", "none", "", true},
+		{"a path that only starts like sdk/go", "scoped", "./sdk/gopher", "none", "./sdk/gopher", false},
+		{"full", "full", all, "none", all, true},
+		{"full scope with a list", "full", "./pkg/a", "none", all, true},
 		{"no selection", "", "", "", all, true},
-		{"scoped, no packages", "scoped", "", "none", all, false},
-		{"unknown scope", "partial", "./pkg/a", "none", all, false},
-		{"a list the shell would read", "scoped", "./pkg/a';id;'", "none", all, false},
+		{"scoped, no packages", "scoped", "", "none", all, true},
+		{"scoped, a blank list", "scoped", "  ", "none", all, true},
+		{"unknown scope", "partial", "./pkg/a", "none", all, true},
+		{"a list the shell would read", "scoped", "./pkg/a';id;'", "none", all, true},
+		{"a pattern the shell would expand", "scoped", "./pkg/*", "none", all, true},
 		{"unknown nested target", "scoped", "./pkg/a", "clean", "./pkg/a", true},
 	}
 	for _, tc := range cases {
@@ -427,13 +433,18 @@ func TestUnitStepRunsTheSelection(t *testing.T) {
 				t.Fatalf("%s: no container stage ran: %v\n%s", tc.name, readErr, out)
 			}
 			calls := string(data)
-			if want := "make test-affected GO_BUILD_TAGS='t1 t2' AFFECTED_PKGS='" + tc.wantPkgs + "'\n"; !strings.Contains(calls, want) {
+			want := "make test-affected GO_BUILD_TAGS='t1 t2' AFFECTED_PKGS='" + tc.wantPkgs + "'\n"
+			if tc.wantPkgs == "" {
+				if strings.Contains(calls, "make test-affected") {
+					t.Errorf("%s: make test-affected ran without a root package:\n%s", tc.name, calls)
+				}
+			} else if !strings.Contains(calls, want) {
 				t.Errorf("%s: ran\n%swant %q", tc.name, calls, want)
 			}
 			if got := strings.Contains(calls, "make test-sdk-go "); got != tc.wantNested {
 				t.Errorf("%s: test-sdk-go ran %v, want %v", tc.name, got, tc.wantNested)
 			}
-			wantFail := stubFails == "test-affected" || stubFails == "test-sdk-go" && tc.wantNested
+			wantFail := stubFails == "test-affected" && tc.wantPkgs != "" || stubFails == "test-sdk-go" && tc.wantNested
 			if (err != nil) != wantFail {
 				t.Errorf("%s, failing %q: step error %v, want an error: %v", tc.name, stubFails, err, wantFail)
 			}
@@ -524,7 +535,8 @@ func TestPreflightNamesTheNestedUnitTarget(t *testing.T) {
 }
 
 // TestShortPRKnowsEveryNestedModule fails when the repository gains a Go
-// module preflight's unit_nested and the unit test step do not know.
+// module that preflight's unit_nested, the unit test step and the import
+// graph's listing do not know.
 func TestShortPRKnowsEveryNestedModule(t *testing.T) {
 	var modules []string
 	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
@@ -547,7 +559,14 @@ func TestShortPRKnowsEveryNestedModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{".", "sdk/go"}; !slices.Equal(sorted(modules), want) {
-		t.Errorf("Go modules %v, want %v: give a new one its make target in ci.yml's unit_nested and unit test step", sorted(modules), want)
+		t.Errorf("Go modules %v, want %v: give a new one its make target in ci.yml's unit_nested and unit test step, and add it to scripts/ci-affected-golist.py", sorted(modules), want)
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "ci-affected-golist.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "\nMODULES = (\".\", \"sdk/go\")\n") {
+		t.Error("scripts/ci-affected-golist.py does not list both modules in MODULES")
 	}
 }
 

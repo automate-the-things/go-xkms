@@ -3349,8 +3349,11 @@ jobs:
       # the packages the step above selected, with the coverage shards' tags,
       # flags, SoftHSM2 token and hardware guard (make test-affected). A scope
       # other than `scoped`, an empty list or one with a character no package
-      # path has runs every package. The nested modules' targets are
-      # preflight's: only `none` runs none of them.
+      # path has runs every package. make test-affected takes the root
+      # module's packages alone; a selected package of sdk/go runs make
+      # test-sdk-go. That target stays out only when a usable selection holds
+      # no sdk/go package and preflight says `none`. A selection of sdk/go
+      # packages alone has nothing for make test-affected.
       - name: Unit tests of the touched packages (short pull request run)
         timeout-minutes: 210      # the job's 300 less the 90 of the build
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -3360,19 +3363,30 @@ jobs:
           UNIT_PKGS: ${{ steps.affected.outputs.pkgs }}
           UNIT_NESTED: ${{ needs.preflight.outputs.unit_nested }}
         run: |
-          pkgs=./...
+          pkgs=./... nested=test-sdk-go
           if [ "$UNIT_SCOPE" = scoped ]; then
             case $UNIT_PKGS in
-              '' | *[!A-Za-z0-9_./\ -]*) echo "the selection names no usable package: every package runs" ;;
-              *) pkgs=$UNIT_PKGS ;;
+              *[!A-Za-z0-9_./\ -]*) echo "the selection has an unusable package path: every package runs" ;;
+              *[!\ ]*)
+                pkgs=
+                [ "$UNIT_NESTED" != none ] || nested=
+                for p in $UNIT_PKGS; do
+                  case $p in
+                    ./sdk/go | ./sdk/go/*) nested=test-sdk-go ;;
+                    *) pkgs="${pkgs:+$pkgs }$p" ;;
+                  esac
+                done ;;
+              *) echo "the selection names no package: every package runs" ;;
             esac
           fi
-          nested=test-sdk-go
-          [ "$UNIT_NESTED" != none ] || nested=
           # shellcheck disable=SC2016 # the stage expands the script, not this shell
           softhsm='mkdir -p /tmp/softhsm2/tokens; printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf; export SOFTHSM2_CONF=/tmp/softhsm2.conf; softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234'
           rc=0
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make test-affected GO_BUILD_TAGS='$GO_BUILD_TAGS' AFFECTED_PKGS='$pkgs'" || rc=$?
+          if [ -n "$pkgs" ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make test-affected GO_BUILD_TAGS='$GO_BUILD_TAGS' AFFECTED_PKGS='$pkgs'" || rc=$?
+          else
+            echo "every selected package is in sdk/go: make $nested runs them"
+          fi
           if [ -n "$nested" ]; then
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "export XKMS_DENY_HARDWARE_TPM=1; make $nested GO_BUILD_TAGS='$GO_BUILD_TAGS'" || rc=$?
           fi
