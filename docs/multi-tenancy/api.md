@@ -232,7 +232,8 @@ status says "deleted"; a tenant to be stopped and kept is `disabled`.
 The get and list bodies leave the `status` key out for a tenant created before
 go-qrdb stored a status, even when it has a CA record. A client must not read
 the absence as `active`: go-qrdb itself treats a tenant without a status as not
-active.
+active. The ACME admin service answers with an empty `status` for such a
+tenant, and a platform administrator repairs it by setting one.
 
 ## Versioning and deprecation
 
