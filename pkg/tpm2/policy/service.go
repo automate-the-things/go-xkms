@@ -536,9 +536,13 @@ func (s *Service) lockPolicy(ctx context.Context, tenant, name string) (*scopeSt
 // re-signed at it. The policy's objects then answer only to their outer
 // password branch, when they have one, until it is updated. Revoking a
 // revoked policy leaves it revoked; it moves the counter only to finish a
-// revoke interrupted before the counter moved.
+// revoke interrupted before the counter moved. A revoke completes whatever
+// record the name holds (see revokeName).
 func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
+	if errors.Is(err, errStoredName) {
+		return s.revokeName(ctx, tenant, name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -592,6 +596,49 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 		return nil, err
 	}
 	return p, nil
+}
+
+// revokeName revokes the policy name when the record stored under it is not
+// that policy's own: the scope records the revoke, its counter moves to its
+// next epoch and every policy stored under its own name is re-signed at it. No
+// record tells a completed revoke from a new one, so every call moves the
+// counter. The policy returned holds only its name and reference.
+func (s *Service) revokeName(ctx context.Context, tenant, name string) (_ *Policy, err error) {
+	st, unlock, err := s.lockScope(tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	scope, err := s.loadActive(ctx, st, nil)
+	if err != nil {
+		return nil, err
+	}
+	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	if err != nil {
+		return nil, &TPMError{Scope: st.name, Op: "read counter", Err: err}
+	}
+	// A failure from here on releases the scope, so its next use reloads the
+	// stored scope and finishes any revoke it recorded.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.release(st))
+		}
+	}()
+	scope.revokeEpoch, scope.revokePolicy = counter+1, name
+	if err := s.registry.PutScope(ctx, scope); err != nil {
+		return nil, err
+	}
+	if err := s.storeRevoked(ctx, st, scope); err != nil {
+		return nil, err
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.resignAll(ctx, st, scope, epoch, nil, nil); err != nil {
+		return nil, err
+	}
+	return &Policy{Name: name, PolicyRef: pkgtpm2.PolicyRef(st.name, name)}, nil
 }
 
 // VerifyPolicy compares, branch by branch, the captured PCR values of the
