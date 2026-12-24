@@ -193,7 +193,15 @@ value. A revoked branch holds no approval, so it needs a CoRIM that covers every
 PCR of the branch. A CoRIM that states no digests in the branch's PCR bank is
 refused. A `sha1` branch cannot be updated today: the reference-value reader
 selects SHA-256, SHA-384 and SHA-512 digests only, so no CoRIM gives it the
-SHA-1 values the update needs.
+SHA-1 values the update needs, and the refusal is `ErrPCRBankNotReferenced`.
+
+An update or a re-approval is refused with `*StoredPolicyError` when the policy
+authority did not sign the stored branches as the ones the policy was created
+with. A policy created before the authority signed them is updated while the
+named branch holds a current approval; once revoked, it needs a new policy.
+Rotating the authority is refused with the same error when a policy's record
+names an NV index that is not the policy's own. A list leaves out a record
+stored under another policy's name.
 
 ```json
 POST /api/v1/tpm/policies/unlock/update
@@ -249,7 +257,7 @@ each transport's key-operation mapper:
 |---|---|---|---|---|
 | `tpmpolicy.ErrPolicyNotFound`, `ErrScopeNotFound`, `ErrNotAssigned`, tenant binding | NotFound | `NotFound` | 404 | not found |
 | `tpmpolicy.ErrPolicyExists` | AlreadyExists | `AlreadyExists` | 409 | duplicate |
-| `*tpmpolicy.PolicyInUseError` (lists the objects), `*ScopeInUseError`, `*PCRBankUnavailableError`, `ErrTPMModeNone`, `ErrVTPMUnavailable`, `ErrNotVTPMMode`, `ErrPolicyRevoked`, `ErrNoReferenceSigner`, `*StoredPolicyError` (a stored policy record that is not one a create stores) | FailedPrecondition | `FailedPrecondition` | 409 | internal error code (message kept) |
+| `*tpmpolicy.PolicyInUseError` (lists the objects), `*ScopeInUseError`, `*PCRBankUnavailableError`, `ErrTPMModeNone`, `ErrVTPMUnavailable`, `ErrNotVTPMMode`, `ErrPolicyRevoked`, `ErrNoReferenceSigner`, `*StoredPolicyError` (a stored policy record that is not the one its create stored, or that names an NV index not its own) | FailedPrecondition | `FailedPrecondition` | 409 | internal error code (message kept) |
 | `*InvalidNameError`, `*InvalidModeError`, `*InvalidTenantError`, `*InvalidPCRBankError`, `*InvalidPCRError`, `*InvalidLocalityError`, `*UnknownConditionTypeError`, `*DuplicateConditionError`, `*ConditionOperandError`, `*DescriptionTooLongError`, `ErrReservedPolicy`, `ErrEmptyPCRSelection`, `ErrEmptyLocalitySelection`, `ErrNoBranches`, `ErrEmptyBranch`, `ErrPCRValuesSupplied`, `*InvalidBranchError` (`ErrInvalidBranchName`, `ErrDuplicateBranch`, `ErrNoSuchBranch`), `ErrNoPCRCondition`, `*ReferenceValuesError`, `xkms.ErrTPMPolicyBranchUpdate`, `ErrSystemScopeMode`, `pkg/tpm2.ErrPolicyAuthValueRequired` (a key or sealed object without a password bound to a policy with an `auth_value` condition), `*xkms.InvalidTPMObjectKindError`, `*xkms.ErrKeyIDParse`, `xkms.ErrTPMPolicyNotSupported`, `tpm2.ErrReservedObject` | InvalidArgument | `InvalidArgument` | 400 | invalid params |
 | `tpm2.ErrSymmetricKeysUnsupported`, `tpm2.ErrTenantImportUnsupported` | Unimplemented | `Unimplemented` | 501 | method not found |
 | `xkms.ErrNotConfigured` (no TPM2 backend) | Unavailable | `Unavailable` | 503 | service unavailable |

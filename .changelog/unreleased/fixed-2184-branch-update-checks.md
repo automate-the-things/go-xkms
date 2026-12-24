@@ -1,1 +1,1 @@
-- **A TPM branch update names the missing PCR bank (#2184)** — A signed branch update from a CoRIM that states nothing in the branch's PCR bank is refused with `ErrPCRBankNotReferenced`; before, the refusal named another reason.
+- **A TPM branch update names the missing PCR bank (#2184)** — A signed branch update from a CoRIM that states nothing in the branch's PCR bank is refused with `ErrPCRBankNotReferenced`; before, the refusal named another reason. A `sha1` branch's own bank is checked before any prediction.
