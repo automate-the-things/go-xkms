@@ -587,13 +587,14 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 // checkSNPTriple checks the rest of a triple whose launch measurement ev
 // matched: its selectors, its HOST_DATA and its TCB floor. A masked CHIP_ID
 // (all zero, as a VLEK-signed report may carry) identifies no chip, so no
-// instance selector accepts it, not even one of zeros.
+// instance selector accepts it, not even one of zeros. A selector is present
+// when its type is set, whatever its value, so an empty one is evaluated too.
 func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manifest, ev snpTripleEvidence, policyFloor *SNPTCB) error {
 	env := rv.Environment
-	if env.Layer != nil || env.Index != nil || env.Group != "" {
+	if env.Layer != nil || env.Index != nil || env.GroupType != "" {
 		return fmt.Errorf("%w: reference values %q: a triple scoped by a selector the appraisal cannot evaluate", ErrReference, name)
 	}
-	if env.Instance != "" {
+	if env.InstanceType != "" {
 		if env.InstanceType != "bytes" {
 			return fmt.Errorf("%w: reference values %q: instance of type %q cannot be evaluated", ErrReference, name, env.InstanceType)
 		}

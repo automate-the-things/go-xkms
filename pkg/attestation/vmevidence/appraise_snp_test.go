@@ -555,6 +555,7 @@ type tripleSpec struct {
 	minSVN   *uint64
 	svn      *uint64
 	instance []byte
+	group    []byte
 }
 
 func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
@@ -568,6 +569,13 @@ func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
 			t.Fatalf("instance: %v", err)
 		}
 		env.Instance = inst
+	}
+	if spec.group != nil {
+		group, err := comid.NewBytesGroup(spec.group)
+		if err != nil {
+			t.Fatalf("group: %v", err)
+		}
+		env.Group = group
 	}
 	launch := func() *comid.Measurement {
 		m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
@@ -817,6 +825,45 @@ func TestAppraiseSNP_RefusesAMalformedTripleInAnyOrder(t *testing.T) {
 	}
 	if texts[0] != texts[1] {
 		t.Errorf("the order of the triples changes the refusal: %q, %q", texts[0], texts[1])
+	}
+}
+
+// A selector that is present scopes its triple whatever its value: an empty
+// one names no chip and no group.
+func TestAppraiseSNP_RefusesAnEmptySelector(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	minSVN := uint64(lowMinSVN)
+	valid := tripleSpec{model: vmevidence.SNPProductModel("Milan"), digest: measurement(), minSVN: &minSVN}
+	instance, group := valid, valid
+	instance.instance, group.group = []byte{0xAA}, []byte{0xAA}
+
+	// The CoMID builder refuses an empty selector, so a one-byte value is
+	// rewritten, at the same length, to an empty byte string.
+	oneByte := []byte{0xD9, 0x02, 0x30, 0x41, 0xAA}
+	empty := []byte{0xD9, 0x02, 0x30, 0x58, 0x00}
+
+	for _, tc := range []struct {
+		name string
+		spec tripleSpec
+		want error
+	}{
+		{name: "instance", spec: instance, want: vmevidence.ErrInstance},
+		{name: "group", spec: group, want: vmevidence.ErrReference},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unsigned := unsignedSNPCoRIM(t, snpTriple(t, tc.spec))
+			if n := bytes.Count(unsigned, oneByte); n != 1 {
+				t.Fatalf("the CoRIM holds the selector %d times, want once", n)
+			}
+			c := collateralFor(t, f)
+			c.corims["snp-guest"] = signedUnchecked(t, refSignerKey, bytes.Replace(unsigned, oneByte, empty, 1))
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, tc.want) || got != nil {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 
