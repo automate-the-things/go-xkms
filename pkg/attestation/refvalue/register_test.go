@@ -37,8 +37,21 @@ func registerDigest(name string) []byte {
 // verifies it back into a Manifest.
 func signRegisters(t *testing.T, ms ...*comid.Measurement) *Manifest {
 	t.Helper()
+	m, err := verifyRegisters(t, nil, ms...)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	return m
+}
+
+// verifyRegisters signs a CoRIM whose one reference value, a component at
+// index when index is not nil, holds ms, and returns what VerifySigned
+// makes of it.
+func verifyRegisters(t *testing.T, index *uint64, ms ...*comid.Measurement) (*Manifest, error) {
+	t.Helper()
 	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.2")
 	class.SetVendor("Example Vendor").SetModel("Example Guest")
+	class.Index = index
 	measurements := comid.NewMeasurements()
 	for _, m := range ms {
 		measurements.AddMeasurement(m)
@@ -55,11 +68,7 @@ func signRegisters(t *testing.T, ms ...*comid.Measurement) *Manifest {
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	m, err := VerifySigned(signed, VerifyOptions{PublicKey: key.Public()})
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	return m
+	return VerifySigned(signed, VerifyOptions{PublicKey: key.Public()})
 }
 
 // Every named register a signed CoRIM states comes back under its name,
@@ -149,11 +158,36 @@ func TestNamedRegisters_UnknownNameIsRefused(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 	unknown.AddDigest(swid.Sha384, registerDigest("tdx-rtmr4"))
-	manifest := signRegisters(t, good, unknown)
-	if _, err := manifest.Registers(); !errors.Is(err, ErrRegisterName) {
+	// The signed-document entry point refuses it beside a valid register
+	// and beside a valid PCR, so it is never stored.
+	if m, err := verifyRegisters(t, nil, good, unknown); !errors.Is(err, ErrRegisterName) || m != nil {
+		t.Fatalf("VerifySigned with tdx-rtmr4: %v, %v, want ErrRegisterName", m, err)
+	}
+	pcr, err := comid.NewMeasurement(uint64(0), comid.UintType)
+	if err != nil {
+		t.Fatalf("pcr: %v", err)
+	}
+	pcr.AddDigest(swid.Sha384, pcr0SHA384[:])
+	if m, err := verifyRegisters(t, nil, pcr, unknown); !errors.Is(err, ErrRegisterName) || m != nil {
+		t.Fatalf("VerifySigned with tdx-rtmr4 beside a PCR: %v, %v, want ErrRegisterName", m, err)
+	}
+	// In a component, where no register is read, an unknown name and a
+	// known one are both refused.
+	ordinal := uint64(1)
+	for _, m := range []*comid.Measurement{unknown, good} {
+		if got, err := verifyRegisters(t, &ordinal, m); !errors.Is(err, ErrRegisterName) || got != nil {
+			t.Fatalf("VerifySigned with a register in a component: %v, %v, want ErrRegisterName", got, err)
+		}
+	}
+
+	// A manifest built in memory is still checked by its readers.
+	bad := &Manifest{ReferenceValues: []ReferenceValue{{Measurements: []Measurement{{
+		Key: MeasurementKey{Kind: KeyKindCCAPlatformConfigID, String: "tdx-rtmr4"},
+	}}}}}
+	if _, err := bad.Registers(); !errors.Is(err, ErrRegisterName) {
 		t.Fatalf("Registers with tdx-rtmr4: %v, want ErrRegisterName", err)
 	}
-	if _, err := manifest.RegisterDigests(RegisterTDXMRTD, crypto.SHA384); !errors.Is(err, ErrRegisterName) {
+	if _, err := bad.RegisterDigests(RegisterTDXMRTD, crypto.SHA384); !errors.Is(err, ErrRegisterName) {
 		t.Fatalf("RegisterDigests beside tdx-rtmr4: %v, want ErrRegisterName", err)
 	}
 }
