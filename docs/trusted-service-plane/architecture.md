@@ -96,6 +96,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
   - `image-signed`: image digest, envelope digest, signer;
   - `revoked`: serial, reason.
 - A fourth, `external`, is appended by the layers above under the caller's SPIFFE ID. go-quicbaas uses it for admissions, deployments and policy changes.
+- The layers above also append, under the caller's SPIFFE ID, `manifest-head`, `manifest-declaration`, the revocation of each (`manifest-head-revoked`, `manifest-declaration-revoked`) and `validation-registry-revision`. Every one carries the SHA-256 of its document, never the document ([engineering contract](../transparency-log/engineering.md)).
 
 **API.**
 - Verbs: append; read the signed tree head; inclusion proof; consistency proof.
