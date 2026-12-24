@@ -39,10 +39,9 @@ var (
 	volumeKeySizes = []int{luks2.DefaultKeySize, 256}
 )
 
-// volumeKDFs are the keyslot KDFs in the same order.
-func volumeKDFs() []luks2.KDFType {
-	return []luks2.KDFType{luks2.DefaultKDFType(), luks2.KDFArgon2id, luks2.KDFArgon2i, luks2.KDFPBKDF2}
-}
+// volumeKDFs are the keyslot KDFs a policy may put in the place of the
+// default, in the same order.
+var volumeKDFs = []luks2.KDFType{luks2.KDFArgon2id, luks2.KDFArgon2i, luks2.KDFPBKDF2}
 
 // validatePolicies returns the error of the first invalid policy.
 func validatePolicies(policies []*cryptoagility.Policy) error {
@@ -112,21 +111,37 @@ func permitCipher(cipher string, bits int, openedAt time.Time, policies []*crypt
 
 // chooseKDF returns kdf for a new keyslot: a KDF the caller names must be
 // allowed, and one it leaves open is the default, or the next KDF the
-// policies allow. With no policy over the KDF, kdf is returned as it is.
+// policies allow. An Argon2 cost with no KDF names argon2id, as in go-luks2.
+// An allowed default keeps its empty type, because go-luks2 gives a default
+// PBKDF2 another hash than a named one. With no policy over the KDF, kdf is
+// returned as it is.
 func chooseKDF(kdf luks2.KDFParams, policies []*cryptoagility.Policy) (luks2.KDFParams, error) {
 	if !listed(policies, cryptoagility.UseLUKS2KDF) {
 		return kdf, nil
 	}
-	candidates := []luks2.KDFType{kdf.Type}
+	if kdf.Type == "" && (kdf.Time != 0 || kdf.MemoryKiB != 0 || kdf.Parallel != 0) {
+		kdf.Type = luks2.KDFArgon2id
+	}
+	candidates := []luks2.KDFParams{kdf}
+	standard := luks2.DefaultKDFType()
 	if kdf.Type == "" {
-		candidates = volumeKDFs()
+		for _, t := range volumeKDFs {
+			if t != standard {
+				candidate := kdf
+				candidate.Type = t
+				candidates = append(candidates, candidate)
+			}
+		}
 	}
 	var errs []error
-	for _, c := range candidates {
-		err := permitValue(cryptoagility.UseLUKS2KDF, string(c), nil, time.Time{}, policies)
+	for _, candidate := range candidates {
+		name := candidate.Type
+		if name == "" {
+			name = standard
+		}
+		err := permitValue(cryptoagility.UseLUKS2KDF, string(name), nil, time.Time{}, policies)
 		if err == nil {
-			kdf.Type = c
-			return kdf, nil
+			return candidate, nil
 		}
 		errs = append(errs, err)
 	}
