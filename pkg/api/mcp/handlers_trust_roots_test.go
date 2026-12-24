@@ -18,7 +18,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -67,34 +66,23 @@ func listTrustRoots(t *testing.T, s *Server, purpose truststore.CertPurpose) []t
 	return list.Roots
 }
 
-// trustRootCalls returns one well-formed call of each trust.root.* method,
-// naming fingerprint where the method takes one.
-func trustRootCalls(t *testing.T, fingerprint string) map[string]any {
-	t.Helper()
-	named := transport.TrustRootRequest{Fingerprint: fingerprint}
-	return map[string]any{
-		"trust.root.list":       transport.TrustRootListRequest{},
-		"trust.root.get":        named,
-		"trust.root.import":     trustRootImport(t),
-		"trust.root.quarantine": named,
-		"trust.root.remove":     named,
-	}
-}
-
-// requireTrustRootCode calls method and requires it to fail with code.
-func requireTrustRootCode(t *testing.T, s *Server, tenant, method string, params any, code int) error {
+// requireTrustRootCode calls method as the system tenant and requires it to
+// fail with code.
+func requireTrustRootCode(t *testing.T, s *Server, method string, params any, code int) error {
 	t.Helper()
 	var out map[string]any
-	err := invokeOIDC(t, s, tenant, "alice", method, params, &out)
+	err := invokeOIDC(t, s, qrdbsdk.SystemTenantID, "root", method, params, &out)
 	var keyErr *KeyOpError
 	require.ErrorAs(t, err, &keyErr)
 	assert.Equal(t, code, keyErr.Code, "%v", err)
 	return err
 }
 
-// TestTrustRootTools_Lifecycle imports, lists, reads, quarantines and
-// removes a root over MCP.
-func TestTrustRootTools_Lifecycle(t *testing.T) {
+// TestTrustRootDispatch_Lifecycle imports, lists, reads, quarantines and
+// removes a root through the internal dispatcher, whose handlers no served
+// tool runs: a removal answers with the fingerprint here. The tools a client
+// calls are tested in pkg/server.
+func TestTrustRootDispatch_Lifecycle(t *testing.T) {
 	s := newTrustRootMCP(t)
 	sys := qrdbsdk.SystemTenantID
 	req := trustRootImport(t)
@@ -126,55 +114,7 @@ func TestTrustRootTools_Lifecycle(t *testing.T) {
 	var removed map[string]string
 	require.NoError(t, invokeOIDC(t, s, sys, "root", "trust.root.remove", named, &removed))
 	assert.Equal(t, map[string]string{"fingerprint": named.Fingerprint}, removed)
-	requireTrustRootCode(t, s, sys, "trust.root.get", named, sdkssh.JSONRPCCodeNotFound)
-}
-
-// TestTrustRootTools_TenantRefused refuses a tenant administrator on every
-// trust.root.* method and leaves the store as it was.
-func TestTrustRootTools_TenantRefused(t *testing.T) {
-	s := newTrustRootMCP(t)
-	var imported transport.TrustRootImportResponse
-	require.NoError(t, invokeOIDC(t, s, qrdbsdk.SystemTenantID, "root", "trust.root.import", trustRootImport(t), &imported))
-	before := listTrustRoots(t, s, "")
-	require.Len(t, before, 1)
-
-	for method, params := range trustRootCalls(t, before[0].Fingerprint) {
-		t.Run(method, func(t *testing.T) {
-			err := requireTrustRootCode(t, s, "tenant-a", method, params, sdkssh.JSONRPCCodeNotFound)
-			assert.ErrorIs(t, err, qrdbsdk.ErrTenantMissing)
-			// The same root, its purpose included, and no other.
-			assert.Equal(t, before, listTrustRoots(t, s, ""))
-		})
-	}
-	assert.Equal(t, string(truststore.PurposeImageSigner), before[0].Purpose)
-}
-
-// TestTrustRootTools_MapErrors maps each refusal of a system-tenant call to
-// its JSON-RPC code.
-func TestTrustRootTools_MapErrors(t *testing.T) {
-	s := newTrustRootMCP(t)
-	absent := transport.TrustRootRequest{Fingerprint: strings.Repeat("0", 64)} // well-formed SHA-256, never imported
-	malformed := transport.TrustRootRequest{Fingerprint: "00"}
-
-	tests := []struct {
-		name, method string
-		params       any
-		code         int
-	}{
-		{"get unknown root", "trust.root.get", absent, sdkssh.JSONRPCCodeNotFound},
-		{"quarantine unknown root", "trust.root.quarantine", absent, sdkssh.JSONRPCCodeNotFound},
-		{"remove unknown root", "trust.root.remove", absent, sdkssh.JSONRPCCodeNotFound},
-		{"get malformed fingerprint", "trust.root.get", malformed, ErrCodeInvalidParams},
-		{"quarantine malformed fingerprint", "trust.root.quarantine", malformed, ErrCodeInvalidParams},
-		{"remove malformed fingerprint", "trust.root.remove", malformed, ErrCodeInvalidParams},
-		{"list unknown purpose", "trust.root.list", transport.TrustRootListRequest{Purpose: "bogus"}, ErrCodeInvalidParams},
-		{"import not a certificate", "trust.root.import", transport.TrustRootImportRequest{PEM: "not a certificate"}, ErrCodeInvalidParams},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			requireTrustRootCode(t, s, qrdbsdk.SystemTenantID, tt.method, tt.params, tt.code)
-		})
-	}
+	requireTrustRootCode(t, s, "trust.root.get", named, sdkssh.JSONRPCCodeNotFound)
 }
 
 // applyTrustRootList makes a signed list that carries one fresh root the
@@ -207,31 +147,20 @@ func applyTrustRootList(t *testing.T, s *Server) string {
 	return truststore.Fingerprint(root.Cert)
 }
 
-// TestTrustRootTools_RemoveListManagedRefused refuses to remove a root a
-// signed list carries and leaves it in place. JSON-RPC has no failed
+// TestTrustRootDispatch_RemoveListManagedRefused refuses to remove a root a
+// signed list carries and leaves it in place. The dispatcher's JSON-RPC has no failed
 // precondition code, so the refusal is told from a server fault by its
 // classification, which lets the client see its text.
-func TestTrustRootTools_RemoveListManagedRefused(t *testing.T) {
+func TestTrustRootDispatch_RemoveListManagedRefused(t *testing.T) {
 	s := newTrustRootMCP(t)
 	fingerprint := applyTrustRootList(t, s)
 	before := listTrustRoots(t, s, truststore.PurposeImageSigner)
 	require.Len(t, before, 1)
 	require.Equal(t, fingerprint, before[0].Fingerprint)
 
-	err := requireTrustRootCode(t, s, qrdbsdk.SystemTenantID, "trust.root.remove",
+	err := requireTrustRootCode(t, s, "trust.root.remove",
 		transport.TrustRootRequest{Fingerprint: fingerprint}, ErrCodeInternalError)
 	require.ErrorIs(t, err, trustrootlist.ErrManaged)
 	assert.False(t, withheld(err), "the refusal is reported as a server fault")
 	assert.Equal(t, before, listTrustRoots(t, s, truststore.PurposeImageSigner))
-}
-
-// TestTrustRootTools_Unavailable answers service unavailable on every
-// trust.root.* method when no store is wired.
-func TestTrustRootTools_Unavailable(t *testing.T) {
-	s := createTestServer(t)
-	for method, params := range trustRootCalls(t, strings.Repeat("0", 64)) {
-		t.Run(method, func(t *testing.T) {
-			requireTrustRootCode(t, s, qrdbsdk.SystemTenantID, method, params, ErrCodeServiceUnavailable)
-		})
-	}
 }
