@@ -87,7 +87,7 @@ methods and new package functions appear automatically).
 | `(*TPM2).AnswerCredentialChallenge(key *ActivationKey, challenge *CredentialChallenge) ([]byte, error)` | answers a challenge using a `CreateActivationKey` object; generalises `ActivateCredential`'s hardcoded IAK path. Flushes the key when done. With no persistent EK it uses a transient EK recreated from the NV EK certificate's TCG template and verified against it |
 
 `pkg/ca`'s `VerifyTCG_CSR_IDevIDBytes` (below) uses `NewCredentialChallenge` +
-`ActivationKeyName` and no longer requires a TPM of its own; enroll-01's
+`ActivationKeyName` and does not require a TPM of its own; enroll-01's
 device side (`ActivateCredential`) and `AnswerCredentialChallenge` share the
 same `TPM2_ActivateCredential` mechanics under the hood.
 

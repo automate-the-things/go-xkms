@@ -163,7 +163,7 @@ from the identity on the context (`scopedTenantIDFromContext`,
 - A platform-scoped caller (no identity, or the system tenant) operates on
   the unscoped store and sees every entry, including `tenant/id` ones.
 - `GetTLSCertificate` reads the leaf and the chain from the caller's
-  namespace. It no longer loads the private key to build a bundle that never
+  namespace. It never loads the private key to build a bundle that never
   carries it, and `chain_pem` omits the leaf when the stored chain opens with
   it (`pkg/xkms/servicer_cert.go:293`).
 

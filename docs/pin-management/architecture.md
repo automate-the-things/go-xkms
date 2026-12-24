@@ -129,17 +129,11 @@ operation:
 - **It does not store PINs itself.** Each backend delegates to its device or to
   qrdb's software store.
 
-## Note on the "unified PIN architecture" design
+## Links between PIN stores
 
-The legacy `docs/architecture/pin-architecture.md` and
-`docs/fido2/authenticator/architecture.md`, both absorbed and deleted
-(go-xkms#1433), described a **`PINCoordinator`** that fans a PIN change out
-across FIDO2, PKCS#11 and file-based subsystems, backed by a `pkg/pin` package.
-
-**Neither exists in this repository.** There is no `PINCoordinator` type and no
-`pkg/pin` directory, so the coordinator design was dropped, not carried over.
-What does exist is `pkg/pinselect`, `pkg/pintpm2`, the PKCS#11 backend, and
-the virtual authenticator's PIN state. Its one cross-subsystem link is the
+There is no coordinator that changes the PIN of several subsystems at once.
+The PIN code is `pkg/pinselect`, `pkg/pintpm2`, the PKCS#11 backend, and
+the virtual authenticator's PIN state. The one cross-subsystem link is the
 `UnifiedPIN` setting (`pkg/fido2/authenticator/config.go:468-476`). It mirrors
 the host user PIN into the FIDO2 authenticator's CTAP2 PIN hash and does not
 touch PKCS#11 or file PINs. Within the authenticator, a FIDO2 PIN set before the

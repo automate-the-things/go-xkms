@@ -254,7 +254,7 @@ error: it answers the fixed message `"ssh: internal error"`
   constraints, and the `*BackendKeyIDTooLongError` refusal.
   `pkg/ssh/tenancy/client_test.go`'s `TestBackendKeys_DistinctAddressesDoNotCollide`
   is the end-to-end regression: it generates, signs and `Get`s both
-  previously-colliding addresses through the real software backend.
+  addresses through the real software backend.
 - Owner binding (go-xkms#1230): `pkg/ssh/tenancy/client_test.go` and
   `keyprovider_test.go` cover every operation across the owner matrix, the
   partition rules, the system tenant's confinement and the refusal of a

@@ -3,14 +3,9 @@
 > **Status: REFERENCE** · Feature: `architecture` · Repo: `go-xkms` · Last verified: 2026-10-12
 > The developer cheat sheet (binaries, ports, API surfaces, configuration skeleton) and the `pkg/auth` authenticator seam. [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys; [rbac](../rbac/engineering.md) is normative for authorization.
 
-This file merges the former `docs/architecture/quick-reference.md` (the
-"Go-xKMS Server - Quick Reference Card") and
-`docs/architecture/adapter-framework.md` (the "Authentication Adapter
-Framework"). Both were last verified 2026-10-12.
-
 ## Quick reference
 
-> Merged from the former `docs/architecture/quick-reference.md`: one-page developer cheat sheet; [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys.
+> One-page developer cheat sheet; [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys.
 
 ### Binaries
 
@@ -87,7 +82,7 @@ protocols:
 
 auth:
   enabled: true
-  type: composite  # mtls, jwt, composite; "adaptive" was removed (pkg/server/server.go:1699)
+  type: composite  # mtls, jwt, composite; "adaptive" is refused (pkg/server/server.go:1725)
   jwt:
     public_key_file: /etc/xkms/jwt-public.pem   # config.go:612
 
@@ -134,7 +129,7 @@ public (`pkg/api/rest/routes.go:155-159`).
 
 ## Authentication adapter framework
 
-> Merged from the former `docs/architecture/adapter-framework.md`: the `pkg/auth` authenticator seam and how `xkmsd` builds it from `auth:`; [rbac](../rbac/engineering.md) is normative for authorization.
+> The `pkg/auth` authenticator seam and how `xkmsd` builds it from `auth:`; [rbac](../rbac/engineering.md) is normative for authorization.
 
 ### Interface
 

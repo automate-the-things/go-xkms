@@ -12,8 +12,7 @@ its own on any transport. Those belong to go-qrdb's control plane: its
 `AdminService`, which the embedded node itself serves on its TLS Unix socket
 behind its authentication chain (go-qrdb `pkg/server/server.go`, enabled by
 `pkg/server/qrdb_node.go:82-101`), and the node's admin-plane `GET /peers`. `xkmsctl cluster` and `rebalance` (cli.md)
-speak that control plane directly. The former `GET /api/v1/cluster/status` and
-`GET /api/v1/cluster/members` REST routes re-hosted it and were removed.
+speak that control plane directly. There is no REST route for it.
 
 ## SDK: the cluster node URI hook
 

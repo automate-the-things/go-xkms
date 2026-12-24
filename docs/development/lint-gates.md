@@ -142,16 +142,12 @@ using `scripts/secure-analyzer-symbol`, a small `go/ast`-based helper built
 alongside the analyzer itself. One consequence: multiple call sites in the
 same file with textually identical call expressions collapse onto the same
 rule-2 key — correct when, as in `pkg/ssh/keys/signer.go`, they really are
-the same shape for the same reason. (`signer.go` now parses in one helper,
+the same shape for the same reason. (`signer.go` parses in one helper,
 `parseSealedPEM` (`pkg/ssh/keys/signer.go:144`), so its entry names a single
 call; `pkg/ssh/keys/parse.go:63` has an entry of its own.)
 
-The file's own header documents two classes. Rule 1 has none: no file in
-this repository imports `memguard` any more, now that the bootstrap P-256
-static key is encoded and decoded through a go-enclave buffer rather than a
-`*memguard.LockedBuffer` (`decodeP256StaticKey`,
-`pkg/server/bootstrap_suite.go:168-192`), so the four go-truststrap#60 entries were removed
-when they went stale.
+The file's own header documents two classes. Rule 1 has none: no file in this
+repository imports `memguard`.
 
 - **A rule-2 narrowing filed on go-qrdb**: sites in `pkg/ssh/keys` that
   already parse only `*secure.Buffer`/`*secure.Secret`-backed bytes, where

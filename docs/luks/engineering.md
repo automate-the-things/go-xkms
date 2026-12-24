@@ -206,7 +206,7 @@ func (s *TPMSealer) UnsealPassphrase(ctx context.Context, token *luks2.Token) ([
 
 ### Token — `*luks2.Token` (`github.com/jeremyhahn/go-luks2/pkg/luks2`)
 
-No longer a `pkg/luks`-local type. Fields this package populates:
+Fields this package populates:
 `Type`, `TPM2Blob`, `TPM2PCRBank`, `TPM2PCRs`, `TPM2KeyHandle`,
 `TPM2PolicyHash`. `Keyslots` is left for the caller to fill in once it knows
 which LUKS2 keyslot the sealed passphrase was added to

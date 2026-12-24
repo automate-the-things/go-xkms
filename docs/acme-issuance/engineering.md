@@ -40,8 +40,7 @@
   (`CircuitBreaker`, `Manager`, the bounded per-target groups in
   `target.go` (go-xkms#1189, #1190), the `Middleware` HTTP wrapper, and the
   `WrapChallengeVerifier`/`WrapChallengeVerifierPerTarget`/`WrapLogSubmitter`/`WrapKMSService`
-  decorators; go-xkms#975 deleted the unreferenced duplicate
-  `pkg/acme/server/circuit_breaker.go` that #735 had left behind) and
+  decorators) and
   `pkg/acme/server/degradation` (the cache-backed graceful-degradation
   primitives) — the protective layer, wired into both xkmsd and the
   standalone `TrustedCA` (go-xkms#820). Both compositions build their
@@ -57,7 +56,7 @@
   [api.md](api.md#transport-adapters).
 - `pkg/acme/auth` — a token-validation `Client` interface (`interface.go`)
   with an in-memory implementation (`memory.go:32`), consumed by the admin
-  `AuthMiddleware` (`pkg/acme/admin/auth.go:105-111`) and by
+  `AuthMiddleware` (`pkg/acme/admin/auth.go:112-115`) and by
   `pkg/acme/client`'s `WithAuthClient` (`options.go:44`).
 - `pkg/acme/ct` — Certificate Transparency: per-log config, RFC 6962
   submission and SCT verification (see [Certificate Transparency](#certificate-transparency)).
@@ -381,7 +380,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   qrdb's authentication chain refuses an anonymous caller before the admin
   package runs (go-xkms#1380). The admin package still resolves the caller
   itself rather than trusting the module boundary.
-  `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:85-108`) applies qrdb's
+  `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:86-157`) applies qrdb's
   own rule, `qrdbsdk.TenantFromClientCert`, pinned to the deployment's trust
   domain (`Server.TrustDomain`, `pkg/server/firstboot.go:377`, passed at
   `cmd/xkmsd/admin.go:158`): a tenant SPIFFE SAN wins, else the first
@@ -394,13 +393,13 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   domain, malformed, or naming two tenants — never a fallback to the OU or
   the system tenant), and `auth.ErrCertNotBound` (no user bound in that
   tenant). `withUser` then binds the user's tenant, so go-xkms#1225's
-  `admitTenant` (`pkg/acme/admin/tenant_binding.go:105`) confines a
+  `admitTenant` (`pkg/acme/admin/tenant_binding.go:106`) confines a
   tenant user to its own tenant's routes.
 - **The admin plane resolves every mTLS caller to its qrdb user before the
   permission gate runs.** xkmsd builds the admin plane's authenticator with
   the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:153`,
   `Server.QRDBUserStore`, `pkg/server/server.go:1586`), so the
-  identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:83`) hands to
+  identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) hands to
   qrdb's RBAC carries the user's tenant and **qrdb role IDs** — every role,
   verbatim (`pkg/auth/qrdb_userstore.go:50-59`, `pkg/auth/mtls.go:220`).
   go-qrdb resolves permissions by role ID only; a role name, or a missing
@@ -408,7 +407,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   answers 403, which is what go-xkms#1069 was. A certificate bound to no user
   is refused with `401` and never authenticates from its fields
   (go-xkms#1096). The admin plane declares no permission of its own: each
-  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:97-174`) is
+  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:152-249`) is
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Admin holds all but
   `roles:delete` (go-qrdb v0.58.5 places `roles:create`/`roles:update` on
@@ -425,9 +424,9 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   listing/lookup, revoke, and `GetStatus`/`GetStats`
   (`pkg/acme/admin/service.go`) — guards its dependency and returns the
   typed `ErrCANotConfigured` / `ErrStorageNotConfigured`
-  (`pkg/acme/admin/types.go:40-54`) instead of dereferencing a nil
+  (`pkg/acme/admin/types.go:42-56`) instead of dereferencing a nil
   interface. `Handlers`' `writeUnavailableIfNotConfigured`
-  (`pkg/acme/admin/handlers.go:576`) answers both with RFC 7807's 501 Not
+  (`pkg/acme/admin/handlers.go:549`) answers both with RFC 7807's 501 Not
   Implemented, the same shape `ListAuditLogs` already used for a missing
   audit trail. Separately, a nil qrdb client (`srv.QRDBClient() == nil`,
   reachable only if the admin surface is composed without the embedded
@@ -447,7 +446,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   pass it for a request naming any tenant; the confinement is the admin
   service's, applied for every transport (REST handlers, the gRPC admin
   server, MCP), in `pkg/acme/admin/tenant_binding.go`:
-  - `admitTenant` (`tenant_binding.go:105`), over `auth.AdmitTenant`, admits a cross-tenant
+  - `admitTenant` (`tenant_binding.go:106`), over `auth.AdmitTenant`, admits a cross-tenant
     caller (`auth.IsCrossTenant`: no identity, empty or system tenant) to
     any tenant and a tenant-scoped caller to its own only. Its refusal,
     `*TenantBindingError` (`:36`), unwraps to `ErrTenantNotFound` and renders
@@ -456,47 +455,47 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
     `{id}`-scoped `TenantAwareAdminService` method calls it after the
     empty-ID check (lifecycle, CA hierarchy, EAB, roles, users;
     `tenant_service.go`), and every `{id}` handler repeats it through
-    `checkTenantAccess` (`tenant_handlers.go:72`) before the body is read,
-    answering `writeTenantNotFound` (`:92`).
+    `checkTenantAccess` (`tenant_handlers.go:83`) before the body is read,
+    answering `writeTenantNotFound` (`:115`).
   - A `qrdbsdk.IdentityIsSystemTenant` check reserves tenant creation
-    (`tenant_service.go:195`) and the audit trail (`handlers.go:416`) — whose
+    (`tenant_service.go:286`) and the audit trail (`handlers.go:420`) — whose
     events carry no tenant to filter by — to a cross-tenant caller. Tenant
     creation refuses with `*PlatformScopeError` (`tenant_binding.go:63`),
     which unwraps to `ErrForbidden` and is answered `PermissionDenied` on gRPC
     (`convertAdminErrorToGRPC`); the core REST route refuses the caller at its
     permission gate with `403`; the audit trail answers with the gate's own
-    denial body (`writePermissionDenied`, `authz.go:170`).
+    denial body (`writePermissionDenied`, `authz.go:199`).
   - The admin plane carries no `/admin/barrier/*` routes: the barrier is
     go-qrdb's and the ACME admin API does not re-expose it.
   - `ListTenants` returns only the caller's tenant, and counts only it
-    (`tenant_service.go:547`).
+    (`tenant_service.go:946-952`).
   - A role or user is looked up before it is returned, updated or deleted,
     and must belong to the tenant the path names — for the platform as for a
-    tenant caller (`tenantRole`, `tenant_service.go:1598`; `tenantUser`,
-    `:1705`). A foreign one and a missing one are the same
-    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:550`, `:555`). qrdb's
+    tenant caller (`tenantRole`, `tenant_service.go:2274`; `tenantUser`,
+    `:2371`). A foreign one and a missing one are the same
+    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:615`, `:620`). qrdb's
     two role-miss shapes (the embedded role service's and the wire
     transports') are both recognized (`isRoleNotFound`,
-    `tenant_binding.go:130`).
+    `tenant_binding.go:135`).
   - `/admin/*` certificates, accounts, orders and stats are scoped by the
     caller's tenant. An account belongs to the tenant its `TenantID` names
     (set from the EAB at registration); a tenant-less account is
-    platform-owned (`visibleAccounts`, `service.go:551`; `visibleAccount`,
-    `:576`). A certificate row records no owner, so a tenant caller sees the
+    platform-owned (`visibleAccounts`, `service.go:569`; `visibleAccount`,
+    `:594`). A certificate row records no owner, so a tenant caller sees the
     certificates its accounts' orders were issued (`order.Certificate`,
-    `ownedCertificateURLs`, `service.go:669`; `visibleCertificates`, `:635`).
+    `ownedCertificateURLs`, `service.go:687`; `visibleCertificates`, `:653`).
     Get, revoke and disable of anything outside that set are
     `ErrCertificateNotFound` / `ErrAccountNotFound` / `ErrOrderNotFound`,
-    as for a missing one (`visibleCertificate`, `service.go:694`).
+    as for a missing one (`visibleCertificate`, `service.go:712`).
   - The authentication boundary binds the caller's tenant as the context's
-    qrdb tenant (`withUser`, `auth.go:98-101`), because the admin routes are
+    qrdb tenant (`withUser`, `auth.go:97-102`), because the admin routes are
     public qrdb module routes and qrdb's middleware binds none
     (`cmd/xkmsd/admin.go:109`). qrdb's `EffectiveTenant` enforcement then
     confines every role and user call the service makes through the
     embedded client as well.
-- **`PermissionGate.Authorize` (`pkg/acme/admin/authz.go:93`) is the one place
+- **`PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) is the one place
   that logs an admin authorization denial, for every transport.** REST
-  (`Wrap`, `authz.go:142-156`), gRPC (`UnaryAuthorizationInterceptor`,
+  (`Wrap`, `authz.go:145-165`), gRPC (`UnaryAuthorizationInterceptor`,
   `pkg/acme/api/server/interceptor_authz.go:118-126`) and MCP
   (`authorizeMCPMethod`, `pkg/acme/api/server/mcp_authz.go:65`) all resolve
   their decision through this one gate, so a `slog.Warn` there — subject,
@@ -1152,9 +1151,10 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 (`findDeviceAttestation`, scanning the order's authorizations for a `valid`
 `device-attest-01` challenge carrying one) and calls
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
-(`deviceattest01.FromRecord`), checks a `dice` record's possession request with
-`VerifyPossessionCSR`, and re-runs `BindCSRKey` against the submitted CSR
-(`device_attest.go:179-200`, called from `order_finalize.go:605`). A permanent-identifier order reaching this point with no record is
+(`deviceattest01.FromRecord`), re-runs `BindCSRKey` against the submitted CSR,
+and then checks a `dice` record's possession request with
+`VerifyPossessionCSR` (`device_attest.go:217-258`, called from
+`order_finalize.go:974`). A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
 order is never anything other than `device-attest-01` once `enroll-01`'s
 TCG-CSR-IDEVID path and `endorse-01`'s EK-public-key identifier have been
@@ -1485,8 +1485,7 @@ CA against it:
 
 ## Circuit breakers and degradation
 
-`pkg/acme/server/circuitbreaker` is the one circuit breaker implementation
-(go-xkms#735 folded the previously-duplicated HTTP middleware into it).
+`pkg/acme/server/circuitbreaker` is the one circuit breaker implementation.
 `circuitbreaker.Manager` holds two kinds of breaker:
 
 | Kind | Registered as | Guards | Wired by |
@@ -1685,11 +1684,11 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   tenant's root CA and fails with `ErrTenantRootCANotFound` when the tenant
   has none. Any other value is signed by the global `TrustedCA` root, and
   fails with `ErrCANotConfigured` when ACME is disabled
-  (`pkg/acme/admin/tenant_service.go:801-830`).
+  (`pkg/acme/admin/tenant_service.go:1412-1430`).
 - **Default.** A new intermediate becomes the default when `set_as_default`
-  is true or no default is set yet (`tenant_service.go:926-927`). Setting an
+  is true or no default is set yet (`tenant_service.go:1565-1566`). Setting an
   intermediate's status to anything but `active` clears it as the default
-  (`:1100-1101`). `GetDefaultIntermediateCA` (`tenant.go:317`) returns the
+  (`:1754-1755`). `GetDefaultIntermediateCA` (`tenant.go:317`) returns the
   default if it is still active, otherwise the first active intermediate.
 - **Selection at finalize.** For an account bound to a tenant,
   `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:120`)
@@ -1706,7 +1705,7 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   The other purposes are labels that finalize never requests.
 - **Settings are recorded, not enforced.** `TenantSettings` is stored and
   round-tripped by the admin service and the gRPC adapters
-  (`tenant_service.go:2068-2091`, `pkg/acme/api/server/grpc_service.go:669-676`).
+  (`tenant_service.go:2870-2901`, `pkg/acme/api/server/grpc_service.go:669-676`).
   No issuance path reads it: EAB, endorse-01 and challenge policy come from the
   server configuration (see Configuration).
 
@@ -2006,20 +2005,13 @@ embedded ACME server decides multi-tenancy: `cmd/xkmsd/admin.go`
 `finalizeAdminModule` always calls `admin.NewTenantAwareAdminService`
 directly, and `pkg/config.ACMEConfig` (`pkg/config/acme.go`) has no
 multi-tenant key at all — the switch there is structural (which constructor
-runs), not a boolean read from config. `DefaultTenantID` and
-`TenantIsolation` had no runtime meaning anywhere in the tree (confirmed by
-searching every package for the field names before deleting them), so
-neither was wired; the whole `MultiTenantConfig`/`TenantIsolationConfig`
-section, its `Validate` method, and the `multi_tenant:` YAML key were
-deleted rather than kept as a second, inert switch.
+runs), not a boolean read from config.
 
 **`TrustedCAConfig.Validate` runs once, at construction, and fails closed
 (`trustedca.go` `New`, `trustedca_config.go` `TrustedCAConfig.Validate`,
 go-xkms#938).** `client.New` calls `tca.config.Validate()` after applying
 every `Option` and before `initialize()`; an invalid standalone `TrustedCA`
-config no longer constructs (previously `Validate` existed but neither `New`
-nor `Serve` called it, so a config missing `acme.ca_identifiers` or a
-malformed `acme.external_url` would construct and run — go-xkms#938). A nil
+config does not construct. A nil
 config (`WithConfig(nil)`) fails the same way rather than panicking on a nil
 receiver. `Serve` never calls `Validate` again: it reads the fields `New`
 already validated and resolved. Every rule returns a typed

@@ -163,10 +163,8 @@ xkmsctl key copy web-tls web-tls-backup --dest-backend software
 ```
 
 The copy takes its algorithm, size, curve, hash and partition from the source
-key, on every transport (go-xkms#1218). `--key-type`, `--key-algorithm`,
-`--key-size` and `--curve` used to be accepted here too and silently ignored;
-they were removed from the flags, the request and the TypeScript SDK mirror
-rather than left as dead input (go-xkms#1223). The source backend must support
+key, on every transport. There is no `--key-type`, `--key-algorithm`,
+`--key-size` or `--curve` flag. The source backend must support
 export and the destination backend import; a missing half is refused with
 `501` / `Unimplemented` naming it (`key import not supported` for the
 destination). A source key whose

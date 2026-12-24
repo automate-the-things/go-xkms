@@ -324,10 +324,8 @@ Both fields are hex-encoded in exactly the form `NoiseConfig` above accepts:
 only validation either one ever needs. There is no SPKI pin field: the raw
 public key already IS what pins the listener for this transport, exactly as
 it does for a manually-distributed key from `xkmsctl bootstrap noise
-show-key`/`show-p256-key`. An earlier revision additionally reported a
-SHA-256 hash of each key; it was removed before release as invented
-surface — see [`architecture.md`](architecture.md) §Reporting the listener's
-own identity.
+show-key`/`show-p256-key`. See
+[`architecture.md`](architecture.md) §Reporting the listener's own identity.
 
 ```go
 // pkg/xkms
@@ -405,12 +403,8 @@ and granted only to Admin/Owner — see
   succeeds once and every later call returns `ErrServerAlreadyStarted`. The
   only condition under which material the workers read — the static keys'
   protected pages — may be destroyed is that nil; xkmsd's `noiseStopDrained`
-  reads nothing else. It used to also require the caller's deadline to be
-  unexpired, which was the only signal under the previous pin (`Stop` then
-  returned nil on its own timeout path); against the current contract that
-  conjunct retained a key that was safe to wipe whenever the drain completed
-  as the deadline expired, and reported a shutdown incomplete that was not
-  (go-xkms#83). `TestNoiseStop_NilIsAuthoritative` holds the contract against
+  reads nothing else; the caller's deadline is not a condition.
+  `TestNoiseStop_NilIsAuthoritative` holds the contract against
   the pinned server, with a live worker and concurrent callers, under
   `-race -count=200`.
 - **The lifecycle sentinels are re-exported.** `ErrNoiseShutdownIncomplete`,
@@ -504,8 +498,8 @@ barrier-sealed or persisted-file, per the boot order above; a config file
 still carrying one of those keys parses (config loaders ignore unknown keys)
 but the value is never read.
 
-The struct is still named `NoiseBootstrapConfig` and still lives under the
-`bootstrap.noise` YAML key. That is historical — it predates the second suite.
+The struct is named `NoiseBootstrapConfig` and is under the
+`bootstrap.noise` YAML key; it configures both suites.
 
 The same block bounds the listener (`pkg/config/config.go:1316-1328`, applied
 at `pkg/server/server.go:3147-3165`):
@@ -574,8 +568,7 @@ server sets another port. Full table:
 means `/v1/ca/bootstrap` (the canonical unauthenticated route), while the CLI's
 `--bundle-path` help text (`cmd/xkmsctl/bootstrap.go:243`) says the default is
 `/api/v1/ca/bundle` — the *authenticated* route. Both routes exist and serve a
-bundle, but only the first works before the client has credentials. Documented
-as shipped; reconciling the two is an owner decision.
+bundle, but only the first works before the client has credentials.
 
 TOFU pin persistence is `pkg/trust/bootstrap/pinstore_qrdb.go`, backed by any
 `pkg/storage` backend (`pinstore_qrdb.go:22`, `:108`). The pin store is a security boundary — treat write access to

@@ -1,5 +1,7 @@
 # go-xkms threat model
 
+> **Status: REFERENCE** · Repo: `go-xkms`
+
 go-xkms is the platform's key and certificate service. One service holds:
 
 - a key management service (KMS);

@@ -83,9 +83,10 @@ after a software backend is registered under the name.
 `SignerConfig.TransparencyLog` is set, calls its `Append` once with the
 resolved digest and the finished `Attestation`, before the push. An `Append`
 error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the
-cause, and nothing is pushed. A nil `TransparencyLog` means no append. No
-appender ships in this repository yet: the log waits for SPEC row
-transparency-log (#1601).
+cause, and nothing is pushed. A nil `TransparencyLog` means no append. This
+repository ships no implementation of the `TransparencyLog` interface. The
+separate field `SignerConfig.Log` takes a `tlog.Appender`, for example
+`tlog.NodeAppender` (`pkg/ca/tlog/node_appender.go:55`); nil appends nothing.
 
 ### Verification — `pkg/image/verifier.go`
 

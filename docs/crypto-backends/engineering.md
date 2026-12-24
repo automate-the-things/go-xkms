@@ -230,8 +230,7 @@ Two consequences follow directly from this table:
   listed with `X25519Attributes` set and `KeyAlgorithm` unset (the shape
   `GenerateKey` accepts and the software backend's key-type validation
   requires on re-import), and an algorithm the backend does not produce is
-  listed with `KeyAlgorithm` unset. It used to default both to RSA-2048
-  (#154).
+  listed with `KeyAlgorithm` unset.
 - **Vault asymmetric keys are non-exportable** (H8: the public half is
   already available through the ordinary read-key endpoint); a **symmetric**
   key created with `Exportable: true` is genuinely exportable through
@@ -657,11 +656,11 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 | SDK | `key_storage`, `allow_plaintext_keys` |
 
 - **Password protection.** When `KeyAttributes.Password` is set, the key is
-  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:277`,
-  `:333`) via `github.com/youmark/pkcs8` (`:688`, `:726`).
-- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:820`) supports X25519 and
+  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:534`,
+  `:668`) via `github.com/youmark/pkcs8` (`:1259`, `:1299`).
+- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:1401`) supports X25519 and
   the NIST curves; `Capabilities` reports `KeyAgreement: true` and
-  `SymmetricEncryption`/`ECIES: false` (`pkcs8.go:75-79`).
+  `SymmetricEncryption`/`ECIES: false` (`pkcs8.go:109-113`).
 - **Sealing.** `Seal` derives an AES-256-GCM key from the private key with
   stdlib HKDF-SHA256 (`pkg/keyprovider/pkcs8/sealer.go:305`).
 - **Close.** Every operation after `Close` returns `pkcs8.ErrStorageClosed`

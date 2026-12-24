@@ -4,8 +4,8 @@
 
 Binary: `xkmsd`. Command: `xkmsd init`. Source: `cmd/xkmsd/init.go`.
 
-`xkmsctl init`, `xkmsctl ceremony` and `xkmsctl barrier` no longer exist; the
-holder/quorum ceremony is go-qrdb's own surface, served by the node.
+`xkmsctl` has no `init`, `ceremony` or `barrier` verb; the holder/quorum
+ceremony is go-qrdb's own surface, served by the node.
 
 | Flag | Meaning |
 |---|---|

@@ -12,7 +12,7 @@ is enabled. Setting, changing, or resetting the lockout of a PIN needs
 These are the pairs gRPC enforces for the same RPCs, so REST, QUIC (which
 serves the REST router), and gRPC/Unix demand the same grant. A caller without
 the grant receives `403` before the PIN is ever compared, so an authenticated
-session alone can no longer drive the token's retry counter. Admin and Owner
+session alone cannot drive the token's retry counter. Admin and Owner
 hold both permissions by default. MCP gates the same eight methods (`xkms.setSOPIN` and
 siblings) with the same `pin:read` / `pin:write` pairs when RBAC is enabled.
 

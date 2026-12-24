@@ -67,8 +67,8 @@ Appraiser wired, each returns `ErrNotConfigured`.
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1102`–`:1131`. MCP routes them in
+`pkg/api/mcp/server.go:563`–`:568`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -131,7 +131,7 @@ which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1138-1177`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
 `Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
 and classifies errors with the shared table below

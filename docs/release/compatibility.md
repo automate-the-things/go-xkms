@@ -1,5 +1,7 @@
 # Public surfaces and compatibility
 
+> **Status: NORMATIVE** · Repo: `go-xkms`
+
 SPEC row: `public-surface-stability` (`docs/SPEC.md`), issue #3076.
 
 This page lists every public surface go-xkms has today: its current version
@@ -7,7 +9,7 @@ and the file that defines it. It lists only surfaces the code has. A surface
 the row names that the code does not yet have is listed under
 [Not yet in the code](#not-yet-in-the-code).
 
-Platform version: `0.67.0-alpha` (`VERSION`).
+Platform version: the value in [`VERSION`](../../VERSION).
 
 ## Compatibility rule
 
@@ -24,8 +26,8 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
-| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
+| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | the value in `VERSION` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
+| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | the value in `VERSION` | `go.mod`, `pkg/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
 
 These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 

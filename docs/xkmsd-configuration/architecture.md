@@ -69,8 +69,7 @@ caller and binds `net.JoinHostPort(host, port)`.
 
 ## Environment names
 
-There is no pre-viper alias ladder: `pkg/config/config.go`'s
-`applyEnvOverrides`/`legacyEnv` ladder was removed outright. Every
+Every
 configuration key resolves from exactly one environment name,
 `XKMS_<SECTION>_<KEY>` (`canonicalEnvName` in `pkg/config/load.go`), bound
 generically by `registerEnvKeys`/`walkYAMLKeys`. A variable spelled any other

@@ -309,9 +309,5 @@ through ACME against an existing node's directory.
   front of it.
 - **It does not define identity.** Accounts are ACME accounts. Platform users,
   RBAC and tenancy are go-qrdb's.
-- **`cactl` is not part of this repo, and no longer part of anything.** It was
-  the CLI of a separate standalone CA project, which was decommissioned in
-  August 2026 when its CA work was folded into go-xkms as `TrustedCA` plus this
-  ACME implementation. The integration compose file still points
-  `CACTL_BINARY` at a checkout of that retired project. See this feature
-  folder's `cli.md`.
+- **There is no `cactl` binary.** The CLIs are in this feature folder's
+  `cli.md`.

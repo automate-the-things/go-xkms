@@ -140,10 +140,8 @@ reseal: PlatformStore.Reseal(name)
   `CredentialsConfig` has no field for an operator passphrase, and a
   literal/inline secret in a protected `*types.SecretValue` field is refused
   by the qrdb secret-value contract, so this strategy cannot derive a real
-  seal key without either new config surface or a design the owner has not
-  yet chosen. An earlier version generated a random secret and persisted it
-  **unsealed** next to the data as a stand-in; that is not sealing, and it
-  was removed — `credentials.seal_strategy: passphrase` now fails
+  seal key without new config surface.
+  `credentials.seal_strategy: passphrase` fails
   `Server.New` with a typed error rather than silently protecting nothing.
 - **Secret names are not secret.** `List` returns them.
 - **Backend credentials share the store but not the surface.** The

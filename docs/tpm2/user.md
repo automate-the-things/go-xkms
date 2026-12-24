@@ -152,9 +152,8 @@ chains to a TPM-manufacturer trust anchor the CA operator configured (see
 [`../certificate-authority/user.md`](../certificate-authority/user.md)
 "Enrolling a device with a TPM") -- before issuing an identity. If the
 certificate is not in NV RAM (`ek.cert-handle`) or the certificate store,
-provisioning stops with `ErrDevIDProvisionEKCert` and mints no IDevID —
-previously it logged "continuing without it" and reported success, leaving a
-device that could not enroll. Write the manufacturer's certificate first
+provisioning stops with `ErrDevIDProvisionEKCert` and mints no IDevID.
+Write the manufacturer's certificate first
 (`ProvisionEKCert`, or the SDK's equivalent), or install without the IDevID
 step if the platform is not meant to carry an identity. A failed key creation
 or an unreadable key handle is reported the same way
@@ -211,9 +210,7 @@ The simulator covers the whole surface. Two things surprise people:
 Everything secret that crosses the bus to the TPM — the SO PIN, the USER PIN,
 sealed data such as the PKCS#11 PIN, decrypted plaintext — is encrypted, and
 every PIN is proven through a salted session rather than sent. There is
-nothing to turn on, and nothing to turn off: an `encrypt-sessions` key left in
-an old `tpm` configuration block, or `encrypt_session` in a backend
-configuration map, is no longer read. How it works is in
+nothing to turn on, and nothing to turn off. How it works is in
 [`engineering.md`](engineering.md) §"Bus protection".
 
 ## Keys from earlier releases

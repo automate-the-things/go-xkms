@@ -263,8 +263,7 @@ who holds it and passes it back to `SignRound` for Round 2; the caller is
 responsible for completing the round promptly and zeroizing the nonces once
 used (`SigningNonces.Zeroize`, `pkg/keyprovider/frost/nonce.go:132`). `EnableNonceTracking` (default `true`) still
 rejects reuse of any commitment across signing attempts regardless of who
-holds the nonces, which is what actually prevents the catastrophic case this
-section used to describe as session expiry.
+holds the nonces, which is what actually prevents nonce reuse.
 
 ## Rejected alternative: reusing the Shamir share-custody plane
 

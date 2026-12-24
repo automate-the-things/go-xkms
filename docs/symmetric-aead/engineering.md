@@ -73,8 +73,7 @@ ChaCha20/XChaCha20 keys with `ErrCBCRequiresAES`/`ErrECBRequiresAES`.
   service is now protected too, and it is the *only* claim made for a
   service-routed request: claiming again at the service layer would claim
   the same pair twice and refuse the first, legitimate call as a false
-  reuse, which is why `pkg/xkms/aead_nonce_guard.go` was deleted rather than
-  kept alongside it. A reuse is `aead.ErrNonceReuse` (wrapped as
+  reuse. A reuse is `aead.ErrNonceReuse` (wrapped as
   `*ErrKeyOperation` by callers with that error type, such as
   `pkg/xkms/servicer_wrapkey.go`'s `wrapAESGCM`), and no ciphertext is
   returned. Tests: `pkg/backend/aead_nonce_test.go` (the claim functions in
@@ -158,20 +157,18 @@ Interface (`pkg/types/types.go:2886-2906`): `IncrementBytes(keyID, numBytes
 int64) error`, `GetBytesEncrypted(keyID) (int64, error)`,
 `GetAEADOptions(keyID) (*AEADOptions, error)`, `SetAEADOptions(keyID,
 *AEADOptions) error`, `ResetTracking(keyID) error`. Covers only the bytes
-budget; `CheckNonce`/`RecordNonce` were removed by go-xkms#1201 -- see "One
-process-wide claim, made inside `Encrypt` itself" in
-[`architecture.md`](architecture.md) for where nonce-reuse checking lives
-now, and `pkg/backend/errors.go`'s `ErrNonceReused` doc comment for why that
-sentinel is kept as an alias of `aead.ErrNonceReuse` rather than deleted: a
-caller checking `errors.Is(err, backend.ErrNonceReused)` must keep matching
-what the guard actually returns.
+budget; for nonce-reuse checking see "One process-wide claim, made inside
+`Encrypt` itself" in [`architecture.md`](architecture.md).
+`backend.ErrNonceReused` (`pkg/backend/errors.go`) is an alias of
+`aead.ErrNonceReuse`, so `errors.Is(err, backend.ErrNonceReused)` matches what
+the guard returns.
 
 `types.AEADOptions{NonceTracking, BytesTracking, BytesTrackingLimit,
 NonceSize bool/bool/int64/int}`; `DefaultAEADOptions()` sets both tracking
 flags true, a 350GB byte limit, and `NonceSize: 12`
 (`pkg/types/types.go:527-547`, defaults at `:570-577`). `NonceTracking` is retained on the struct for
-the `GetAEADOptions`/`SetAEADOptions` configuration surface but no longer
-gates anything: nonce-reuse protection is unconditional, on every backend,
+the `GetAEADOptions`/`SetAEADOptions` configuration surface but
+gates nothing: nonce-reuse protection is unconditional, on every backend,
 regardless of this setting (`TestBackend_NonceReuseRefusedEvenWithTrackingOptedOut`
 in `pkg/keyprovider/symmetric/backend_tracking_test.go` pins this).
 
@@ -315,27 +312,15 @@ recognizes exactly one configuration key, `"key_dir"` (string): empty or
   "Persistence: a durable claim, not process memory alone" for the spec
   citations behind the design and why a caller-supplied nonce is still
   admitted rather than refused outright.
-- **Resolved (go-xkms#1201, second half): a caller holding a `Backend`
-  directly is now guarded too, by the same shared instance.** Before this
-  half, the durable claim above lived only in `XKMSService.Encrypt`/
-  `wrapAESGCM`; a caller that constructed a `symmetric.Backend`,
-  `azurekv.Backend`, `pkcs11.Backend`, `tpm2.TPM2` or `quantum.QuantumBackend`
-  directly (`sdk/go`, `xkey`) reached none of it, and fell back to the old,
-  in-memory, non-atomic, per-instance `types.AEADSafetyTracker`
-  (`CheckNonce`/`RecordNonce`) — or, for PKCS#11/TPM2/cloud-KMS backends,
-  nothing at all, since those never implemented tracker-based nonce checking
-  in the first place. The claim now lives inside each backend's own
-  `Encrypt`, through `backend.ClaimAEADNonce`/`ClaimGeneratedAEADNonce`,
-  which is the lowest layer both a service-routed and a direct caller pass
-  through, so both are covered by one guard and one claim per operation. See
+- **A caller holding a `Backend` directly has the same guard.** The claim is
+  inside each backend's own `Encrypt`, through
+  `backend.ClaimAEADNonce`/`ClaimGeneratedAEADNonce`, the lowest layer that
+  both a service-routed and a direct caller pass through: one guard and one
+  claim per operation. See
   "One process-wide claim, made inside `Encrypt` itself" in
-  [`architecture.md`](architecture.md). `types.AEADSafetyTracker` lost its
-  `CheckNonce`/`RecordNonce` methods entirely as part of this change — it now
-  covers only the bytes-encrypted budget, which remains genuinely per-backend
-  and process-local (see "AEAD safety tracker" above) — and no in-memory
-  tracker for nonces remains anywhere in the repository to eventually make
-  persistent, since none is needed: the guard it used to imitate is now the
-  only guard, and it is already durable.
+  [`architecture.md`](architecture.md). `types.AEADSafetyTracker` covers only
+  the bytes-encrypted budget, which is per-backend and process-local (see
+  "AEAD safety tracker" above).
 - **`pkg/crypto/aead`'s CPU/hardware-aware `SelectOptimal` is not called by
   `GenerateSymmetricKey`.** The auto-selection logic exists and is exported,
   but key generation takes the algorithm directly from

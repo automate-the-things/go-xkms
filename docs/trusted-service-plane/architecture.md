@@ -1,10 +1,10 @@
 # Trusted service plane
 
 > **Status: DESIGN** · Approved with corrections
-> go-xkms's part of the trusted service plane: rows, seams, moves and lane order. The SPEC rows it names are normative once they land in [SPEC.md](../SPEC.md).
+> go-xkms's part of the trusted service plane: rows, seams, moves and order. The SPEC rows it names are normative once they land in [SPEC.md](../SPEC.md).
 
 Design page. Approved with corrections; this version carries the corrections.
-Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 and go-trusted-platform (gtp) a124fe9.
+"gtp" is go-trusted-platform.
 
 ## Rows
 
@@ -23,12 +23,8 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
   - `pkg/attestation/peergate` implements go-qrdb's `auth.PeerAttestationVerifier` (`verifier.go:144` VerifyPeer, `collector.go:115,179` Challenge/Submit).
   - go-qrdb provides `node.WithPeerAttestationGate` (`sdk/go/node/node.go:210`, installed in the auth chain at `pkg/auth/wiring/wiring.go:428`).
   - It is wired: `pkg/server/peer_gate.go` installs the gate with `WithPeerAttestationGate`, keeps evidence in a qrdb DAO, and serves REST `/peer-attestation/*`.
-- Design (as planned before it shipped):
-  - `pkg/server/qrdb_node.go:151` adds the gate when `attestation.peer_gate` is `optional` or `required`.
-  - The evidence store moves from `MemoryStore` to a qrdb DAO.
-  - Challenge/Submit become xkms module verbs on every transport.
-  - `sdk/go` re-exports one option, `WithAttestedCallerGate(policy)`.
-  - The PCR policy comes from the embedder (go-quicbaas's reference-values store). xkms ships no golden values.
+- `sdk/go` re-exports one option, `WithAttestedCallerGate(policy)`.
+- The PCR policy comes from the embedder (go-quicbaas's reference-values store). xkms ships no golden values.
 - Seams:
   - consumes go-qrdb's peer-attestation hook;
   - provides go-quicbaas (gate option);
@@ -52,7 +48,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
   - every signature appended to the transparency log.
 - `VerifyImage` checks against the trust-root service and replaces go-quicbaas's Tier 0 `ImageSignature` (`container_trust.go:71`).
 
-**Signature verification in `pkg/signing` (correction 3).**
+**Signature verification in `pkg/signing`.**
 - `pkg/signing` today is sign-only (`signer.go:36-136`).
 - It receives gtp's manifest RSA check as its verify half:
   - PKCS#1 v1.5 over SHA-256, SHA-384 or SHA-512;
@@ -114,7 +110,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 
 ## 5. Moves
 
-Each move is made with history and tests, wired at the destination, and the copy is removed by the source repository's own lane.
+Each move is made with history and tests, wired at the destination, and the copy is removed in the source repository's own PR.
 
 | Source | Destination | Kept | Already at the destination |
 |---|---|---|---|
@@ -134,7 +130,7 @@ Each move is made with history and tests, wired at the destination, and the copy
 - Done: root no longer requires xkey, which is its own repository, go-xkey.
 - The pairing wire protocol moves to root and the virtual FIDO2 authenticator to `pkg/fido2`, then the require is dropped.
 
-### pkg/attestation/vm (correction 2)
+### pkg/attestation/vm
 
 go-quicbaas has no copy. Where the code is wired:
 - The package is wired at the destination to go-xkms's own types:
@@ -186,13 +182,13 @@ The other test files:
   - The lifecycle and helper tests move.
 - `attestor_test.go` (7), `errors_test.go` (27) and `types_test.go` (19) move with their code.
 
-### KVStoreCertStorage: nothing kept (correction 4)
+### KVStoreCertStorage: nothing kept
 
 - `go-quicbaas/pkg/certstore/kvstore_storage.go:49` has no callers. Nothing imports the package.
 - It is a second certificate datastore over go-quicbaas's KVStore, which the one-datastore rule removes.
 - Every method is already in go-xkms's `storage.CertAdapter` (`pkg/storage/certadapter.go`): `SaveCert` :48, `GetCert` :66, `DeleteCert` :86, `SaveCertChain` :97, `GetCertChain` :122, `ListCerts` :142, `CertExists` :147, `Close` :157.
 - The only difference is the chain encoding: length-prefixed DER instead of a PEM blob. That is encoding, not behaviour, so nothing is kept.
-- go-quicbaas's lane compares its test cases against `pkg/storage`'s CertAdapter tests and moves any case not covered there before removing the file.
+- The go-quicbaas change compares its test cases against `pkg/storage`'s CertAdapter tests and moves any case not covered there before removing the file.
 
 **What stays where it is.**
 - In xkey: device binding and pairing policy, SAS, the message loop, transports, OS cert-store install.
@@ -220,7 +216,7 @@ The other test files:
 - **gtp consumes:** the gate, `sdk/go/evidence`, pkg/attestation/vm and `pkg/signing` verify.
 - **trusted-imx95 provides:** the HSM device side.
 
-## Lane order after the rows
+## Order after the rows
 
 1. attested-caller-gate
 2. trust-roots

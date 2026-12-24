@@ -325,10 +325,10 @@ with its own error:
 | the UCCS nonce is SHA-256 of this order's key authorization, compared in constant time | `ErrPossessionNonceMismatch` | `possession.go:392` |
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
 
-The ACME finalize handler runs it for every `dice` record and then still runs
-`BindCSRKey`, the gate every format shares
-(`pkg/acme/server/handlers/device_attest.go:228-235`, called from
-`order_finalize.go:605`). A refusal is `badCSR`.
+The ACME finalize handler first runs `BindCSRKey`, the gate every format
+shares, and then runs this check for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:229-258`, called from
+`order_finalize.go:974`). A refusal is `badCSR`.
 
 A consequence of the identifier check: a `dice` order names one device and
 nothing else. An order that also asks for a DNS name, or for a second device,

@@ -173,15 +173,13 @@ viper reads the YAML into a map before mapstructure decodes it with
   including a value built directly in Go (e.g. via
   `types.NewLiteralSecretValue`) and only later placed somewhere the walker
   reaches. There is no config-file, environment, or CLI-flag way to give one
-  of these fields a literal secret any more; every one must be a
+  of these fields a literal secret; every one must be a
   `credential://<name>` reference resolved through the qrdb credential
   store. `types.SecretValueBytes` mirrors this: it is a thin borrow over an
   *already-resolved* enclave, and refuses (with
   `*types.SecretReferenceUnresolvedError`) a configured field whose enclave
   is still empty — including a bare literal — rather than falling back to
-  `Raw`, which was go-xkms#654's original divergence from the contract
-  above. The former `types.SecretValueSet` helper is deleted for the same
-  reason it is dispensable: in the pointer-based field model, "is this
+  `Raw`. "Is this
   configured" is answered by the field itself (`field != nil`), not a
   resolution-dependent wrapper.
 

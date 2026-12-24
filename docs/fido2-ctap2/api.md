@@ -88,8 +88,5 @@ Not applicable. `ListDevices()` returns the devices attached to this machine.
 CTAP2 is a FIDO Alliance standard; version negotiation is
 `authenticatorGetInfo`, not something go-xkms defines.
 
-**BREAKING (2026-09-22):** the `hmac-secret` derivation used to have a second,
-insecure form selected by `--legacy-hmac-derivation`. That mode, the flag, and
-`DerivationModeLegacyInsecure` have been deleted outright; the CTAP 2.1 §12.5
-derivation is the only one. `hmac_secret_derivation_test.go` is the suite that
-keeps it honest.
+The CTAP 2.1 §12.5 `hmac-secret` derivation is the only one.
+`hmac_secret_derivation_test.go` is the suite that keeps it honest.

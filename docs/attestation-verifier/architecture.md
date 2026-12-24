@@ -337,9 +337,7 @@ its history: the go-quicbaas lineage enters at merge `9a146f6d7`. The
 Appraiser (`verifier.go`) is carried over from `3a7666548`, the container
 appraisal (`container.go`) from `ff9f87846` and the host appraisal
 (`host.go`) from `39847dfeb`; the tenant-scoped store (`store.go`) was
-written here for the move (`e0953c105`). go-quicbaas is to re-export the
-package; no tagged go-quicbaas does yet (v0.16.1-alpha requires go-xkms
-v0.49.0-alpha, which predates the move).
+written here for the move (`e0953c105`).
 
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,

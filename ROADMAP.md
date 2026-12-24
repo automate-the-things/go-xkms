@@ -1,6 +1,6 @@
 # go-xkms roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 
 ## Mission
 
@@ -9,8 +9,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Milestones
 
-- [Working fundamentally: 3-node raft + quicbaas surface](../../milestone/30) — release — due 2026-11-04 — 1 open / 7 closed
-- [Dev complete](../../milestone/14) — RC — due 2026-11-09 — 19 open / 42 closed
+- [Working fundamentally: 3-node raft + quicbaas surface](../../milestone/3) — release — closed
+- [Dev complete](../../milestone/1) — RC — due 2027-01-26
 
 ## Complete
 
@@ -48,8 +48,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **init-ceremony** — `xkmsd init` single-administrator bootstrap — [#1446](../../issues/1446) — done
 - **key-management** — key lifecycle, rotation, versions and operations on every transport — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **kms-key-metadata** — persisted key metadata, deletion protection and usage counters — [#2421](../../issues/2421) — done
-- **kms-rotate-on-limit** — crossing a usage-limit threshold marks the key due for the next rotation tick — [#2420](../../issues/2420) — done
-- **kms-rotation-scheduler** — keys with `AutoRotate` rotated when due by a host tick, once across nodes — [#2417](../../issues/2417) — done
 - **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — done
 - **luks** — FIPS-aware LUKS volume lifecycle with TPM 2.0 passphrase sealing — [#1427](../../issues/1427) — done
 - **multi-tenancy** — per-tenant isolation and tenant-scoped keys — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
@@ -129,10 +127,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **authz-token-perms** — permissions dropped from ACME admin token claims — [#2292](../../issues/2292) — done
 - **authz-ui-matrix** — UI permissions from a go-qrdb listing resolved for the caller — [#2614](../../issues/2614) — done
 - **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence — [#3074](../../issues/3074) — done
-- **ca-host-exports** — `sdk/go` exports `ErrTCGEKCertUntrusted` and `TCGConfig` beside the CA names it has; consumer go-quicbaas — [#3548](../../issues/3548), [docs/plans/3548.md](docs/plans/3548.md) — done
 - **anonymous-tokens** — unlinkable Privacy Pass tokens issued and redeemed, a spent token refused — [#2832](../../issues/2832) — done
 - **cca-evidence** — Arm CCA platform and realm tokens verified against the vendor root, realm measurements into claims — [#2834](../../issues/2834), [#3037](../../issues/3037), [#2903](../../issues/2903), [#3045](../../issues/3045), [#3208](../../issues/3208), [#3209](../../issues/3209), [#3302](../../issues/3302) — done
-- **vtpm-instances** — The vTPM Manager runs named instances beside tenant vTPMs, in server or QEMU control mode. — [#2888](../../issues/2888) — done
 - **authz-trust-write** — DANE TLSA publication and AIA issuer import are gated by their own trust permissions — [#1674](../../issues/1674) — done
 - **ca-ak-enrollment-only** — an attestation key certificate is issued only by device enrollment — [#3140](../../issues/3140) — done
 - **tls-peer-profile** — one built-in certificate profile for a peer that serves and dials mutual TLS — [#3273](../../issues/3273) — done
@@ -196,6 +192,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **backend-pin-strategy** — xkmsd resolves its backend PIN under a named strategy — [#2262](../../issues/2262) — blocked: the go-qrdb unseal request does not carry the backend PIN
 - **tenant-status** — tenant status is go-qrdb's tenant field — [#2624](../../issues/2624) — open
 - **cli-protocol-matrix** — every `xkmsctl` command family runs over every SDK transport — [#2321](../../issues/2321) — open
+- **kms-rotation-scheduler** — keys with `AutoRotate` rotated when due by a host tick, once across nodes — [#2417](../../issues/2417) — open
+- **kms-rotate-on-limit** — crossing a usage-limit threshold marks the key due for the next rotation tick — [#2420](../../issues/2420) — open
+- **vtpm-instances** — The vTPM Manager runs named instances beside tenant vTPMs, in server or QEMU control mode. — [#2888](../../issues/2888) — open
+- **ca-host-exports** — `sdk/go` exports `ErrTCGEKCertUntrusted` and `TCGConfig` beside the CA names it has; consumer go-quicbaas — [#3548](../../issues/3548), [docs/plans/3548.md](docs/plans/3548.md) — open
 
 ## Later
 

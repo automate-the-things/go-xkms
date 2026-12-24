@@ -3,9 +3,6 @@
 > **Status: REFERENCE** · Feature: `architecture` · Repo: `go-xkms` · Last verified: 2026-10-12
 > Index of the cross-cutting architecture documents and the high-level map of go-xkms layers; feature folders under `docs/<feature>/` are normative, each for its own design.
 
-This file merges the former `docs/architecture/README.md` (the index) and
-`docs/architecture/overview.md` (the architecture overview).
-
 ## Documents in this directory
 
 | Document | Contents |

@@ -49,12 +49,11 @@ precedence order as the `xkey auth` verbs (`xkey`'s equivalent has no
 printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin
 ```
 
-`xkmsctl user register` and `xkmsctl admin create --method fido2` no longer
-drive a local ceremony: they create the account and print a one-time
-activation invitation instead (go-xkms#1294 part B — see
-[`../user-onboarding/cli.md`](../user-onboarding/cli.md)), so neither takes
-`--pin*`, `--origin`, `--device`, `--timeout` or `--user-verification` any
-more.
+`xkmsctl user register` and `xkmsctl admin create --method fido2` drive no
+local ceremony: they create the account and print a one-time activation
+invitation (see [`../user-onboarding/cli.md`](../user-onboarding/cli.md)), so
+neither takes `--pin*`, `--origin`, `--device`, `--timeout` or
+`--user-verification`.
 
 ### The WebAuthn origin
 

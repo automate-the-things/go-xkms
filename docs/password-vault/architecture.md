@@ -133,8 +133,7 @@ DEK ──wrapped, once per factor──▶ {tenant}/staticpw-vault/users/{subje
 ### Key factors
 
 A key factor's secret is one only the holder of a private key can recover.
-The design keeps the DEK on the server at every step (owner-approved
-2026-10-01):
+The design keeps the DEK on the server at every step:
 
 | Step | Who | What |
 |---|---|---|
@@ -282,9 +281,8 @@ them:
   (passphrase, passkey or key factor).
 - **Lock** zeroes the DEK; sealing the tenant barrier ends every session and
   zeroes every DEK.
-- The deployment-wide user PIN (PIN management) no longer gates the password
-  store; it remains for the features that use it (the PKCS#11 token, PIN
-  management itself).
+- The deployment-wide user PIN (PIN management) does not gate the password
+  store.
 
 Rejected: wrapping the DEK under the tenant barrier only. The barrier would
 then unwrap it, and the tenant key alone would read every personal entry.

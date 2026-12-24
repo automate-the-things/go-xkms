@@ -14,24 +14,14 @@ xkey/v<X.Y.Z>-alpha       a tag only: xkey is its own repository, go-xkey
 ```
 
 All three point at the same commit, and that commit carries the version in
-`VERSION` plus **two reciprocal `go.mod` pins** (`go.mod` and `sdk/go/go.mod`) moved to it. The console's desktop module
-(formerly this repository's fourth) lives in
+`VERSION` plus **two reciprocal `go.mod` pins** (`go.mod` and `sdk/go/go.mod`) moved to it. The console's desktop module lives in
 [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console)
 and pins these modules from there.
 
-## Two steps, not one (go-xkms#419, go-xkms#211)
+## Two steps, not one
 
-A release used to be cut and published by one script, direct to `main`, with
-no pull request anywhere in the path — `scripts/release-alpha.sh` committed
-the version bump, created all three signed tags, and pushed the commit **and**
-the tags to `main` atomically. On 2026-09-06 two releases raced for the same
-base commit exactly because that path had no review gate to hold either one:
-one run had a PR open and was waiting for review; the other reached the direct
-path first and published `v0.9.5-alpha` — a PATCH release carrying nine new
-exported symbols, a new config key and a new CLI command, none of which a
-thirty-second review would have passed as a patch.
-
-The fix is two scripts with one job each, not one script with a flag:
+A release has a review gate before anything is tagged: two scripts with one
+job each, not one script with a flag.
 
 1. **`scripts/release-alpha.sh` / `make release-alpha` PREPARES.** It fetches
    the release branch, validates everything a release must satisfy, writes the
@@ -39,17 +29,13 @@ The fix is two scripts with one job each, not one script with a flag:
    pushes **that branch only**. It opens the pull request itself, titled
    exactly `chore(release): <version>`, on the forge the pushed-to remote's
    own URL names, prints its URL and stops.
-   Nothing is tagged, nothing is published to `main`. This is what
-   go-xkms#419 calls "option 1": the tag step becomes a separate command run
-   against a merge commit that has already passed CI and review, restoring the
-   ordinary issue → branch → PR → review → merge flow to the one artifact —
-   an immutable module tag — that least affords a mistake.
+   Nothing is tagged, nothing is published to `main`.
 2. **`scripts/release-tag.sh` / `make release-tag` TAGS**, run only after that
    pull request has been reviewed and merged. It re-fetches `main`, asserts
    the commit it is about to tag is exactly what was reviewed, and only then
    creates and pushes the three signed tags atomically.
 
-A direct push to `main` can no longer produce a tag under any circumstance:
+A direct push to `main` cannot produce a tag under any circumstance:
 nothing but `release-tag.sh` ever creates one, and it refuses to run against
 anything it did not just fetch and verify.
 

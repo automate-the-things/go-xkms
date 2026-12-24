@@ -24,22 +24,12 @@ transport's own permission table is pinned against its own source
 (`internal/authzscan`, engineering.md's Test strategy), and
 `pkg/api/authz_consistency_test` additionally cross-checks the three tables
 against each other so a permission that drifts on only one transport fails
-CI (go-xkms#1232). REST's `/api/v1/pkcs11state/*` and
-`/api/v1/platform/secrets*` routes and gRPC's `PKCS11State*`/`SealStore*`
-RPCs used to diverge the same way — REST already carried per-verb CRUD
-actions (`keys:create`/`get`/`list`/`update`/`delete`) while gRPC collapsed
-every family to a coarse `keys:write`/`keys:read` tiering — until
-go-xkms#1249 moved gRPC (and MCP's `sealStore.*` methods) onto the same
-per-verb actions REST already used, split REST's user enable/disable
-into their own routes carrying qrdb's own `users:enable`/`users:disable`
-(previously a single `PUT /api/v1/users/{username}` picked the direction
-from a request-body field the permission gate could not see, so it could
-only carry the coarser `users:update` for both), and gated
-`POST /api/v1/passwords/access-mode` on `passwords:write` to match gRPC's
-`PasswordStoreSetAccessMode` and MCP's `password.setAccessMode` (it used to
-be session-authenticated on REST with no RBAC permission at all — closed by
-the decision that the password vault is not a login
-feature). No exceptions remain allowlisted in the consistency golden.
+CI. REST, gRPC and MCP use the same per-verb actions for
+`/api/v1/pkcs11state/*` (`PKCS11State*`) and `/api/v1/platform/secrets*`
+(`SealStore*`, `sealStore.*`); user enable and disable are their own routes
+with go-qrdb's `users:enable`/`users:disable`; and
+`POST /api/v1/passwords/access-mode` requires `passwords:write`. The
+consistency golden allowlists no exceptions.
 
 ## User lifecycle — REST
 

@@ -170,8 +170,8 @@ approval is current". The server makes no software comparison.
 
 **Feasibility.** Rotation uses `TPM2_PolicyAuthorizeNV` indirection: an object
 binds to an NV index, and the NV index names the current authority, so writing
-the index moves every bound object to a new authority without re-keying. This
-was verified on 2026-09-29:
+the index moves every bound object to a new authority without re-keying.
+PolicyAuthorizeNV support:
 
 | TPM | Revision | PolicyAuthorizeNV |
 |---|---|---|

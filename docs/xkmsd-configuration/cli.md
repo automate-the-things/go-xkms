@@ -17,9 +17,9 @@ or `--host`, both forms are accepted.
 | `--pid-file` | path | `""` | write the PID file |
 | `--version` | bool | `false` | print version and exit |
 
-`--seal-passphrase` was removed (go-xkms#653): there is no config-, flag-, or
-env-sourced boot-time barrier secret any more, matching go-qrdb's own
-`SealConfig`. Unseal a software-strategy barrier through go-qrdb's own barrier
+There is no config-, flag-, or env-sourced boot-time barrier secret, matching
+go-qrdb's own `SealConfig`. Unseal a software-strategy barrier through
+go-qrdb's own barrier
 surface after every restart, or configure a hardware
 seal strategy (`barrier.strategy: "tpm2"`/`"pkcs11"`) for unattended
 auto-unseal.

@@ -3,12 +3,9 @@
 > **Status: REFERENCE** · Feature: `crypto` · Repo: `go-xkms` · Last verified: 2026-10-12
 > Cross-cutting reference for `pkg/crypto/kdf`, the `types.KDFParams` bridge every backend derives through, and the weak-digest policy in `pkg/types/hashpolicy.go` with its `crypto.allow_weak_hashes` opt-in.
 
-This file merges the former `docs/crypto/kdf.md` ([Key derivation functions](#key-derivation-functions))
-and `docs/crypto/weak-hashes.md` ([Weak hash policy](#weak-hash-policy)).
-
 ## Key derivation functions
 
-> Section last verified: 2026-10-12. Cross-cutting reference for `pkg/crypto/kdf` and the `types.KDFParams` bridge every backend derives through.
+> Cross-cutting reference for `pkg/crypto/kdf` and the `types.KDFParams` bridge every backend derives through.
 
 `pkg/crypto/kdf` is the only KDF implementation in go-xkms. The backends, the
 service layer, and the PKCS#11 module all reach it — nothing derives keys on
@@ -55,10 +52,8 @@ service verb and the password hasher; they are not offered on the ECDH path.
 `Argon2Adapter.ValidateParams` (`pkg/crypto/kdf/argon2.go:136-170`) refuses
 any request below `MinArgon2Memory` (19 MiB) or `MinArgon2Time` (2), the
 OWASP Password Storage Cheat Sheet's first Argon2id recommendation
-(m=19456 KiB, t=2, p=1), checked independently. As of the 2026-09-28 crypto
-audit this raised the previous floor of 8 MiB at t=1, which sat below every
-OWASP-listed option. Every built-in caller already ran well above the new
-floor and needed no change: `kdf.DefaultParams` and the password hasher's
+(m=19456 KiB, t=2, p=1), checked independently. Every
+built-in caller runs well above the floor: `kdf.DefaultParams` and the password hasher's
 `defaultArgon2*` constants (`pkg/crypto/kdf/hasher.go:42-44`) both use 64
 MiB / t=3 / p=4. The floor governs the API surface — a `DeriveKey` request
 or backend caller supplying its own parameters — not either built-in
@@ -196,34 +191,12 @@ KDF has no standalone CAVP response file; it is validated against the
 construction in SP 800-56A Rev. 3 §5.8.2.1, computed independently in the
 test.
 
-### Breaking change: SP 800-108 no longer derives with HKDF
+### SP 800-108 labels
 
-Affected labels: `SP800-108-COUNTER` and `SP800-108-FEEDBACK`, on the ECDH key
-agreement path only.
-
-Before this change the backends accepted both labels and derived the key with
-HKDF-Expand, dropping the caller's Label and Context. Keys derived under those
-labels were not SP 800-108 keys, and any FIPS claim resting on the label was
-false. They now run the real construction.
-
-What changes:
-
-- Keys previously derived under these two labels do not reproduce.
-- `Salt` and `Info` are no longer accepted for these labels; supply `Label`
-  and `Context`.
-- HKDF, X9.63, and SP 800-56A derivations are bit-for-bit unchanged.
-- SP 800-108 derivations through the `DeriveKey` service verb (and its gRPC
-  equivalent) are unchanged; that path always used the correct implementation.
-
-There is no compatibility shim and no legacy-mode flag. A caller that needs
-the old bytes was never getting SP 800-108 and should request HKDF explicitly.
-
-Operator action: re-derive any symmetric key obtained from `DeriveKeyECDH`
-with `KDFAlgorithm` `SP800-108-COUNTER` or `SP800-108-FEEDBACK`, and re-wrap
-anything encrypted under such a key, before upgrading. xkms never persists
-these derived keys — `DeriveKeyECDH` returns the key to the caller and keeps
-no copy — so there is no xkms-side data migration. Material an application
-stored itself is outside xkms and must be handled there.
+The labels `SP800-108-COUNTER` and `SP800-108-FEEDBACK` on the ECDH key
+agreement path run the SP 800-108 construction. `Salt` and `Info` are refused
+for these labels; supply `Label` and `Context`. A caller that needs HKDF output
+requests HKDF. `DeriveKeyECDH` returns the key to the caller and keeps no copy.
 
 ### References
 
@@ -234,7 +207,7 @@ stored itself is outside xkms and must be handled there.
 
 ## Weak hash policy
 
-> Section last verified: 2026-10-12. Cross-cutting reference for the weak-digest policy in `pkg/types/hashpolicy.go` and the `crypto.allow_weak_hashes` opt-in.
+> Cross-cutting reference for the weak-digest policy in `pkg/types/hashpolicy.go` and the `crypto.allow_weak_hashes` opt-in.
 
 go-xkms refuses the collision-broken digests by default and offers one
 documented, auditable way to re-admit them.
