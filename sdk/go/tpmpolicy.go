@@ -150,6 +150,11 @@ type TPMPolicyReferenceValuesError = tpmpolicy.ReferenceValuesError
 // 1-64 letters, digits, '.', '_' or '-', or the name of another branch.
 type TPMPolicyInvalidBranchError = tpmpolicy.InvalidBranchError
 
+// TPMPolicyStoredPolicyError is returned when a stored policy record is not
+// one a create stores, or holds another policy, so no branch of it is
+// approved.
+type TPMPolicyStoredPolicyError = tpmpolicy.StoredPolicyError
+
 // TPM modes and object kinds.
 const (
 	TPMModeNone    = tpmpolicy.ModeNone
