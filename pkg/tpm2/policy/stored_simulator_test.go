@@ -375,6 +375,9 @@ func TestService_AutoUnsealWritesThePolicysOwnRecord(t *testing.T) {
 	saveUnder(t, f, "second", second)
 
 	require.NoError(t, f.svc.SetAutoUnseal(f.ctx, "acme", "other", true))
+	marked, err := f.svc.AutoUnsealPolicy(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "other", marked.Name, "the mark is read from each policy's own record")
 	got, err := f.svc.Policy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	assert.Empty(t, got.Description, "the policy keeps its own record")

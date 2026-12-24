@@ -770,7 +770,11 @@ func (s *Service) clearAutoUnseal(ctx context.Context, scope, keep string) error
 // AutoUnsealPolicy returns the policy of tenant's scope that carries the
 // auto-unseal mark, or ErrPolicyNotFound when none does.
 func (s *Service) AutoUnsealPolicy(ctx context.Context, tenant string) (*Policy, error) {
-	policies, err := s.ListPolicies(ctx, tenant)
+	scope, err := s.requireTPM(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := s.storedPolicies(ctx, scope)
 	if err != nil {
 		return nil, err
 	}

@@ -87,9 +87,9 @@ func notStored(err error) bool {
 	return errors.Is(err, ErrPolicyNotFound) || errors.Is(err, errStoredName) || errors.As(err, &invalid)
 }
 
-// storedPolicies returns the policies of scope that are to be written back,
-// each once. Each policy is written back only from the record stored under its
-// own name; any other record is skipped and logged.
+// storedPolicies returns the policies of scope that are to be written back or
+// read for their mark, each once. Each policy is taken only from the record
+// stored under its own name; any other record is skipped and logged.
 func (s *Service) storedPolicies(ctx context.Context, scope string) ([]*Policy, error) {
 	listed, err := s.registry.ListPolicies(ctx, scope)
 	if err != nil {
