@@ -16,6 +16,7 @@ package pkcs11
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -213,19 +214,65 @@ func TestProbe_SecondPoolKeepsNoEarlierAnswer(t *testing.T) {
 // TestProbe_IncompleteAnswerDeclaresNothing covers each answer that stops the
 // probe short of a parameter set.
 func TestProbe_IncompleteAnswerDeclaresNothing(t *testing.T) {
-	for label, listsGeneration := range map[string]bool{
-		"mldsa-nolist": false, // C_GetMechanismList fails
-		"mldsa-noinfo": true,  // C_GetMechanismInfo fails
-		"mldsa-nosign": true,  // CKM_ML_DSA is not listed
-		"mldsa-1-2":    true,  // the range holds no parameter set
+	for _, label := range []string{
+		"mldsa-nolist", // C_GetMechanismList fails
+		"mldsa-noinfo", // C_GetMechanismInfo fails for both mechanisms
+		"mldsa-nosign", // CKM_ML_DSA is not listed
+		"mldsa-1-2",    // the ranges hold no parameter set
 	} {
 		t.Run(label, func(t *testing.T) {
 			b := loginTo(t, provisionMLDSATokens(t, label)[0])
 
 			assertDeclaredSets(t, b)
-			assert.Equal(t, listsGeneration, b.supportsMLDSA)
+			assert.False(t, b.supportsMLDSA)
 			for _, set := range allMLDSASets {
 				require.ErrorIs(t, generateMLDSA(b, set), ErrUnsupportedKeyAlgorithm)
+			}
+		})
+	}
+}
+
+// TestProbe_DeclaresOnlySetsTheTokenGeneratesAndSigns proves a set is declared
+// only when both ML-DSA mechanisms serve it, each with the flag of its use. A
+// declared set reaches C_GenerateKeyPair, which SoftHSM answers with
+// CKR_MECHANISM_INVALID, and every other set is refused before it.
+func TestProbe_DeclaresOnlySetsTheTokenGeneratesAndSigns(t *testing.T) {
+	const (
+		set44 = types.QuantumAlgorithmMLDSA44
+		set65 = types.QuantumAlgorithmMLDSA65
+		set87 = types.QuantumAlgorithmMLDSA87
+	)
+	tests := []struct {
+		label string
+		want  []types.QuantumAlgorithm
+	}{
+		{"mldsa-1312-2592-1312-1952", []types.QuantumAlgorithm{set44, set65}}, // signs with fewer sets
+		{"mldsa-1312-2592-2592-2592", []types.QuantumAlgorithm{set87}},
+		{"mldsa-1312-1952-1952-2592", []types.QuantumAlgorithm{set65}}, // the ranges overlap in one set
+		{"mldsa-1312-1312-2592-2592", nil},                             // the ranges share no set
+		{"mldsa-verifyonly", nil},                                      // CKM_ML_DSA without CKF_SIGN
+		{"mldsa-nogenerate", nil},                                      // generation without CKF_GENERATE_KEY_PAIR
+		{"mldsa-nosigninfo", nil},                                      // C_GetMechanismInfo fails for CKM_ML_DSA
+	}
+	labels := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		labels = append(labels, tt.label)
+	}
+	tokens := provisionMLDSATokens(t, labels...)
+
+	for i, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			b := loginTo(t, tokens[i])
+
+			assertDeclaredSets(t, b, tt.want...)
+			assert.Equal(t, len(tt.want) > 0, b.supportsMLDSA)
+			for _, set := range allMLDSASets {
+				err := generateMLDSA(b, set)
+				if slices.Contains(tt.want, set) {
+					require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
+					continue
+				}
+				require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
 			}
 		})
 	}
