@@ -16,6 +16,7 @@ package luks
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -108,6 +109,86 @@ func TestNegotiateWithoutCryptoPolicyUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 	assert.Equal(t, DefaultVolumeCipher, got.Cipher)
+}
+
+// krStoredKDF returns the KDF v's header stores for the keyslot id.
+func krStoredKDF(t *testing.T, v *luks2.Volume, id int) luks2.KDFParams {
+	t.Helper()
+	h, err := v.Header(context.Background())
+	require.NoError(t, err)
+	for _, slot := range h.Keyslots() {
+		if slot.ID == id {
+			return slot.KDF
+		}
+	}
+	require.Failf(t, "no keyslot", "id %d", id)
+	return luks2.KDFParams{}
+}
+
+// A policy that permits the default KDF leaves it to go-luks2, so a new
+// keyslot stores the same PBKDF2 hash with the policy as without one.
+func TestCryptoPolicyKeepsDefaultKDFInFIPSMode(t *testing.T) {
+	if !runUnderFIPS140(t, "on") {
+		return
+	}
+	ctx := context.Background()
+	open := luks2.KDFParams{IterTime: time.Millisecond} // no KDF named, a short calibration
+	hashes := func(policy *cryptoagility.Policy) (format, enroll, rotate crypto.Hash) {
+		svc := newKRService(t)
+		for _, id := range []string{"vol-key-1", "vol-key-2", "vol-key-3"} {
+			svc.addKey(id)
+		}
+		node := newKRNode(t, true)
+		v := krVolume(t)
+		enr, err := FormatWithRelease(ctx, v, krProvider(t, svc, node, "vol-key-1"), VolumeParams{KDF: open}, VolumePolicy{TenantPolicy: policy})
+		require.NoError(t, err)
+		format = krStoredKDF(t, v, enr.Keyslot.ID).Hash
+
+		key, err := UnlockWithRelease(ctx, v, svc.releaseFor(node.appraisal), node.recipient, policy)
+		require.NoError(t, err)
+		defer key.Destroy()
+		enr, err = Enroll(ctx, v, key, krProvider(t, svc, node, "vol-key-2"), open, policy)
+		require.NoError(t, err)
+		enroll = krStoredKDF(t, v, enr.Keyslot.ID).Hash
+
+		enr, err = RotateRelease(ctx, v, krProvider(t, svc, node, "vol-key-3"), open, policy)
+		require.NoError(t, err)
+		rotate = krStoredKDF(t, v, enr.Keyslot.ID).Hash
+		return format, enroll, rotate
+	}
+	format, enroll, rotate := hashes(nil)
+	assert.Equal(t, crypto.SHA512, enroll)
+	assert.Equal(t, crypto.SHA512, rotate)
+	gotFormat, gotEnroll, gotRotate := hashes(krAllow(cryptoagility.UseLUKS2KDF, "argon2id", "pbkdf2"))
+	assert.Equal(t, format, gotFormat, "format")
+	assert.Equal(t, enroll, gotEnroll, "enroll")
+	assert.Equal(t, rotate, gotRotate, "rotate")
+}
+
+// An Argon2 cost with no KDF named asks for argon2id: a policy judges it as
+// that, and the cost is either kept or refused.
+func TestNegotiateCryptoPolicyArgon2Cost(t *testing.T) {
+	if !runUnderFIPS140(t, "off") {
+		return
+	}
+	for name, cost := range map[string]luks2.KDFParams{
+		"all":      {Time: 4, MemoryKiB: 65536, Parallel: 1},
+		"time":     {Time: 4},
+		"memory":   {MemoryKiB: 65536},
+		"parallel": {Parallel: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := VolumeParams{KDF: cost}.Negotiate(VolumePolicy{OperatorPolicy: krAllow(cryptoagility.UseLUKS2KDF, "pbkdf2")})
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			require.ErrorIs(t, err, ErrAlgorithmNotAllowed)
+
+			got, err := VolumeParams{KDF: cost}.Negotiate(VolumePolicy{OperatorPolicy: krAllow(cryptoagility.UseLUKS2KDF, "argon2id")})
+			require.NoError(t, err)
+			want := cost
+			want.Type = luks2.KDFArgon2id
+			assert.Equal(t, want, got.KDF)
+		})
+	}
 }
 
 func TestFormatWithReleaseCryptoPolicy(t *testing.T) {
