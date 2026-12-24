@@ -555,7 +555,7 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion}, nil
+	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }
 
 // Verify verifies a signature with the specified key

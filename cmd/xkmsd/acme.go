@@ -165,6 +165,19 @@ type acmeServer struct {
 // be closed via Shutdown before the process exits to ensure clean release of
 // filesystem handles and pending requests. When cfg.ACME is nil or disabled
 // the function returns (nil, nil) and the caller can proceed without ACME.
+// acmeIssuerSignaturePolicy is the check ACME finalization applies to the
+// CA before it signs an order's precertificate and certificate: the
+// operator and tenant crypto policies the XKMS issuance verbs apply
+// (xkms.XKMSService.PermitIssuerSignature). A server with no XKMS service
+// has no policy store, so no policy retires an issuer signature.
+func acmeIssuerSignaturePolicy(srv *server.Server) handlers.IssuerSignaturePolicy {
+	xkmsService := srv.XKMSService()
+	if xkmsService == nil {
+		return nil
+	}
+	return xkmsService.PermitIssuerSignature
+}
+
 func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger) (*acmeServer, error) {
 	if cfg.ACME == nil || !cfg.ACME.Enabled {
 		return nil, nil
@@ -408,6 +421,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		NonceLifetime:               acmeCfg.Nonce.ResolveLifetime(),
 		NonceMaxUsed:                acmeCfg.Nonce.ResolveMaxUsed(),
 		OrderPreSignHooks:           preSignHooks,
+		IssuerSignaturePolicy:       acmeIssuerSignaturePolicy(srv),
 		Policy:                      acmeCfg.Policy.PolicyConfig(),
 		StorageFactory:              storageFactory,
 		TermsOfService:              acmeCfg.TermsOfService,
@@ -429,24 +443,22 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 			Err: errors.New("the ACME REST service took no tenant status check")}
 	}
 
-	// Build the HTTP router and mount the ACME routes.
-	router := buildACMERouter(service, directoryPath, rateLimitMiddleware, routerLimiters)
+	// When the cluster CA key strategy delivers post-enrollment material (the
+	// tpm-kek cluster seed), its secret-delivery endpoint mounts on the same
+	// HTTPS server the joiner already reaches for enrollment. Barrier/hsm
+	// deliver nothing, so there is no handler and no endpoint.
+	var deliveryHandler http.HandlerFunc
+	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
+		deliveryHandler = delivery.Handler()
+	}
+
+	// Build the HTTP router: the ACME routes and the secret delivery.
+	router := composeACMEHTTPRouter(service, directoryPath, rateLimitMiddleware, routerLimiters, deliveryHandler, logger)
 
 	// Make the ACME metrics registry part of the same /metrics response
 	// xkmsd already serves (pkg/server/server.go startMetrics), rather than
 	// standing up a second scrape endpoint.
 	srv.RegisterMetricsGatherer(acmemetrics.Registry)
-
-	// When the cluster CA key strategy delivers post-enrollment material (the
-	// tpm-kek cluster seed), mount its secret-delivery endpoint on the same
-	// HTTPS server the joiner already reaches for enrollment. A no-op for
-	// barrier/hsm (which deliver nothing).
-	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
-		if muxRouter, ok := router.(*mux.Router); ok {
-			muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, delivery.Handler()).Methods(http.MethodPost)
-			logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
-		}
-	}
 
 	// Build the TLS configuration for the dedicated ACME listener.
 	tlsCfg, err := buildACMETLSConfig(acmeCfg)
@@ -651,7 +663,9 @@ func buildChallengeMap(
 			resolver *net.Resolver,
 			_ common.CertificateAuthority,
 			authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-			return dns01.Verify(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
+			// The client's TXT record is read, never written: it may be
+			// published through any DNS provider, not a zone xkmsd holds.
+			return dns01.VerifyRecord(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 		})
 	}
 	// The attestation challenges (enroll-01/endorse-01/device-attest-01) use
@@ -736,7 +750,7 @@ func clusterACMETrustDomain(cfg *config.Config) string {
 //
 // rateLimitMiddleware, when non-nil, is applied to every route on the
 // returned router (including any handler a caller mounts on it afterward,
-// e.g. the cluster secret-delivery endpoint in startACMEServer) via
+// e.g. the cluster secret-delivery endpoint in composeACMEHTTPRouter) via
 // mux.Router.Use, which every ACME server composition in the stack builds
 // through acmeserver.NewClientRateLimiterMiddleware. A nil value mounts the
 // router unthrottled — callers pass nil only when acme.rate_limit.enabled
@@ -813,6 +827,35 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)
 	r.HandleFunc(directoryPath+"/health", svc.HealthHandler).Methods(http.MethodGet)
 	return r
+}
+
+// composeACMEHTTPRouter is the ACME listener's complete router, the one
+// startACMEServer serves: the ACME routes under directoryPath and, when
+// deliveryHandler is not nil, the cluster CA secret-delivery endpoint
+// (clustercasdk.SecretDeliveryPath). The xkmsd route golden
+// (route_surface_golden_test.go) walks this composition, so a mount dropped
+// here fails it.
+func composeACMEHTTPRouter(svc handlers.RestServicer, directoryPath string, rateLimitMiddleware mux.MiddlewareFunc,
+	routerLimiters *acmeRouterLimiters, deliveryHandler http.HandlerFunc, logger *slog.Logger) http.Handler {
+	router := buildACMERouter(svc, directoryPath, rateLimitMiddleware, routerLimiters)
+	if deliveryHandler != nil && mountClusterSecretDelivery(router, deliveryHandler) {
+		logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
+	}
+	return router
+}
+
+// mountClusterSecretDelivery mounts the cluster CA secret-delivery endpoint
+// (POST clustercasdk.SecretDeliveryPath) on the ACME router. It reports false,
+// mounting nothing, when router is not the *mux.Router buildACMERouter
+// returns. The route is on the xkmsd route golden
+// (route_surface_golden_test.go, docs/SPEC.md row public-surface-stability).
+func mountClusterSecretDelivery(router http.Handler, h http.HandlerFunc) bool {
+	muxRouter, ok := router.(*mux.Router)
+	if !ok {
+		return false
+	}
+	muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, h).Methods(http.MethodPost)
+	return true
 }
 
 // acmeRouterLimiters bundles the tenant-aware overall quota and the RFC 8555

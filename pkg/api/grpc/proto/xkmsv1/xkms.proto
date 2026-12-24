@@ -1642,6 +1642,11 @@ message SignResponse {
   // key_version is the key version that produced the signature: always the
   // current one. It is metadata beside the signature, never inside it.
   uint32 key_version = 2;
+  // hash is the digest function an RSA or ECDSA signature covers
+  // ("SHA-256", "SHA-384", ...), the one Verify needs: the request's, or
+  // for an omitted hash the default the crypto-agility policies permit.
+  // Empty for a scheme that hashes nothing first (Ed25519, ML-DSA).
+  string hash = 3;
 }
 
 // VerifyRequest requests signature verification
@@ -3931,6 +3936,9 @@ message PIVSlotStatus {
   string not_after = 8;
   // fingerprint is the certificate SHA-256 fingerprint.
   string fingerprint = 9;
+  // has_key indicates whether the slot holds a key, with or without a
+  // certificate.
+  bool has_key = 10;
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
@@ -4054,6 +4062,14 @@ message AlgorithmsResponse {
   // allowed is the caller's tenant's allowed set; unset for an anonymous
   // caller.
   AllowedAlgorithms allowed = 8;
+  // luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+  // LUKS2 volume header values the build formats.
+  repeated string luks2_ciphers = 9;
+  repeated string luks2_key_sizes = 10;
+  repeated string luks2_kdfs = 11;
+  repeated string luks2_integrity = 12;
+  // ocicrypt_ciphers are the ocicrypt image layer ciphers.
+  repeated string ocicrypt_ciphers = 13;
 }
 
 // AllowedAlgorithms is the allowed set of the caller's tenant (§4).
