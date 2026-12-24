@@ -15,8 +15,10 @@
 package pkcs11
 
 import (
+	"context"
 	"testing"
 
+	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -116,4 +118,60 @@ func TestProbe_UnresolvedSlotDeclaresNothing(t *testing.T) {
 	assertDeclaredSets(t, b)
 	assert.False(t, b.supportsMLDSA)
 	assert.False(t, b.supportsMLKEM)
+}
+
+// allMLDSASets lists every ML-DSA parameter set.
+var allMLDSASets = []types.QuantumAlgorithm{
+	types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
+}
+
+// generateMLDSA asks the backend for a key of the given parameter set.
+func generateMLDSA(b *Backend, set types.QuantumAlgorithm) error {
+	_, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+		CN:                "probe-" + string(set),
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: set},
+	})
+	return err
+}
+
+// TestGenerateKey_MLDSAFollowsDeclaredSets proves generation accepts exactly
+// the sets the backend declares. The pool refuses every checkout, so its error
+// marks a request that went on to take a session.
+func TestGenerateKey_MLDSAFollowsDeclaredSets(t *testing.T) {
+	for _, declared := range allMLDSASets {
+		for _, requested := range allMLDSASets {
+			t.Run(string(declared)+"-declared-"+string(requested)+"-requested", func(t *testing.T) {
+				b := &Backend{
+					config:        &Config{},
+					pool:          &SessionPool{},
+					supportsMLDSA: true,
+					mldsaSets:     []types.QuantumAlgorithm{declared},
+				}
+
+				err := generateMLDSA(b, requested)
+				if requested == declared {
+					require.ErrorIs(t, err, ErrSessionPoolClosed)
+					require.NotErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+					return
+				}
+				require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+				require.NotErrorIs(t, err, ErrSessionPoolClosed, "a refused set must take no session")
+				assert.Contains(t, err.Error(), string(requested))
+			})
+		}
+	}
+}
+
+// TestGenerateKey_MLDSAAsksTheTokenForItsSetOnly proves the same against a
+// probed token: the one set it reports reaches C_GenerateKeyPair, which SoftHSM
+// answers with CKR_MECHANISM_INVALID, and the others never do.
+func TestGenerateKey_MLDSAAsksTheTokenForItsSetOnly(t *testing.T) {
+	b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-1312")[0])
+
+	require.ErrorIs(t, generateMLDSA(b, types.QuantumAlgorithmMLDSA44), pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
+	for _, set := range allMLDSASets[1:] {
+		err := generateMLDSA(b, set)
+		require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+		assert.Contains(t, err.Error(), string(set))
+	}
 }
