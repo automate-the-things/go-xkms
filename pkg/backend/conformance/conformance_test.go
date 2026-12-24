@@ -215,6 +215,10 @@ func TestConformance_LyingHelper(t *testing.T) {
 		}})
 		return
 	}
+	if _, ok := shapeLies[mode]; ok {
+		runShapeLiar(t, mode)
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
@@ -272,11 +276,13 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			"does not implement types.KeyAgreement",
 		}},
 	}
-	for mode, want := range exchangeLies {
-		cases = append(cases, struct {
-			mode string
-			want []string
-		}{mode, want})
+	for _, lies := range []map[string][]string{exchangeLies, shapeLies} {
+		for mode, want := range lies {
+			cases = append(cases, struct {
+				mode string
+				want []string
+			}{mode, want})
+		}
 	}
 	for _, tc := range cases {
 		tc := tc
