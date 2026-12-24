@@ -8274,8 +8274,12 @@ type SetKeySafetyRequest struct {
 	MaxBytes       uint64                 `protobuf:"varint,3,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
 	WarningPercent int32                  `protobuf:"varint,4,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
 	Backend        string                 `protobuf:"bytes,5,opt,name=backend,proto3" json:"backend,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// rotate_at_percent is the usage percentage at which a key whose rotation
+	// policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+	// the critical level (95).
+	RotateAtPercent int32 `protobuf:"varint,6,opt,name=rotate_at_percent,json=rotateAtPercent,proto3" json:"rotate_at_percent,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SetKeySafetyRequest) Reset() {
@@ -8341,6 +8345,13 @@ func (x *SetKeySafetyRequest) GetBackend() string {
 		return x.Backend
 	}
 	return ""
+}
+
+func (x *SetKeySafetyRequest) GetRotateAtPercent() int32 {
+	if x != nil {
+		return x.RotateAtPercent
+	}
+	return 0
 }
 
 type SetKeySafetyResponse struct {
@@ -18548,9 +18559,17 @@ type AlgorithmsResponse struct {
 	Suites []string `protobuf:"bytes,7,rep,name=suites,proto3" json:"suites,omitempty"`
 	// allowed is the caller's tenant's allowed set; unset for an anonymous
 	// caller.
-	Allowed       *AllowedAlgorithms `protobuf:"bytes,8,opt,name=allowed,proto3" json:"allowed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Allowed *AllowedAlgorithms `protobuf:"bytes,8,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	// luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+	// LUKS2 volume header values the build formats.
+	Luks2Ciphers   []string `protobuf:"bytes,9,rep,name=luks2_ciphers,json=luks2Ciphers,proto3" json:"luks2_ciphers,omitempty"`
+	Luks2KeySizes  []string `protobuf:"bytes,10,rep,name=luks2_key_sizes,json=luks2KeySizes,proto3" json:"luks2_key_sizes,omitempty"`
+	Luks2Kdfs      []string `protobuf:"bytes,11,rep,name=luks2_kdfs,json=luks2Kdfs,proto3" json:"luks2_kdfs,omitempty"`
+	Luks2Integrity []string `protobuf:"bytes,12,rep,name=luks2_integrity,json=luks2Integrity,proto3" json:"luks2_integrity,omitempty"`
+	// ocicrypt_ciphers are the ocicrypt image layer ciphers.
+	OcicryptCiphers []string `protobuf:"bytes,13,rep,name=ocicrypt_ciphers,json=ocicryptCiphers,proto3" json:"ocicrypt_ciphers,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AlgorithmsResponse) Reset() {
@@ -18635,6 +18654,41 @@ func (x *AlgorithmsResponse) GetSuites() []string {
 func (x *AlgorithmsResponse) GetAllowed() *AllowedAlgorithms {
 	if x != nil {
 		return x.Allowed
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Ciphers() []string {
+	if x != nil {
+		return x.Luks2Ciphers
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2KeySizes() []string {
+	if x != nil {
+		return x.Luks2KeySizes
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Kdfs() []string {
+	if x != nil {
+		return x.Luks2Kdfs
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Integrity() []string {
+	if x != nil {
+		return x.Luks2Integrity
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetOcicryptCiphers() []string {
+	if x != nil {
+		return x.OcicryptCiphers
 	}
 	return nil
 }
@@ -31584,13 +31638,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vduration_ms\x18\x02 \x01(\x03R\n" +
 	"durationMs\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xb3\x01\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xdf\x01\n" +
 	"\x13SetKeySafetyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12%\n" +
 	"\x0emax_operations\x18\x02 \x01(\x04R\rmaxOperations\x12\x1b\n" +
 	"\tmax_bytes\x18\x03 \x01(\x04R\bmaxBytes\x12'\n" +
 	"\x0fwarning_percent\x18\x04 \x01(\x05R\x0ewarningPercent\x12\x18\n" +
-	"\abackend\x18\x05 \x01(\tR\abackend\"K\n" +
+	"\abackend\x18\x05 \x01(\tR\abackend\x12*\n" +
+	"\x11rotate_at_percent\x18\x06 \x01(\x05R\x0frotateAtPercent\"K\n" +
 	"\x14SetKeySafetyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"H\n" +
@@ -32426,7 +32481,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x06curves\x18\x02 \x03(\tR\x06curves\x12\x1b\n" +
 	"\tkey_sizes\x18\x03 \x03(\x05R\bkeySizes\x12\x1a\n" +
 	"\bbackends\x18\x04 \x03(\tR\bbackends\x12!\n" +
-	"\fpost_quantum\x18\x05 \x01(\bR\vpostQuantum\"\xc4\x02\n" +
+	"\fpost_quantum\x18\x05 \x01(\bR\vpostQuantum\"\x84\x04\n" +
 	"\x12AlgorithmsResponse\x120\n" +
 	"\asigning\x18\x01 \x03(\v2\x16.xkms.v1.AlgorithmInfoR\asigning\x12C\n" +
 	"\x11key_encapsulation\x18\x02 \x03(\v2\x16.xkms.v1.AlgorithmInfoR\x10keyEncapsulation\x12\x1e\n" +
@@ -32437,7 +32492,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x05aeads\x18\x05 \x03(\tR\x05aeads\x12\x1b\n" +
 	"\tkey_wraps\x18\x06 \x03(\tR\bkeyWraps\x12\x16\n" +
 	"\x06suites\x18\a \x03(\tR\x06suites\x124\n" +
-	"\aallowed\x18\b \x01(\v2\x1a.xkms.v1.AllowedAlgorithmsR\aallowed\"T\n" +
+	"\aallowed\x18\b \x01(\v2\x1a.xkms.v1.AllowedAlgorithmsR\aallowed\x12#\n" +
+	"\rluks2_ciphers\x18\t \x03(\tR\fluks2Ciphers\x12&\n" +
+	"\x0fluks2_key_sizes\x18\n" +
+	" \x03(\tR\rluks2KeySizes\x12\x1d\n" +
+	"\n" +
+	"luks2_kdfs\x18\v \x03(\tR\tluks2Kdfs\x12'\n" +
+	"\x0fluks2_integrity\x18\f \x03(\tR\x0eluks2Integrity\x12)\n" +
+	"\x10ocicrypt_ciphers\x18\r \x03(\tR\x0focicryptCiphers\"T\n" +
 	"\x11AllowedAlgorithms\x12\x16\n" +
 	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12'\n" +
 	"\x04uses\x18\x02 \x03(\v2\x13.xkms.v1.AllowedUseR\x04uses\"[\n" +

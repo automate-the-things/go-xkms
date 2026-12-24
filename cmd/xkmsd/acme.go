@@ -165,6 +165,19 @@ type acmeServer struct {
 // be closed via Shutdown before the process exits to ensure clean release of
 // filesystem handles and pending requests. When cfg.ACME is nil or disabled
 // the function returns (nil, nil) and the caller can proceed without ACME.
+// acmeIssuerSignaturePolicy is the check ACME finalization applies to the
+// CA before it signs an order's precertificate and certificate: the
+// operator and tenant crypto policies the XKMS issuance verbs apply
+// (xkms.XKMSService.PermitIssuerSignature). A server with no XKMS service
+// has no policy store, so no policy retires an issuer signature.
+func acmeIssuerSignaturePolicy(srv *server.Server) handlers.IssuerSignaturePolicy {
+	xkmsService := srv.XKMSService()
+	if xkmsService == nil {
+		return nil
+	}
+	return xkmsService.PermitIssuerSignature
+}
+
 func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger) (*acmeServer, error) {
 	if cfg.ACME == nil || !cfg.ACME.Enabled {
 		return nil, nil
@@ -408,6 +421,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		NonceLifetime:               acmeCfg.Nonce.ResolveLifetime(),
 		NonceMaxUsed:                acmeCfg.Nonce.ResolveMaxUsed(),
 		OrderPreSignHooks:           preSignHooks,
+		IssuerSignaturePolicy:       acmeIssuerSignaturePolicy(srv),
 		Policy:                      acmeCfg.Policy.PolicyConfig(),
 		StorageFactory:              storageFactory,
 		TermsOfService:              acmeCfg.TermsOfService,
@@ -442,8 +456,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	// HTTPS server the joiner already reaches for enrollment. A no-op for
 	// barrier/hsm (which deliver nothing).
 	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
-		if muxRouter, ok := router.(*mux.Router); ok {
-			muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, delivery.Handler()).Methods(http.MethodPost)
+		if mountClusterSecretDelivery(router, delivery.Handler()) {
 			logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
 		}
 	}
@@ -813,6 +826,20 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)
 	r.HandleFunc(directoryPath+"/health", svc.HealthHandler).Methods(http.MethodGet)
 	return r
+}
+
+// mountClusterSecretDelivery mounts the cluster CA secret-delivery endpoint
+// (POST clustercasdk.SecretDeliveryPath) on the ACME router. It reports false,
+// mounting nothing, when router is not the *mux.Router buildACMERouter
+// returns. The route is on the xkmsd route golden
+// (route_surface_golden_test.go, docs/SPEC.md row public-surface-stability).
+func mountClusterSecretDelivery(router http.Handler, h http.HandlerFunc) bool {
+	muxRouter, ok := router.(*mux.Router)
+	if !ok {
+		return false
+	}
+	muxRouter.HandleFunc(clustercasdk.SecretDeliveryPath, h).Methods(http.MethodPost)
+	return true
 }
 
 // acmeRouterLimiters bundles the tenant-aware overall quota and the RFC 8555

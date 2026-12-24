@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
+
 ## [0.70.0-alpha] - 2026-12-22
 
 ### Added
@@ -426,6 +430,9 @@ CI: ci.yml and its helpers move from ci-template v1.84.0 to v1.86.1. A toolchain
 
 ### Changed
 
+- **BREAKING: `admin.NewTenantAwareAdminService` takes the tenant KMS as its last argument (#3319).** The service resolves a tenant CA's issuer from the KMS ACME finalization signs with; `client.New` passes the one `WithKMSService` configures. A caller with no tenant KMS passes nil, which leaves a tenant with its own CA without a resolvable issuer, as before.
+- **BREAKING: `cryptoagility.Allowed` and `cryptoagility.Choose` take the call's `*Key` (#3271, #3319).** In both `pkg/cryptoagility` and `sdk/go/cryptoagility` the signatures are now `Allowed(use, supported, operator, tenant, key *Key) (Set, error)` and `Choose(use, allowed, operator, tenant, key *Key) (Name, error)`. `Allowed` rates a name at the key's own strength (RSA modulus, AES or ChaCha20 size, ECDSA curve) and `Choose` picks only a name that `Allowed` admits under that key, ranked by that rated strength. To migrate, a caller that passed a `Set` of the key's usable names as the last argument of `Allowed` passes `&cryptoagility.Key{Names: set}` instead, and sets `Algorithm`, `Bits` and `Curve` (or builds the key with `KeyFromPublic`) so the minimums apply to the key. A caller of `Choose` adds the same operator policy, tenant policy and key it gave `Allowed`, after the allowed set. A call with no key in hand passes nil to either function, which filters no name by a key, as before.
+- **BREAKING: `SignCSR` and `IssueCertificate` refuse a tenant whose issuer is not the CA they hold (#3319).** Once the service has tenant records (ACME enabled) or a crypto policy restricts `certificate-issuer-signature`, both verbs resolve the caller tenant's issuer as discovery reports it. They answer `ErrNotConfigured` when that issuer's key is not the key of the service's CA, or when the policies allow no signature that key makes, where before they signed with the service-wide CA. If a tenant with its own CA relied on the service-wide CA to sign, send its requests to the tenant CA (ACME finalization or the tenant CA's own issuance).
 - **A TPM quote appraised without an EK certificate signs `hardware: warning` (#3089).** The `hardware` layer result affirms its `hardware` claim only when the appraisal set a root class, which needs an EK certificate the AK certificate names (`AppraiseQuoteRequest.EKCertificatePEM`, gRPC `ek_certificate_pem`). A caller that sends no EK certificate, `xkmsctl attestation appraise` among them, now gets a `hardware` layer whose status is `warning`, so a relying party or release condition that requires an affirming `hardware` layer refuses it after the upgrade. Send the EK certificate with the quote to keep the layer affirming.
 - **An attestation result's `jti` is `<appraisal identifier>.<layer>` (#3089).** It names the appraisal layer, not the token, so signing one stored appraisal again gives tokens with the same `jti`. A replay or one-time-use cache keys on the compact JWS, not on `jti`.
 

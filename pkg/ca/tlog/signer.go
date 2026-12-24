@@ -236,6 +236,18 @@ func (p *HeadSignerProvider) HeadSigner(ctx context.Context, req qrdbsdk.HeadSig
 	return &HeadSigner{name: name, hash: hash, version: req.KeyVersion, typ: typ, signer: signer}, nil
 }
 
+// KeyType returns the head signature type the CA key signs: the type a log
+// signed by the CA must be created with. It returns *CAUnboundError while no
+// CA is bound and *UnsupportedKeyError for a CA key go-qrdb cannot sign log
+// heads with.
+func (p *HeadSignerProvider) KeyType(ctx context.Context) (qrdbsdk.HeadSignatureType, error) {
+	signer, cert, err := p.caKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	return signatureType(cert, signer.Public(), "")
+}
+
 // caKey resolves the CA's signer and certificate and checks the certificate
 // certifies the signer's key.
 func (p *HeadSignerProvider) caKey(ctx context.Context) (crypto.Signer, *x509.Certificate, error) {

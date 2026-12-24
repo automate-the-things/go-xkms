@@ -2512,8 +2512,12 @@ const (
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
 	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, the module stating
-	// the device performs the key's mechanism, CKF_HW).
+	// it in hardware it has trusted evidence of: provenance verified
+	// against the device manufacturer (for a TPM, an endorsement key
+	// certified by its manufacturer and proven held by the TPM that holds
+	// the key). A device's own statement about itself is no such evidence:
+	// a PKCS#11 module's CKF_HW flag and an opened TPM character device are
+	// both claims a software module or vTPM can make.
 	KeyCustodyNonExportable
 
 	// KeyCustodySoftwareNonExportable is an explicit answer that the

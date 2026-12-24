@@ -59,7 +59,8 @@ func mapCAError(err error) error {
 	}
 
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
-	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) || ca.IsProfileRefusal(err) {
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
 

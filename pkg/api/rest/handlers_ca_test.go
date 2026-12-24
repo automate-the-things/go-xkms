@@ -249,6 +249,32 @@ func TestHandleCA_AKProfileRefusedIsForbidden(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, "IssueCertificate")
 }
 
+// A profile's refusal of the request, a lifetime above the tls-peer maximum
+// among them, is the caller's error: both SignCSR and IssueCertificate answer
+// it 400, not as a server fault (docs/certificate-authority/api.md).
+func TestHandleCA_ProfileRefusalIsBadRequest(t *testing.T) {
+	for _, sentinel := range []error{
+		ca.ErrValidityExceedsProfile, ca.ErrInvalidValidity, ca.ErrCARequestNotPermitted,
+		ca.ErrExtKeyUsageNotPermitted, ca.ErrKeyUsageNotPermitted,
+		ca.ErrSubjectNotCommonNameOnly, ca.ErrSubjectAltNameNotPermitted,
+	} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			refused := &xkms.ErrCAOperation{Operation: "sign csr", Err: sentinel}
+			h := newTestCAHandlers(&mockCAServicer{signCSRErr: refused})
+			w := httptest.NewRecorder()
+			h.HandleSignCSR(w, httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr",
+				strings.NewReader(`{"csr_pem":"ZGF0YQ==","profile":"tls-peer","validity_days":399}`)))
+			assert.Equal(t, http.StatusBadRequest, w.Code, "SignCSR")
+
+			h = newTestCAHandlers(&mockCAServicer{issueCertErr: refused})
+			w = httptest.NewRecorder()
+			h.HandleIssueCertificate(w, httptest.NewRequest(http.MethodPost, "/api/v1/ca/issue",
+				strings.NewReader(`{"common_name":"peer","profile":"tls-peer","validity_days":399}`)))
+			assert.Equal(t, http.StatusBadRequest, w.Code, "IssueCertificate")
+		})
+	}
+}
+
 func TestHandleRevokeCertificate_Success(t *testing.T) {
 	h := newTestCAHandlers(&mockCAServicer{
 		revokeCertResp: &transport.RevokeCertificateResponse{Success: true},
