@@ -21,6 +21,18 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
+// twoMemberCluster is a cluster whose Raft transport key is enrolled on
+// keyBackend.
+func twoMemberCluster(keyBackend string) config.ClusterConfig {
+	return config.ClusterConfig{
+		Enabled:        true,
+		NodeID:         1,
+		RaftAddress:    "localhost:63001",
+		Peers:          "1=localhost:63001,2=localhost:63002",
+		RaftEnrollment: config.RaftEnrollmentConfig{KeyBackend: keyBackend},
+	}
+}
+
 // TestConfiguredBackendNames checks each setting that can name a backend
 // contributes its name on its own, with no other setting naming the same
 // backend, and that a setting not in use contributes nothing.
@@ -48,6 +60,23 @@ func TestConfiguredBackendNames(t *testing.T) {
 			c.Barrier.Enabled = true
 			c.Barrier.Strategy = "azurekv"
 		}, []string{"azurekv"}},
+		{"cluster.raft_enrollment.key_backend", func(c *config.Config) { c.Cluster = twoMemberCluster("pkcs11") }, []string{"pkcs11"}},
+		{"key_backend with the cluster disabled", func(c *config.Config) {
+			c.Cluster = twoMemberCluster("pkcs11")
+			c.Cluster.Enabled = false
+		}, nil},
+		{"key_backend with a single member", func(c *config.Config) {
+			c.Cluster = twoMemberCluster("pkcs11")
+			c.Cluster.Peers = "1=localhost:63001"
+		}, nil},
+		{"key_backend with raft_tls files", func(c *config.Config) {
+			c.Cluster = twoMemberCluster("pkcs11")
+			c.Cluster.RaftTLS = config.RaftTLSConfig{CACertFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem"}
+		}, nil},
+		{"key_backend with a malformed peer list", func(c *config.Config) {
+			c.Cluster = twoMemberCluster("pkcs11")
+			c.Cluster.Peers = "1=localhost:63001,2"
+		}, nil},
 		{"settings not in use", func(c *config.Config) {
 			c.Backends = config.BackendsConfig{
 				Software: &config.SoftwareConfig{},

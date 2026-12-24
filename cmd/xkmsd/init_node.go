@@ -121,6 +121,9 @@ func refuseBackendsNotCompiledIn(nodeCfg *config.Config) error {
 	if nodeCfg.CredentialsBarrierStrategySupported() {
 		names = append(names, nodeCfg.Barrier.SealStrategy())
 	}
+	if raftNodeKeyBackendUsed(&nodeCfg.Cluster) {
+		names = append(names, nodeCfg.Cluster.RaftEnrollment.KeyBackend)
+	}
 	// The RNG modes hold other words too; only pkcs11 is a backend with a tag.
 	for _, mode := range []string{nodeCfg.RNG.Mode, nodeCfg.RNG.FallbackMode} {
 		if strings.EqualFold(mode, string(xkms.BackendPKCS11)) {
@@ -135,6 +138,18 @@ func refuseBackendsNotCompiledIn(nodeCfg *config.Config) error {
 		}
 	}
 	return nil
+}
+
+// raftNodeKeyBackendUsed reports whether `xkmsd run` takes the node's Raft
+// transport key from cluster.raft_enrollment.key_backend, as pkg/server's
+// function of this name does: in a cluster of more than one member, without
+// operator-supplied raft_tls files. init itself enrolls no such key.
+func raftNodeKeyBackendUsed(cluster *config.ClusterConfig) bool {
+	if !cluster.Enabled || cluster.RaftTLS.Enabled() {
+		return false
+	}
+	members, err := cluster.Members()
+	return err == nil && len(members) > 1
 }
 
 // openDurableInitNode opens the durable qrdb node this ceremony's admin
