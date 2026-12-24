@@ -16,6 +16,8 @@ package conformance_test
 import (
 	"context"
 	"crypto"
+	"crypto/elliptic"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
@@ -44,6 +46,8 @@ var exchangeLies = map[string][]string{
 	"export-other-key":           {"ExportKeyTo ECDSA-P-256 released a key other than the requested one"},
 	"export-unprovable":          {"nothing shows the export holds the key"},
 	"agreement-denied-but-works": {"KeyAgreement is denied but DeriveSharedSecret returned <nil>"},
+	"agreement-p256-for-x25519":  {"KeyAgreement/X25519", "generated ECDSA-P-256, want X25519"},
+	"agreement-p256-for-p384":    {"KeyAgreement/ECDSA-P-384", "generated ECDSA-P-256, want ECDSA-P-384"},
 	"agreement-other-secret":     {"DeriveSharedSecret ECDSA-P-256 differs from the secret its peer derives", "DeriveSharedSecret X25519 differs"},
 }
 
@@ -79,6 +83,26 @@ func (b *exchangeBackend) Capabilities() types.Capabilities {
 		caps.Import, caps.Export, caps.KeyAgreement = false, false, false
 	}
 	return caps
+}
+
+// remap swaps, in the two agreement-p256 modes, the requested key for an
+// ECDSA P-256 one of the same name.
+func (b *exchangeBackend) remap(attrs *types.KeyAttributes) *types.KeyAttributes {
+	switch {
+	case b.mode == "agreement-p256-for-x25519" && attrs.X25519Attributes != nil:
+	case b.mode == "agreement-p256-for-p384" && attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384():
+	default:
+		return attrs
+	}
+	c := *attrs
+	c.X25519Attributes = nil
+	c.KeyAlgorithm = x509.ECDSA
+	c.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P256()}
+	return &c
+}
+
+func (b *exchangeBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.SoftwareBackend.GenerateKey(ctx, b.remap(attrs))
 }
 
 func (b *exchangeBackend) GetImportParameters(ctx context.Context, attrs *types.KeyAttributes, alg backend.WrappingAlgorithm) (*backend.ImportParameters, error) {
@@ -117,7 +141,7 @@ func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 // DeleteKey reports, in the modes whose import stores a key and fails, each
 // key it deleted.
 func (b *exchangeBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
-	err := b.SoftwareBackend.DeleteKey(ctx, attrs)
+	err := b.SoftwareBackend.DeleteKey(ctx, b.remap(attrs))
 	switch b.mode {
 	case "import-refused-but-stored", "import-denied-but-stored", "import-stored-then-fails":
 		if err == nil {
@@ -162,7 +186,7 @@ func (b *exchangeBackend) DeriveSharedSecret(ctx context.Context, attrs *types.K
 	if b.mode == "refuses" {
 		return nil, backend.ErrOperationNotSupported
 	}
-	secret, err := b.SoftwareBackend.DeriveSharedSecret(ctx, attrs, pub)
+	secret, err := b.SoftwareBackend.DeriveSharedSecret(ctx, b.remap(attrs), pub)
 	if err == nil && b.mode == "agreement-other-secret" {
 		secret[0] ^= 0x01
 	}

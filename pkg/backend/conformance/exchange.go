@@ -315,7 +315,7 @@ func unwrapPublic(wrapped []byte, recipient *rsa.PrivateKey, alg backend.Wrappin
 }
 
 // keyAgreement proves the KeyAgreement capability: for every declared ECDSA
-// curve, and X25519 when declared, the secret the backend derives equals the
+// curve, and X25519 when declared, the key is on that curve and the secret the backend derives equals the
 // one the peer derives from the backend's public key. A denying backend
 // either has no DeriveSharedSecret or refuses it with the typed unsupported
 // error.
@@ -365,7 +365,11 @@ func (s *suite) keyAgreement(t *testing.T) {
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, key := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
-			peer, want, err := peerSecret(publicKey(t, key))
+			pub := publicKey(t, key)
+			if err := checkShape(sh.name, pub); err != nil {
+				t.Fatal(err)
+			}
+			peer, want, err := peerSecret(pub)
 			if err != nil {
 				t.Fatalf("conformance: key agreement with the %s key: %v", sh.name, err)
 			}
