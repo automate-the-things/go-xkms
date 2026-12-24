@@ -35,6 +35,9 @@ const (
 	// snpPolicyDebug is GUEST_POLICY bit 19: the hypervisor may debug the
 	// guest, so its memory is not confidential.
 	snpPolicyDebug = 1 << 19
+
+	// snpTCBReserved masks bytes 2 to 5 of a TCB_VERSION, which hold no SPL.
+	snpTCBReserved uint64 = 0x0000_FFFF_FFFF_0000
 )
 
 // SNPTCB is an SEV-SNP TCB version read as its security patch levels
@@ -383,7 +386,9 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 // one signed by the root and current at now, that does not list the member.
 // The report-signing VCEK or VLEK is checked against a CRL of the ASK or
 // ASVK only when coll holds one: AMD publishes none, so a revoked
-// report-signing certificate is then not detected by a list. A cached CRL
+// report-signing certificate is then not detected by a list. The ASK and
+// ASVK that AMD publishes lack the CRL Sign key usage, so a CRL signed by one
+// of them does not authenticate. A cached CRL
 // naming a chain member's issuer that does not authenticate, is not
 // current, or may leave a revoked certificate out (checkCompleteCRL) is
 // refused rather than skipped.
@@ -643,10 +648,11 @@ func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manif
 // launch measurements state (MinSVN, a TCB_VERSION as the report packs it),
 // raised SPL by SPL to the policy floor, which can only tighten it. A
 // signed minimum is honoured only in a triple scoped to the product
-// (SNPProductModel); a triple that states none, or one with every SPL zero,
-// accepts nothing, whatever the policy floor. An
-// exact SVN is no minimum and the appraisal does not evaluate one, so a
-// launch measurement that states it is refused rather than read without it.
+// (SNPProductModel). Every launch measurement of the triple must state one,
+// with its reserved bytes zero; a triple whose minimums have every SPL zero
+// accepts nothing, whatever the policy floor. An exact SVN is no minimum and
+// the appraisal does not evaluate one, so a launch measurement that states
+// it is refused rather than read without it.
 func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.Measurement, product string, policyFloor *SNPTCB) (SNPTCB, error) {
 	var floor SNPTCB
 	for _, m := range launches {
@@ -654,15 +660,18 @@ func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.M
 			return floor, fmt.Errorf("%w: reference values %q: a launch measurement states an exact SVN, want a minimum", ErrReference, name)
 		}
 		if m.MinSVN == nil {
-			continue
+			return floor, fmt.Errorf("%w: reference values %q: a launch measurement signs no TCB minimum for AMD product %q, want one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
 		}
 		if env.Model != SNPProductModel(product) {
 			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product, want model %q", ErrReference, name, SNPProductModel(product))
 		}
+		if *m.MinSVN&snpTCBReserved != 0 {
+			return floor, fmt.Errorf("%w: reference values %q: TCB minimum %#016x sets reserved bytes", ErrReference, name, *m.MinSVN)
+		}
 		floor = floor.raise(snpTCBFromReported(*m.MinSVN))
 	}
 	if floor == (SNPTCB{}) {
-		return floor, fmt.Errorf("%w: reference values %q: the triple signs no TCB minimum for AMD product %q, want one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
+		return floor, fmt.Errorf("%w: reference values %q: the triple signs a TCB minimum of zero for AMD product %q, want a non-zero one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
 	}
 	if policyFloor != nil {
 		floor = floor.raise(*policyFloor)
