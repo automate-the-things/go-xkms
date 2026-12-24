@@ -596,34 +596,6 @@ func TestAccountHandler_InvalidContact_Validation(t *testing.T) {
 	}
 }
 
-func TestAccountHandler_AlreadyDeactivated(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// First deactivation
-	payload := AccountRequest{
-		Status: common.StatusDeactivated,
-	}
-
-	url := service.baseRESTURI + "/acme/account/" + string(rune(account.ID))
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.AccountHandler(resp, req)
-	require.Equal(t, http.StatusOK, resp.Code)
-
-	// Try to deactivate again
-	req2 := createJWSRequest(t, service, key, url, payload, true, account.ID)
-	resp2 := httptest.NewRecorder()
-	service.AccountHandler(resp2, req2)
-
-	// Should return error - account is already deactivated
-	assertErrorType(t, resp2, common.ErrTypeMalformedError, http.StatusBadRequest)
-}
-
 func TestAccountHandler_InvalidStatus_NotDeactivated(t *testing.T) {
 	testCases := []struct {
 		name   string

@@ -22,6 +22,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -118,6 +119,8 @@ func (m *Module) restServer() (*rest.Server, error) {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
 	hc.CeremonyUserService = m.ceremonyUserService
+	// PIV login's certificate user lookup only (go-xkms#3591).
+	hc.CertUserService = m.certUserService
 	// Tenant passkeys live in the tenant's own store behind its barrier,
 	// resolved through the host's tenant store resolver (WithTenantStores).
 	if m.resolveTenantStores != nil {
@@ -163,6 +166,19 @@ func tenantCredentialFactory(resolve TenantStoresResolver) func(tenantID string)
 
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
+// composeHostStores composes the host stores, and with them the host's
+// key-use sink, before a transport serves its first request. Every surface
+// calls it, so whichever transport a request arrives on first, no key use
+// runs before the sink is wired.
+func (m *Module) composeHostStores() {
+	if !m.selfBuilds() {
+		return
+	}
+	if x := m.resolve(); x != nil {
+		m.hostStores(x)
+	}
+}
+
 // hostStores composes the module's store-backed features from the host's
 // inputs through pkg/compose -- the construction path xkmsd uses -- and
 // wires them into x, exactly once. Every transport's first use (REST
@@ -182,17 +198,25 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	}
 
 	deps := compose.Deps{
-		Service:             x,
-		PIN:                 m.pinBackend,
-		PlatformSealer:      m.platformSealer,
-		CredentialStrategy:  m.credentialStrategy,
-		CA:                  m.caConfig,
+		Service:            x,
+		PIN:                m.pinBackend,
+		PlatformSealer:     m.platformSealer,
+		CredentialStrategy: m.credentialStrategy,
+		CA:                 m.caConfig,
+		// A host that gave WithCAIssuanceLog gets logged issuance. Any
+		// other takes the internal opt-out, never set from configuration,
+		// and issues without a transparency log entry (#2661); a host that
+		// embeds a go-qrdb node passes WithCAIssuanceLog with a
+		// pkg/ca/tlog.IssuanceLog over its verifiable log.
+		CAIssuanceLog:       m.caIssuanceLog,
+		CAUnloggedIssuance:  m.caIssuanceLog == nil,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),
 		Logger:              slog.Default().With("module", ModuleName),
 	}
 	var client *qrdbsdk.Client
+	var storageErr error
 	if m.resolveQRDBClient != nil {
 		client = m.resolveQRDBClient()
 	}
@@ -236,12 +260,16 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		}
 		// Without storage compose leaves every store-backed feature
 		// off and records why.
-		open, daos, err := m.hostStorage(client, compose.Databases(deps))
+		open, daos, err := hostStorageOpen(m, client, compose.Databases(deps))
 		if err != nil {
 			deps.Logger.Warn("module host storage unavailable", "error", err)
+			storageErr = err
 		}
 		deps.Storage = open
 		deps.DAOs = daos
+		// Key-use decisions go to the host node's audit log; the
+		// OIDC credential trail (Deps.Audit) is left as it was.
+		deps.KeyUseAudit = audit.ClientSink(client)
 		// The host node's lease primitive serializes OIDC credential
 		// refreshes and elects their scheduler across the host's
 		// cluster. A client whose transport carries no coordination
@@ -263,7 +291,21 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	if err != nil {
 		st = &compose.Stores{Disabled: []error{err}}
 	}
+	if client != nil && st.KeyPolicies == nil {
+		// The host configured a policy store and it failed to open: a
+		// live key-use sink without it would admit every use unchecked,
+		// so key use stays unavailable (the gate refuses without a sink).
+		deps.Logger.Error("key use unavailable: key-policy store did not open")
+		st.KeyUseAudit = nil
+		x.SetKeyUseAuditLogger(nil)
+	}
 	st.Wire(x)
+	// A datastore the host configured but could not open is not a
+	// storeless embedding: the key verbs refuse instead of running
+	// outside the policies it holds.
+	if storageErr != nil && st.CryptoPolicies == nil {
+		x.SetCryptoPolicyStoreFailed(storageErr)
+	}
 	m.stores.Store(st)
 	return st
 }
@@ -273,6 +315,10 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 // before the module's first use or when it serves a host-supplied REST
 // server (WithRESTServer).
 func (m *Module) HostStores() *compose.Stores { return m.stores.Load() }
+
+// hostStorageOpen opens the host's storage for hostStores; tests replace it
+// to fail the open.
+var hostStorageOpen = (*Module).hostStorage
 
 // hostStorage opens each feature's store as a prefixed view under
 // HostStoragePrefix over the DAO factory of a datastore on the host's

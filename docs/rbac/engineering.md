@@ -192,7 +192,8 @@ the resources below, verbatim from the constants.
 `acme_device_configurations`, `acme_endorsements`,
 `attestation_endorsements`, `attestation_reference_values`,
 `attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
-`oidc_credentials`, `peer_attestation`, `tpm_policy`, `trust_roots`.
+`crypto_policy`, `oidc_credentials`, `peer_attestation`, `tpm_policy`,
+`trust_roots`.
 
 A local constant is not a claim to the permission's scope. go-qrdb declares
 the scopes of the permissions it registers, and a module registration that
@@ -572,6 +573,14 @@ serves unauthenticated; they are the only entries registered with
 missing from `rpcMethods` has no handler, so it is refused as
 `ErrCodeMethodNotFound`; there is no dispatchable method without a
 permission.
+
+On xkmsd's unified MCP server (go-qrdb v0.59) only `xkms_health` and
+`xkms_algorithms` are anonymous tools (`apimodule.Module.PublicMCPTools`).
+The invitation methods are not served as MCP tools there
+(`mcpUnservedPublicMethods`, `pkg/apimodule/module_mcp.go`): go-qrdb's MCP host
+rate-limits only its own public verbs, so an anonymous `xkms_invite_get`
+would skip the auth rate limiter the REST `/api/v1/invites` routes sit
+behind.
 
 ## Role assignment mechanism
 

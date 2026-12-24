@@ -39,12 +39,16 @@ import (
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	xkmsgrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -220,8 +224,10 @@ func signingKeyRouter(f *releasesigningtest.Fixture) http.Handler {
 	})
 }
 
-// signingKeyMCP serves the signing-key MCP tools over streamable HTTP at /mcp,
-// as the API module registers them, for the fixture tenant's identity.
+// signingKeyMCP serves the xkms MCP tools over streamable HTTP at /mcp for
+// the fixture tenant's identity, as xkmsd does: the public tools the API
+// module registers, and the tools go-qrdb v0.59 derives from KeystoreService,
+// which carry the signing-key RPCs.
 func signingKeyMCP(t *testing.T, f *releasesigningtest.Fixture) http.Handler {
 	t.Helper()
 	backend, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: f.Service, Authenticator: auth.NewNoOpAuthenticator()})
@@ -231,11 +237,52 @@ func signingKeyMCP(t *testing.T, f *releasesigningtest.Fixture) http.Handler {
 	require.NoError(t, err)
 	srv := mcpserver.NewMCPServer("xkms-signing-key-it", "0.0.0", mcpserver.WithToolCapabilities(true))
 	m.RegisterMCP(srv)
+	addDerivedKeystoreTools(srv, xkmsgrpc.NewService(auth.NewAuthorizer(nil), nil, f.Service))
 	h := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"))
 	identity := releasesigningtest.Identity(releasesigningtest.Tenant)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), identity)))
 	})
+}
+
+// addDerivedKeystoreTools adds to srv one tool per KeystoreService unary RPC,
+// named and shaped as go-qrdb v0.59 derives them: the full method with "." and
+// "/" replaced by "_", the request message in protojson as the arguments
+// object, and the reply message in protojson as the text result. Each tool
+// dispatches to svc with the tool call's context, which carries the caller's
+// identity.
+func addDerivedKeystoreTools(srv *mcpserver.MCPServer, svc pb.KeystoreServiceServer) {
+	desc := &pb.KeystoreService_ServiceDesc
+	toolName := strings.NewReplacer(".", "_", "/", "_")
+	for _, md := range desc.Methods {
+		handler := md.Handler
+		srv.AddTool(mcpgo.Tool{Name: toolName.Replace(desc.ServiceName + "/" + md.MethodName)},
+			func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+				args, err := json.Marshal(req.GetArguments())
+				if err != nil {
+					return mcpgo.NewToolResultError(err.Error()), nil
+				}
+				reply, err := handler(svc, ctx, func(in any) error {
+					msg, ok := in.(proto.Message)
+					if !ok {
+						return fmt.Errorf("request %T is not a proto message", in)
+					}
+					return protojson.Unmarshal(args, msg)
+				}, nil)
+				if err != nil {
+					return mcpgo.NewToolResultError(status.Convert(err).Message()), nil
+				}
+				msg, ok := reply.(proto.Message)
+				if !ok {
+					return mcpgo.NewToolResultError(fmt.Sprintf("reply %T is not a proto message", reply)), nil
+				}
+				out, err := protojson.Marshal(msg)
+				if err != nil {
+					return mcpgo.NewToolResultError(err.Error()), nil
+				}
+				return mcpgo.NewToolResultText(string(out)), nil
+			})
+	}
 }
 
 // serveSigningKeyGRPC serves the gRPC keystore service over TLS as the

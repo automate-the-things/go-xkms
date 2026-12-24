@@ -13,6 +13,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/fxamacker/cbor/v2"
 )
 
 // The recorded token is a CCA attestation token TF-RMM produced on the Arm
@@ -377,6 +379,30 @@ func TestVerifyRefusesLegacyProfileBeforeTheRealmKey(t *testing.T) {
 	}
 }
 
+// TestVerifyRefusesMalformedCurrentRealmKey: a current-profile realm token
+// whose RAK does not decode as a COSE_Key, or decodes to a key that yields
+// no public key, is refused as malformed with the realm-key cause.
+func TestVerifyRefusesMalformedCurrentRealmKey(t *testing.T) {
+	v := newVendor(t)
+	symmetric, err := cbor.Marshal(map[int]any{1: 4, -1: []byte("0123456789abcdef")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rak := range map[string][]byte{
+		"not a COSE_Key": {0xff},
+		"no public key":  symmetric,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			p.rakClaim = rak
+			_, err := Verify(p.build(t), v.options(testChallenge))
+			if !errors.Is(err, ErrMalformed) || !errors.Is(err, errRealmKey) {
+				t.Fatalf("Verify error = %v, want ErrMalformed and the realm-key cause", err)
+			}
+		})
+	}
+}
+
 // TestVerifyRefusesMixedProfiles: the legacy platform profile goes only
 // with a realm token without a profile claim, and the current platform
 // profile only with the current realm profile.
@@ -415,7 +441,8 @@ func TestVerifyRefusesMixedProfiles(t *testing.T) {
 
 // TestVerifyRefusesNullRealmProfileOnLegacyPair: the legacy realm token
 // carries no profile claim, so a present one is refused even when its
-// value is CBOR null, on a legacy pair that otherwise verifies.
+// value is empty text, CBOR null or CBOR undefined, on a legacy pair
+// that otherwise verifies.
 func TestVerifyRefusesNullRealmProfileOnLegacyPair(t *testing.T) {
 	v := newVendor(t)
 	opts := v.options(testChallenge)
@@ -431,14 +458,23 @@ func TestVerifyRefusesNullRealmProfileOnLegacyPair(t *testing.T) {
 		t.Fatalf("realm profile = %q, want none", ev.RealmProfile)
 	}
 
-	p = newParts(v, t)
-	p.legacyPlatform, p.nullRealmProfile, p.rawRAK = true, true, true
-	ev, err = Verify(p.build(t), opts)
-	if !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
-		t.Fatalf("Verify error = %v, want ErrMalformed for the null realm profile", err)
-	}
-	if ev != nil {
-		t.Fatalf("refused token yielded evidence %+v", ev)
+	for name, set := range map[string]func(*tokenParts){
+		"empty":     func(p *tokenParts) { p.emptyRealmProfile = true },
+		"null":      func(p *tokenParts) { p.nullRealmProfile = true },
+		"undefined": func(p *tokenParts) { p.undefinedRealmProfile = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			p.legacyPlatform, p.rawRAK = true, true
+			set(p)
+			ev, err := Verify(p.build(t), opts)
+			if !errors.Is(err, ErrMalformed) || errors.Is(err, errRealmKey) {
+				t.Fatalf("Verify error = %v, want ErrMalformed for the %s realm profile", err, name)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
 	}
 }
 
@@ -469,5 +505,21 @@ func TestVerifyAcceptsTextLabelsOnLegacyPair(t *testing.T) {
 	}
 	if ev != nil {
 		t.Fatalf("refused token yielded evidence %+v", ev)
+	}
+}
+
+// TestVerifyAcceptsTextLabelsOnCurrentPair: claims under text labels, which
+// this package does not read, do not stop a current-profile pair from
+// verifying, and the realm profile in claim 265 beside them is still read.
+func TestVerifyAcceptsTextLabelsOnCurrentPair(t *testing.T) {
+	v := newVendor(t)
+	p := newParts(v, t)
+	p.textLabels = true
+	ev, err := Verify(p.build(t), v.options(testChallenge))
+	if err != nil {
+		t.Fatalf("current pair with text-labelled claims: Verify: %v", err)
+	}
+	if ev.PlatformProfile != ProfilePlatform || ev.RealmProfile == "" {
+		t.Fatalf("profiles = %q, %q, want %q and a realm profile", ev.PlatformProfile, ev.RealmProfile, ProfilePlatform)
 	}
 }

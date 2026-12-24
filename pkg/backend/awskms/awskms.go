@@ -821,11 +821,18 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 		SigningAlgorithm: signingAlgorithm,
 	})
 	if err != nil {
+		// AWS KMS answers a signature that does not verify with
+		// KMSInvalidSignatureException rather than SignatureValid=false:
+		// that is a completed check, every other error a fault.
+		var invalid *awstypes.KMSInvalidSignatureException
+		if errors.As(err, &invalid) {
+			return backend.RejectSignature(ErrSignatureFailed)
+		}
 		return &errs.Wrapped{Msg: "KMS verify operation failed", Err: err}
 	}
 
 	if !output.SignatureValid {
-		return ErrSignatureFailed
+		return backend.RejectSignature(ErrSignatureFailed)
 	}
 
 	return nil

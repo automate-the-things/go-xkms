@@ -139,6 +139,48 @@ type versionedKey struct {
 	// present maps each version number to the attributes of the backend key
 	// found for it, including any not in the record (see rotateKey).
 	present map[uint32]*types.KeyAttributes
+
+	// selector, when set, holds the type and algorithm a full Key ID
+	// named: only backend keys it selects are versions of this key, and a
+	// re-resolution (see admitKeyDecision) keeps it.
+	selector *types.KeyAttributes
+
+	// literal, when set, is the version a literal versioned storage ID
+	// named (see bindLiteralShare); a re-resolution binds it again.
+	literal uint32
+}
+
+// bindLiteralShare binds the admission of a use named by a literal
+// versioned storage ID (such as a FROST share stored as "group--v2") to
+// the backend key that ID names: a key with no managed version record has
+// an implicit record listing version 1 only, so a version the listing holds
+// is added to it as an enabled version. A managed record is left as it is:
+// a version it does not list, or lists disabled, is refused.
+func (k *versionedKey) bindLiteralShare(n uint32) {
+	if n == 0 {
+		return
+	}
+	k.literal = n
+	if k.stored || k.record == nil {
+		return
+	}
+	if _, ok := k.present[n]; !ok {
+		return
+	}
+	if _, err := k.record.Version(n); err == nil {
+		return
+	}
+	rec := *k.record
+	rec.Versions = append(slices.Clone(rec.Versions), keyversion.Version{Number: n, State: keyversion.StateEnabled})
+	k.record = &rec
+}
+
+// rebind replaces k with fresh, a re-resolution of the same key, keeping
+// the literal version k was bound to.
+func (k *versionedKey) rebind(fresh *versionedKey) {
+	n := k.literal
+	*k = *fresh
+	k.bindLiteralShare(n)
 }
 
 // recordTenant normalizes a key's tenant ID for its version record: the
@@ -170,6 +212,96 @@ func versionsIn(keys []*types.KeyAttributes, keyID, tenant string) map[uint32]*t
 		present[n] = attrs
 	}
 	return present
+}
+
+// versionsSelected is versionsIn over the keys sel selects (all when sel
+// is nil). With a selector, two keys of the key's tenant for one version
+// are ambiguous: the Key ID cannot say which is meant, so neither is used.
+func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *types.KeyAttributes) (map[uint32]*types.KeyAttributes, error) {
+	if sel == nil {
+		return versionsIn(keys, keyID, tenant), nil
+	}
+	selected := make([]*types.KeyAttributes, 0, len(keys))
+	for _, attrs := range keys {
+		if attrs != nil && selects(sel, attrs) {
+			selected = append(selected, attrs)
+		}
+	}
+	present := versionsIn(selected, keyID, tenant)
+	seen := make(map[uint32]bool, len(present))
+	for _, attrs := range selected {
+		n := uint32(1)
+		if attrs.CN != keyID {
+			base, version, ok := keyversion.Parse(attrs.CN)
+			if !ok || base != keyID {
+				continue
+			}
+			n = version
+		}
+		if recordTenant(attrs.TenantID) != tenant {
+			continue
+		}
+		if seen[n] {
+			return nil, &AmbiguousKeyError{KeyID: keyID, Version: n}
+		}
+		seen[n] = true
+	}
+	return present, nil
+}
+
+// selects reports whether attrs is a key sel's type and algorithm name.
+// A selector field left unset matches any key, and so does a field the
+// backend's listing does not report: it cannot tell keys apart, and two
+// keys it leaves alike are refused as ambiguous (see versionsSelected).
+// partitionRootExact is the selector partition that matches the root
+// partition only. types.PartitionRoot is the empty string, which a selector
+// reads as "any partition" for KID callers that cannot name one; a caller
+// that names its key's partition exactly, as a package seal does, selects
+// the root partition with exactPartition.
+const partitionRootExact types.Partition = "\x00root"
+
+// exactPartition is the selector partition that matches p exactly, the
+// root partition included.
+func exactPartition(p types.Partition) types.Partition {
+	if p == types.PartitionRoot {
+		return partitionRootExact
+	}
+	return p
+}
+
+func selects(sel, attrs *types.KeyAttributes) bool {
+	switch sel.Partition {
+	case "":
+		// A KID caller cannot name a partition: any partition matches.
+	case partitionRootExact:
+		if attrs.Partition != types.PartitionRoot {
+			return false
+		}
+	default:
+		if attrs.Partition != sel.Partition {
+			return false
+		}
+	}
+	if sel.KeyType != 0 && attrs.KeyType != 0 && attrs.KeyType != sel.KeyType {
+		return false
+	}
+	if sel.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm &&
+		attrs.KeyAlgorithm != sel.KeyAlgorithm {
+		return false
+	}
+	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != sel.SymmetricAlgorithm {
+		return false
+	}
+	// A key the listing reports as the other family is never selected: a
+	// symmetric selector refuses an asymmetric key of the same name, and an
+	// asymmetric selector a symmetric one.
+	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm == "" && attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
+		return false
+	}
+	if sel.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.SymmetricAlgorithm != "" {
+		return false
+	}
+	return true
 }
 
 // FindKeyAttributes returns the attributes of a backend key of keyID in b,
@@ -214,6 +346,15 @@ func (s *XKMSService) resolveKey(ctx context.Context, b Backend, backendName, ke
 // its default sealing key -- is resolved this way, so an unscoped view
 // never answers with another tenant's.
 func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, keyID, tenant string) (*versionedKey, error) {
+	return s.resolveKeySelected(ctx, b, backendName, keyID, tenant, nil)
+}
+
+// resolveKeySelected is resolveKeyOf narrowed by sel, the type and
+// algorithm a full Key ID names (nil for none): backend keys sel does not
+// select are not versions of the key, and two keys sel cannot tell apart
+// for one version are refused with an AmbiguousKeyError rather than
+// resolved to either.
+func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backendName, keyID, tenant string, sel *types.KeyAttributes) (*versionedKey, error) {
 	// Every key operation a caller addresses by name resolves here, so a
 	// reserved key is refused for all of them at once.
 	if err := refuseReservedKey(keyID); err != nil {
@@ -226,7 +367,10 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 	if err != nil {
 		return nil, err
 	}
-	present := versionsIn(keys, keyID, tenant)
+	present, err := versionsSelected(keys, keyID, tenant, sel)
+	if err != nil {
+		return nil, err
+	}
 	if len(present) == 0 {
 		return nil, ErrKeyNotFound
 	}
@@ -237,6 +381,7 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 		tenant:      tenant,
 		present:     present,
 		record:      keyversion.Implicit(keyID, backendName),
+		selector:    sel,
 	}
 	if store := s.keyVersions.load(); store != nil {
 		rec, found, err := store.Load(ctx, tenant, backendName, keyID)
@@ -254,7 +399,9 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 		if err != nil {
 			return nil, err
 		}
-		k.present = versionsIn(keys, keyID, k.tenant)
+		if k.present, err = versionsSelected(keys, keyID, k.tenant, sel); err != nil {
+			return nil, err
+		}
 		// The key was deleted between the two listings.
 		if len(k.present) == 0 {
 			return nil, ErrKeyNotFound
@@ -480,6 +627,18 @@ const claimReleaseTimeout = 30 * time.Second
 // key, in any process, can record a version while when runs, so a decision
 // it makes from the stored records still holds when the version is created.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
+	return s.rotateKeyAmending(ctx, b, backendName, keyID, when, nil)
+}
+
+// rotateAmend changes the version record a rotation commits, once the new
+// version next is in it; an error refuses the rotation.
+type rotateAmend func(rec *keyversion.Record, next uint32) error
+
+// rotateKeyAmending is rotateKey, and applies amend, if not nil, to the
+// record it commits after adding the new version: the change is written in
+// the same guarded write as the version, so either both are committed or
+// neither is, and no other rotation can come between them.
+func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -599,6 +758,16 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
 	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
+	if amend != nil {
+		if err := amend(k.record, next); err != nil {
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+			defer cancel()
+			if derr := b.DeleteKey(dctx, attrs); derr != nil && !errors.Is(derr, backend.ErrKeyNotFound) {
+				err = errors.Join(err, &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: name, Err: derr})
+			}
+			return nil, release(err)
+		}
+	}
 	if err := store.CompareAndPut(ctx, k.tenant, token, read, k.record); err != nil {
 		var conflict *keyversion.VersionConflictError
 		if errors.As(err, &conflict) {

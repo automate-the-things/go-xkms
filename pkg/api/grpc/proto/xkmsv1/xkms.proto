@@ -14,7 +14,9 @@ import "qrdb/v1/permission.proto";
 // KeystoreService provides key management and cryptographic operations
 service KeystoreService {
   // Health returns the health status of the service
-  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc Health(HealthRequest) returns (HealthResponse) {
+    option (qrdb.v1.permission) = "keys:health";
+  }
 
   // ListBackends returns all available backend providers
   rpc ListBackends(ListBackendsRequest) returns (ListBackendsResponse) {
@@ -361,17 +363,25 @@ service KeystoreService {
   // DeriveKeyECDHSecure performs ECDH key agreement with configurable security modes
   // Supports EXPORT (returns key bytes), HSM_RESIDENT (keeps key in HSM),
   // HSM_KDF (runs KDF in HSM), and TPM_WRAPPED (seals key in TPM)
-  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse);
+  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse) {
+    option (qrdb.v1.permission) = "keys:derive_ecdh_secure";
+  }
 
   // UseResidentKey performs a cryptographic operation using an HSM/TPM-resident key
-  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse);
+  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:use_resident";
+  }
 
   // DestroyResidentKey destroys an HSM/TPM-resident derived key
-  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse);
+  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:destroy_resident";
+  }
 
   // GenerateEphemeralECDH generates an ephemeral ECDH key pair inside the TPM
   // and derives a shared secret with the peer's static public key
-  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse);
+  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse) {
+    option (qrdb.v1.permission) = "keys:generate_ephemeral_ecdh";
+  }
 
   // SaveCert stores a certificate
   rpc SaveCert(SaveCertRequest) returns (SaveCertResponse) {
@@ -585,6 +595,17 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:read";
   }
 
+  // OfflineSigningRequests lists the signing requests of the children of an
+  // offline root still waiting for their certificate.
+  rpc OfflineSigningRequests(OfflineSigningRequestsRequest) returns (OfflineSigningRequestsResponse) {
+    option (qrdb.v1.permission) = "certs:read";
+  }
+
+  // ImportIssuedCA imports one CA certificate the offline root signed.
+  rpc ImportIssuedCA(ImportIssuedCARequest) returns (ImportIssuedCAResponse) {
+    option (qrdb.v1.permission) = "certs:issue";
+  }
+
   // ==================== TCG Certificate Operations ====================
 
   // IssueEKCertificate issues an Endorsement Key certificate for a TPM.
@@ -721,9 +742,11 @@ service KeystoreService {
 
 
   // Algorithms reports the cryptographic algorithms this build supports and
-  // which backends provide each one. Public discovery: it reflects compiled-in
-  // capability only and reads no state.
-  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse);
+  // which backends provide each one. It reflects compiled-in capability only
+  // and reads no state.
+  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse) {
+    option (qrdb.v1.permission) = "keys:algorithms";
+  }
 
   // ==================== Tenant Operations ====================
 
@@ -977,6 +1000,22 @@ service KeystoreService {
     option (qrdb.v1.permission) = "trust_roots:delete";
   }
 
+  // ==================== Crypto Policy Operations ====================
+  // The operator and tenant crypto policies (pkg/cryptoagility/policystore).
+  // crypto_policy:* is an xkms-owned resource. A tenant policy wider than
+  // the operator's is refused at write; only a system-tenant caller writes
+  // the operator policy.
+
+  // CryptoPolicyGet returns one policy and its revision.
+  rpc CryptoPolicyGet(CryptoPolicyRequest) returns (CryptoPolicy) {
+    option (qrdb.v1.permission) = "crypto_policy:get";
+  }
+
+  // CryptoPolicySet replaces one policy at the stored revision.
+  rpc CryptoPolicySet(CryptoPolicySetRequest) returns (CryptoPolicy) {
+    option (qrdb.v1.permission) = "crypto_policy:update";
+  }
+
   // ==================== OIDC Credential Operations ====================
   // Server-side OIDC credentials (pkg/oidc/credential): named OAuth/OIDC
   // logins held on the tenant barrier and refreshed by the server,
@@ -1225,24 +1264,45 @@ service KeystoreService {
   // JSON-marshaled WebAuthn options plus an opaque session ID; the client
   // drives an authenticator and echoes the session ID back to
   // FinishRegistration together with the attestation JSON.
-  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse);
-  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse);
+  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_begin_registration";
+  }
+  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_finish_registration";
+  }
 
   // FIDO2/WebAuthn authentication (login) ceremony. BeginAuthentication returns
   // the JSON-marshaled WebAuthn assertion options plus an opaque session ID; the
   // client drives an authenticator and echoes the session ID back to
   // FinishAuthentication together with the assertion JSON.
-  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse);
-  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse);
+  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_begin_authentication";
+  }
+  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_finish_authentication";
+  }
 
   // Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-  // provisioned with zero credentials enrolls its first one. Deliberately
-  // ungated, for the same reason the ceremony RPCs above are: there is no
-  // credential yet to authenticate a request with.
-  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse);
-  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse);
-  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse);
-  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse);
+  // provisioned with zero credentials enrolls its first one. Every
+  // KeystoreService RPC carries a permission, these included: the unified
+  // listener admits no unauthenticated gRPC call, and their derived MCP
+  // tools are authenticated like every other. Each WebAuthn and invitation
+  // RPC holds its own keys:* permission, so granting one grants no key
+  // operation. Enrollment and login for an account with no credentials go
+  // through the rate-limited public REST surface only: MCP serves no public
+  // invitation or login tool.
+  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse) {
+    option (qrdb.v1.permission) = "keys:invite_get";
+  }
+  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:invite_begin_registration";
+  }
+  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:invite_finish_registration";
+  }
+  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse) {
+    option (qrdb.v1.permission) = "keys:invite_activate_piv";
+  }
 
   // ==================== SSH Operations ====================
 
@@ -1564,6 +1624,16 @@ message SignRequest {
   // refuses to sign unless the backend the request resolves to reports that
   // store type. Empty skips the check.
   string key_store = 8;
+  // key_version, when set, names the key version the caller checked. The
+  // service refuses to sign (FailedPrecondition, a version conflict) unless
+  // it is the key's current version. Zero signs with the current version.
+  uint32 key_version = 9;
+  // signature_algorithm, when set, names the signing scheme the caller
+  // checked, as a cryptographic agility signature name ("ECDSA-SHA256",
+  // "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+  // (FailedPrecondition, a version conflict) unless the request selects that
+  // scheme on the current version. Empty skips the check.
+  string signature_algorithm = 10;
 }
 
 // SignResponse contains the signature
@@ -1572,6 +1642,11 @@ message SignResponse {
   // key_version is the key version that produced the signature: always the
   // current one. It is metadata beside the signature, never inside it.
   uint32 key_version = 2;
+  // hash is the digest function an RSA or ECDSA signature covers
+  // ("SHA-256", "SHA-384", ...), the one Verify needs: the request's, or
+  // for an omitted hash the default the crypto-agility policies permit.
+  // Empty for a scheme that hashes nothing first (Ed25519, ML-DSA).
+  string hash = 3;
 }
 
 // VerifyRequest requests signature verification
@@ -2369,6 +2444,10 @@ message SetKeySafetyRequest {
   uint64 max_bytes = 3;
   int32 warning_percent = 4;
   string backend = 5;
+  // rotate_at_percent is the usage percentage at which a key whose rotation
+  // policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+  // the critical level (95).
+  int32 rotate_at_percent = 6;
 }
 
 message SetKeySafetyResponse {
@@ -3628,6 +3707,36 @@ message IsRevokedResponse {
   string message = 3;
 }
 
+// OfflineSigningRequest is the signing request of one child of an offline
+// root.
+message OfflineSigningRequest {
+  string common_name = 1;
+  bytes csr_pem = 2;
+}
+
+// OfflineSigningRequestsRequest asks for the waiting children's requests.
+message OfflineSigningRequestsRequest {}
+
+// OfflineSigningRequestsResponse lists the requests and the identities
+// still waiting.
+message OfflineSigningRequestsResponse {
+  repeated OfflineSigningRequest requests = 1;
+  repeated string awaiting = 2;
+}
+
+// ImportIssuedCARequest carries one CA certificate the offline root signed,
+// PEM or DER.
+message ImportIssuedCARequest {
+  bytes certificate_pem = 1;
+}
+
+// ImportIssuedCAResponse names the identity completed and those still
+// waiting.
+message ImportIssuedCAResponse {
+  string common_name = 1;
+  repeated string awaiting = 2;
+}
+
 // ==================== TCG Certificate Messages ====================
 
 // IssueEKCertificateRequest requests issuance of an Endorsement Key certificate.
@@ -3827,6 +3936,9 @@ message PIVSlotStatus {
   string not_after = 8;
   // fingerprint is the certificate SHA-256 fingerprint.
   string fingerprint = 9;
+  // has_key indicates whether the slot holds a key, with or without a
+  // certificate.
+  bool has_key = 10;
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
@@ -3935,10 +4047,43 @@ message AlgorithmInfo {
   bool post_quantum = 5;
 }
 
-// AlgorithmsResponse groups the supported algorithms by purpose.
+// AlgorithmsResponse groups the supported algorithms by purpose
+// (docs/crypto-agility/engineering.md §1).
 message AlgorithmsResponse {
   repeated AlgorithmInfo signing = 1;
   repeated AlgorithmInfo key_encapsulation = 2;
+  // signatures are the signature algorithm names the signing keys produce.
+  repeated string signatures = 3;
+  repeated string hashes = 4;
+  repeated string aeads = 5;
+  repeated string key_wraps = 6;
+  // suites are the key-encapsulation suites, "<KEM>/<KDF>/<AEAD>".
+  repeated string suites = 7;
+  // allowed is the caller's tenant's allowed set; unset for an anonymous
+  // caller.
+  AllowedAlgorithms allowed = 8;
+  // luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+  // LUKS2 volume header values the build formats.
+  repeated string luks2_ciphers = 9;
+  repeated string luks2_key_sizes = 10;
+  repeated string luks2_kdfs = 11;
+  repeated string luks2_integrity = 12;
+  // ocicrypt_ciphers are the ocicrypt image layer ciphers.
+  repeated string ocicrypt_ciphers = 13;
+}
+
+// AllowedAlgorithms is the allowed set of the caller's tenant (§4).
+message AllowedAlgorithms {
+  string tenant = 1;
+  repeated AllowedUse uses = 2;
+}
+
+// AllowedUse is the allowed set of one use and the name it would choose;
+// default_name is empty when nothing is allowed.
+message AllowedUse {
+  string use = 1;
+  repeated string allowed = 2;
+  string default_name = 3;
 }
 
 
@@ -4021,6 +4166,17 @@ message CreateTenantRequest {
   // barrier_auto_unseal opts a dedicated-isolation tenant into system-managed
   // auto-unseal (entitlement-gated). Default false is self-managed.
   bool barrier_auto_unseal = 5;
+  // admin_username names the tenant's first admin (required): the user created
+  // in the tenant with the Admin role.
+  string admin_username = 6;
+  // admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+  // DER SubjectPublicKeyInfo, bound to the admin user. Give it or
+  // admin_cert_pem, not both.
+  string admin_key_fingerprint = 7;
+  // admin_cert_pem is the first admin's PEM X.509 certificate: its key's
+  // fingerprint is bound to the admin user, until the certificate's NotAfter.
+  // Give it or admin_key_fingerprint, not both.
+  string admin_cert_pem = 8;
 }
 
 // CreateTenantResponse contains the created tenant.
@@ -4578,6 +4734,56 @@ message TrustRootListResponse {
   repeated TrustRoot roots = 1;
 }
 
+// CryptoPolicyRequest names one crypto policy: scope "operator" or "tenant";
+// tenant defaults to the caller's.
+message CryptoPolicyRequest {
+  string scope = 1;
+  string tenant = 2;
+}
+
+// CryptoPolicySetRequest replaces one crypto policy; revision is the stored
+// one, 0 for a policy never written.
+message CryptoPolicySetRequest {
+  string scope = 1;
+  string tenant = 2;
+  uint64 revision = 3;
+  CryptoPolicyDocument policy = 4;
+}
+
+// CryptoPolicy is one stored crypto policy at its revision.
+message CryptoPolicy {
+  string scope = 1;
+  string tenant = 2;
+  uint64 revision = 3;
+  CryptoPolicyDocument policy = 4;
+}
+
+// CryptoPolicyDocument is a policy's uses.
+message CryptoPolicyDocument {
+  repeated CryptoPolicyUse uses = 1;
+}
+
+// CryptoPolicyUse is what one use allows: names, a minimum strength in
+// security bits, a minimum RSA modulus and a minimum hash output in bits, a
+// required class, and retired names. Each minimum ranges from 0 to 65536;
+// a value outside that is refused.
+message CryptoPolicyUse {
+  string use = 1;
+  repeated string allowed = 2;
+  int32 min_strength = 3;
+  string required_class = 4;
+  repeated CryptoPolicyRetirement retired = 5;
+  int32 min_rsa_modulus = 6;
+  int32 min_hash_output = 7;
+}
+
+// CryptoPolicyRetirement retires a name for new use; it still verifies
+// until verify_until, when set.
+message CryptoPolicyRetirement {
+  string name = 1;
+  google.protobuf.Timestamp verify_until = 2;
+}
+
 // TrustRootRequest names a trust root by its SHA-256 fingerprint.
 message TrustRootRequest {
   string fingerprint = 1;
@@ -5007,6 +5213,10 @@ message AppraiseAttestationQuoteRequest {
   // the measured tier; a set log with no entries is an empty log, which is
   // judged, never taken as absent.
   AttestationLaunchLog launch_log = 9;
+  // ek_certificate_pem is the endorsement-key certificate of the TPM that
+  // holds the attestation key. Optional; with it the Verifier judges the
+  // AK hardware-rooted or platform-rooted.
+  bytes ek_certificate_pem = 10;
 }
 
 // AttestationLaunchLog wraps a node measurement log so that an absent log
@@ -5082,6 +5292,14 @@ message AttestationResult {
   // policy_exceptions are the proven launches that ran under a policy
   // exception.
   repeated AttestationPolicyException policy_exceptions = 18;
+  // root_class is what the attestation key is rooted in: "hardware-rooted",
+  // "platform-rooted" or "virtual". Unset when the Verifier could not
+  // establish it.
+  string root_class = 19;
+  // firmware_stages and boot_stages are the claims of the stages a stage
+  // table names, one per stage, in the firmware and the boot layer.
+  repeated AttestationStageClaim firmware_stages = 20;
+  repeated AttestationStageClaim boot_stages = 21;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
@@ -5109,6 +5327,20 @@ message AttestationPolicyException {
   string kind = 2;
   string grant = 3;
   string image_digest = 4;
+}
+
+// AttestationStageClaim is one boot stage: measured or unlisted at a
+// register and position, or endorsed or absent with neither.
+message AttestationStageClaim {
+  string stage = 1;
+  string class = 2;
+  // register and position place an event; unset for a stage no event
+  // measures, so position 0 is told apart from no position.
+  optional uint32 register = 3;
+  optional uint32 position = 4;
+  string algorithm = 5;
+  bytes digest = 6;
+  string report = 7;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots

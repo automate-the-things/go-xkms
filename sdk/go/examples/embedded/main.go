@@ -289,6 +289,14 @@ func (m *MockXKMSService) GenerateCRL(ctx context.Context, req *transport.Genera
 	return nil, &mockUnsupportedError{capability: "CRL generation"}
 }
 
+func (m *MockXKMSService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *MockXKMSService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *MockXKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, &mockUnsupportedError{capability: "revocation check"}
 }
@@ -705,6 +713,12 @@ func (*MockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 }
 func (*MockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "oidc credentials"}
+}
+func (*MockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
+func (*MockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
 }
 func (*MockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "trust roots"}

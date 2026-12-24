@@ -125,6 +125,9 @@ func profileGoldenSpec(t *testing.T, serial int64, profile ca.ProfileProvider) *
 	switch name {
 	case ca.ProfileNameIPsecVTEP:
 		spec.IPAddresses = []net.IP{net.ParseIP("192.0.2.1")}
+	case ca.ProfileNamePublisher:
+		spec.Subject.CommonName = "publisher.golden.example"
+		spec.DNSNames = []string{"publisher.golden.example"}
 	case ca.ProfileNameX509SVID:
 		spec.URIs = []*url.URL{{Scheme: "spiffe", Host: "golden", Path: "/workload"}}
 	case ca.ProfileNameDICEDeviceIdentity:

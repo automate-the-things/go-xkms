@@ -309,7 +309,7 @@ func TestRotateDueKeys_NoCallerIdentity(t *testing.T) {
 }
 
 // auto_rotate is accepted on an enabled policy, stored and reported; it is
-// refused on a disabled one, and retain_versions stays refused.
+// refused on a disabled one, and retain_versions stays refused without it.
 func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
 	svc := keyManagementService(t)
 	set := func(p *transport.RotationPolicy) (*transport.KeyRotationPolicyResponse, error) {
@@ -327,7 +327,7 @@ func TestKeyRotationPolicy_AutoRotateAccepted(t *testing.T) {
 	_, err = set(&transport.RotationPolicy{AutoRotate: true})
 	require.ErrorAs(t, err, &invalid, "auto_rotate needs an enabled policy")
 	var unenforceable *UnenforceablePolicyError
-	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true, RetainVersions: 3})
+	_, err = set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, RetainVersions: 3})
 	require.ErrorAs(t, err, &unenforceable)
 }
 

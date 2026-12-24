@@ -56,6 +56,37 @@ func TestRegistryGolden(t *testing.T) {
 	}
 }
 
+// The os layer's claims are the IMA list's: the measurements, measured when
+// a verified quote anchors the list and declared otherwise, and the folders
+// the signed reference values excuse, which only a signed document states.
+// Both show which programs a machine ran, so none is wider than party.
+func TestRegistry_OSLayerClaims(t *testing.T) {
+	var names []string
+	for _, c := range ByLayer(LayerOS) {
+		names = append(names, c.Name)
+		if c.Default != LevelParty || c.Floor != LevelParty {
+			t.Fatalf("%s default %s floor %s, want party", c.Name, c.Default, c.Floor)
+		}
+	}
+	if !slices.Equal(names, []string{"ima_measurements", "ima_policy_exceptions"}) {
+		t.Fatalf("ByLayer(os) = %v, want [ima_measurements ima_policy_exceptions]", names)
+	}
+	for _, class := range []Class{ClassMeasured, ClassDeclared} {
+		if err := Check("ima_measurements", class); err != nil {
+			t.Fatalf("Check(ima_measurements, %s) = %v", class, err)
+		}
+	}
+	if err := Check("ima_measurements", ClassVerified); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(ima_measurements, verified) = %v, want ErrClassNotAllowed", err)
+	}
+	if err := Check("ima_policy_exceptions", ClassEndorsed); err != nil {
+		t.Fatalf("Check(ima_policy_exceptions, endorsed) = %v", err)
+	}
+	if err := Check("ima_policy_exceptions", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(ima_policy_exceptions, declared) = %v, want ErrClassNotAllowed", err)
+	}
+}
+
 // TestVMLayerServed loads a registry carrying a vm-layer claim and requires
 // ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
 // the layer order, and a claim registered there must be served from it.

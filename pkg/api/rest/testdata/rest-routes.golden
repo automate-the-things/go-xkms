@@ -43,13 +43,15 @@ GET /api/v1/bootstrap/keys auth=permission perm=bootstrap:read
 GET /api/v1/ca/bundle auth=permission perm=certs:read
 GET /api/v1/ca/certificate auth=permission perm=certs:read
 GET /api/v1/ca/crl auth=session
+GET /api/v1/ca/offline/requests auth=permission perm=certs:read
 GET /api/v1/ca/revoked/{serial} auth=permission perm=certs:read
 GET /api/v1/capabilities auth=public
 GET /api/v1/certs auth=permission perm=certs:list
 GET /api/v1/certs/{id} auth=permission perm=certs:read
 GET /api/v1/certs/{id}/chain auth=permission perm=certs:read
-GET /api/v1/credentials auth=session
+GET /api/v1/credentials auth=permission perm=credentials:strategy
 GET /api/v1/credentials/strategy auth=permission perm=credentials:strategy
+GET /api/v1/crypto-policy auth=permission perm=crypto_policy:get
 GET /api/v1/devices auth=permission perm=device:sync
 GET /api/v1/frost/keys auth=permission perm=keys:list
 GET /api/v1/frost/keys/{id} auth=permission perm=keys:get
@@ -116,6 +118,7 @@ POST /api/v1/auth/refresh auth=public
 POST /api/v1/backend/test auth=permission perm=backends:read
 POST /api/v1/ca/crl auth=permission perm=certs:read
 POST /api/v1/ca/issue auth=permission perm=certs:issue
+POST /api/v1/ca/offline/import auth=permission perm=certs:issue
 POST /api/v1/ca/revoke auth=permission perm=certs:revoke
 POST /api/v1/ca/sign-csr auth=permission perm=certs:issue
 POST /api/v1/ca/tcg/ek auth=permission perm=certs:issue
@@ -250,6 +253,7 @@ POST /xkms/v1/ssh/known-hosts/{host}/verify auth=permission perm=ssh:read
 PUT /api/v1/attestation/endorsements auth=permission perm=attestation_endorsements:create
 PUT /api/v1/attestation/reference-values auth=permission perm=attestation_reference_values:create
 PUT /api/v1/attestation/signing-keys auth=permission perm=attestation_signing_keys:bind
+PUT /api/v1/crypto-policy auth=permission perm=crypto_policy:update
 PUT /api/v1/keys/{id}/metadata auth=permission perm=keys:rotate
 PUT /api/v1/keys/{id}/policy auth=permission perm=keys:rotate
 PUT /api/v1/keys/{id}/rotation-policy auth=permission perm=keys:rotate

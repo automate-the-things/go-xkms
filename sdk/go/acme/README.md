@@ -210,4 +210,4 @@ make bench
 ## License
 
 Dual-licensed under AGPL-3.0 and Commercial License.
-See [LICENSE](../../LICENSE) for details.
+See [LICENSE](../../../LICENSE) for details.

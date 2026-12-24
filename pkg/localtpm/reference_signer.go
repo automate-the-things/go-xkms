@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -46,8 +45,11 @@ var ErrReferenceSignerUnsafe = errors.New("localtpm: reference signer file is no
 // tpmpolicy.ErrNoReferenceSigner. A file that another user owns or may
 // write is refused with ErrReferenceSignerUnsafe before it is parsed, and a
 // file that names no usable key or certificate with ErrReferenceSignerInvalid.
+//
+// The file is opened without blocking (see openSignerFile), so a FIFO in its
+// place is refused as not a regular file instead of hanging the caller.
 func LoadReferenceSigner(dataDir string) (*refvalue.VerifyOptions, error) {
-	f, err := os.Open(filepath.Join(dataDir, ReferenceSignerFile))
+	f, err := openSignerFile(filepath.Join(dataDir, ReferenceSignerFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -103,6 +105,11 @@ func LoadReferenceSigner(dataDir string) (*refvalue.VerifyOptions, error) {
 	}
 	if !found {
 		return nil, fmt.Errorf("%w: no PUBLIC KEY or CERTIFICATE block", ErrReferenceSignerInvalid)
+	}
+	if opts.PublicKey != nil && opts.Roots != nil {
+		// refvalue.VerifySigned takes exactly one trust source, so a mixed
+		// bundle would load and then refuse every CoRIM.
+		return nil, fmt.Errorf("%w: both a PUBLIC KEY and CERTIFICATE blocks; name one trust source", ErrReferenceSignerInvalid)
 	}
 	return opts, nil
 }
