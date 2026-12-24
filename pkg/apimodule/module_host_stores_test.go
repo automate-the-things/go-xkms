@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -383,6 +385,55 @@ func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
 	require.NoError(t, err)
 	w = h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// TestModule_MCPFirst_StartingDatastoreIsStillComposing: an MCP-first
+// request that arrives before the XKMSService, or the host's datastore, is
+// available reaches no key verb. The tool answers "not yet available", even
+// for a key that exists, and the first call after the node is up runs with
+// the policy store and the key-use sink wired.
+func TestModule_MCPFirst_StartingDatastoreIsStillComposing(t *testing.T) {
+	sink := qrdbsdk.NewAuditRingBuffer(64)
+	node := newKeyUseHostNode(t, sink)
+	var client atomic.Pointer[qrdbsdk.Client]
+	var resolved atomic.Pointer[xkms.XKMSService]
+	svc := hostdeps.NewService(t)
+	mcpSrv, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
+	require.NoError(t, err)
+	m, err := NewModule(resolved.Load,
+		WithQRDBClient(client.Load), WithServiceContext(node.ServiceContext),
+		WithMCPServer(func() *xkmsmcp.Server { return mcpSrv }))
+	require.NoError(t, err)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.NoError(t, err)
+
+	handler := m.mcpToolHandler(xkmsmcp.MethodSpec{Method: "xkms.sign", Tool: "xkms_sign"})
+	sign := toolCallRequest(`{"key_id":"signer","backend":"` + hostdeps.BackendName + `","data":"ZGF0YQ=="}`)
+	requireComposing := func() {
+		t.Helper()
+		res, err := handler(ctx, sign)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Contains(t, fmt.Sprintf("%+v", res.Content), "not yet available (the host's datastore is still starting)")
+		require.Nil(t, m.HostStores())
+	}
+	requireComposing()
+	resolved.Store(svc)
+	requireComposing()
+
+	client.Store(node.Client())
+	res, err := handler(ctx, sign)
+	require.NoError(t, err)
+	require.False(t, res.IsError, "%+v", res.Content)
+	require.NotNil(t, m.HostStores())
+	assert.NotNil(t, m.HostStores().CryptoPolicies)
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1, "one event, for the one key use that ran")
 }
 
 // hostIssuanceLog counts the cert-issued entries it is given.

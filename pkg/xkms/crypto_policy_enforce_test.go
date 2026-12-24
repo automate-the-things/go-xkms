@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
@@ -278,7 +279,7 @@ func peMLDSA(t *testing.T) (*policyEnforcer, []byte) {
 		require.NoError(t, err)
 		backends[string(name)] = b
 	}
-	require.NoError(t, Initialize(&ServiceConfig{Backends: backends, DefaultBackend: string(BackendSoftware)}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: backends, DefaultBackend: string(BackendSoftware)}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

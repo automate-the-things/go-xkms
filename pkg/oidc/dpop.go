@@ -14,6 +14,7 @@
 package oidc
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -26,15 +27,91 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // DPoP implements RFC 9449 - OAuth 2.0 Demonstrating Proof of Possession.
 // DPoP binds access tokens to a specific client by requiring the client
 // to prove possession of a private key when making token requests.
 
+// DPoPSigner signs DPoP proofs with a key whose private half may never enter
+// the process, such as a TPM or phone key.
+//
+// Public must return a P-256 *ecdsa.PublicKey. SignMessage receives the
+// complete JWS signing input, base64url(header) + "." + base64url(payload),
+// with crypto.SHA256 as opts, and hashes it itself: the signer is never given
+// a digest. It may return an ASN.1 DER or a raw r||s signature; the proof
+// carries the raw 64-byte form ES256 requires (RFC 7518 section 3.4). Sign is
+// never called. The call carries no context, so the signer bounds its own
+// wait. A signer shared by a Client must be safe for concurrent use.
+type DPoPSigner = crypto.MessageSigner
+
 // DPoPKey represents an EC P-256 key pair for DPoP proofs.
+//
+// A key built by NewDPoPKeyFromSigner signs through its DPoPSigner and has a
+// nil PrivateKey; the signer wins even if PrivateKey is set later.
 type DPoPKey struct {
+	// PrivateKey is the software key; nil for a key built by
+	// NewDPoPKeyFromSigner.
 	PrivateKey *ecdsa.PrivateKey
+
+	signer DPoPSigner
+	public *ecdsa.PublicKey // private copy of the signer's key, set with signer
+}
+
+// NewDPoPKeyFromSigner returns a DPoP key that signs proofs through signer.
+// The signer's public key is read once, here, and must be a P-256 ECDSA key;
+// anything else is refused with *ErrInvalidDPoPKey.
+func NewDPoPKeyFromSigner(signer DPoPSigner) (*DPoPKey, error) {
+	if signer == nil {
+		return nil, &ErrInvalidDPoPKey{Reason: "signer is nil"}
+	}
+	pub, ok := signer.Public().(*ecdsa.PublicKey)
+	if !ok || pub == nil {
+		return nil, &ErrInvalidDPoPKey{Reason: "signer public key is not an ECDSA key"}
+	}
+	if pub.Curve == nil || pub.Curve != elliptic.P256() {
+		return nil, &ErrInvalidDPoPKey{Reason: "signer public key is not on P-256"}
+	}
+	raw, err := pub.Bytes()
+	if err != nil {
+		return nil, &ErrInvalidDPoPKey{Reason: "signer public key is not a valid P-256 point", Err: err}
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
+	if err != nil {
+		return nil, &ErrInvalidDPoPKey{Reason: "signer public key is not a valid P-256 point", Err: err}
+	}
+	return &DPoPKey{signer: signer, public: public}, nil
+}
+
+// publicKey returns the key's public half: the signer's copy, the public
+// half of PrivateKey, or nil.
+func (k *DPoPKey) publicKey() *ecdsa.PublicKey {
+	if k.signer != nil {
+		return k.public
+	}
+	if k.PrivateKey != nil {
+		return &k.PrivateKey.PublicKey
+	}
+	return nil
+}
+
+// signWithSigner asks the signer to sign the complete signing input and
+// returns the raw r||s signature, only after it verifies under the key's
+// public half. The digest is computed here for that check alone.
+func (k *DPoPKey) signWithSigner(signingInput string) ([]byte, error) {
+	msg := []byte(signingInput)
+	sig, err := k.signer.SignMessage(rand.Reader, msg, crypto.SHA256)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "oidc: DPoP signer failed", Err: err}
+	}
+	raw, err := xkmsjwt.ECDSASignatureForDigest(sig, k.public, sha256Hash(msg))
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "oidc: DPoP signer signature rejected", Err: err}
+	}
+	return raw, nil
 }
 
 // DPoPProofOptions contains options for generating a DPoP proof.
@@ -81,7 +158,7 @@ func GenerateDPoPKey() (*DPoPKey, error) {
 
 // GenerateProof generates a DPoP proof JWT for the given request.
 func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
-	if k.PrivateKey == nil {
+	if k.signer == nil && k.PrivateKey == nil {
 		return "", ErrDPoPKeyGeneration
 	}
 
@@ -90,13 +167,7 @@ func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
 	}
 
 	// Build JWK for the header using the fixed-width P-256 coordinates.
-	xBytes, yBytes := dpopCoordinates(&k.PrivateKey.PublicKey)
-	jwk := DPoPJWK{
-		KeyType: "EC",
-		Curve:   "P-256",
-		X:       base64.RawURLEncoding.EncodeToString(xBytes),
-		Y:       base64.RawURLEncoding.EncodeToString(yBytes),
-	}
+	jwk := *k.PublicJWK()
 
 	// Build claims
 	now := time.Now()
@@ -125,17 +196,29 @@ func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
 	token.Header["alg"] = "ES256"
 	token.Header["jwk"] = jwk
 
-	// Sign the token
-	return token.SignedString(k.PrivateKey)
+	if k.signer == nil {
+		return token.SignedString(k.PrivateKey)
+	}
+
+	signingInput, err := token.SigningString()
+	if err != nil {
+		return "", err
+	}
+	sig, err := k.signWithSigner(signingInput)
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
 // PublicJWK returns the public key as a JWK.
 func (k *DPoPKey) PublicJWK() *DPoPJWK {
-	if k.PrivateKey == nil {
+	pub := k.publicKey()
+	if pub == nil {
 		return nil
 	}
 
-	xBytes, yBytes := dpopCoordinates(&k.PrivateKey.PublicKey)
+	xBytes, yBytes := dpopCoordinates(pub)
 
 	return &DPoPJWK{
 		KeyType: "EC",
@@ -146,7 +229,13 @@ func (k *DPoPKey) PublicJWK() *DPoPJWK {
 }
 
 // SerializePrivateKey serializes the private key to PEM format for storage.
+//
+// A key held by a DPoPSigner has no private half to write out:
+// ErrDPoPKeyNotExportable is returned.
 func (k *DPoPKey) SerializePrivateKey() (string, error) {
+	if k.signer != nil {
+		return "", ErrDPoPKeyNotExportable
+	}
 	if k.PrivateKey == nil {
 		return "", ErrDPoPKeyGeneration
 	}
