@@ -146,7 +146,9 @@ func (m *Manager) StartInstance(ctx context.Context, spec InstanceSpec) error {
 }
 
 // StopInstance stops the named instance, records its generation and state
-// digest, and ends its supervision.
+// digest, and ends its supervision. It has the bound of Stop, and like Stop
+// keeps an instance whose process is not known to have ended: its state is
+// not handed to a new start, and StopInstance can be called again.
 func (m *Manager) StopInstance(name string) error {
 	if err := validateTenant(name); err != nil {
 		return err
