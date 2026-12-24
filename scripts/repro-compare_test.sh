@@ -37,6 +37,19 @@ for marker in /workspace/unique-checkout /home/unique-builder unique-user unique
     [[ "$result" == *"$marker"* ]]
 done
 
+# The paths of the image build stages and the Go toolchain are refused without
+# being named, by the image scan's own rules.
+for path in /build/cmd/leak.go /root/go/leak.go /usr/local/go/src/leak.go /home/any/go/pkg/mod/leak.go; do
+    printf '\177ELFclean%s' "$path" > "$tmp/a/xkmsctl"
+    cp "$tmp/a/xkmsctl" "$tmp/b/xkmsctl"
+    result=$(expect_failure)
+    [[ "$result" == *"$tmp/a/xkmsctl: contains builder string"* ]]
+    [[ "$result" == *"$tmp/b/xkmsctl: contains builder string"* ]]
+done
+printf '\177ELF\0go/build/build.go\0/pki/root/sign-self-issued' > "$tmp/a/xkmsctl"
+cp "$tmp/a/xkmsctl" "$tmp/b/xkmsctl"
+bash "${compare[@]}"
+
 rm "$tmp/a/xkmsctl" "$tmp/b/xkmsctl"
 ln -s sdk.tgz "$tmp/b/link"
 result=$(expect_failure)
