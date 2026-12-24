@@ -62,8 +62,18 @@ type lyingBackend struct {
 	mode string
 }
 
+// withoutExchange denies the capabilities whose methods a wrapper embedding
+// types.SymmetricKeyProvider does not promote.
+func withoutExchange(caps types.Capabilities) types.Capabilities {
+	caps.Import, caps.Export, caps.KeyAgreement = false, false, false
+	return caps
+}
+
 func (l *lyingBackend) Capabilities() types.Capabilities {
 	caps := l.SymmetricKeyProvider.Capabilities()
+	if l.mode != "exchange-claimed-not-implemented" {
+		caps = withoutExchange(caps)
+	}
 	switch l.mode {
 	case "signing-denied-but-works":
 		caps.Signing = false
@@ -224,6 +234,12 @@ func TestConformance_LyingHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if _, ok := exchangeLies[mode]; ok {
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			return newExchange(t, mode)
+		}})
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
@@ -276,20 +292,38 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"sealing-denied-but-works", []string{"Sealing is denied but Seal returned <nil> (sealed true)"}},
 		{"mldsa-wrong-set", []string{"ML-DSA-44 public key: the key is ML-DSA-65, not the declared ML-DSA-44"}},
 		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
+		{"exchange-claimed-not-implemented", []string{
+			"does not implement backend.ImportBackend",
+			"does not implement backend.ExportBackend",
+			"does not implement types.KeyAgreement",
+		}},
+	}
+	for mode, want := range exchangeLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, want})
 	}
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.mode, func(t *testing.T) {
-			requireSuiteFails(t, tc.mode, tc.want...)
+			t.Parallel()
+			run := "^TestConformance_LyingHelper$"
+			if _, ok := exchangeLies[tc.mode]; ok {
+				// Only these sections see the lie; the others generate RSA keys.
+				run += "/^(Import|Export|KeyAgreement)$"
+			}
+			requireSuiteFails(t, run, tc.mode, tc.want...)
 		})
 	}
 }
 
-// requireSuiteFails runs the suite against the lying backend of mode in a
-// child process and requires that it fails with each of want in its output.
-func requireSuiteFails(t *testing.T, mode string, want ...string) {
+// requireSuiteFails runs the suite, limited to the tests the -test.run filter
+// run matches, against the lying backend of mode in a child process and
+// requires that it fails with each of want in its output.
+func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_LyingHelper$", "-test.count=1")
+	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
 	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
@@ -306,7 +340,7 @@ func requireSuiteFails(t *testing.T, mode string, want ...string) {
 // TestConformance_FailsContextDroppingBackend proves the suite fails a
 // backend whose ML-DSA signer ignores the context its options carry.
 func TestConformance_FailsContextDroppingBackend(t *testing.T) {
-	requireSuiteFails(t, "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other
@@ -412,6 +446,10 @@ func (b *strictBackend) Unseal(ctx context.Context, sealed *types.SealedData, op
 }
 
 func (b *strictBackend) CanSeal() bool { return true }
+
+func (b *strictBackend) Capabilities() types.Capabilities {
+	return withoutExchange(b.SymmetricKeyProvider.Capabilities())
+}
 
 // TestConformance_StrictBackends proves the suite passes a conforming
 // backend that keeps a stricter rule than the software backend: a key used
