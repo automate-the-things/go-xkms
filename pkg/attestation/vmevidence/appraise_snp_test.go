@@ -352,6 +352,7 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	delta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, true, baseNumber)
 	lenientDelta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, false, baseNumber)
 	scoped := partial(asn1.ObjectIdentifier{2, 5, 29, 28}, true, onlyUserCerts)
+	unknownCritical := partial(asn1.ObjectIdentifier{2, 999, 1}, true, []byte{0x05, 0x00})
 	lenientScope := partial(asn1.ObjectIdentifier{2, 5, 29, 28}, false, onlyUserCerts)
 
 	cases := []struct {
@@ -379,6 +380,7 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		{name: "ARK's CRL is a delta list not marked critical", coll: milan(arkCRL(t, f, lenientDelta)), want: vmevidence.ErrCollateral},
 		{name: "ARK's CRL has a limited scope", coll: milan(arkCRL(t, f, scoped)), want: vmevidence.ErrCollateral},
 		{name: "ARK's CRL has a limited scope not marked critical", coll: milan(arkCRL(t, f, lenientScope)), want: vmevidence.ErrCollateral},
+		{name: "ARK's CRL has an unknown critical extension", coll: milan(arkCRL(t, f, unknownCritical)), want: vmevidence.ErrCollateral},
 		{name: "ARK's complete CRL beside a delta list", coll: milan(arkCRL(t, f, currentCRL()), arkCRL(t, f, delta)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL is a delta list", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, delta)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL has a limited scope", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, scoped)), want: vmevidence.ErrCollateral},
@@ -558,6 +560,7 @@ type tripleSpec struct {
 	svn      *uint64
 	instance []byte
 	group    []byte
+	bare     []byte // a second launch digest, stating no minimum
 }
 
 func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
@@ -599,6 +602,13 @@ func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
 	}
 	if spec.svn != nil {
 		ms.AddMeasurement(launch().SetSVN(*spec.svn))
+	}
+	if spec.bare != nil {
+		m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms.AddMeasurement(m.AddDigest(swid.Sha384, spec.bare))
 	}
 	if spec.hostData != nil {
 		hd, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPHostData)
@@ -673,6 +683,13 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 		// Bytes 2 to 5 of a TCB_VERSION are reserved: no SPL is floored.
 		{name: "signed TCB minimum of reserved bytes only", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
 			{model: milanModel, digest: measurement(), minSVN: u(0x0000_FFFF_FFFF_0000)},
+		}},
+		{name: "signed TCB minimum with a reserved byte beside an SPL", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(lowMinSVN | 1<<16)},
+		}},
+		// Each launch measurement states its own minimum.
+		{name: "signed TCB minimum only on another launch digest of the triple", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: other, minSVN: u(lowMinSVN), bare: measurement()},
 		}},
 		{name: "policy floor above the signed TCB minimum", want: vmevidence.ErrTCBBelowFloor, ref: func(ref *vmevidence.SNPReference) {
 			ref.HostData = nil

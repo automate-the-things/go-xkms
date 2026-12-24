@@ -25,20 +25,23 @@
 // AppraiseSNP appraises an SEV-SNP report after verifying it, from the
 // tenant's cached collateral and with no network call: the ASK or ASVK must
 // be covered by a current, complete CRL the ARK signed that does not list it
-// (a delta CRL, or one with a critical extension, is refused), and the
+// (a delta CRL, one with an issuing distribution point, marked critical or
+// not, and one with any other critical extension are refused), and the
 // signing VCEK or VLEK must not be on a CRL of its issuer when the cache
 // holds one (AMD publishes none, so a revoked VCEK or VLEK is then not
-// detected by a list); the REPORT_DATA must
-// be the key-release contract's binding digest of the verifier's nonce, the
-// algorithm parameters and the recipient key (SNPBinding); the guest policy
+// detected by a list). The published ASK and ASVK certificates do not carry
+// the CRL Sign key usage, so a list signed by one of them is refused, not
+// enforced. The REPORT_DATA must be the key-release contract's binding
+// digest of the verifier's nonce, the algorithm parameters and the recipient
+// key (SNPBinding); the guest policy
 // must not allow debugging; the report must come from the reference VMPL;
 // its HOST_DATA must be the reference's when that is named; and one triple
 // of the tenant's stored CoRIM, verified at appraisal time against the
 // tenant's current reference signers, must accept it whole: its launch
 // measurement under the named register snp-measurement, then in that same
-// triple its instance, its HOST_DATA and its TCB floor (the triple's signed
-// minimum, without which it accepts nothing, raised by any policy floor for
-// the product whose ARK anchors the chain). Appraising TDX quotes (RTMR and
+// triple its instance, its HOST_DATA and its TCB floor (the signed minimum
+// that each of its launch measurements must state, raised by any policy
+// floor for the product whose ARK anchors the chain). Appraising TDX quotes (RTMR and
 // CCEL replay) and SVSM vTPM service attestation is the rest of the
 // confidential-vm-appraisal row's work (#2892).
 package vmevidence
