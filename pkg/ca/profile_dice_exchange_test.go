@@ -21,16 +21,19 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/securityevent"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
@@ -67,6 +70,83 @@ func exchangeCert(t *testing.T, name string, isCA bool, subject *ecdsa.PrivateKe
 	return cert
 }
 
+// exchangeMeasurements is the measurements claim (273) a device's firmware
+// emits: one CoSWID evidence entry naming the image and its SHA-256 digest.
+const exchangeMeasurements = "81821901025855a500505eec7874aaa557fdaaaef3f9fe0ccfb4016561672d667702a2181f62616718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
+
+// exchangeCBOR encodes v under core deterministic encoding.
+func exchangeCBOR(t *testing.T, v any) []byte {
+	t.Helper()
+	mode, err := cbor.CoreDetEncOptions().EncMode()
+	require.NoError(t, err)
+	encoded, err := mode.Marshal(v)
+	require.NoError(t, err)
+	return encoded
+}
+
+// exchangeClaimsV1 is the encoded version-1 claims set of the
+// dice-device-identity row (docs/SPEC.md): nonce (10), ueid (256) and
+// measurements (273). Each change is applied to the set before it is
+// encoded, so a malformed set differs from a good one by that change alone.
+func exchangeClaimsV1(t *testing.T, nonce []byte, changes ...func(other map[int64][]byte)) []byte {
+	t.Helper()
+	measurements, err := hex.DecodeString(exchangeMeasurements)
+	require.NoError(t, err)
+	other := map[int64][]byte{
+		dice.ClaimUeid:         exchangeCBOR(t, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}),
+		dice.ClaimMeasurements: measurements,
+	}
+	for _, change := range changes {
+		change(other)
+	}
+	encoded, err := dice.MarshalClaimsSet(&dice.ClaimsSet{Nonce: nonce, Other: other})
+	require.NoError(t, err)
+	return encoded
+}
+
+// exchangeSecurityEventDigest is the Detached Submodule Digest, SHA-256, of
+// the encoded empty security-event record.
+func exchangeSecurityEventDigest(t *testing.T) []byte {
+	t.Helper()
+	record, err := securityevent.Encode(securityevent.Record{})
+	require.NoError(t, err)
+	digest, err := securityevent.DetachedDigest(record, securityevent.AlgSHA256)
+	require.NoError(t, err)
+	return digest
+}
+
+// exchangeClaimsV2 is exchangeClaimsV1 with the version-2 claims of the
+// dice-claims-set-v2 row: eat_profile (265) and submods (266).
+func exchangeClaimsV2(t *testing.T, nonce []byte, changes ...func(other map[int64][]byte)) []byte {
+	t.Helper()
+	version2 := func(other map[int64][]byte) {
+		other[dice.ClaimEatProfile] = exchangeCBOR(t, dice.ProfileAliasClaimsSetV2)
+		other[dice.ClaimSubmods] = exchangeCBOR(t, map[string]cbor.RawMessage{dice.SubmodSecurityEvent: exchangeSecurityEventDigest(t)})
+	}
+	return exchangeClaimsV1(t, nonce, append([]func(map[int64][]byte){version2}, changes...)...)
+}
+
+// exchangeClaimKeys are the claim keys of an encoded claims set.
+func exchangeClaimKeys(t *testing.T, uccs []byte) []int64 {
+	t.Helper()
+	var claims map[int64]cbor.RawMessage
+	require.NoError(t, cbor.Unmarshal(uccs, &claims))
+	keys := make([]int64, 0, len(claims))
+	for key := range claims {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// TestDICEIDevIDExchangeClaimsSets holds the exchange's good claims sets to
+// the shapes docs/SPEC.md names, so the cases cut from them start from what
+// a device sends.
+func TestDICEIDevIDExchangeClaimsSets(t *testing.T) {
+	nonce := []byte("a-fresh-verifier-nonce")
+	assert.ElementsMatch(t, []int64{10, 256, 273}, exchangeClaimKeys(t, exchangeClaimsV1(t, nonce)))
+	assert.ElementsMatch(t, []int64{10, 256, 265, 266, 273}, exchangeClaimKeys(t, exchangeClaimsV2(t, nonce)))
+}
+
 // TestDICEIDevIDExchange runs the exchange of docs/dice-device-identity/
 // architecture.md for a CSR that carries its evidence, against a real CA: the
 // alias chain is verified by dice.Verify, the CSR key is bound to the alias,
@@ -97,8 +177,7 @@ func TestDICEIDevIDExchange(t *testing.T) {
 	tcbInfo, err := dice.CreateTcbInfoExtension(info)
 	require.NoError(t, err)
 
-	claims, err := dice.MarshalClaimsSet(&dice.ClaimsSet{Nonce: nonce})
-	require.NoError(t, err)
+	claims := exchangeClaimsV1(t, nonce)
 
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject:         pkix.Name{CommonName: "dice-device-1"},
@@ -139,14 +218,19 @@ func TestDICEIDevIDExchange(t *testing.T) {
 			&ca.SignOptions{TenantID: e2eTenant, Profile: ca.ProfileNameDICEDeviceIdentity})
 	}
 
-	t.Run("a valid chain is issued an IDevID carrying its evidence", func(t *testing.T) {
-		cert, err := enroll(t, claims, deviceID, deviceKey, root, nonce)
-		require.NoError(t, err)
-		assert.Equal(t, csr.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo)
-		got, err := dice.TcbInfoFromCertificate(cert)
-		require.NoError(t, err)
-		assert.Equal(t, info, got)
-	})
+	for name, uccs := range map[string][]byte{
+		"version-1": claims,
+		"version-2": exchangeClaimsV2(t, nonce),
+	} {
+		t.Run("a valid chain with a "+name+" claims set is issued an IDevID carrying its evidence", func(t *testing.T) {
+			cert, err := enroll(t, uccs, deviceID, deviceKey, root, nonce)
+			require.NoError(t, err)
+			assert.Equal(t, csr.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo)
+			got, err := dice.TcbInfoFromCertificate(cert)
+			require.NoError(t, err)
+			assert.Equal(t, info, got)
+		})
+	}
 
 	refused := []struct {
 		name        string
