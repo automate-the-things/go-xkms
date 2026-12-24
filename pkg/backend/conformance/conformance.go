@@ -32,6 +32,7 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -485,7 +486,7 @@ func (s *suite) decryption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("conformance: Decrypt %s: %v", sh.name, err)
 	}
-	if string(got) != string(msg) {
+	if !bytes.Equal(got, msg) {
 		t.Fatalf("conformance: Decrypt %s returned %q, want %q", sh.name, got, msg)
 	}
 }
@@ -573,7 +574,7 @@ func (s *suite) symmetricEncryption(t *testing.T) {
 			if err != nil {
 				t.Fatalf("conformance: Decrypt %s: %v", alg, err)
 			}
-			if string(got) != string(msg) {
+			if !bytes.Equal(got, msg) {
 				t.Fatalf("conformance: Decrypt %s returned %q, want %q", alg, got, msg)
 			}
 			tampered := *sealed
@@ -637,7 +638,7 @@ func (s *suite) sealing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("conformance: Unseal: %v", err)
 	}
-	if string(got) != string(msg) {
+	if !bytes.Equal(got, msg) {
 		t.Fatalf("conformance: Unseal returned %q, want %q", got, msg)
 	}
 	if len(sealed.Ciphertext) == 0 {
@@ -650,7 +651,6 @@ func (s *suite) sealing(t *testing.T) {
 		t.Fatal("conformance: Unseal accepted a tampered payload")
 	}
 }
-
 
 // DefaultMLDSA and DefaultMLKEM are the parameter sets the suite drives
 // when a backend claims QuantumSigning or KeyEncapsulation but declares no
@@ -758,7 +758,9 @@ func mldsaPublicKey(alg types.QuantumAlgorithm, pub crypto.PublicKey) (*mldsa.Pu
 	switch k := pub.(type) {
 	case *mldsa.PublicKey:
 		return k, nil
-	case interface{ MLDSA() (*mldsa.PublicKey, error) }:
+	case interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}:
 		return k.MLDSA()
 	case interface{ Bytes() []byte }:
 		params, err := mldsaParameters(alg)
@@ -812,12 +814,12 @@ func (s *suite) keyEncapsulation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("conformance: Decapsulate %s: %v", alg, err)
 			}
-			if string(got) != string(want) {
+			if !bytes.Equal(got, want) {
 				t.Fatalf("conformance: Decapsulate %s recovered a different shared secret", alg)
 			}
 			tampered := append([]byte(nil), ct...)
 			tampered[0] ^= 0x01
-			if other, err := dec.Decapsulate(tampered); err == nil && string(other) == string(want) {
+			if other, err := dec.Decapsulate(tampered); err == nil && bytes.Equal(other, want) {
 				t.Fatalf("conformance: Decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
 			}
 		})
