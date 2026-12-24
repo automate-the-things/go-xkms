@@ -106,6 +106,15 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 		// the unauthenticated subject, never with an empty actor.
 		actor = KeyUseUnauthenticatedSubject
 	}
+	// The event is stored under the key's tenant. audit.Emit takes the
+	// tenant of the context's identity, which is another one when a caller
+	// uses a system-owned key (a PIV slot's), so the event is emitted under
+	// a copy of the identity in the key's tenant. The caller stays its actor.
+	if id := auth.GetIdentity(ctx); id != nil {
+		owner := *id
+		owner.TenantID = tenant
+		ctx = auth.WithIdentity(ctx, &owner)
+	}
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),
 		Subject:    actor,
