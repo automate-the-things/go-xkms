@@ -262,6 +262,8 @@ func keyServiceWrapConformance(t *testing.T) agilitytest.Config {
 		Backend: "software", KeyID: "target", KeyType: "secret", Algorithm: "aes-256-gcm", Exportable: true,
 	})
 	require.NoError(t, err)
+	secret, err := peEncrypt(svc, "target")
+	require.NoError(t, err)
 
 	const use = cryptoagility.UseKeyServiceWrap
 	keks := map[cryptoagility.Name]string{
@@ -290,13 +292,25 @@ func keyServiceWrapConformance(t *testing.T) agilitytest.Config {
 		Verify: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name, product any) error {
 			enforce(t, svc, p)
 			recovered++
+			id := fmt.Sprintf("recovered-%d", recovered)
 			_, err := svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
 				WrappedKey:           product.(*transport.WrapKeyByIDResponse).WrappedKey,
 				UnwrappingKeyBackend: "software", UnwrappingKeyID: keks[name], Algorithm: string(name),
-				TargetKeyBackend: "software", TargetKeyID: fmt.Sprintf("recovered-%d", recovered),
+				TargetKeyBackend: "software", TargetKeyID: id,
 				TargetKeyType: "aes", TargetExportable: true,
 			})
-			return err
+			if err != nil {
+				return err
+			}
+			// Only the key that was wrapped decrypts what it encrypted.
+			resp, err := peDecrypt(svc, id, secret)
+			if err != nil {
+				return fmt.Errorf("the key recovered from %s does not decrypt: %w", name, err)
+			}
+			if string(resp.Plaintext) != "secret" {
+				return fmt.Errorf("the key recovered from %s decrypted to %q", name, resp.Plaintext)
+			}
+			return nil
 		},
 		NoChoice: "every wrap call states its algorithm",
 	}
