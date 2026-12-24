@@ -88,11 +88,25 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	if err != nil {
 		return nil, err
 	}
+	// The batch runs the current version's AEAD in its default mode, the
+	// one Encrypt checks, judged again under the record's lock on the
+	// version admission settles on; a refused batch counts no use.
+	permit := s.storedSecretCheck(ctx, "")
+	if err := permit(k); err != nil {
+		return nil, err
+	}
+	if testHookEncryptBeforeAdmit != nil {
+		testHookEncryptBeforeAdmit()
+	}
 	sizes := make([]uint64, len(req.Items))
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, sizes...); err != nil {
+	mode := meterNone
+	if keypolicy.CountsTowardSafety(keypolicy.OpEncrypt) && aeadKey(k) {
+		mode = meterFull
+	}
+	if err := s.meterKeyUseChecked(ctx, k, keypolicy.OpEncrypt, mode, 0, permit, sizes...); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -139,6 +153,10 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	if err != nil {
 		return nil, err
 	}
+	// Each version is judged by its own AEAD, as Decrypt judges it.
+	if err := s.permitSomeDecryptVersion(ctx, k, ""); err != nil {
+		return nil, err
+	}
 	// Each ciphertext is one decryption.
 	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt, make([]uint64, len(req.Items))...); err != nil {
 		return nil, err
@@ -155,7 +173,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			Tag:            item.Tag,
 			GCMNonceMode:   item.GCMNonceMode,
 			KeyVersion:     item.KeyVersion,
-		})
+		}, s.permitDecryptVersion(ctx, ""))
 		if err != nil {
 			results[i].Error = err.Error()
 			continue

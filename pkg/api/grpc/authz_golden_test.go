@@ -63,65 +63,75 @@ var goldenRPCPermissions = map[string]string{
 	"EncryptAsym":           "keys:encrypt",
 
 	// Crypto utility operations
-	"Rewrap":                     "keys:decrypt",
-	"EncryptBatch":               "keys:encrypt",
-	"DecryptBatch":               "keys:decrypt",
-	"GenerateDataKey":            "keys:encrypt",
-	"GenerateWrappedDataKey":     "keys:encrypt",
-	"GenerateHMAC":               "keys:sign",
-	"VerifyHMAC":                 "keys:verify",
-	"GenerateRandom":             "keys:verify",
-	"Hash":                       "keys:verify",
-	"GetPublicKey":               "keys:get",
-	"RevokeKey":                  "keys:delete",
-	"UpdateKeyStatus":            "keys:rotate",
-	"GetKeyMetadata":             "keys:get",
-	"UpdateKeyMetadata":          "keys:rotate",
-	"SetKeyPolicy":               "keys:rotate",
-	"GetKeyPolicy":               "keys:get",
-	"DeleteKeyPolicy":            "keys:delete",
-	"SetKeyRotationPolicy":       "keys:rotate",
-	"GetKeyRotationPolicy":       "keys:get",
-	"DeleteKeyRotationPolicy":    "keys:delete",
-	"GetSupportedAlgorithms":     "keys:list",
-	"BackendStatus":              "backends:read",
-	"BackendTest":                "backends:read",
-	"SetKeySafety":               "keys:rotate",
-	"ClearKeySafety":             "keys:rotate",
-	"SafetyCheck":                "keys:get",
-	"SafetyReport":               "keys:get",
-	"EnrollDevice":               "certs:issue",
-	"ExportKey":                  "keys:export",
-	"ExportKeyMaterial":          "keys:export",
-	"ExportPIVCertificate":       "piv:read",
-	"FrostAggregate":             "keys:sign",
-	"FrostDeleteKey":             "keys:delete",
-	"FrostGenerateKey":           "keys:create",
-	"FrostGenerateNonces":        "keys:sign",
-	"FrostGetKey":                "keys:get",
-	"FrostImportKey":             "keys:import",
-	"FrostListKeys":              "keys:list",
-	"FrostSignRound":             "keys:sign",
-	"FrostVerify":                "keys:verify",
-	"GenerateCRL":                "certs:read",
-	"GenerateKey":                "keys:create",
-	"GeneratePIVCSR":             "piv:use",
-	"GeneratePIVKey":             "piv:write",
-	"GetBackendInfo":             "backends:read",
-	"GetCABundle":                "certs:read",
-	"GetCACertificate":           "certs:read",
-	"GetCert":                    "certs:read",
-	"GetCertChain":               "certs:read",
-	"GetImportParameters":        "keys:import",
-	"GetKey":                     "keys:get",
-	"GetLockoutStatus":           "pin:read",
-	"GetPIVCertificate":          "piv:read",
-	"GetTLSCertificate":          "certs:read",
-	"GetTenant":                  "tenants:read",
-	"GetUser":                    "users:read",
-	"ImportKey":                  "keys:import",
-	"ImportPIVCertificate":       "piv:write",
-	"IsRevoked":                  "certs:read",
+	"Rewrap":                   "keys:decrypt",
+	"EncryptBatch":             "keys:encrypt",
+	"DecryptBatch":             "keys:decrypt",
+	"GenerateDataKey":          "keys:encrypt",
+	"GenerateWrappedDataKey":   "keys:encrypt",
+	"GenerateHMAC":             "keys:sign",
+	"VerifyHMAC":               "keys:verify",
+	"GenerateRandom":           "keys:verify",
+	"Hash":                     "keys:verify",
+	"GetPublicKey":             "keys:get",
+	"RevokeKey":                "keys:delete",
+	"UpdateKeyStatus":          "keys:rotate",
+	"ScheduleKeyDeletion":      "keys:delete",
+	"CancelKeyDeletion":        "keys:delete",
+	"GetKeyMetadata":           "keys:get",
+	"UpdateKeyMetadata":        "keys:rotate",
+	"SetKeyPolicy":             "keys:rotate",
+	"GetKeyPolicy":             "keys:get",
+	"DeleteKeyPolicy":          "keys:delete",
+	"SetKeyRotationPolicy":     "keys:rotate",
+	"GetKeyRotationPolicy":     "keys:get",
+	"DeleteKeyRotationPolicy":  "keys:delete",
+	"GetSupportedAlgorithms":   "keys:list",
+	"BackendStatus":            "backends:read",
+	"BackendTest":              "backends:read",
+	"SetKeySafety":             "keys:rotate",
+	"ClearKeySafety":           "keys:rotate",
+	"SafetyCheck":              "keys:get",
+	"SafetyReport":             "keys:get",
+	"EnrollDevice":             "certs:issue",
+	"CompleteDeviceEnrollment": "certs:issue",
+	"ExportKey":                "keys:export",
+	"ExportKeyMaterial":        "keys:export",
+	"ExportPIVCertificate":     "piv:read",
+	"FrostAggregate":           "keys:sign",
+	"FrostDeleteKey":           "keys:delete",
+	"FrostGenerateKey":         "keys:create",
+	"FrostGenerateNonces":      "keys:sign",
+	"FrostGetKey":              "keys:get",
+	"FrostImportKey":           "keys:import",
+	"FrostListKeys":            "keys:list",
+	"FrostSignRound":           "keys:sign",
+	"FrostVerify":              "keys:verify",
+	"GenerateCRL":              "certs:read",
+	"GenerateKey":              "keys:create",
+	"GeneratePIVCSR":           "piv:use",
+	"GeneratePIVKey":           "piv:write",
+	"GetBackendInfo":           "backends:read",
+	"GetCABundle":              "certs:read",
+	"GetCACertificate":         "certs:read",
+	"GetCert":                  "certs:read",
+	"GetCertChain":             "certs:read",
+	// The credential strategy status (#2262), the same credentials:strategy
+	// pair REST's GET /api/v1/credentials/strategy route carries.
+	"GetCredentialStrategy": "credentials:strategy",
+	"GetImportParameters":   "keys:import",
+	"GetKey":                "keys:get",
+	"GetLockoutStatus":      "pin:read",
+	"GetPIVCertificate":     "piv:read",
+	"GetTLSCertificate":     "certs:read",
+	"GetTenant":             "tenants:read",
+	"GetUser":               "users:read",
+	"ImportIssuedCA":        "certs:issue",
+	"ImportKey":             "keys:import",
+	"ImportPIVCertificate":  "piv:write",
+	"IsRevoked":             "certs:read",
+	// The proto keeps IssueAKCertificate's permission option, so the wire
+	// contract keeps its row; the Service no longer implements the RPC (see
+	// disabledRPCs).
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
 	"IssueEKCertificate":         "certs:issue",
@@ -133,6 +143,7 @@ var goldenRPCPermissions = map[string]string{
 	"ListTenants":                "tenants:list",
 	"ListUserCredentials":        "users:read",
 	"ListUsers":                  "users:list",
+	"OfflineSigningRequests":     "certs:read",
 	"PasswordAdd":                "passwords:write",
 	"PasswordDelete":             "passwords:delete",
 	"PasswordGenerate":           "passwords:generate",
@@ -187,6 +198,7 @@ var goldenRPCPermissions = map[string]string{
 	"ListSigningKeyBindings":  "attestation_signing_keys:list",
 	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
 	"ResolveSigningKey":       "attestation_signing_keys:get",
+	"SignReleaseCoRIM":        "attestation_signing_keys:sign",
 
 	// The attestation Verifier's appraisal verbs (go-xkms#1660), the pairs
 	// of their REST and MCP routes.
@@ -216,6 +228,10 @@ var goldenRPCPermissions = map[string]string{
 	"TrustRootImport":     "trust_roots:import",
 	"TrustRootQuarantine": "trust_roots:update",
 	"TrustRootRemove":     "trust_roots:delete",
+
+	// pkg/auth.ResourceCryptoPolicy: the operator and tenant crypto policies.
+	"CryptoPolicyGet": "crypto_policy:get",
+	"CryptoPolicySet": "crypto_policy:update",
 	// PKCS#11 remote-state RPCs persist a token's key/object state, so they
 	// gate on the keys resource with the same per-verb CRUD actions REST's
 	// /api/v1/pkcs11state/* routes carry (go-xkms#1249): create for the two
@@ -255,6 +271,11 @@ var goldenRPCPermissions = map[string]string{
 	"RotateOTAImageKey":        "keys:rotate",
 	"ExportOTAImagePublicKey":  "keys:get",
 	"SignOTAImage":             "keys:sign",
+	"PairDevice":               "device:pair",
+	"RevokeDevice":             "device:revoke",
+	"ShareDevice":              "device:share",
+	"UnshareDevice":            "device:share",
+	"SyncDevices":              "device:sync",
 	"ListKeyVersions":          "keys:list",
 	"EnableKeyVersion":         "keys:rotate",
 	"DisableKeyVersion":        "keys:rotate",
@@ -298,6 +319,40 @@ var goldenRPCPermissions = map[string]string{
 	"SSHSign":                  "ssh:write",
 }
 
+// disabledRPCs names the wire-contract RPCs this package no longer implements:
+// the proto still declares them with their permission option, but the
+// Service leaves them to the embedded Unimplemented server, so they hold no
+// authorization gate here.
+var disabledRPCs = map[string]struct{}{
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	"IssueAKCertificate": {},
+}
+
+// interceptorOnlyRPCs are the KeystoreService RPCs whose permission is
+// enforced only by the unified server's reflection interceptor from their
+// (qrdb.v1.permission) option: the handler holds no authorize call (health
+// and discovery, the secure-ECDH session RPCs, the WebAuthn ceremony and
+// invitation redemption). go-qrdb refuses to start a module that leaves an
+// RPC unannotated, so each one names its own xkms-owned permission in the
+// keys family (pkg/xkms permissions_keys.go): none shares a permission with
+// another RPC or with a go-qrdb keys:* verb.
+var interceptorOnlyRPCs = map[string]string{
+	"Health":                   "keys:health",
+	"DeriveKeyECDHSecure":      "keys:derive_ecdh_secure",
+	"UseResidentKey":           "keys:use_resident",
+	"DestroyResidentKey":       "keys:destroy_resident",
+	"GenerateEphemeralECDH":    "keys:generate_ephemeral_ecdh",
+	"Algorithms":               "keys:algorithms",
+	"BeginRegistration":        "keys:webauthn_begin_registration",
+	"FinishRegistration":       "keys:webauthn_finish_registration",
+	"BeginAuthentication":      "keys:webauthn_begin_authentication",
+	"FinishAuthentication":     "keys:webauthn_finish_authentication",
+	"GetInvite":                "keys:invite_get",
+	"BeginInviteRegistration":  "keys:invite_begin_registration",
+	"FinishInviteRegistration": "keys:invite_finish_registration",
+	"ActivateInvitePIV":        "keys:invite_activate_piv",
+}
+
 // TestRPCPermissions_MatchWireContract pins the resource:action pair of EVERY
 // authorized RPC against the literal wire contract. The scan reads this
 // package's own source, so a gate that is added, removed, or repointed fails
@@ -307,24 +362,37 @@ func TestRPCPermissions_MatchWireContract(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "scanning this package for authorization gates must succeed")
 
-	require.Len(t, sites, len(goldenRPCPermissions),
+	gated := make(map[string]string, len(goldenRPCPermissions))
+	for method, want := range goldenRPCPermissions {
+		if _, disabled := disabledRPCs[method]; !disabled {
+			gated[method] = want
+		}
+	}
+	for method := range disabledRPCs {
+		_, ok := goldenRPCPermissions[method]
+		require.True(t, ok, "disabled RPC %q has no wire-contract entry", method)
+	}
+
+	require.Len(t, sites, len(gated),
 		"an authorization gate was added to or removed from this package without updating the wire contract")
 
 	found := make(map[string]string, len(sites))
 	for _, site := range sites {
 		_, dup := found[site.Key]
 		require.False(t, dup, "duplicate gate key %q at %s", site.Key, site.Pos)
+		_, disabled := disabledRPCs[site.Key]
+		require.False(t, disabled, "disabled RPC %q holds an authorization gate at %s", site.Key, site.Pos)
 		found[site.Key] = site.Pair()
 	}
 
-	for method, want := range goldenRPCPermissions {
+	for method, want := range gated {
 		got, ok := found[method]
 		require.True(t, ok, "method %q lost its authorization gate", method)
 		assert.Equal(t, want, got, "method %q", method)
 	}
 
 	for method, got := range found {
-		want, ok := goldenRPCPermissions[method]
+		want, ok := gated[method]
 		require.True(t, ok, "method %q gained an authorization gate without a wire-contract entry", method)
 		assert.Equal(t, want, got, "method %q", method)
 	}
@@ -347,28 +415,52 @@ func TestRPCPermissions_NoRawLiterals(t *testing.T) {
 // authorizePermission, not a local pkg/auth resource:action pair, with the
 // wire pairs of the contract unchanged.
 func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
+	assertRPCsNameQRDBPermissions(t, "users", []string{
+		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
+		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
+	})
+}
+
+// TestRPCPermissions_PasswordGatesNameQRDBPermissions requires every
+// password and password-vault RPC to gate through authorizePermission on a
+// go-qrdb qrdbsdk.PermissionPasswords* constant, with its wire pair
+// unchanged.
+func TestRPCPermissions_PasswordGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "passwords:") {
+			rpcs = append(rpcs, rpc)
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	assertRPCsNameQRDBPermissions(t, "passwords", rpcs)
+}
+
+// assertRPCsNameQRDBPermissions scans the package for the authorizePermission
+// seam, whose argument must be a qrdbsdk permission constant, and requires
+// it to gate each named RPC on its wire-contract pair. Any other RPC whose
+// pair is in the family must not escape the seam either.
+func assertRPCsNameQRDBPermissions(t *testing.T, family string, rpcs []string) {
+	t.Helper()
 	seams := []authzscan.Seam{
 		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 	}
 	sites, err := authzscan.Scan(".", seams)
-	require.NoError(t, err, "scanning the user RPCs for go-qrdb permission constants must succeed")
+	require.NoError(t, err, "scanning the %s RPCs for go-qrdb permission constants must succeed", family)
 
 	got := make(map[string]string, len(sites))
 	for _, site := range sites {
-		if strings.HasPrefix(site.Pair(), "users:") {
+		if strings.HasPrefix(site.Pair(), family+":") {
 			got[site.Key] = site.Pair()
 		}
 	}
-	want := make(map[string]string)
-	for _, rpc := range []string{
-		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
-		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
-	} {
+	want := make(map[string]string, len(rpcs))
+	for _, rpc := range rpcs {
 		pair, ok := goldenRPCPermissions[rpc]
 		require.True(t, ok, "wire contract has no entry for %s", rpc)
 		want[rpc] = pair
 	}
-	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
+	assert.Equal(t, want, got, "the %s RPCs must name a qrdbsdk permission constant", family)
 }
 
 // TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions pins the pin:* and
@@ -424,4 +516,45 @@ func TestRPCPermissions_SSHGatesNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the ssh:* RPCs must name a qrdbsdk.PermissionSSH* constant")
+}
+
+// TestRPCPermissions_CertGatesNameQRDBPermissions requires every certs:* RPC
+// (the certificate store and the CA, CA-bundle and TCG RPCs) to gate through
+// authorizePermission on a go-qrdb qrdbsdk.PermissionCerts* constant, with
+// its wire pair unchanged.
+func TestRPCPermissions_CertGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	for rpc, pair := range goldenRPCPermissions {
+		// A disabled RPC keeps its wire-contract row but has no Service
+		// method, so no gate to scan (owner ruling 2026, #3013).
+		if _, disabled := disabledRPCs[rpc]; disabled {
+			continue
+		}
+		if strings.HasPrefix(pair, "certs:") {
+			rpcs = append(rpcs, rpc)
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	assertRPCsNameQRDBPermissions(t, "certs", rpcs)
+}
+
+// TestRPCPermissions_KeyGatesNameQRDBPermissions proves every keys:* RPC
+// (key, version, crypto, FROST, OTA image key, seal store and PKCS#11 state)
+// gates through authorizePermission with a whole permission: a
+// qrdbsdk.PermissionKeys* constant, or xkms.PermissionKeysUpdate for the two
+// keys:update RPCs go-qrdb's registry lacks.
+func TestRPCPermissions_KeyGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	updates := 0
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "keys:") {
+			rpcs = append(rpcs, rpc)
+		}
+		if pair == "keys:update" {
+			updates++
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	require.Equal(t, 2, updates, "the seal store reseal and PKCS#11 state CAS RPCs gate on keys:update")
+	assertRPCsNameQRDBPermissions(t, "keys", rpcs)
 }

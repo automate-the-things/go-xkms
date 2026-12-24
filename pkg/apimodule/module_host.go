@@ -15,6 +15,7 @@ package apimodule
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -82,6 +83,11 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if srv := m.selfREST.Load(); srv != nil {
 		return srv, nil
 	}
+	m.selfBuildMu.Lock()
+	defer m.selfBuildMu.Unlock()
+	if srv := m.selfREST.Load(); srv != nil {
+		return srv, nil
+	}
 
 	x := m.resolve()
 	if x == nil {
@@ -111,6 +117,14 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if m.serviceContext != nil {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
+	hc.CeremonyUserService = m.ceremonyUserService
+	// PIV login's certificate user lookup only (go-xkms#3591).
+	hc.CertUserService = m.certUserService
+	// Tenant passkeys live in the tenant's own store behind its barrier,
+	// resolved through the host's tenant store resolver (WithTenantStores).
+	if m.resolveTenantStores != nil {
+		hc.TenantCredentials = tenantCredentialFactory(m.resolveTenantStores)
+	}
 	if m.webauthnConfig != nil {
 		hc.WebAuthn = rest.WebAuthnConfigFromXKMS(m.webauthnConfig)
 		hc.WebAuthnCredentialStoreDecorator = m.webauthnCredentialStoreDecorator
@@ -120,15 +134,35 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if err != nil {
 		return nil, &HostBuildError{Err: err}
 	}
-	if !m.selfREST.CompareAndSwap(nil, srv) {
-		srv = m.selfREST.Load()
-	}
+	m.selfREST.Store(srv)
 	return srv, nil
 }
 
 // selfBuilds reports whether the module composes its own surfaces from host
 // inputs (no WithRESTServer). A module bound to a host-supplied REST server
 // (xkmsd) serves what that host composed and never composes stores itself.
+// ErrNoTenantStores is returned when a tenant relying party is built while
+// the host's tenant store resolver yields none: its passkeys have no
+// tenant store to live in, so the tenant is not served.
+var ErrNoTenantStores = errors.New("apimodule: host supplies no tenant store resolver")
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own
+// store, resolved through the host's resolver, as xkmsd's
+// tenantCredentialFactory does.
+func tenantCredentialFactory(resolve TenantStoresResolver) func(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	return func(tenantID string) (*qrdbsdk.DAOFactory, error) {
+		stores := resolve()
+		if stores == nil {
+			return nil, ErrNoTenantStores
+		}
+		kv, err := stores.Resolve(context.Background(), tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
+	}
+}
+
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
 // hostStores composes the module's store-backed features from the host's
@@ -150,17 +184,25 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	}
 
 	deps := compose.Deps{
-		Service:             x,
-		PIN:                 m.pinBackend,
-		PlatformSealer:      m.platformSealer,
-		CredentialStrategy:  m.credentialStrategy,
-		CA:                  m.caConfig,
+		Service:            x,
+		PIN:                m.pinBackend,
+		PlatformSealer:     m.platformSealer,
+		CredentialStrategy: m.credentialStrategy,
+		CA:                 m.caConfig,
+		// A host that gave WithCAIssuanceLog gets logged issuance. Any
+		// other takes the internal opt-out, never set from configuration,
+		// and issues without a transparency log entry (#2661); a host that
+		// embeds a go-qrdb node passes WithCAIssuanceLog with a
+		// pkg/ca/tlog.IssuanceLog over its verifiable log.
+		CAIssuanceLog:       m.caIssuanceLog,
+		CAUnloggedIssuance:  m.caIssuanceLog == nil,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),
 		Logger:              slog.Default().With("module", ModuleName),
 	}
 	var client *qrdbsdk.Client
+	var storageErr error
 	if m.resolveQRDBClient != nil {
 		client = m.resolveQRDBClient()
 	}
@@ -183,10 +225,15 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 				rbac = client.RBAC()
 			}
 			x.SetAuthorizer(auth.NewAuthorizer(hostRBAC{RBACClient: rbac, target: m.tenantTarget}))
-			x.SetTenantTargetAuthorizer(m.tenantTarget)
 		case client != nil:
 			x.SetAuthorizer(auth.NewAuthorizer(client.RBAC()))
 		}
+	}
+	// A request naming another tenant is the host's decision on that
+	// tenant whatever decides the caller's own, an authorizer the host
+	// set on the service included.
+	if m.tenantTarget != nil {
+		x.SetTenantTargetAuthorizer(m.tenantTarget)
 	}
 	if client != nil {
 		// The decisions the service enforces are audited on the host
@@ -202,6 +249,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		open, daos, err := m.hostStorage(client, compose.Databases(deps))
 		if err != nil {
 			deps.Logger.Warn("module host storage unavailable", "error", err)
+			storageErr = err
 		}
 		deps.Storage = open
 		deps.DAOs = daos
@@ -227,6 +275,12 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		st = &compose.Stores{Disabled: []error{err}}
 	}
 	st.Wire(x)
+	// A datastore the host configured but could not open is not a
+	// storeless embedding: the key verbs refuse instead of running
+	// outside the policies it holds.
+	if storageErr != nil && st.CryptoPolicies == nil {
+		x.SetCryptoPolicyStoreFailed(storageErr)
+	}
 	m.stores.Store(st)
 	return st
 }

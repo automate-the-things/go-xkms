@@ -260,6 +260,13 @@ through the embedded node's chain, its gRPC, MCP and HTTP/3 surfaces.
 | `adaptive` | removed: first boot provisions the administrator's credential, so there is no anonymous window to bridge (`:1322`) | `*ErrAdaptiveRemoved` (`errors.go:150`) |
 | anything else | — | `*ErrUnknownAuthType` (`errors.go:495`) |
 
+`auth.jwt.public_key_file` names an external issuer's verification key (it
+needs `auth.jwt.issuer` and `auth.jwt.audience`). A token verified with it
+authenticates its subject only: `createJWTAuthenticator` (`server.go`) sets
+`JWTConfig.ExternalIssuer` (`pkg/auth/jwt.go`), so the token's `roles` and
+`role` claims grant no roles; roles come from the go-qrdb role store. Without
+a key file, tokens minted by xkmsd's own issuer keep their roles claim.
+
 With `auth.composite.methods` set, each name goes through a `jwt`/`mtls`
 factory map (`createCompositeAuthenticator`, `server.go:1371`): `jwt` without
 a public key file fails `ErrCompositeJWTRequired`, `mtls` without TLS fails

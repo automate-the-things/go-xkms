@@ -91,6 +91,22 @@ func (e *PermissionListError) Unwrap() error {
 	return e.Err
 }
 
+// NotCallerScopedError is the cause Authorizer.ListPermissions refuses with
+// when its RBAC client's ListOwnPermissions does not answer for the identity
+// bound on the request context. A go-qrdb network transport answers it for
+// the connection's authenticated principal (the service account), so
+// listing through it would show every caller that principal's permissions.
+type NotCallerScopedError struct {
+	// Client is the RBAC client's dynamic type.
+	Client string
+}
+
+// Error returns a human-readable description.
+func (e *NotCallerScopedError) Error() string {
+	return "auth: RBAC client " + e.Client + " does not list the caller's own permissions; " +
+		"only go-qrdb's embedded client answers for the identity on the request context"
+}
+
 // RefreshUserLookupError is returned by QRDBUserResolver when the qrdb user
 // client fails to answer a refresh-time re-check for any reason other than
 // a definite not-found: the store is sealed, unreachable, or otherwise

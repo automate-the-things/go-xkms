@@ -124,6 +124,8 @@ var (
 type mcpExportOnlyProvider struct {
 	mu   sync.Mutex
 	keys map[string]*types.KeyAttributes
+	// exportErr, when set, is what ExportKey returns.
+	exportErr error
 }
 
 func newMCPExportOnlyProvider() *mcpExportOnlyProvider {
@@ -164,6 +166,9 @@ func (p *mcpExportOnlyProvider) RotateKey(context.Context, *types.KeyAttributes)
 func (p *mcpExportOnlyProvider) Close() error { return nil }
 
 func (p *mcpExportOnlyProvider) ExportKey(_ context.Context, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) (*backend.WrappedKeyMaterial, error) {
+	if p.exportErr != nil {
+		return nil, p.exportErr
+	}
 	return &backend.WrappedKeyMaterial{WrappedKey: []byte("exported:" + attrs.CN), Algorithm: algorithm}, nil
 }
 func (p *mcpExportOnlyProvider) ExportKeyTo(_ context.Context, attrs *types.KeyAttributes, dstParams *backend.ImportParameters) (*backend.WrappedKeyMaterial, error) {

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -48,13 +49,24 @@ type keyVersionRESTFixture struct {
 
 func newKeyVersionRESTFixture(t *testing.T) *keyVersionRESTFixture {
 	t.Helper()
+	return newKeyVersionRESTFixtureWith(t)
+}
+
+// newKeyVersionRESTFixtureWith is newKeyVersionRESTFixture with a software
+// backend registered under each of more besides the default "software".
+func newKeyVersionRESTFixtureWith(t *testing.T, more ...string) *keyVersionRESTFixture {
+	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
-	be, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
-	require.NoError(t, err)
-	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
-	require.NoError(t, err)
-	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": ks}, DefaultBackend: "software"}))
+	backends := make(map[string]xkms.Backend, 1+len(more))
+	for _, name := range append([]string{"software"}, more...) {
+		be, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+		require.NoError(t, err)
+		ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
+		require.NoError(t, err)
+		backends[name] = ks
+	}
+	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{Backends: backends, DefaultBackend: "software"}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)
@@ -74,7 +86,7 @@ func newKeyVersionRESTFixture(t *testing.T) *keyVersionRESTFixture {
 		})
 	})
 	for _, spec := range Routes() {
-		if spec.Resource == auth.ResourceKeys && strings.HasPrefix(spec.Pattern, "/api/v1/keys") {
+		if spec.Resource == "keys" && strings.HasPrefix(spec.Pattern, "/api/v1/keys") {
 			f.router.Method(spec.Method, spec.Pattern, spec.Handler(server))
 		}
 	}
@@ -166,6 +178,33 @@ func TestKeyVersionREST_ClientMeetsServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, scope.Results, 1)
 	assert.Equal(t, uint32(3), scope.Results[0].KeyVersion)
+}
+
+// TestKeyVersionREST_KeySetOfANonDefaultBackend proves signing.KeySet over
+// wire.KeyVersionClient -- the REST and QUIC client -- names the signing
+// key's backend: the same key name in the default backend is a different
+// key, and the set is the named backend's.
+func TestKeyVersionREST_KeySetOfANonDefaultBackend(t *testing.T) {
+	f := newKeyVersionRESTFixtureWith(t, "second")
+	ctx := context.Background()
+	c := wire.KeyVersionClient{Do: f.do}
+	f.generate("k", "ecdsa")
+	w := f.serve(http.MethodPost, "/api/v1/keys", `{"key_id":"k","backend":"second","key_type":"signing","algorithm":"ed25519"}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	set, err := signing.KeySet(ctx, c, "second", "k")
+	require.NoError(t, err, "a key set over REST carries the backend the route requires")
+	require.Len(t, set.Keys, 1)
+	assert.Equal(t, "EdDSA", set.Keys[0].Algorithm, "the set is the named backend's key")
+	assert.Equal(t, "k/1", set.Keys[0].KeyID)
+
+	set, err = signing.KeySet(ctx, c, "software", "k")
+	require.NoError(t, err)
+	require.Len(t, set.Keys, 1)
+	assert.Equal(t, "ES256", set.Keys[0].Algorithm, "the default backend's same-named key is another key")
+
+	_, err = signing.KeySet(ctx, c, "", "k")
+	assert.ErrorIs(t, err, signing.ErrBackendRequired)
 }
 
 // TestKeyVersionREST_CryptoCarriesKeyVersion proves the sign, verify,

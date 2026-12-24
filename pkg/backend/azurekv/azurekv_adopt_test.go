@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build azurekv
+
+package azurekv
+
+import (
+	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/x509"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+var _ types.KeyAdopter = (*Backend)(nil)
+
+// newAdoptBackend builds a backend over client with a fresh, empty metadata
+// store, as a process sees it after its storage was wiped.
+func newAdoptBackend(t *testing.T, client KeyVaultClient) *Backend {
+	t.Helper()
+	b, err := NewBackendWithClient(&Config{
+		VaultURL:    "https://test-vault.vault.azure.net/",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, client)
+	require.NoError(t, err)
+	return b
+}
+
+func adoptRSAAttrs(cn string) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:            cn,
+		KeyType:       backend.KEY_TYPE_SIGNING,
+		StoreType:     backend.STORE_AZUREKV,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+		Custody:       types.KeyCustodyModeExternal,
+	}
+}
+
+// TestAdoptKey_AfterMetadataLoss checks that a Key Vault key whose metadata
+// record was lost is taken back by AdoptKey, keeps its public key, and that
+// no second key is created.
+func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockKeyVaultClient()
+	attrs := adoptRSAAttrs("adopt-ca")
+
+	first := newAdoptBackend(t, client)
+	_, err := first.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	before, err := first.Signer(ctx, attrs)
+	require.NoError(t, err)
+
+	wiped := newAdoptBackend(t, client)
+	_, err = wiped.GetKey(ctx, attrs)
+	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "got %v", err)
+
+	require.NoError(t, wiped.AdoptKey(ctx, attrs))
+	_, err = wiped.GetKey(ctx, attrs)
+	require.NoError(t, err)
+
+	after, err := wiped.Signer(ctx, attrs)
+	require.NoError(t, err)
+	pub, ok := after.Public().(interface{ Equal(x crypto.PublicKey) bool })
+	require.True(t, ok)
+	require.True(t, pub.Equal(before.Public()), "adopted key has another public key")
+	require.Equal(t, 1, client.CreateKeyCallCount(attrs.CN), "AdoptKey must not create a key")
+}
+
+// TestAdoptKey_WrongAlgorithmRefused checks that a remote key of another
+// algorithm or size is refused and no record is written.
+func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockKeyVaultClient()
+	attrs := adoptRSAAttrs("adopt-mismatch")
+	_, err := newAdoptBackend(t, client).GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+
+	ecdsaAttrs := adoptRSAAttrs(attrs.CN)
+	ecdsaAttrs.KeyAlgorithm = x509.ECDSA
+	ecdsaAttrs.RSAAttributes = nil
+	ecdsaAttrs.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P256()}
+
+	bigger := adoptRSAAttrs(attrs.CN)
+	bigger.RSAAttributes = &types.RSAAttributes{KeySize: 3072}
+
+	for name, want := range map[string]*types.KeyAttributes{"ecdsa": ecdsaAttrs, "rsa-3072": bigger} {
+		t.Run(name, func(t *testing.T) {
+			b := newAdoptBackend(t, client)
+			err := b.AdoptKey(ctx, want)
+			require.True(t, errors.Is(err, ErrAdoptedKeyMismatch), "got %v", err)
+			_, err = b.GetKey(ctx, want)
+			require.True(t, errors.Is(err, backend.ErrKeyNotFound), "a refused key must leave no record, got %v", err)
+		})
+	}
+}
+
+// TestAdoptKey_DisabledKeyRefused checks that a Key Vault key an operator
+// disabled is not adopted and leaves no record: a CA must not take back a
+// key that was switched off.
+func TestAdoptKey_DisabledKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockKeyVaultClient()
+	attrs := adoptRSAAttrs("adopt-disabled")
+	_, err := newAdoptBackend(t, client).GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	require.True(t, client.SetKeyEnabled(attrs.CN, false))
+
+	b := newAdoptBackend(t, client)
+	err = b.AdoptKey(ctx, attrs)
+	require.True(t, errors.Is(err, ErrAdoptedKeyMismatch), "got %v", err)
+	_, err = b.GetKey(ctx, attrs)
+	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "a refused key must leave no record, got %v", err)
+	require.Equal(t, 1, client.CreateKeyCallCount(attrs.CN), "AdoptKey must not create a key")
+
+	require.True(t, client.SetKeyEnabled(attrs.CN, true))
+	require.NoError(t, b.AdoptKey(ctx, attrs), "the key is adopted once it is enabled again")
+}
+
+// TestAdoptKey_NoRemoteKey checks that AdoptKey reports ErrKeyNotFound when
+// Key Vault has no key under the name, so the caller may generate one.
+func TestAdoptKey_NoRemoteKey(t *testing.T) {
+	client := NewMockKeyVaultClient()
+	client.SetGetError(&azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "KeyNotFound"})
+	err := newAdoptBackend(t, client).AdoptKey(context.Background(), adoptRSAAttrs("adopt-none"))
+	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "got %v", err)
+}

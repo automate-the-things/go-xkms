@@ -58,6 +58,30 @@ var (
 	// tenant whose TPM mode is none.
 	ErrTPMModeNone = errors.New("tpmpolicy: the tenant's TPM mode is none")
 
+	// ErrStateKeyUnbound is returned when a named vTPM instance's sealed
+	// state key is whole but its policy binding is gone. State may be
+	// encrypted under the key, so it is never replaced: the binding must be
+	// restored.
+	ErrStateKeyUnbound = errors.New("tpmpolicy: the vTPM state key's policy binding is missing")
+
+	// ErrStateKeyPolicyMismatch is returned when a named vTPM instance's
+	// sealed state key is not bound to the system scope's vtpm-state policy:
+	// its policy binding or its public authPolicy names another policy, or
+	// the object can be used without one. Such an object is neither adopted
+	// nor unsealed as the instance's key.
+	ErrStateKeyPolicyMismatch = errors.New("tpmpolicy: the vTPM state key is not bound to the vtpm-state policy")
+
+	// ErrStateKeyIncomplete is returned when some, but not all, of a named
+	// vTPM instance's sealed state key blobs exist. The missing part may be
+	// a read or restore failure, not a write that never finished, so the key
+	// is never replaced: its blobs must be restored, or removed by hand
+	// once no state is encrypted under it.
+	ErrStateKeyIncomplete = errors.New("tpmpolicy: the vTPM state key's sealed blobs are incomplete")
+
+	// ErrReservedScope is returned for a tenant scope name reserved for a
+	// named vTPM instance's state key.
+	ErrReservedScope = errors.New("tpmpolicy: the scope name is reserved for a named vTPM instance")
+
 	// ErrVTPMUnavailable is returned when a tenant needs a vTPM and the
 	// service was configured without one.
 	ErrVTPMUnavailable = errors.New("tpmpolicy: vTPM mode is not available on this node")
@@ -123,6 +147,11 @@ var (
 	// ErrNoPCRCondition is returned (in an InvalidBranchError) for a
 	// reference-value update of a branch without a pcr condition.
 	ErrNoPCRCondition = errors.New("tpmpolicy: the branch has no pcr condition to update")
+
+	// ErrPCRConditionNeedsReference is returned (in an InvalidBranchError)
+	// for a re-approval of a policy with a pcr condition: its PCR values
+	// change only through a signed reference-value update of that branch.
+	ErrPCRConditionNeedsReference = errors.New("tpmpolicy: the branch has a pcr condition, which only a signed reference-value update re-approves")
 )
 
 // InvalidTenantError reports a tenant ID that cannot name a scope.

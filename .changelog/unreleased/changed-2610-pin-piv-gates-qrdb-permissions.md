@@ -1,1 +1,0 @@
-- **PIN and PIV gates name go-qrdb permissions (#2610)** — the REST, gRPC and MCP `pin:*` and `piv:*` gates name go-qrdb's own `PermissionPIN*`/`PermissionPIV*` constants, and `pkg/auth` no longer declares a `pin` or `piv` resource; the permissions they require are unchanged.

@@ -17,15 +17,11 @@
 // cactl_transport_matrix_test.go after go-xkms#949's port to xkmsctl.
 //
 // That file iterated every case (status, stats, tenant/EAB lifecycle,
-// certificate/account listing, output formats, error handling) across five
-// transports: REST, gRPC, QUIC, MCP, and Unix. xkmsd serves none of the
-// latter four for the ACME admin plane (docs/acme-issuance/api.md,
-// "Transport adapters"); wiring them is tracked in go-xkms#743,
-// at which point a real transport matrix belongs back here. Until then a
-// "matrix" of one transport is just the REST suite, so this file keeps only
-// the assertions cli_test.go does not already cover — the filtered-list and
-// validation cases — rather than a one-entry loop that adds nothing over a
-// second call to the same helpers.
+// certificate/account listing, output formats, error handling) across
+// transports. The matrix now lives in forEachACMETransport (harness.go),
+// which runs cli_test.go, account_test.go and the filtered-list case below
+// once per XKMSCTL_ACME_TRANSPORTS entry, so this file keeps only the
+// assertions cli_test.go does not already cover.
 package acmeadmin
 
 import (
@@ -35,20 +31,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestXkmsctlCertListFiltered tests "xkmsctl acme cert list --status".
+// TestXkmsctlCertListFiltered tests "xkmsctl acme cert list --status": each
+// filtered list must hold only certificates of that status, and exactly the
+// ones the unfiltered list carries with it, so a transport that drops the
+// filter fails as soon as the store holds any certificate. An empty store
+// skips rather than passing on an empty list either way.
 func TestXkmsctlCertListFiltered(t *testing.T) {
 	cfg := newXkmsctlConfig()
 	if err := findXkmsctlBinary(cfg); err != nil {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
-	for _, status := range []string{"valid", "revoked"} {
-		t.Run(status, func(t *testing.T) {
-			output, err := runAcme(cfg, "cert", "list", "--status", status, "-o", "json")
-			require.NoError(t, err, "cert list --status %s should succeed", status)
-			assert.NotEmpty(t, output, "cert list --status %s should return output", status)
-		})
+	forEachACMETransport(t, cfg, func(t *testing.T, cfg *xkmsctlConfig) {
+		all := listCertsFiltered(t, cfg, "")
+		if all.total() == 0 {
+			t.Skip("the store holds no certificates, so a status filter has nothing to exclude")
+		}
+		onePage := len(all.Certificates) == all.total()
+
+		for _, status := range []string{"valid", "revoked"} {
+			t.Run(status, func(t *testing.T) {
+				got := listCertsFiltered(t, cfg, status)
+				for _, c := range got.Certificates {
+					assert.Equal(t, status, c.Status,
+						"cert list --status %s returned certificate %s", status, c.SerialNumber)
+				}
+
+				want, others := 0, 0
+				for _, c := range all.Certificates {
+					if c.Status == status {
+						want++
+					} else {
+						others++
+					}
+				}
+				if onePage {
+					assert.Equal(t, want, got.total(),
+						"cert list --status %s total should count only %s certificates", status, status)
+					assert.Len(t, got.Certificates, want,
+						"cert list --status %s should list exactly the %s certificates", status, status)
+				}
+				if others > 0 {
+					assert.Less(t, got.total(), all.total(),
+						"cert list --status %s should exclude certificates of other statuses", status)
+				}
+			})
+		}
+	})
+}
+
+// certListPage is the JSON shape of "xkmsctl acme cert list -o json".
+type certListPage struct {
+	Certificates []struct {
+		SerialNumber string `json:"serial_number"`
+		Status       string `json:"status"`
+	} `json:"certificates"`
+	Pagination struct {
+		Total int `json:"total"`
+	} `json:"pagination"`
+}
+
+// total is the pagination total, or the number listed when a transport
+// reports no pagination.
+func (p certListPage) total() int {
+	if p.Pagination.Total > len(p.Certificates) {
+		return p.Pagination.Total
 	}
+	return len(p.Certificates)
+}
+
+// listCertsFiltered lists up to 100 certificates, filtered by status unless
+// status is empty.
+func listCertsFiltered(t *testing.T, cfg *xkmsctlConfig, status string) certListPage {
+	t.Helper()
+	args := []string{"cert", "list", "--per-page", "100", "-o", "json"}
+	if status != "" {
+		args = append(args, "--status", status)
+	}
+	output, err := runAcme(cfg, args...)
+	require.NoError(t, err, "cert list %v should succeed", args)
+
+	var page certListPage
+	parseJSON(t, output, &page)
+	return page
 }
 
 // TestXkmsctlTenantCreateMissingName tests that "xkmsctl tenant create"
@@ -59,7 +124,8 @@ func TestXkmsctlTenantCreateMissingName(t *testing.T) {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
-	xerr := requireFail(t, cfg, "tenant", "create", "--id", "missing-name-test")
+	// The first admin is named, so the name is the only thing missing.
+	xerr := requireFail(t, cfg, "tenant", append([]string{"create", "--id", "missing-name-test"}, firstAdminArgs(t)...)...)
 	assert.True(t, len(xerr.Stderr) > 0 || len(xerr.Stdout) > 0,
 		"should have error output for missing tenant name")
 }

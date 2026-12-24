@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // versionConflicts are the shapes a key-version conflict reaches a
@@ -51,5 +53,19 @@ func TestMapKeyOpError_KeyVersionConflict(t *testing.T) {
 				t.Errorf("message %q lost the retry guidance", st.Message())
 			}
 		})
+	}
+}
+
+// TestMapKeyOpError_KeyPolicyConflict proves a policy record that kept
+// changing under a use reports FailedPrecondition with retry guidance, not
+// Internal.
+func TestMapKeyOpError_KeyPolicyConflict(t *testing.T) {
+	err := fmt.Errorf("encrypt: %w", &xkms.KeyPolicyConflictError{KeyID: "k", Backend: "software"})
+	st := status.Convert(mapKeyOpError(context.Background(), nil, err))
+	if st.Code() != codes.FailedPrecondition {
+		t.Errorf("code = %v, want FailedPrecondition", st.Code())
+	}
+	if !strings.Contains(st.Message(), "retry") {
+		t.Errorf("message %q lost the retry guidance", st.Message())
 	}
 }

@@ -35,6 +35,17 @@ type VerifyOptions struct {
 	// chain is self-consistent whoever generated it.
 	TrustedRoots *x509.CertPool
 
+	// LeafSignerKey, when set, is the key the caller holds for the leaf's
+	// issuer: the provisioned DeviceID key of device-attest-01's raw-key
+	// path, which anchors that path in place of TrustedRoots. Verify checks
+	// that the leaf is signed by it with ECDSA and SHA-256 and refuses the
+	// chain with ErrChainVerificationFailed otherwise. A leaf so verified
+	// anchors a version-2 claims set; the root type still reads unreported,
+	// because no root vouched for the chain's DiceTcbInfo. Nil checks
+	// nothing, and an unanchored version-2 set stays
+	// ErrClaimsSetV2Unanchored.
+	LeafSignerKey *ecdsa.PublicKey
+
 	// ExpectedNonce is the challenge this verifier issued. It is required:
 	// a DICE device has no clock, so a nonce is the only thing that can
 	// distinguish a live answer from a replayed recording.
@@ -55,7 +66,9 @@ type VerifyOptions struct {
 	// (273) must be the application evidence shape (ApplicationEvidence)
 	// and carry exactly these bytes, or Verify refuses the chain with
 	// ErrApplicationEvidenceMismatch. Nil leaves the claim unchecked; any
-	// length other than 32 is ErrInvalidApplicationReference.
+	// length other than 32 is ErrInvalidApplicationReference. A
+	// trusted-firmware claims set is refused when it is set: that profile is
+	// appraised with AppraiseModelLayers, never an application reference.
 	ApplicationReference []byte
 
 	// RequireMeasurement demands that the leaf's DiceTcbInfo carry at least
@@ -117,6 +130,29 @@ type VerifyOptions struct {
 	// This is the verifier's clock and is used for nothing but certificate
 	// expiry. No value the device supplies is ever compared against it.
 	CurrentTime time.Time
+
+	// SecurityEventRecord is the device's encoded security-event record, an
+	// optional input that travels beside the evidence rather than in the
+	// certificate. When it is set and the leaf carries a version-2 claims
+	// set, the record is checked against the set's Detached Submodule Digest
+	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
+	// digest's shape is checked.
+	SecurityEventRecord []byte
+
+	// LayerReferences, when set, are the references of the model the
+	// caller registered the device as. Verify then requires a
+	// trusted-firmware claims set and appraises its layers against them
+	// with AppraiseModelLayers, refusing any other set with
+	// ErrLayerReferenceNotFound and a layer that differs with
+	// ErrLayerMismatch. With nil, a trusted-firmware claims set is refused
+	// with ErrLayerReferenceNotFound: it is never returned unappraised.
+	//
+	// Migration: before the references were scoped to a model this field
+	// was []refvalue.SoftwareTag. A caller wraps each tag in a
+	// LayerReference naming the oemid and hwmodel of the model the device is
+	// registered as (the SDK's DICELayerReference and DICEOEMID); the
+	// device's own claims never choose the model it is appraised against.
+	LayerReferences []LayerReference
 }
 
 // Evidence is what a verified DICE chain established.
@@ -146,6 +182,16 @@ type Evidence struct {
 	// certificates on the verified path declares it (RootTypeFromPaths), or
 	// RootTypeUnreported when they declare none or the chain was not anchored.
 	RootType RootType
+
+	// ClaimsV2 is what a version-2 claims set states beyond version 1, its
+	// eat_profile and its verified submodules (VerifyClaimsSetV2), or nil
+	// when the leaf carried a version-1 set.
+	ClaimsV2 *ClaimsSetV2
+
+	// ClaimsTrustedFirmware is what a trusted-firmware claims set states
+	// (VerifyClaimsSetTrustedFirmware), or nil when the leaf carried a
+	// version-1 or version-2 set.
+	ClaimsTrustedFirmware *ClaimsSetTrustedFirmware
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -163,6 +209,16 @@ type Evidence struct {
 //  3. The leaf carries a readable DiceTcbInfo.
 //  4. The device echoed the verifier's nonce in the eat_nonce claim of its
 //     tcg-dice-UCCS-evidence extension.
+//     4a. A claims set that carries eat_profile (265) or submods (266) is a
+//     version-2 set. It is read only from a chain anchored to TrustedRoots,
+//     or from a leaf signed by LeafSignerKey (ErrClaimsSetV2Unanchored
+//     otherwise), and its profile and submodules
+//     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
+//     4b. A set whose eat_profile is an OID is read by its profile's rules
+//     instead (ClaimsSetProfile): the trusted-firmware OID by
+//     VerifyClaimsSetTrustedFirmware, its layers returned in
+//     Evidence.ClaimsTrustedFirmware for the caller to appraise with
+//     AppraiseModelLayers; any other OID is ErrUnknownEatProfile.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
 //     software vendorInfo -- on any certificate of the verified path.
@@ -217,6 +273,14 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 			return nil, err
 		}
 	}
+	// The caller's own anchor, a key it holds for the leaf's issuer.
+	signerVerified := false
+	if opts.LeafSignerKey != nil {
+		if err := VerifyLeafSignature(leaf, opts.LeafSignerKey); err != nil {
+			return nil, err
+		}
+		signerVerified = true
+	}
 
 	// TcbInfo is OPTIONAL, per section 6.1.4. A certificate carrying only a
 	// UCCS evidence extension is conforming, and this used to refuse it -- so
@@ -247,8 +311,37 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	if err != nil {
 		return nil, err
 	}
+	var claimsV2 *ClaimsSetV2
+	var claimsTFW *ClaimsSetTrustedFirmware
+	if IsClaimsSetV2(claims) {
+		// The profile and submodules mean something only once the leaf
+		// that carries them descends from a root the operator configured,
+		// or is signed by the key the caller holds for its issuer.
+		if paths == nil && !signerVerified {
+			return nil, ErrClaimsSetV2Unanchored
+		}
+		// A trusted-firmware claims set's whole-map encoding was held by
+		// ParseClaimsSet, which every reader of the set goes through.
+		claimsV2, claimsTFW, err = verifyProfileClaims(leaf, claims, opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.LayerReferences != nil {
+		if claimsTFW == nil {
+			return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "layer references are given and the claims set carries no trusted-firmware layers"}
+		}
+		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
+			return nil, err
+		}
+	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err
+	}
+	// A trusted-firmware set is always appraised: with no references it is
+	// refused, never returned unappraised.
+	if claimsTFW != nil && opts.LayerReferences == nil {
+		return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "the claims set carries trusted-firmware layers and no layer references are given"}
 	}
 
 	flags := OperationalFlags{}
@@ -273,7 +366,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the
@@ -282,12 +375,21 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 // length other than 32 is ErrInvalidApplicationReference. It reads claims
 // only, so a caller re-checking a leaf Verify already accepted (a registry
 // re-query at finalization) need not verify the chain again.
+//
+// A claims set whose eat_profile is an OID (the trusted-firmware profile)
+// is refused against any reference: it is appraised against the layer
+// references of the model the device is registered as (AppraiseModelLayers),
+// and a reference that names no model would accept the model and layers the
+// device states for itself.
 func VerifyApplicationReference(claims *ClaimsSet, reference []byte) error {
 	if reference == nil {
 		return nil
 	}
 	if len(reference) != sha256.Size {
 		return ErrInvalidApplicationReference
+	}
+	if claims != nil && isOIDProfile(claims) {
+		return &errs.Detail{Err: ErrApplicationEvidenceMismatch, Detail: "a trusted-firmware claims set is appraised against its model's layer references, not an application reference"}
 	}
 	var measurements []byte
 	if claims != nil {
@@ -372,6 +474,35 @@ func verifyDeviceSignature(cert *x509.Certificate) error {
 		return &errs.Detail{
 			Err:    ErrUnsupportedSignatureAlgorithm,
 			Detail: "certificate " + describeSubject(cert) + " is signed with " + cert.SignatureAlgorithm.String(),
+		}
+	}
+	return nil
+}
+
+// VerifyLeafSignature checks that leaf is signed by key with ECDSA and
+// SHA-256, the one algorithm a device-resident issuer performs. It is the
+// check Verify runs for VerifyOptions.LeafSignerKey, exported so a caller
+// that holds the issuer's key (the device-attest-01 raw-key path) refuses
+// with its own error from the same implementation. A refusal wraps
+// ErrChainVerificationFailed.
+func VerifyLeafSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
+	if leaf == nil {
+		return ErrNilCertificate
+	}
+	if key == nil {
+		return &errs.Detail{Err: ErrChainVerificationFailed, Detail: "no signer key to verify " + describeSubject(leaf) + " against"}
+	}
+	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+		return &errs.Detail{
+			Err:    ErrChainVerificationFailed,
+			Detail: "certificate " + describeSubject(leaf) + " is signed with " + leaf.SignatureAlgorithm.String() + ", not ECDSA with SHA-256",
+		}
+	}
+	digest := sha256.Sum256(leaf.RawTBSCertificate)
+	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
+		return &errs.Detail{
+			Err:    ErrChainVerificationFailed,
+			Detail: "certificate " + describeSubject(leaf) + " is not signed by the signer key",
 		}
 	}
 	return nil

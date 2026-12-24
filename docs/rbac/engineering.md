@@ -124,56 +124,103 @@ The full contract is in
 
 ### `pkg/auth/rolemembership.go` — role membership
 
-var ErrRoleClientRequired error
+var ErrRoleNotResolved error
 
 type RoleResolutionError struct {
 	TenantID string
 	Role     string
 	Err      error
 
-func HoldsSystemRole(ctx context.Context, roles qrdbtransport.RoleClient, identity *Identity, roleName string) (bool, error)
+func NewRoleNameResolver(roles qrdbtransport.RoleClient) qrdbsdk.RoleNameResolver
 
-`HoldsSystemRole` (`pkg/auth/rolemembership.go:71`) reports whether the
-identity holds the named qrdb system role of **its own** tenant. It resolves
-the name to the identifier the role is persisted under with
-`qrdbsdk.ResolveSystemRoleID` over the node's role store (`:88`). Then it
-matches that identifier against `identity.Roles`. A role name on the
-identity matches nothing. An empty `TenantID` resolves in the system tenant.
+Role membership is go-qrdb's decision: `qrdbsdk.HoldsSystemRole(ctx, svc,
+tenantID, roleIDs, roleName)` reports whether the role identifiers hold the
+named qrdb system role of the tenant. It resolves the name to the identifier
+the role is persisted under through `svc` and matches identifiers, never
+names, so a role name on the identity matches nothing. An empty tenant is the
+system tenant, empty role identifiers and an unknown role are not a member,
+and a nil `svc` is `*qrdbsdk.RoleResolverRequiredError`.
 
-A nil or roleless identity is not a member. A nil role client returns
-`ErrRoleClientRequired` (`:29`). A store failure, including a store that
-returns neither a role nor an error, returns `*RoleResolutionError` (`:35`).
-Both mean membership is unknown, and the caller must fail closed.
+go-xkms keeps only the name lookup. `NewRoleNameResolver`
+(`pkg/auth/rolemembership.go:62`) adapts the node's role client to
+`qrdbsdk.RoleNameResolver`. Its `GetRoleByName` (`:81`) runs the lookup
+under the tenant being asked about, returns `*qrdbsdk.RoleNotFoundError`
+unchanged (not a member), and answers any other store failure, and a store
+that returns no role or a role with no identifier (`ErrRoleNotResolved`,
+`:27`), with `*RoleResolutionError` (`:34`). A nil role client yields a nil
+resolver, so go-qrdb answers `*qrdbsdk.RoleResolverRequiredError`. Both
+errors mean membership is unknown, and the caller must fail closed.
 
-Use it only where the decision is role membership. The one such call site is
-the shared-password administrator override,
-`XKMSService.checkSharedPasswordOwnership`
-(`pkg/xkms/servicer_password.go:128`). It admits the owner, or a member of
-`sharedPasswordAdministratorRoles` (Admin, SO; `:113`), and refuses everyone
-else with `staticpw.ErrNotOwner`, including every caller when no role
-client is wired. Every other decision is a resource:action through
-`Authorizer`.
+Use it only where the decision is role membership. go-xkms has no such call
+site today: the shared-password administrator override, the one decision
+that was membership, is the permission `passwords:administer_shared`,
+decided through `Authorizer` (`XKMSService.checkSharedPasswordOwnership`,
+`pkg/xkms/servicer_password.go:123`; #2681). Every decision is a
+resource:action through `Authorizer`.
 
-### `pkg/auth/permissions.go` — the vocabulary
+### `pkg/auth/permissions.go` — the xkms-owned vocabulary
 
-The full resource and action list, verbatim from the constants (this file is
-"the ONLY authorization vocabulary in the xkms process" — doc comment):
+go-qrdb owns the keys, certs, users, roles, passwords, ssh, pin, piv,
+audit, admin status, ACME (`acme_accounts`, `acme_orders`, `acme_eab`) and
+CA administration permissions: every gate on those families names the
+go-qrdb SDK constant (`qrdbsdk.PermissionKeys*`, `PermissionCerts*`,
+`PermissionUsers*`, `PermissionRoles*`, `PermissionPasswords*`,
+`PermissionSSH*`, `PermissionPIN*`, `PermissionPIV*`, `PermissionAuditRead`,
+`PermissionAdminStatus`, `PermissionACMEAccounts*`, `PermissionACMEOrders*`,
+`PermissionACMEEAB*`, `PermissionCA*`), so those names are go-qrdb's own and
+`authzscan.Permissions` lists the constants a gate may name.
 
-**Resources:** `keys`, `certs`, `backends`, `users`, `roles`, `tenants`,
-`audit`, `admin`, `seal`, `barrier`, `piv`, `ssh`, `passwords`, `pin`,
-`tenant_barrier`, `ceremony`, `credentials`, `bootstrap`, `acme_accounts`,
-`acme_orders`, `acme_eab`, `ca`.
+The pairs go-qrdb's registry lacks are xkms module registrations
+(pkg/apimodule), each declared once as a whole permission by the package
+that checks it: `xkms.PermissionKeysUpdate` (`keys:update`,
+`pkg/xkms/permissions_keys.go`: the seal store reseal, PKCS#11 state
+compare-and-swap and platform secret reseal gates),
+`xkms.PermissionCertsIssueService` (`certs:issue_service`,
+`pkg/xkms/servicer_ca_spiffe.go`), `xkms.PermissionPasswordsAdministerShared`
+(`passwords:administer_shared`, `pkg/xkms/servicer_password.go`) and
+`sshtenancy.PermissionService` (`ssh:service`, `pkg/ssh/tenancy`).
 
-**Actions:** `sign`, `verify`, `encrypt`, `decrypt`, `create`, `rotate`,
-`delete`, `list`, `get`, `import`, `export`, `wrap`, `unwrap`, `derive`,
-`generate`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
-`write`, `use`, `disable`, `status`,
-`capabilities`, `bootstrap`, `seal`, `unseal`, `rekey`, `rotate_root_key`,
-`generate_recovery`, `recover_with_keys`, `initialize_shamir`,
-`unseal-share`, `enable_encryption`, `init`, `claim_cert`,
-`claim_share_begin`, `claim_share_complete`, `sign_csr`,
-`enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `lock`,
-`unlock`.
+`pkg/auth/permissions.go` keeps local `Resource*`/`Action*` constants for
+the resources below, verbatim from the constants.
+
+**Retained resource constants go-qrdb's registry also names:**
+`acme_accounts`, `acme_eab`, `acme_orders`, `admin`, `audit`, `backends`,
+`backup`, `ca`, `ceremony`, `credentials`, `device`, `seal`,
+`tenant_barrier`, `tenants`, `trust`.
+
+**Resource constants go-qrdb's registry does not name:**
+`acme_device_configurations`, `acme_endorsements`,
+`attestation_endorsements`, `attestation_reference_values`,
+`attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
+`crypto_policy`, `oidc_credentials`, `peer_attestation`, `tpm_policy`,
+`trust_roots`.
+
+A local constant is not a claim to the permission's scope. go-qrdb declares
+the scopes of the permissions it registers, and a module registration that
+declares one again overwrites go-qrdb's decision. xkms declares only the
+scopes it owns: `selfScopedPermissions` and `crossScopedPermissions` in
+`pkg/apimodule/module_scopes.go`, which `TestModuleDeclaresOnlyItsOwnScopes`
+keeps to names go-qrdb does not declare.
+
+The ACME and CA administration permissions are go-qrdb's:
+`qrdbsdk.PermissionACMEAccounts*` (`acme_accounts:list`, `:read`,
+`:disable`), `qrdbsdk.PermissionACMEOrders*` (`acme_orders:list`, `:read`),
+`qrdbsdk.PermissionACMEEAB*` (`acme_eab:list`, `:read`, `:create`,
+`:delete`) and `qrdbsdk.PermissionCA*` (`ca:create`, `:list`, `:read`,
+`:update`), and the routes and RPCs gate on those. `pkg/auth` still exports
+`ResourceACMEAccounts`, `ResourceACMEOrders`, `ResourceACMEEAB`, `ResourceCA`,
+`ResourceAudit`, `ActionDisable` and `ActionStatus` for callers outside the
+gates; no gate names them (`TestVocabulary_KeepsTheExportsOutsideTheRow`).
+
+**Actions:** `sign`, `verify`, `create`, `rotate`, `delete`, `list`, `get`,
+`import`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
+`set_tpm_mode`, `publish_dane`, `auto_import_aia`, `pair`, `share`, `sync`,
+`token`, `bind`, `capabilities`, `bootstrap`, `seal`, `unseal`,
+`rekey`, `rotate_root_key`, `generate_recovery`, `recover_with_keys`,
+`initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
+`claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,
+`enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `challenge`,
+`restore`.
 
 There is no cross-tenant audit action: go-qrdb v0.28 removed
 `audit:read:cross`, and `TestAudit_NoCrossTenantRead`
@@ -285,10 +332,13 @@ specific permission before assuming a non-Admin role holds it.
 
 ## Invariants
 
-- **xkms registers no parallel resource/action vocabulary.** Every constant
-  in `pkg/auth/permissions.go` mirrors a name qrdb's canonical registry
-  already uses, or (for the handful xkms alone owns) is registered into that
-  same registry — never checked against a separate local table.
+- **xkms registers no parallel resource/action vocabulary.** A gate on a
+  family go-qrdb owns names the go-qrdb SDK constant
+  (`qrdbsdk.Permission*`); the handful of pairs go-qrdb's registry lacks
+  (`keys:update`, `certs:issue_service`, `passwords:administer_shared`,
+  `ssh:service`) and the xkms-only resources in `pkg/auth/permissions.go`
+  are registered into that same registry as module registrations — never
+  checked against a separate local table.
 - **Scope declaration order matters and is enforced in code.** Permissions,
   then scopes, then grants — reversing it breaks token issuance for any
   identity holding a not-yet-scoped permission.
@@ -296,8 +346,9 @@ specific permission before assuming a non-Admin role holds it.
   `init()`.** Re-declaring a name qrdb already scopes would silently
   override an upstream decision; `pkg/apimodule/module_scopes_test.go`
   (`TestModuleDeclaresOnlyItsOwnScopes`) is the build gate against that.
-- **A route/RPC/tool's resource and action must be `pkg/auth` constants,
-  never string literals**, on every transport — enforced by
+- **A route/RPC/tool's permission must be a go-qrdb SDK constant, an
+  xkms-owned whole permission (`xkms.Permission*`) or a pair of `pkg/auth`
+  constants, never string literals**, on every transport — enforced by
   `internal/authzscan`, which scans gRPC's, REST's, and `pkg/acme/admin`'s
   call sites (`authzscan.Scan`) and the `handle(...)` registrations in MCP's
   `rpcMethods` table directly (`authzscan.ScanMap`). REST's `routes.go` briefly carried three
@@ -385,7 +436,8 @@ specific permission before assuming a non-Admin role holds it.
   matches a real grant and does match an unverified token claim
   (go-xkms#1074). `Identity.HasRole` is go-qrdb's and does exactly that, so
   the `forbidigo` rule at `.golangci.yml:115` forbids calling it anywhere in
-  the module. Role membership goes through `HoldsSystemRole`.
+  the module. Role membership goes through go-qrdb's
+  `qrdbsdk.HoldsSystemRole`.
 - **Servicers do not authorize.** The permission is enforced once, at the
   transport, before dispatch. `XKMSService.SignCSR` used to run its own
   role check on top of `certs:generate`; it no longer does
@@ -437,8 +489,8 @@ specific permission before assuming a non-Admin role holds it.
 | qrdb's `PermissionDeniedError` | returned by `rbac.Authorize` | grant missing, or tenant scope gate rejects the request |
 | `ErrAuthorizerRequired` | `pkg/api/rest/errors.go` | `rest.NewServer` refuses to construct when `EnableRBAC` is true but no usable authorizer was supplied — fails closed at construction, never falls back to allow-all |
 | `*ErrUnknownRole{Role}` | `pkg/xkms/errors.go` | `CreateUser`'s role name does not match any existing qrdb role, wrapped in `*ErrUserOperation{Operation: "resolve role"}` |
-| `ErrRoleClientRequired` | `pkg/auth/rolemembership.go:29` | `HoldsSystemRole` called without a role client: membership unknown, fail closed |
-| `*RoleResolutionError{TenantID, Role, Err}` | `pkg/auth/rolemembership.go:35` | the role store could not resolve the system role's identifier |
+| `*qrdbsdk.RoleResolverRequiredError` | go-qrdb sdk/go | `qrdbsdk.HoldsSystemRole` given no resolver (`NewRoleNameResolver(nil)`): membership unknown, fail closed |
+| `*RoleResolutionError{TenantID, Role, Err}` | `pkg/auth/rolemembership.go:34` | the role store could not resolve the system role's identifier |
 
 **The client never sees the error text above verbatim** (go-xkms#1103). Every
 transport's gate translates a denial into a fixed, generic message —
@@ -521,6 +573,14 @@ serves unauthenticated; they are the only entries registered with
 missing from `rpcMethods` has no handler, so it is refused as
 `ErrCodeMethodNotFound`; there is no dispatchable method without a
 permission.
+
+On xkmsd's unified MCP server (go-qrdb v0.59) only `xkms_health` and
+`xkms_algorithms` are anonymous tools (`apimodule.Module.PublicMCPTools`).
+The invitation methods are not served as MCP tools there
+(`mcpUnservedPublicMethods`, `pkg/apimodule/module_mcp.go`): go-qrdb's MCP host
+rate-limits only its own public verbs, so an anonymous `xkms_invite_get`
+would skip the auth rate limiter the REST `/api/v1/invites` routes sit
+behind.
 
 ## Role assignment mechanism
 

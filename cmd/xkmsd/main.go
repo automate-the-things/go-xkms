@@ -247,11 +247,14 @@ func run() int {
 	}
 
 	// Serve the embedded web UI unless this binary was built with the "noui"
-	// tag (the stub Assets returns ok=false then). The config-level
-	// ui.enabled switch is enforced inside the server.
+	// tag (the stub Assets returns ok=false then) or without a console bundle
+	// in web/dist, which MissingBundle names. The config-level ui.enabled
+	// switch is enforced inside the server.
 	if assets, ok := web.Assets(); ok {
 		srv.SetUIAssets(assets)
 		logger.Info("Embedded web UI assets loaded")
+	} else if msg := web.MissingBundle(); msg != "" {
+		logger.Warn(msg)
 	}
 
 	// Reload the configuration on SIGHUP until run returns; stopping the
@@ -306,6 +309,13 @@ func startConfigReloader(reloadCh <-chan os.Signal, reload func()) (stop func())
 // example context.WithCancel, canceled once the test has observed the
 // server is up) instead of a real SIGTERM/SIGINT delivered to the process.
 func serve(shutdownCtx context.Context, srv *server.Server, cfg *config.Config, logger *slog.Logger) int {
+	// The tenant records are wired by finalizeAdminModule, after the
+	// transports start: until then no tenant's issuer is known, so
+	// issuance waits for them rather than sign with the service CA.
+	if xkmsService := srv.XKMSService(); xkmsService != nil {
+		xkmsService.AwaitTenantRecords()
+	}
+
 	// Start the server
 	if err := srv.Start(); err != nil {
 		logger.Error("Failed to start server", slog.Any("error", err))

@@ -407,10 +407,14 @@ func TestEndorse01Challenge(t *testing.T) {
 		nonce, err = fetchNonce(client, serverURL)
 		require.NoError(t, err, "Failed to fetch nonce")
 
+		// The admin approves the request the device shows; finalize
+		// presents it beside the CSR (go-xkms#2616).
 		finalizeReq := struct {
-			CSR string `json:"csr"`
+			CSR                string `json:"csr"`
+			EndorsementRequest string `json:"endorsementRequest"`
 		}{
-			CSR: base64URLEncode(csrDER),
+			CSR:                base64URLEncode(csrDER),
+			EndorsementRequest: approvedEndorsementRequest(t, ekPublicKey),
 		}
 
 		resp, err = sendJWSRequest(client, order.Finalize, finalizeReq, privateKey, accountURL, nonce)

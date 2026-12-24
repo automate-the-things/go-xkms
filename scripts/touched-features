@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# touched-features <base> <tip>
+#
+# Prints the integration features a diff touches, sorted, one per line: the
+# names a lane passes to `make integration-test-feature FEATURE=<feature>`
+# before it pushes. It is scripts/touched-features.sh --expand-all (read that
+# header for the rules): a change no feature maps to prints every feature,
+# never ALL; a docs-only change (*.md, docs/, .changelog/) or an empty diff
+# prints nothing. Exit 2 on a bad argument or revision.
+exec "$(dirname "$0")/touched-features.sh" --expand-all "$@"

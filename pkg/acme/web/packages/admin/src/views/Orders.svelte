@@ -7,8 +7,9 @@
   import { formatDateTime, formatDate } from '@trustedca/shared/utils/formatters';
   import { orders, ordersPagination, ordersLoading, fetchOrders } from '../lib/stores/orders';
   import type { OrderInfo } from '@trustedca/shared/api/types';
+  import { orderView } from '../lib/api/order-path';
 
-  const dispatch = createEventDispatcher<{ viewOrder: string }>();
+  const dispatch = createEventDispatcher<{ viewOrder: { id: string; accountId: string } }>();
 
   let page = 1;
   let statusFilter = '';
@@ -24,7 +25,10 @@
   }
 
   function handleRowClick(order: OrderInfo) {
-    dispatch('viewOrder', String(order.id));
+    // The detail lookup names the order's account: the server finds an
+    // order only under it.
+    // orderView keeps full-width IDs exact (lib/api/order-path.ts).
+    dispatch('viewOrder', orderView(order));
   }
 
   function formatIdentifiers(identifiers: string[]): string {

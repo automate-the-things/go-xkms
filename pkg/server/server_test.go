@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,8 +24,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +40,9 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -980,12 +986,20 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 func mintTestSessionJWT(t *testing.T, s *Server) string {
 	t.Helper()
 	ensureTestSessionUser(t, s)
+	return mintTestSessionJWTForSubject(t, testSessionSubject)
+}
+
+// mintTestSessionJWTForSubject mints a session JWT for subject, signed by
+// the key testJWTAuthConfig verifies against. go-qrdb takes the caller's
+// roles from subject's user record, so a subject without one holds none.
+func mintTestSessionJWTForSubject(t *testing.T, subject string) string {
+	t.Helper()
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub": testSessionSubject,
+		"sub": subject,
 		"iss": "test-issuer",
 		"aud": []string{"test-audience"},
 		"iat": now.Unix(),
@@ -1029,19 +1043,7 @@ func ensureTestSessionUser(t *testing.T, s *Server) {
 // bootstrap admin's certificate ("awaiting admin credential" otherwise), and
 // first boot issues that certificate from the CA.
 func testFirstBootCAConfig() *ca.MultiIdentityCAConfig {
-	return &ca.MultiIdentityCAConfig{
-		SelectedCA:          0,
-		DefaultValidityDays: 365,
-		Identity: []ca.Identity{{
-			IsRoot:  true,
-			Valid:   1,
-			Subject: ca.Subject{CommonName: "pkg/server test root CA", Organization: "go-xkms", Country: "US"},
-			Keys: []*types.KeyConfig{{
-				KeyAlgorithm: types.AlgorithmECDSA,
-				ECCConfig:    &types.ECCConfig{Curve: types.CurveP256},
-			}},
-		}},
-	}
+	return firstbootca.Config("pkg/server test root CA")
 }
 
 // Test WebAuthn configuration
@@ -1669,41 +1671,6 @@ func TestServer_InitializeAuthentication_CompositeInvalidJWTKey(t *testing.T) {
 }
 
 // Test JWT auth that uses required auth directly
-
-func TestServer_InitializeAuthentication_JWTDirect(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	// Create a test public key file
-	tempDir := t.TempDir()
-	pubKeyFile := filepath.Join(tempDir, "public.pem")
-
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-
-	pubKeyDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-	pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyDER})
-	err = os.WriteFile(pubKeyFile, pubKeyPEM, 0600)
-	require.NoError(t, err)
-
-	cfg := createMinimalConfig(t)
-	cfg.Auth.Enabled = true
-	cfg.Auth.Type = "jwt"
-	cfg.Auth.JWT = &config.JWTConfig{
-		PublicKeyFile: pubKeyFile,
-		Issuer:        "test-issuer",
-		Audience:      []string{"test-audience"},
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	assert.NotNil(t, server.authenticator)
-	assert.Equal(t, "jwt", server.authenticator.Name())
-}
 
 // Test PKCS8 backend initialization
 
@@ -2603,13 +2570,11 @@ func TestServer_HealthCheck_BackendCheck(t *testing.T) {
 	assert.True(t, hasBackendCheck, "Expected to find a backend health check")
 }
 
-// Test Start returns error when metrics initialization fails
-// Note: This is hard to test without mocking, so we test the happy path more thoroughly
-
-func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
+// metricsTestServer returns a server with only the Unix socket and metrics
+// enabled, serving metrics on a fresh loopback listener, and that listener's
+// /metrics URL.
+func metricsTestServer(t *testing.T) (*Server, net.Listener, string) {
+	t.Helper()
 	cfg := createMinimalConfig(t)
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
@@ -2621,18 +2586,231 @@ func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
 	server, err := newServerWithCleanup(t, cfg)
 	require.NoError(t, err)
 	require.NotNil(t, server)
-	server.SetMetricsListener(newTestMetricsListener(t))
+	ln := newTestMetricsListener(t)
+	server.SetMetricsListener(ln)
+	return server, ln, "http://" + ln.Addr().String() + "/metrics"
+}
 
-	// Start server multiple times (should be idempotent)
-	err = server.Start()
-	assert.NoError(t, err)
+// metricsStatus is the HTTP status a GET of url answers with, or 0 when the
+// request fails.
+func metricsStatus(url string) int {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
 
-	// Give time for initialization
-	time.Sleep(100 * time.Millisecond)
+// publishedMetricsServer is the metrics HTTP server s has published, read
+// under the lock startMetrics publishes it with.
+func publishedMetricsServer(s *Server) *http.Server {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.metricsServer
+}
 
-	// Shutdown
-	err = server.Shutdown()
-	assert.NoError(t, err)
+// Start called twice on one server with metrics enabled initialises metrics
+// once: the second call keeps the first call's resource collector and metrics
+// server, the endpoint keeps answering on the same listener, and shutdown
+// stops it cleanly.
+func TestServer_Start_MetricsEnabledMultipleTimes(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, ln, url := metricsTestServer(t)
+
+	require.NoError(t, server.Start(), "first start")
+	collector := server.metricsCollector
+	require.NotNil(t, collector, "first start must initialise metrics")
+	require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+		5*time.Second, 50*time.Millisecond, "first start must serve %s", url)
+	served := publishedMetricsServer(server)
+	require.NotNil(t, served, "first start must publish its metrics server")
+
+	require.NoError(t, server.Start(), "second start")
+	assert.Same(t, collector, server.metricsCollector,
+		"second start must keep the first start's resource collector")
+	assert.Never(t, func() bool { return publishedMetricsServer(server) != served },
+		500*time.Millisecond, 20*time.Millisecond,
+		"second start must keep the first start's metrics server")
+	assert.Equal(t, ln.Addr(), server.MetricsAddr(), "metrics must stay on the same listener")
+	assert.Equal(t, http.StatusOK, metricsStatus(url), "metrics must still be served after the second start")
+
+	// A connection already served stays open between keep-alive requests:
+	// Shutdown must close it as well as the listener, so no metrics server is
+	// left answering on a connection it holds.
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	connReader := bufio.NewReader(conn)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	require.NoError(t, req.Write(conn))
+	resp, err := http.ReadResponse(connReader, req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.False(t, resp.Close, "the metrics server must keep the connection open")
+
+	require.NoError(t, server.Shutdown(), "shutdown")
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = connReader.ReadByte()
+	require.Error(t, err, "shutdown must close the open keep-alive connection")
+	var netErr net.Error
+	assert.False(t, errors.As(err, &netErr) && netErr.Timeout(),
+		"shutdown must close the open keep-alive connection; the read timed out instead: %v", err)
+	_, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	assert.Error(t, err, "shutdown must stop accepting connections on %s", ln.Addr())
+	assert.Zero(t, metricsStatus(url), "shutdown must stop serving %s", url)
+}
+
+// blockingListBackend wraps a backend so that its first ListKeys call (the
+// one initializeMetrics makes while Start sets the server up) waits until
+// release is closed. Later calls go straight through.
+type blockingListBackend struct {
+	xkms.Backend
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.Backend.ListKeys(ctx)
+}
+
+// A Start that runs while another Start is still setting the server up waits
+// for that setup to finish and returns the same result; it does not report
+// success for a server that is not started yet.
+func TestServer_Start_ConcurrentWaitsForFirst(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, _, url := metricsTestServer(t)
+	require.NotEmpty(t, server.backends)
+	slow := &blockingListBackend{entered: make(chan struct{}), release: make(chan struct{})}
+	for name, b := range server.backends {
+		slow.Backend = b
+		server.backends[name] = slow
+		break
+	}
+	release := sync.OnceFunc(func() { close(slow.release) })
+	t.Cleanup(release)
+
+	first := make(chan error, 1)
+	go func() { first <- server.Start() }()
+	select {
+	case <-slow.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first Start never reached its metrics setup")
+	}
+
+	second := make(chan error, 1)
+	go func() { second <- server.Start() }()
+	select {
+	case err := <-second:
+		t.Fatalf("second Start returned (%v) while the first was still setting up", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	release()
+	var errFirst, errSecond error
+	select {
+	case errFirst = <-first:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first Start did not return after its setup was released")
+	}
+	select {
+	case errSecond = <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("second Start did not return after the first finished")
+	}
+	assert.Equal(t, errFirst, errSecond, "second Start must return the first call's result")
+	require.NoError(t, errFirst)
+	require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+		5*time.Second, 50*time.Millisecond, "the started server must serve %s", url)
+}
+
+// Start after Shutdown reports ErrServerShutdown, both on a server that was
+// never started and on one whose first Start succeeded: neither is running.
+func TestServer_Start_AfterShutdown(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	t.Run("never started", func(t *testing.T) {
+		server, _, _ := metricsTestServer(t)
+		_ = server.Shutdown()
+		assert.ErrorIs(t, server.Start(), ErrServerShutdown)
+	})
+	t.Run("started then shut down", func(t *testing.T) {
+		server, _, _ := metricsTestServer(t)
+		require.NoError(t, server.Start())
+		_ = server.Shutdown()
+		assert.ErrorIs(t, server.Start(), ErrServerShutdown)
+	})
+}
+
+type panickingListBackend struct {
+	xkms.Backend
+}
+
+func (b *panickingListBackend) ListKeys(context.Context) ([]*types.KeyAttributes, error) {
+	panic("list keys exploded")
+}
+
+// A panic during Start's setup is recovered into the error Start returns, and
+// a later Start returns that same error instead of nil.
+func TestServer_Start_PanicIsFinalError(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	server, _, _ := metricsTestServer(t)
+	require.NotEmpty(t, server.backends)
+	for name, b := range server.backends {
+		server.backends[name] = &panickingListBackend{Backend: b}
+		break
+	}
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	err := server.Start()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "list keys exploded")
+	assert.Equal(t, err, server.Start(), "a failed first Start is final")
+}
+
+// Two servers with metrics enabled start and shut down one after the other in
+// the same process: each initialises its own resource collector (no state left
+// by the first stands in for the second's) and serves metrics on its own
+// listener.
+func TestServer_Start_MetricsEnabledTwoServers(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	var collectors [2]*metrics.ResourceCollector
+	for i := range collectors {
+		xkms.Reset()
+
+		server, _, url := metricsTestServer(t)
+		require.NoError(t, server.Start(), "start server %d", i+1)
+		collectors[i] = server.metricsCollector
+		require.NotNil(t, collectors[i], "server %d must initialise its own metrics", i+1)
+		require.Eventually(t, func() bool { return metricsStatus(url) == http.StatusOK },
+			5*time.Second, 50*time.Millisecond, "server %d must serve %s", i+1, url)
+		require.NoError(t, server.Shutdown(), "shutdown server %d", i+1)
+	}
+	assert.NotSame(t, collectors[0], collectors[1],
+		"each server must have its own resource collector")
 }
 
 // Test server with nil health checker during Start

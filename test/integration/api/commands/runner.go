@@ -345,9 +345,15 @@ func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd Com
 		Message:  "",
 	}
 
-	if err != nil {
+	switch {
+	case err != nil:
 		result.Message = fmt.Sprintf("Command failed: %v", err)
-	} else {
+	case cmd.RequiresServer && printedHelp(stdout+stderr):
+		// The CLI prints its help and exits 0 for a verb it does not
+		// register: the command never reached the server.
+		result.Passed = false
+		result.Message = fmt.Sprintf("the CLI printed its help for %q: no such command, nothing was sent to the server", strings.Join(cmd.Command, " "))
+	default:
 		// Check expected output
 		for _, expected := range cmd.ExpectedOutputContains {
 			if !strings.Contains(stdout+stderr, expected) {
@@ -359,6 +365,12 @@ func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd Com
 	}
 
 	return result
+}
+
+// printedHelp reports whether out is the CLI's help for a command group,
+// which it prints, with exit status 0, for a subcommand it does not register.
+func printedHelp(out string) bool {
+	return strings.Contains(out, "Available Commands:")
 }
 
 // RunAllCommandsForProtocol runs all applicable commands for a protocol

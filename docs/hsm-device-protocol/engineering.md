@@ -1,6 +1,6 @@
 # HSM Device Protocol — Engineering
 
-> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-11
 
 ## Device node configuration
 
@@ -55,10 +55,10 @@ The device runs linux/arm64 (i.MX 95, Cortex-A55). The headless xkmsd for
 it is `make release-server-noui`, whose arm64 leg is
 `GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc` with
 `$(SERVER_BUILD_TAGS) noui`, output `xkmsd-noui-linux-arm64`
-(`Makefile:1052-1060`). That leg ends in `|| echo`, so a failed
+(`Makefile:1061-1070`). That leg ends in `|| echo`, so a failed
 cross-compile prints a warning and the target still succeeds.
 
-The device build is `make build-hsm-device` (`Makefile:1063-1074`): the same
+The device build is `make build-hsm-device` (`Makefile:1072-1083`): the same
 `go build` of `./cmd/xkmsd/` for linux/arm64 with cgo,
 `$(SERVER_BUILD_TAGS) noui`, output `xkmsd-noui-linux-arm64`, and no
 fallback. The cross compiler is `HSM_DEVICE_CC` (default
@@ -81,9 +81,12 @@ as every xkmsd build does; the row adds no cryptographic code.
 | `TestHSMDeviceNode_RefusesPeerWithoutCertificate` | `pkg/server` | passes |
 | `TestHSMDeviceNode_RefusesCertificateOfUnknownCA` | `pkg/server` | passes |
 | `TestHSMDeviceNode_PeerCertificateAloneGrantsNoKeyAccess`: a peer of the configured client CA bound to no go-qrdb user is refused sign and read of the node's key | `pkg/server` | passes |
+| `TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant`: with a barrier registry (`barrier: {enabled: true, strategy: none}`) the administrator creates a second tenant, is refused 403 a user in it (go-qrdb `CrossTenantDeniedError`) and creates one in its own | `pkg/server` | passes |
+| `TestHandleCreateUser_CrossTenantDeniedIsForbidden`: `handleCreateUser` answers go-qrdb's `CrossTenantDeniedError` 403, not 500 | `pkg/api/rest` | passes |
+| `TestHandleCreateUser_CrossTenantDeniedIsForbidden`: MCP `user.create` answers the same refusal Forbidden, not an internal error, and keeps the qrdb detail out | `pkg/api/mcp` | passes |
 | `TestBuildHSMDeviceBuildsHeadlessArm64Xkmsd`: `make -n build-hsm-device` runs one linux/arm64 cgo `noui` build of `./cmd/xkmsd/` with no fallback | `internal/buildgates` | passes |
 | `TestBuildHSMDeviceFailsWithoutCrossCompiler`: the target fails, naming the compiler, and leaves no binary | `internal/buildgates` | passes |
-| a CI job that runs `make build-hsm-device` and the four `TestHSMDeviceNode` tests under arm64 emulation | `.github/workflows/ci.yml` | owed: needs a lane with `LANE_POLICY_ALLOW='.github/workflows/*'` |
+| CI job `hsm-device`: `make build-hsm-device`, then the `TestHSMDeviceNode` tests built for linux/arm64 and run under `qemu-aarch64` | `.github/workflows/ci.yml` | written, full tier, checked by CI Gate; first run on the row PR |
 | `TestHSMDeviceHardware_ServiceAPIOverMTLS` (`hsm_device_hardware` tag, on the board) | `pkg/server` | blocked on trusted-imx95#24 and go-trusted-platform provisioning |
 
 The row is marked shipped only after the hardware run.
