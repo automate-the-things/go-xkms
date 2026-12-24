@@ -2,6 +2,8 @@ package collateral
 
 import (
 	"crypto/x509"
+	"encoding/asn1"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -60,6 +62,31 @@ func checkChain(e *entries, vendor Vendor, chain []*x509.Certificate, now time.T
 		}
 		if err := checkCRL(crl, cert, issuer, now); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// Extensions of a revocation list that does not cover all its issuer's
+// certificates (RFC 5280 sections 5.2.4 and 5.2.5).
+var (
+	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
+
+// completeList refuses a list whose silence on a serial does not mean the
+// certificate is good: a delta list, a list scoped by an issuing
+// distribution point, or one with a critical extension this package does
+// not know. crypto/x509 parses all three without an error.
+func completeList(crl *x509.RevocationList) error {
+	for _, ext := range crl.Extensions {
+		switch {
+		case ext.Id.Equal(oidDeltaCRLIndicator):
+			return errors.New("a delta list, not a complete one")
+		case ext.Id.Equal(oidIssuingDistributionPoint):
+			return errors.New("a list scoped by an issuing distribution point")
+		case ext.Critical:
+			return fmt.Errorf("unknown critical extension %v", ext.Id)
 		}
 	}
 	return nil

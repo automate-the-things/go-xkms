@@ -22,6 +22,14 @@ const (
 	statusRevoked = "Revoked"
 	tcbInfoTDX    = "TDX"
 	qeIDTDQE      = "TD_QE"
+
+	// tcbSignerCN is the subject of the certificate, issued by Intel's root
+	// itself, whose key signs TCB info and enclave identities.
+	tcbSignerCN = "Intel SGX TCB Signing"
+
+	// tcbComponents is how many component SVNs a TCB level states for SGX,
+	// and how many for TDX.
+	tcbComponents = 16
 )
 
 // oidSGXExtensions is the SGX extensions of an Intel PCK certificate.
@@ -102,6 +110,11 @@ func (d *signedDoc[T]) check(e *entries, what string, root *x509.Certificate, no
 	if err != nil {
 		return fmt.Errorf("%w: the %s's signer: %w", ErrCollateralUnavailable, what, err)
 	}
+	// Every PCK certificate chains to the same root, so the root alone does
+	// not make a key Intel's TCB signer.
+	if cn := d.issuers[0].Subject.CommonName; cn != tcbSignerCN || d.issuers[0].IsCA || len(chains[0]) != 2 {
+		return fmt.Errorf("%w: the %s is signed by %q, not by Intel's TCB signing certificate", ErrCollateralUnavailable, what, cn)
+	}
 	if err := checkChain(e, VendorIntel, chains[0], now); err != nil {
 		return fmt.Errorf("the %s's signer: %w", what, err)
 	}
@@ -118,8 +131,22 @@ func (d *signedDoc[T]) check(e *entries, what string, root *x509.Certificate, no
 	return nil
 }
 
+// svn is a component's SVN, nil when the document does not state it.
 type svn struct {
-	SVN int `json:"svn"`
+	SVN *int `json:"svn"`
+}
+
+// stated checks that a level states every one of its component SVNs.
+func stated(level []svn) error {
+	if len(level) != tcbComponents {
+		return fmt.Errorf("%d component SVNs, want %d", len(level), tcbComponents)
+	}
+	for i, c := range level {
+		if c.SVN == nil {
+			return fmt.Errorf("component %d has no SVN", i+1)
+		}
+	}
+	return nil
 }
 
 // tcbInfo is Intel's TDX TCB info, version 3.
@@ -131,7 +158,7 @@ type tcbInfo struct {
 	TCBLevels  []struct {
 		TCB struct {
 			SGX    []svn `json:"sgxtcbcomponents"`
-			PCESVN int   `json:"pcesvn"`
+			PCESVN *int  `json:"pcesvn"`
 			TDX    []svn `json:"tdxtcbcomponents"`
 		} `json:"tcb"`
 		TCBStatus string `json:"tcbStatus"`
@@ -163,6 +190,18 @@ func parseTCBInfo(raw []byte) (tcbInfo, time.Time, time.Time, error) {
 		return ti, time.Time{}, time.Time{}, fmt.Errorf("FMSPC %q", ti.FMSPC)
 	}
 	ti.FMSPC = strings.ToUpper(ti.FMSPC)
+	// A level that leaves an SVN out would be met by every platform.
+	for i, l := range ti.TCBLevels {
+		if err := stated(l.TCB.SGX); err != nil {
+			return ti, time.Time{}, time.Time{}, fmt.Errorf("TCB level %d: SGX: %w", i, err)
+		}
+		if err := stated(l.TCB.TDX); err != nil {
+			return ti, time.Time{}, time.Time{}, fmt.Errorf("TCB level %d: TDX: %w", i, err)
+		}
+		if l.TCB.PCESVN == nil || l.TCBStatus == "" {
+			return ti, time.Time{}, time.Time{}, fmt.Errorf("TCB level %d lacks its PCESVN or status", i)
+		}
+	}
 	issued, next, err := parseDates(ti.IssueDate, ti.NextUpdate)
 	return ti, issued, next, err
 }
@@ -180,7 +219,7 @@ type qeIdentity struct {
 	ISVProdID      uint16 `json:"isvprodid"`
 	TCBLevels      []struct {
 		TCB struct {
-			ISVSVN uint16 `json:"isvsvn"`
+			ISVSVN *uint16 `json:"isvsvn"`
 		} `json:"tcb"`
 		TCBStatus string `json:"tcbStatus"`
 	} `json:"tcbLevels"`
@@ -225,6 +264,11 @@ func parseQEIdentity(raw []byte) (qeIdentity, time.Time, time.Time, error) {
 			return fail(fmt.Errorf("%s %q", f.name, f.hex))
 		}
 		*f.dst = b
+	}
+	for i, l := range id.TCBLevels {
+		if l.TCB.ISVSVN == nil || l.TCBStatus == "" {
+			return fail(fmt.Errorf("TCB level %d lacks its ISVSVN or status", i))
+		}
 	}
 	issued, next, err := parseDates(id.IssueDate, id.NextUpdate)
 	return id, issued, next, err
@@ -325,7 +369,7 @@ func (v *View) CheckTDXPlatform(pck *x509.Certificate, teeTCBSVN [16]byte, root 
 			return err
 		}
 		for _, l := range d.body.TCBLevels {
-			if meets(tcb.sgx[:], l.TCB.SGX) && tcb.pcesvn >= l.TCB.PCESVN && meetsBytes(teeTCBSVN[:], l.TCB.TDX) {
+			if meets(tcb.sgx[:], l.TCB.SGX) && tcb.pcesvn >= *l.TCB.PCESVN && meetsBytes(teeTCBSVN[:], l.TCB.TDX) {
 				status = l.TCBStatus
 				if status == statusRevoked {
 					return fmt.Errorf("%w: the platform's TCB level is %s", ErrTCBStatus, status)
@@ -338,12 +382,14 @@ func (v *View) CheckTDXPlatform(pck *x509.Certificate, teeTCBSVN [16]byte, root 
 	return status, err
 }
 
+// meets reports whether have is at or above level in every component. The
+// parsed level states them all (stated).
 func meets(have []int, level []svn) bool {
-	if len(level) > len(have) {
+	if len(level) != len(have) {
 		return false
 	}
 	for i, l := range level {
-		if have[i] < l.SVN {
+		if have[i] < *l.SVN {
 			return false
 		}
 	}
@@ -398,7 +444,7 @@ func (v *View) CheckTDQE(qe QEReport, root *x509.Certificate, now time.Time) (st
 			}
 		}
 		for _, l := range id.TCBLevels {
-			if qe.ISVSVN >= l.TCB.ISVSVN {
+			if qe.ISVSVN >= *l.TCB.ISVSVN {
 				status = l.TCBStatus
 				if status == statusRevoked {
 					return fmt.Errorf("%w: the QE's ISVSVN %d level is %s", ErrTCBStatus, qe.ISVSVN, status)
