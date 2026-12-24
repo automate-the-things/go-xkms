@@ -509,7 +509,9 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return b.deleteKeyInSession(session, searches, attrs.CN)
 	}
 
-	if b.config.IsYubiKeyPIV() && b.config.SOPIN != nil {
+	// Only a PIV slot's key pair needs the management key. A CKU_SO session
+	// may not see a secret key at all, so that is deleted as CKU_USER.
+	if b.config.IsYubiKeyPIV() && b.config.SOPIN != nil && !isSecretKey(attrs) {
 		soPIN, err := b.soPIN()
 		if err != nil {
 			return err

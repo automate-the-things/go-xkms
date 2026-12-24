@@ -445,3 +445,109 @@ func TestProbeHardwareKeys_EarlierVersionIsAMissingKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, missing, "the version tells without a public key")
 }
+
+// generateSecret generates an AES key in the hardware backend.
+func (n *testNode) generateSecret(t *testing.T, keyID string) {
+	t.Helper()
+	_, err := n.hardware.GenerateSymmetricKey(context.Background(), &types.KeyAttributes{
+		CN: keyID, KeyType: types.KeyTypeSecret, StoreType: types.StoreSoftware,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+	})
+	require.NoError(t, err)
+}
+
+// rotate gives tenant's hardware key a new version.
+func (n *testNode) rotate(t *testing.T, tenant, keyID string) {
+	t.Helper()
+	_, err := n.client.RotateKey(as(tenant), &transport.RotateKeyRequest{Backend: hardwareName, KeyID: keyID})
+	require.NoError(t, err)
+}
+
+// lose deletes a version's backend key behind the node's back.
+func (n *testNode) lose(t *testing.T, tenant, name string) {
+	t.Helper()
+	keys, err := n.hardware.ListKeys(context.Background())
+	require.NoError(t, err)
+	for _, attrs := range keys {
+		if attrs.CN == name && attrs.TenantID == tenant {
+			require.NoError(t, n.hardware.DeleteKey(context.Background(), attrs))
+			return
+		}
+	}
+	require.Failf(t, "no such key", "%s of tenant %q", name, tenant)
+}
+
+func TestProbeHardwareKeys_LostCurrentVersionIsAMissingKey(t *testing.T) {
+	for kind, generate := range map[string]func(*testing.T, *testNode){
+		"key pair":   func(t *testing.T, n *testNode) { n.generate(t, "", hardwareName, "k") },
+		"secret key": func(t *testing.T, n *testNode) { n.generateSecret(t, "k") },
+	} {
+		// The current version is lost with one version left, then with two.
+		for rotations, lost := range map[int]string{1: "k--v2", 2: "k--v3"} {
+			t.Run(kind+" "+lost, func(t *testing.T) {
+				node := newTestNode(t)
+				generate(t, node)
+				node.generate(t, "", hardwareName, "kept")
+				want, err := ListHardwareKeys(as(""), node.client)
+				require.NoError(t, err)
+				for range rotations {
+					node.rotate(t, "", "k")
+				}
+				rotated, err := ListHardwareKeys(as(""), node.client)
+				require.NoError(t, err)
+				node.lose(t, "", lost)
+
+				listed, err := ListHardwareKeys(as(""), node.client)
+				require.NoError(t, err)
+				require.Equal(t, []string{"hardware/k", "hardware/kept"}, names(listed))
+				assert.True(t, listed[0].CurrentMissing)
+				assert.Equal(t, uint32(rotations+1), listed[0].KeyVersion)
+				assert.Empty(t, listed[0].PublicKeyPEM)
+				assert.False(t, listed[1].CurrentMissing)
+
+				for _, keys := range [][]HardwareKey{want, rotated, listed} {
+					missing, err := ProbeHardwareKeys(as(""), node.client, keys)
+					require.NoError(t, err)
+					assert.Equal(t, []string{"hardware/k"}, names(missing))
+				}
+			})
+		}
+	}
+}
+
+// Two tenants' keys share a name and one has lost its current version: the
+// listing names no tenant, so the list is refused rather than guessed.
+func TestListHardwareKeys_LostKeyOfAnUnclearTenantFailsTheList(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, tenantA, hardwareName, "k")
+	node.generate(t, tenantB, hardwareName, "k")
+	node.rotate(t, tenantA, "k")
+	node.lose(t, tenantA, "k--v2")
+
+	keys, err := ListHardwareKeys(as(""), node.client)
+	requireIncomplete(t, keys, err)
+	assert.ErrorIs(t, err, errLostKeyUnclear)
+
+	node.rotate(t, tenantB, "k")
+	keys, err = ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err, "the key without a public key at version 2 is the lost one")
+	require.Len(t, keys, 2)
+	assert.NotEqual(t, keys[0].CurrentMissing, keys[1].CurrentMissing)
+}
+
+func TestListHardwareKeys_TwoKeysOfOneNameFailTheList(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "shared")
+	node.generate(t, tenantA, hardwareName, "shared")
+	_, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err, "each tenant has its own names")
+
+	node.generateSecret(t, "shared")
+	keys, err := ListHardwareKeys(as(""), node.client)
+	incomplete := requireIncomplete(t, keys, err)
+	assert.Equal(t, hardwareName, incomplete.Backend)
+	var collision *KeyNameCollisionError
+	require.ErrorAs(t, err, &collision)
+	assert.Equal(t, KeyNameCollisionError{KeyID: "shared"}, *collision)
+	assert.Contains(t, err.Error(), `"shared"`)
+}
