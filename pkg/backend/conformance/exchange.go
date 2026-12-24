@@ -47,6 +47,13 @@ func exportRefused(err error) bool {
 	return IsUnsupported(err) || errors.Is(err, backend.ErrExportNotSupported)
 }
 
+// exportToRefused reports whether err is a typed refusal of ExportKeyTo by a
+// backend that denies Export. Only ExportKeyTo may answer with
+// backend.ErrExportToUnsupported.
+func exportToRefused(err error) bool {
+	return exportRefused(err) || errors.Is(err, backend.ErrExportToUnsupported)
+}
+
 // localKey generates, outside the backend, a key of the shape attrs names.
 func localKey(attrs *types.KeyAttributes) (crypto.Signer, error) {
 	switch attrs.KeyAlgorithm {
@@ -211,7 +218,7 @@ func (s *suite) export(t *testing.T) {
 		if _, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm); !exportRefused(err) {
 			t.Fatalf("conformance: Export is denied but ExportKey returned %v, want the typed unsupported error", err)
 		}
-		if _, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst); !exportRefused(err) {
+		if _, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst); !exportToRefused(err) {
 			t.Fatalf("conformance: Export is denied but ExportKeyTo returned %v, want the typed unsupported error", err)
 		}
 		return

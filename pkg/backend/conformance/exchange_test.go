@@ -32,6 +32,7 @@ var exchangeLies = map[string][]string{
 	"import-other-key":           {"ImportKey accepted tampered wrapped key material", "GetKey after ImportKey returned a key other than the imported one"},
 	"import-refused-but-stored":  {"GetKey after a refused import: got <nil>"},
 	"export-denied-but-works":    {"Export is denied but ExportKey returned <nil>"},
+	"export-denied-wrong-error":  {"Export is denied but ExportKey returned " + backend.ErrExportToUnsupported.Error()},
 	"export-ignores-policy":      {"ExportKey of a key not marked exportable: got <nil>"},
 	"export-other-key":           {"ExportKeyTo ECDSA-P-256 released a key other than the requested one"},
 	"export-unprovable":          {"nothing shows the export holds the key"},
@@ -41,7 +42,9 @@ var exchangeLies = map[string][]string{
 
 // exchangeBackend is the software backend with its key-exchange methods
 // altered as mode names. "refuses" denies all three capabilities with the
-// typed errors; "export-bound" exports only under its own wrapping key.
+// typed errors; "export-bound" exports only under its own wrapping key;
+// "export-to-refuses" denies Export and answers ExportKeyTo with
+// backend.ErrExportToUnsupported, as the cloud key services do.
 type exchangeBackend struct {
 	*software.SoftwareBackend
 	mode string
@@ -61,7 +64,7 @@ func (b *exchangeBackend) Capabilities() types.Capabilities {
 	switch b.mode {
 	case "import-denied-but-works", "export-unprovable":
 		caps.Import = false
-	case "export-denied-but-works":
+	case "export-denied-but-works", "export-denied-wrong-error", "export-to-refuses":
 		caps.Export = false
 	case "agreement-denied-but-works":
 		caps.KeyAgreement = false
@@ -97,8 +100,10 @@ func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 
 func (b *exchangeBackend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg backend.WrappingAlgorithm) (*backend.WrappedKeyMaterial, error) {
 	switch b.mode {
-	case "refuses":
+	case "refuses", "export-to-refuses":
 		return nil, backend.ErrExportNotSupported
+	case "export-denied-wrong-error":
+		return nil, backend.ErrExportToUnsupported
 	case "export-ignores-policy":
 		open := *attrs
 		open.Exportable = true
@@ -111,7 +116,7 @@ func (b *exchangeBackend) ExportKeyTo(ctx context.Context, attrs *types.KeyAttri
 	switch b.mode {
 	case "refuses":
 		return nil, backend.ErrExportNotSupported
-	case "export-bound", "export-unprovable":
+	case "export-bound", "export-unprovable", "export-to-refuses", "export-denied-wrong-error":
 		return nil, backend.ErrExportToUnsupported
 	case "export-other-key":
 		other := *attrs
@@ -137,7 +142,7 @@ func (b *exchangeBackend) DeriveSharedSecret(ctx context.Context, attrs *types.K
 
 // TestConformance_Exchange passes a backend that denies import, export and
 // key agreement with the typed errors, one whose export only it can unwrap,
-// and one wrapping under a Target.WrapAlgorithm of its own.
+// one that denies export with ExportKeyTo's own typed error, and one wrapping under a Target.WrapAlgorithm of its own.
 func TestConformance_Exchange(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
@@ -145,6 +150,7 @@ func TestConformance_Exchange(t *testing.T) {
 	}{
 		{mode: "refuses"},
 		{mode: "export-bound"},
+		{mode: "export-to-refuses"},
 		{mode: "honest", alg: backend.WrappingAlgorithmRSAES_OAEP_SHA_256},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
