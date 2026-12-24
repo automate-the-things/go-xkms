@@ -373,7 +373,8 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 // one of an earlier epoch receives a fresh signature. Only an
 // approval of a branch in its stored form, whose name no other branch of p
 // has and whose PCR values give its PCR digest, under the policy's own
-// reference, is re-signed. Any other is dropped and logged, so the re-sign completes.
+// reference, is re-signed. Any other is dropped and logged, so the re-sign
+// completes.
 func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy, epoch uint64) (func(i int) bool, error) {
 	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
@@ -566,7 +567,9 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 		return nil, &TPMError{Scope: st.name, Op: "read counter", Err: err}
 	}
 	switch {
-	case p.approved() || p.indeterminate:
+	case p.approved() || p.indeterminate || p.revokeEpoch == 0:
+		// A record without approvals that names no revoke does not tell
+		// whether the counter moved since its approvals were signed.
 		// The scope records the revoke first, so reopening it finishes the
 		// revoke without reading the scope's policies.
 		scope.revokeEpoch = counter + 1
@@ -607,10 +610,11 @@ func (s *Service) RevokePolicy(ctx context.Context, tenant, name string) (*Polic
 }
 
 // revokeName revokes the policy name when the record stored under it is not
-// that policy's own, by its name or its policy reference: the scope records the revoke, its counter moves to its
-// next epoch and every policy stored under its own name is re-signed at it. No
-// record tells a completed revoke from a new one, so every call moves the
-// counter. The policy returned holds only its name and reference.
+// that policy's own, by its name or its policy reference: the scope records
+// the revoke, its counter moves to its next epoch and every policy stored
+// under its own name is re-signed at it. No record tells a completed revoke
+// from a new one, so every call moves the counter. The policy returned holds
+// only its name and reference.
 func (s *Service) revokeName(ctx context.Context, tenant, name string) (_ *Policy, err error) {
 	st, unlock, err := s.lockScope(tenant)
 	if err != nil {
@@ -700,19 +704,31 @@ func (s *Service) SetDescription(ctx context.Context, tenant, name, description 
 	return p, nil
 }
 
-// DeletePolicy deletes the policy and undefines its NV index. It refuses
+// DeletePolicy deletes the policy and undefines its NV index, which the TPM
+// identifies: an index its record names but another policy holds stays. It refuses
 // with *PolicyInUseError, listing them, while objects are assigned to it.
 // ownerAuth authorizes the physical TPM's owner hierarchy.
 func (s *Service) DeletePolicy(ctx context.Context, tenant, name string, ownerAuth []byte) error {
-	st, _, p, unlock, err := s.lockPolicy(ctx, tenant, name)
+	st, scope, _, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	indexes, err := s.policyIndexes(st)
+	if err != nil {
+		return err
+	}
+	own, err := indexesOf(scope, st, indexes, name)
+	if err != nil {
+		return err
+	}
 	if err := s.registry.DeletePolicy(ctx, st.name, name); err != nil {
 		return err
 	}
-	return s.undefineIndex(st, tpm2.TPMHandle(p.Index), ownerAuth)
+	for _, index := range own {
+		err = errors.Join(err, s.undefineIndex(st, index, ownerAuth))
+	}
+	return err
 }
 
 // Policy returns tenant's named policy.
@@ -801,7 +817,9 @@ func (s *Service) AutoUnsealPolicy(ctx context.Context, tenant string) (*Policy,
 // scope first, so a crash part-way is finished when the scope is next
 // opened. A policy whose record names an NV index that does not hold the
 // policy's own authorization is refused with *StoredPolicyError before
-// anything changes.
+// anything changes. When the TPM holds a policy index that no record of the
+// scope explains, the counter moves first, which ends every approval the old
+// authority signed for it.
 func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, error) {
 	st, unlock, err := s.lockScope(tenant)
 	if err != nil {
@@ -812,8 +830,18 @@ func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, e
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkIndexes(ctx, st, scope); err != nil {
+	unexplained, err := s.checkIndexes(ctx, st, scope)
+	if err != nil {
 		return nil, err
+	}
+	if unexplained {
+		epoch, err := s.incrementCounter(st, scope)
+		if err != nil {
+			return nil, errors.Join(err, s.release(st))
+		}
+		if _, err := s.resignAll(ctx, st, scope, epoch, nil, nil); err != nil {
+			return nil, err
+		}
 	}
 	next, err := s.createAuthority(st, scope.Authority.Generation+1)
 	if err != nil {
@@ -855,11 +883,7 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 	if err != nil {
 		return err
 	}
-	bound, err := s.boundPolicies(ctx, st.name, policies, strays)
-	if err != nil {
-		return err
-	}
-	for _, name := range bound {
+	for _, name := range strays {
 		if _, _, err := s.rotateIndexes(st, scope, indexes, name, 0); err != nil {
 			return err
 		}

@@ -368,43 +368,45 @@ func indexesOf(scope *Scope, st *scopeState, indexes map[string][]tpm2.TPMHandle
 
 // checkIndexes refuses, with a *StoredPolicyError, a scope in which a policy's
 // record names an NV index that does not hold that policy's own authorization,
-// such as the index of another policy. A rotation calls it before it changes
-// anything.
-func (s *Service) checkIndexes(ctx context.Context, st *scopeState, scope *Scope) error {
-	policies, err := s.storedPolicies(ctx, st.name)
+// such as the index of another policy. It reports whether the TPM holds a
+// policy index that authorizes no policy the scope's records name: one of
+// another scope of the TPM, or of a policy whose record is lost. A rotation
+// calls it before it changes anything.
+func (s *Service) checkIndexes(ctx context.Context, st *scopeState, scope *Scope) (unexplained bool, err error) {
+	policies, strays, err := s.registry.policyRecords(ctx, st.name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	indexes, err := s.policyIndexes(st)
 	if err != nil {
-		return err
+		return false, err
 	}
+	explained := make(map[tpm2.TPMHandle]bool)
 	for _, p := range policies {
 		own, err := indexesOf(scope, st, indexes, p.Name)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !slices.Contains(own, tpm2.TPMHandle(p.Index)) {
-			return &StoredPolicyError{Scope: st.name, Policy: p.Name, Err: errStoredIndex}
+			return false, &StoredPolicyError{Scope: st.name, Policy: p.Name, Err: errStoredIndex}
+		}
+		for _, h := range own {
+			explained[h] = true
 		}
 	}
-	return nil
-}
-
-// boundPolicies returns every policy name the scope's records give but
-// policies' own: strays, and each policy an object is assigned to. Objects
-// may be bound to the index of such a policy although it has no record.
-func (s *Service) boundPolicies(ctx context.Context, scope string, policies []*Policy, strays []string) ([]string, error) {
-	assignments, err := s.registry.Assignments(ctx, scope)
-	if err != nil {
-		return nil, err
+	for _, name := range strays {
+		own, err := indexesOf(scope, st, indexes, name)
+		if err != nil {
+			return false, err
+		}
+		for _, h := range own {
+			explained[h] = true
+		}
 	}
-	names := slices.Clone(strays)
-	for _, a := range assignments {
-		names = append(names, a.Policy)
+	for _, handles := range indexes {
+		for _, h := range handles {
+			unexplained = unexplained || !explained[h]
+		}
 	}
-	slices.Sort(names)
-	return slices.DeleteFunc(slices.Compact(names), func(name string) bool {
-		return name == PlatformPolicy || slices.ContainsFunc(policies, func(p *Policy) bool { return p.Name == name })
-	}), nil
+	return unexplained, nil
 }
