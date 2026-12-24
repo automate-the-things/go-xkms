@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"strings"
 	"sync"
@@ -225,45 +226,19 @@ type Module struct {
 	// invisible to the operator, so it is recorded the same way
 	// lastStorageError is.
 	lastInitWarning atomic.Value
-
-	// lastInitError holds the failure that made the most recent Initialize
-	// refuse, or nil when it succeeded. C_Initialize answers with a bare CK_RV,
-	// so without this the operator cannot tell a sealed server from a wrong
-	// certificate.
-	lastInitError atomic.Pointer[InitError]
 }
 
-// InitError is the failure that made Initialize refuse to bring the module up.
-type InitError struct {
-	// Operation is the step that failed.
-	Operation string
-	// Err is the step's failure.
-	Err error
-}
-
-// Error implements the error interface.
-func (e *InitError) Error() string { return e.Operation + ": " + e.Err.Error() }
-
-// Unwrap exposes the underlying error for errors.Is and errors.As.
-func (e *InitError) Unwrap() error { return e.Err }
-
-// LastInitError returns the failure that made the most recent Initialize
-// refuse, or nil when it succeeded.
-func (m *Module) LastInitError() error {
-	if failure := m.lastInitError.Load(); failure != nil {
-		return failure
-	}
-	return nil
-}
-
-// failInit records why Initialize refuses and returns rv, the code it answers.
+// failInit logs why Initialize refuses and returns rv, the code it answers.
+// C_Initialize answers with a bare CK_RV, so without the log the operator
+// cannot tell a sealed server from a wrong certificate. Initialize holds the
+// lock here, so the logged cause is always the one of this call.
 // The transports repeat the address they dialed, so the credentials of the
 // target are removed from err here.
 func (m *Module) failInit(rv CK_RV, operation string, err error) CK_RV {
 	if m.config != nil {
 		err = hideTarget(m.config.Target, err)
 	}
-	m.lastInitError.Store(&InitError{Operation: operation, Err: err})
+	slog.Error("pkcs11: cannot initialize the module", "operation", operation, "error", err)
 	return rv
 }
 
@@ -625,7 +600,6 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	m.quantumCrypto = getQuantumCryptoManager()
 
 	m.initialized.Store(true)
-	m.lastInitError.Store(nil)
 
 	// Perform auto-initialization if configured
 	if m.config.AutoInitToken && m.config.SOPIN != "" {

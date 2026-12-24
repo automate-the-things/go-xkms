@@ -91,8 +91,9 @@ and `cmd/pkcs11-module/offline.go`.
   (`applyEnvOverrides`, `:666` — **the environment wins**), fills defaults and
   validates. Any failure answers `CKR_GENERAL_ERROR`; a server the module
   cannot reach, or one whose barrier is sealed, answers `CKR_DEVICE_ERROR`.
-  Cryptoki has no room for the reason, so `Module.LastInitError` keeps it and
-  `C_Initialize` writes it to stderr as `pkcs11: cannot initialize the module`.
+  Cryptoki has no room for the reason, so `Module.Initialize` writes the step
+  that failed and its cause to stderr as `pkcs11: cannot initialize the module`,
+  without the user information, query or fragment of the target.
 - **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:162`,
   `config.go:431`).
 

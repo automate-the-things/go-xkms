@@ -26,7 +26,10 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"log"
+	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +38,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // Note: mockClient and newMockClient are defined in crypto_test.go
@@ -216,56 +221,135 @@ func TestInitialize(t *testing.T) {
 		assert.Equal(t, CKR_OK, rv)
 		assert.True(t, m.IsInitialized())
 		assert.Equal(t, cfg.Target, m.config.Target)
-		require.NoError(t, m.LastInitError())
 
 		m.Finalize()
 	})
 
-	t.Run("records why it refused, and clears it on success", func(t *testing.T) {
+	t.Run("logs why it refused, and nothing on success", func(t *testing.T) {
 		// Nothing listens on the socket, which is how a sealed or stopped
 		// xkmsd looks to the module.
 		cfg := DefaultConfig()
 		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "xkms.sock")
 		cfg.Timeout = 2 * time.Second
+
+		captured := captureRefusals(t)
 		m, err := New()
 		require.NoError(t, err)
-
 		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
 		assert.False(t, m.IsInitialized())
-		var initErr *InitError
-		require.ErrorAs(t, m.LastInitError(), &initErr)
-		assert.Contains(t, initErr.Error(), cfg.Target)
-		assert.Contains(t, initErr.Error(), "is its barrier unsealed?")
-		require.Error(t, errors.Unwrap(initErr))
+		require.Len(t, captured.refusals, 1)
+		refusal := captured.refusals[0]
+		assert.Contains(t, refusal.Error(), "pkcs11: cannot initialize the module: connect to xkmsd at "+cfg.Target)
+		assert.Contains(t, refusal.Error(), "is its barrier unsealed?")
+		require.ErrorIs(t, refusal, unix.ErrConnectionFailed)
 
 		m.client = createTestModule(t).client
 		require.Equal(t, CKR_OK, m.Initialize(cfg))
-		require.NoError(t, m.LastInitError())
+		require.Equal(t, CKR_CRYPTOKI_ALREADY_INITIALIZED, m.Initialize(cfg))
+		assert.Len(t, captured.refusals, 1, "a success and a repeated call are not refusals")
 		m.Finalize()
 	})
 
-	t.Run("records an invalid configuration", func(t *testing.T) {
-		m, err := New()
-		require.NoError(t, err)
+	t.Run("logs an invalid configuration", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Target = "xkms.example.com:9443" // no TLS
-
-		require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
-		require.ErrorIs(t, m.LastInitError(), ErrInsecureRemoteTarget)
+		require.ErrorIs(t, initRefusal(t, cfg, CKR_GENERAL_ERROR), ErrInsecureRemoteTarget)
 	})
 }
 
-// TestFinalize tests module finalization.
+// refusalLog is a slog.Handler that keeps every record as the error it
+// reports: "<operation>: <cause>".
+type refusalLog struct {
+	mu       sync.Mutex
+	refusals []error
+}
+
+func (l *refusalLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *refusalLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *refusalLog) WithGroup(string) slog.Handler            { return l }
+
+func (l *refusalLog) Handle(_ context.Context, record slog.Record) error {
+	refusal := &errs.Wrapped{Msg: record.Message, Err: errors.New("no error logged")}
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "operation":
+			refusal.Msg += ": " + attr.Value.String()
+		case "error":
+			if cause, ok := attr.Value.Any().(error); ok {
+				refusal.Err = cause
+			}
+		}
+		return true
+	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refusals = append(l.refusals, refusal)
+	return nil
+}
+
+// captureRefusals makes a refusalLog the default logger until the test ends.
+// The default logger is shared, so the test must not run in parallel.
+func captureRefusals(t *testing.T) *refusalLog {
+	t.Helper()
+	captured := &refusalLog{}
+	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(captured))
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		// slog.SetDefault redirected the log package as well.
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	return captured
+}
+
 // initRefusal initializes a new module with cfg, requires that it refuses with
-// want, and returns why.
+// want and logs that once, and returns what it logged.
 func initRefusal(t *testing.T, cfg *Config, want CK_RV) error {
 	t.Helper()
+	captured := captureRefusals(t)
 	m, err := New()
 	require.NoError(t, err)
 	require.Equal(t, want, m.Initialize(cfg))
-	refusal := m.LastInitError()
-	require.Error(t, refusal)
-	return refusal
+	assert.False(t, m.IsInitialized())
+	require.Len(t, captured.refusals, 1)
+	require.Contains(t, captured.refusals[0].Error(), "pkcs11: cannot initialize the module: ")
+	return captured.refusals[0]
+}
+
+// TestInitialize_ConcurrentRefusalsLogTheirOwnCause: two refusals at the same
+// time are two lines, each with its own operation and cause.
+func TestInitialize_ConcurrentRefusalsLogTheirOwnCause(t *testing.T) {
+	captured := captureRefusals(t)
+
+	insecure := DefaultConfig()
+	insecure.Target = "xkms.example.com:9443" // no TLS
+	uninjected := DefaultConfig()
+	uninjected.Target = "rest://xkms.example.com:9443"
+	uninjected.TLS.Enabled = true
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, cfg := range []*Config{insecure, uninjected} {
+		m, err := New()
+		require.NoError(t, err)
+		wg.Go(func() {
+			<-start
+			assert.NotEqual(t, CKR_OK, m.Initialize(cfg))
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	require.Len(t, captured.refusals, 2)
+	first, second := captured.refusals[0], captured.refusals[1]
+	if errors.Is(first, ErrRESTClientMustBeInjected) {
+		first, second = second, first
+	}
+	require.ErrorIs(t, first, ErrInsecureRemoteTarget)
+	assert.Contains(t, first.Error(), "validate the module configuration")
+	require.ErrorIs(t, second, ErrRESTClientMustBeInjected)
+	assert.Contains(t, second.Error(), "create the client for rest://xkms.example.com:9443")
 }
 
 // TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
