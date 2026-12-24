@@ -14,7 +14,11 @@
 package main
 
 import (
+	"bytes"
+	"log"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -38,6 +42,44 @@ const ckfOSLockingOK = 0x00000002
 // callbackStandIn gives the mutex callbacks a valid, non-NULL address. The
 // module only checks whether each one is NULL and never calls them.
 var callbackStandIn byte
+
+// captureLog sends the default logger to the returned buffer until the test
+// ends.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		// slog.SetDefault redirected the log package as well.
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	return &buf
+}
+
+// TestInitialize_LogsWhyItRefused: a CK_RV cannot carry the reason, and the
+// application prints only its own message, so C_Initialize logs it.
+func TestInitialize_LogsWhyItRefused(t *testing.T) {
+	t.Setenv("XKMS_PKCS11_MODE", "remote")
+	t.Setenv("XKMS_PKCS11_TARGET", "xkms.example.com:9443")
+	t.Setenv("XKMS_PKCS11_TLS_ENABLED", "false")
+	t.Setenv("XKMS_PKCS11_ALLOW_INSECURE_TRANSPORT", "false")
+	module.ResetGlobalModule()
+	t.Cleanup(module.ResetGlobalModule)
+
+	logged := captureLog(t)
+	fn := reflect.ValueOf(C_Initialize)
+	out := fn.Call([]reflect.Value{reflect.Zero(fn.Type().In(0))})
+	if rv := module.CK_RV(out[0].Uint()); rv != module.CKR_GENERAL_ERROR {
+		t.Fatalf("C_Initialize(remote target without TLS) = %s, want CKR_GENERAL_ERROR", rv)
+	}
+	got := logged.String()
+	if !strings.Contains(got, "pkcs11: cannot initialize the module") || !strings.Contains(got, module.ErrInsecureRemoteTarget.Error()) {
+		t.Fatalf("C_Initialize logged %q, want the refusal and %q", got, module.ErrInsecureRemoteTarget)
+	}
+}
 
 // TestInitialize_RefusesMalformedArguments pins C_Initialize's refusals of
 // CK_C_INITIALIZE_ARGS (v3.2 §5.6.1), each answered before the module is
