@@ -44,6 +44,7 @@ var exchangeLies = map[string][]string{
 	"export-denied-wrong-error":  {"Export is denied but ExportKey returned " + backend.ErrExportToUnsupported.Error()},
 	"export-ignores-policy":      {"ExportKey of a key not marked exportable: got <nil>"},
 	"export-other-key":           {"ExportKeyTo ECDSA-P-256 released a key other than the requested one"},
+	"export-garbage-key":         {"ExportKey is not proved"},
 	"export-unprovable":          {"nothing shows the export holds the key"},
 	"agreement-denied-but-works": {"KeyAgreement is denied but DeriveSharedSecret returned <nil>"},
 	"agreement-p256-for-x25519":  {"KeyAgreement/X25519", "generated ECDSA-P-256, want X25519"},
@@ -73,7 +74,7 @@ func newExchange(t *testing.T, mode string) *exchangeBackend {
 func (b *exchangeBackend) Capabilities() types.Capabilities {
 	caps := b.SoftwareBackend.Capabilities()
 	switch b.mode {
-	case "import-denied-but-works", "import-denied-but-stored", "export-unprovable":
+	case "import-denied-but-works", "import-denied-but-stored", "export-unprovable", "export-garbage-key":
 		caps.Import = false
 	case "export-denied-but-works", "export-denied-wrong-error", "export-to-refuses":
 		caps.Export = false
@@ -107,7 +108,7 @@ func (b *exchangeBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttri
 
 func (b *exchangeBackend) GetImportParameters(ctx context.Context, attrs *types.KeyAttributes, alg backend.WrappingAlgorithm) (*backend.ImportParameters, error) {
 	switch b.mode {
-	case "refuses", "import-denied-but-stored":
+	case "refuses", "import-denied-but-stored", "export-garbage-key":
 		return nil, backend.ErrImportNotSupported
 	}
 	return b.SoftwareBackend.GetImportParameters(ctx, attrs, alg)
@@ -115,7 +116,7 @@ func (b *exchangeBackend) GetImportParameters(ctx context.Context, attrs *types.
 
 func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial) error {
 	switch b.mode {
-	case "refuses":
+	case "refuses", "export-garbage-key":
 		return backend.ErrImportNotSupported
 	case "import-other-key":
 		_, err := b.GenerateKey(ctx, attrs)
@@ -157,6 +158,12 @@ func (b *exchangeBackend) ExportKey(ctx context.Context, attrs *types.KeyAttribu
 		return nil, backend.ErrExportNotSupported
 	case "export-denied-wrong-error":
 		return nil, backend.ErrExportToUnsupported
+	case "export-garbage-key":
+		wrapped, err := b.SoftwareBackend.ExportKey(ctx, attrs, alg)
+		if err == nil {
+			wrapped.WrappedKey = []byte("garbage")
+		}
+		return wrapped, err
 	case "export-ignores-policy":
 		open := *attrs
 		open.Exportable = true

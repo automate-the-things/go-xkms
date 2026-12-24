@@ -190,10 +190,11 @@ func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, att
 // export proves the Export capability: a claimed backend releases an
 // exportable key only wrapped, the wrapped key unwraps to the generated key,
 // and a key not marked exportable is refused with
-// backend.ErrKeyNotExportable. The unwrap happens outside the backend when it
-// can wrap for a foreign destination (ExportKeyTo), and by importing the
-// export back otherwise. A denying backend either has no export methods or
-// refuses an exportable key with the typed unsupported error.
+// backend.ErrKeyNotExportable. Each method has its own proof: ExportKey by
+// importing the export back, which needs the Import capability, and
+// ExportKeyTo, when the backend can wrap for a foreign destination, by an
+// unwrap outside the backend. A denying backend either has no export methods
+// or refuses an exportable key with the typed unsupported error.
 func (s *suite) export(t *testing.T) {
 	exporter, implements := s.kp.(backend.ExportBackend)
 	if !implements {
@@ -253,14 +254,15 @@ func (s *suite) export(t *testing.T) {
 		if wrapped == nil || len(wrapped.WrappedKey) == 0 {
 			t.Fatalf("conformance: ExportKey %s returned no wrapped key and no error", sh.name)
 		}
-		proved := false
 		if importer, ok := s.kp.(backend.ImportBackend); ok && s.caps.Import {
 			copyAttrs, err := sh.attrs(uniqueCN(t, "export-copy"), backend.KEY_TYPE_SIGNING)
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.importAndCheck(t, importer, copyAttrs, wrapped, want)
-			proved = true
+		} else {
+			// An honest ExportKeyTo proves nothing about ExportKey.
+			t.Errorf("conformance: ExportKey is not proved: Export is claimed but %T cannot import its own export, so nothing shows the export holds the key", s.kp)
 		}
 
 		sent, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst)
@@ -278,10 +280,6 @@ func (s *suite) export(t *testing.T) {
 			if !samePublicKey(want, got) {
 				t.Fatalf("conformance: ExportKeyTo %s released a key other than the requested one", sh.name)
 			}
-			proved = true
-		}
-		if !proved {
-			t.Fatalf("conformance: Export is claimed but %T can neither wrap for a destination nor import its own export, so nothing shows the export holds the key", s.kp)
 		}
 	})
 }
