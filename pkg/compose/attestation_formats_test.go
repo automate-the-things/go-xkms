@@ -32,6 +32,14 @@ func TestBuildAttestationFormats(t *testing.T) {
 	assert.Equal(t, []format.Name{"android-key-attestation", "dice", "tpm", "xkms-launch-log"}, reg.Names())
 	assert.Equal(t, []string{"ak-root", "android-root", "ek-root"}, reg.RootPurposes())
 
+	// The DICE format's platform class is trustzone, whatever its wire name
+	// (docs/attested-key-release/engineering.md section 2, #3491).
+	for name, want := range map[format.Name]string{"dice": "trustzone", "tpm": "tpm"} {
+		class, ok := reg.Class(name)
+		require.True(t, ok)
+		assert.Equal(t, want, class)
+	}
+
 	launch := appraisal.LaunchLogEntry().Name
 	assert.True(t, reg.StartsAtBoot(launch), "the launch log starts at boot")
 	assert.True(t, reg.RecordsExceptions(launch), "the launch log records exceptions")

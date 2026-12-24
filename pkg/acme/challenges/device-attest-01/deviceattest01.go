@@ -24,6 +24,8 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -357,32 +359,42 @@ func EncodeAttestationRequest(obj *AttestationObject) ([]byte, error) {
 // CSR cannot complete at challenge time, and the evidence the binding is made
 // against must be the evidence that was actually verified -- not evidence
 // re-fetched later from a device that has moved on.
-type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error)
+//
+// The claims it returns are the ones its checks established for this evidence,
+// each under the class the format declares it with. A claim the format declares
+// and this evidence does not support is left out.
+type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, map[string]claims.Class, error)
 
 // verifyTPMAttestation applies the server's policy to a "tpm" attestation
 // object, anchors its AIK chain, and verifies the certification
 // (verifyTPMEvidence).
-func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, error) {
+func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, map[string]claims.Class, error) {
 	if err := verifier.VerifyAttestationObject(attestObj, []byte(expectedKeyAuth)); err != nil {
-		return nil, caerrors.BadAttestationStatementError("device-attest-01: attestation verification failed: %v", err)
+		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: attestation verification failed: %v", err)
 	}
 
 	// Every x5c entry must be a certificate: dropping one that is not would
 	// anchor a chain other than the one sent.
+	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
 	if len(attestObj.AttStatement.X5c) > 0 {
 		certChain := make([][]byte, 0, len(attestObj.AttStatement.X5c))
 		for _, cert := range attestObj.AttStatement.X5c {
 			certBytes, ok := cert.([]byte)
 			if !ok {
-				return nil, &errs.Detail{Err: ErrCertificateChainInvalid, Detail: "an x5c entry is not a byte string"}
+				return nil, nil, &errs.Detail{Err: ErrCertificateChainInvalid, Detail: "an x5c entry is not a byte string"}
 			}
 			certChain = append(certChain, certBytes)
 		}
 		if err := verifier.VerifyAKCertificateChain(certChain); err != nil {
-			return nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Cause: err}
+			return nil, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Cause: err}
 		}
+		established[claimAKCertificate] = claims.ClassEndorsed
 	}
-	return verifyTPMEvidence(attestObj, verifier, expectedKeyAuth)
+	verified, err := verifyTPMEvidence(attestObj, verifier, expectedKeyAuth)
+	if err != nil {
+		return nil, nil, err
+	}
+	return verified, established, nil
 }
 
 // verifyDICEAttestation anchors a "dice" alias certificate in its device's
@@ -398,38 +410,38 @@ func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verif
 // timestamp. Any certificate after x5c[0] is the client's to send and is not
 // used: on the endorsement path the DeviceID certificate comes from the
 // provisioning record, never from the payload.
-func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, error) {
+func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, map[string]claims.Class, error) {
 	if expectedKeyAuth == "" {
-		return nil, caerrors.BadAttestationStatementError("device-attest-01: no key authorization to bind the dice attestation to")
+		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: no key authorization to bind the dice attestation to")
 	}
 	if len(attestObj.AttStatement.X5c) == 0 {
-		return nil, caerrors.BadAttestationStatementError("device-attest-01: dice attestation carries no certificate chain")
+		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: dice attestation carries no certificate chain")
 	}
 
 	leafDER, ok := attestObj.AttStatement.X5c[0].([]byte)
 	if !ok {
-		return nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate is not a byte string")
+		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate is not a byte string")
 	}
 
 	leaf, err := x509.ParseCertificate(leafDER)
 	if err != nil {
-		return nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate could not be parsed: %v", err)
+		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate could not be parsed: %v", err)
 	}
 
 	// The trusted-firmware EAT profile is outside device-attest-01, and a
 	// claims set or eat_profile that cannot be read is no evidence: both are
 	// refused here, before any registry verifier appraises the claims set.
 	if err := refuseUnacceptedProfile(leaf); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	registry, ok := verifier.(RegisteredDeviceVerifier)
 	if !ok {
-		return nil, notAuthorized(ErrNoDeviceResolver)
+		return nil, nil, notAuthorized(ErrNoDeviceResolver)
 	}
 	verified, err := registry.VerifyRegisteredDevice(ctx, leaf, expectedKeyAuth)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// The leaf goes back to the caller because THIS IS NOT THE WHOLE CHECK.
@@ -438,7 +450,27 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 	// the CA is about to sign is for. That comparison is
 	// VerifiedAttestation.BindCSRKey, against AttestedSPKI, and it needs the
 	// CSR, which arrives one request later.
-	return verified, nil
+	return verified, diceClaims(verified), nil
+}
+
+// diceClaims is what a verified "dice" attestation established: the key's
+// origin always; the root class when the verified chain states where the device
+// keeps its secret; the firmware stages when the verified leaf carries a
+// firmware measurement.
+func diceClaims(verified *VerifiedAttestation) map[string]claims.Class {
+	if verified == nil {
+		return nil
+	}
+	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
+	if verified.RootType != dice.RootTypeUnreported {
+		established[claimRootClass] = claims.ClassVerified
+	}
+	if verified.Leaf != nil {
+		if info, err := dice.TcbInfoFromCertificate(verified.Leaf); err == nil && len(info.FWIDs) > 0 {
+			established[claimFirmwareStages] = claims.ClassMeasured
+		}
+	}
+	return established
 }
 
 // DICENonce is the value a DICE attester places in its eat_nonce claim for a

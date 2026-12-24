@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
@@ -80,9 +81,9 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	t.Run("a registered format verifies with its own verifier", func(t *testing.T) {
 		var got *Evidence
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(_ context.Context, obj *AttestationObject, v AttestationVerifier, keyAuth string) (*VerifiedAttestation, error) {
+		require.NoError(t, reg.Register(testEntry(func(_ context.Context, obj *AttestationObject, v AttestationVerifier, keyAuth string) (*VerifiedAttestation, map[string]claims.Class, error) {
 			got = &Evidence{Object: obj, Verifier: v, KeyAuthorization: keyAuth}
-			return &VerifiedAttestation{}, nil
+			return &VerifiedAttestation{}, nil, nil
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
@@ -106,8 +107,8 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	t.Run("a format's refusal is kept", func(t *testing.T) {
 		cause := errors.New("evidence refused")
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
-			return nil, cause
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, map[string]claims.Class, error) {
+			return nil, nil, cause
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
@@ -131,13 +132,113 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 
 	t.Run("a verifier that returns nothing is refused", func(t *testing.T) {
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
-			return nil, nil
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, map[string]claims.Class, error) {
+			return nil, nil, nil
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
 		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
 		require.ErrorIs(t, err, ErrInvalidAttestationObject)
+	})
+}
+
+// diceEvidence is genuine "dice" evidence for diceKeyAuth, as the registry
+// hands it to the format's verifier.
+func diceEvidence(t *testing.T) format.Evidence {
+	t.Helper()
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	return format.Evidence{
+		Format: format.Name(FormatDICE),
+		Nonce:  []byte(diceKeyAuth),
+		Body: &Evidence{
+			Object:           diceLeafObject(leafDER),
+			Verifier:         provisionedFor(t, aliasKey),
+			KeyAuthorization: diceKeyAuth,
+		},
+	}
+}
+
+// TestFormatVerifier_NonceIsTheKeyAuthorization: genuine evidence offered for
+// another nonce than the key authorization it answers is refused (#3491).
+func TestFormatVerifier_NonceIsTheKeyAuthorization(t *testing.T) {
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	ev := diceEvidence(t)
+	_, err = reg.Verify(context.Background(), ev)
+	require.NoError(t, err)
+
+	for name, nonce := range map[string][]byte{"another nonce": []byte("another"), "no nonce": nil} {
+		t.Run(name, func(t *testing.T) {
+			changed := ev
+			changed.Nonce = nonce
+			_, err := reg.Verify(context.Background(), changed)
+			require.ErrorIs(t, err, ErrInvalidAttestationObject)
+		})
+	}
+}
+
+// TestFormatVerifier_NoAttestationVerifierIsRefused: evidence that brings no
+// server policy is refused, not dereferenced (#3491).
+func TestFormatVerifier_NoAttestationVerifierIsRefused(t *testing.T) {
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	for _, name := range []AttestationFormat{FormatTPM, FormatDICE} {
+		t.Run(name.String(), func(t *testing.T) {
+			ev := diceEvidence(t)
+			ev.Format = format.Name(name)
+			ev.Body = &Evidence{Object: structurallyValidTPMObject(), KeyAuthorization: diceKeyAuth}
+			_, err := reg.Verify(context.Background(), ev)
+			require.ErrorIs(t, err, ErrNoAttestationVerifier)
+		})
+	}
+}
+
+// TestFormatVerifier_ReturnsTheClaimsItEstablished: a result carries the
+// claims the verification established and no other, and the registry holds
+// them to the ones the format declares (#3491).
+func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
+	t.Run("dice", func(t *testing.T) {
+		reg, err := NewFormats()
+		require.NoError(t, err)
+		result, err := reg.Verify(context.Background(), diceEvidence(t))
+		require.NoError(t, err)
+		// The raw-key path reports no root type, so no root class.
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin":      claims.ClassVerified,
+			"firmware_stages": claims.ClassMeasured,
+		}, result.Claims)
+	})
+
+	t.Run("dice with a root type and no firmware measurement", func(t *testing.T) {
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin": claims.ClassVerified,
+			"root_class": claims.ClassVerified,
+		}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
+	})
+
+	t.Run("tpm", func(t *testing.T) {
+		object, keyAuth := validTPMObject(t)
+		reg, err := NewFormats()
+		require.NoError(t, err)
+		result, err := reg.Verify(context.Background(), format.Evidence{
+			Format: format.Name(FormatTPM),
+			Nonce:  []byte(keyAuth),
+			Body:   &Evidence{Object: object, Verifier: &mockCA{}, KeyAuthorization: keyAuth},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin":         claims.ClassVerified,
+			"ak_certificate_pem": claims.ClassEndorsed,
+		}, result.Claims)
+	})
+
+	t.Run("a claim the format does not declare is refused", func(t *testing.T) {
+		entry := FormatEntries()[1] // dice
+		entry.Claims = map[string]claims.Class{"key_origin": claims.ClassVerified}
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(entry))
+		_, err := reg.Verify(context.Background(), diceEvidence(t))
+		require.ErrorIs(t, err, format.ErrUndeclaredClaim)
 	})
 }
 

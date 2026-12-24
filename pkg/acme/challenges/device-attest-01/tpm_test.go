@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	gotpm "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -117,6 +118,67 @@ func (i *aikIssuer) issue(t *testing.T, pub crypto.PublicKey, bend func(*x509.Ce
 	der, err := x509.CreateCertificate(rand.Reader, template, i.cert, pub, i.key)
 	require.NoError(t, err)
 	return der
+}
+
+// validTPMObject is a "tpm" attestation object the verification accepts, and
+// the key authorization it answers: a TPM2_Certify over a P-256 device key,
+// signed in software by an AIK whose certificate meets WebAuthn Level 2
+// section 8.3.1.
+func validTPMObject(t *testing.T) (*AttestationObject, string) {
+	t.Helper()
+	aikKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	deviceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	point, err := deviceKey.PublicKey.Bytes()
+	require.NoError(t, err)
+
+	area := gotpm.TPMTPublic{
+		Type:    gotpm.TPMAlgECC,
+		NameAlg: gotpm.TPMAlgSHA256,
+		ObjectAttributes: gotpm.TPMAObject{
+			FixedTPM: true, FixedParent: true, SensitiveDataOrigin: true,
+			UserWithAuth: true, SignEncrypt: true,
+		},
+		Parameters: gotpm.NewTPMUPublicParms(gotpm.TPMAlgECC, &gotpm.TPMSECCParms{
+			CurveID: gotpm.TPMECCNistP256,
+			Scheme: gotpm.TPMTECCScheme{
+				Scheme:  gotpm.TPMAlgECDSA,
+				Details: gotpm.NewTPMUAsymScheme(gotpm.TPMAlgECDSA, &gotpm.TPMSSigSchemeECDSA{HashAlg: gotpm.TPMAlgSHA256}),
+			},
+		}),
+		Unique: gotpm.NewTPMUPublicID(gotpm.TPMAlgECC, &gotpm.TPMSECCPoint{
+			X: gotpm.TPM2BECCParameter{Buffer: point[1:33]},
+			Y: gotpm.TPM2BECCParameter{Buffer: point[33:]},
+		}),
+	}
+	name, err := gotpm.ObjectName(&area)
+	require.NoError(t, err)
+	extraData, err := TPMExtraData(coseES256, tpmKeyAuth)
+	require.NoError(t, err)
+	certInfo := gotpm.Marshal(gotpm.TPMSAttest{
+		Magic:     gotpm.TPMGeneratedValue,
+		Type:      gotpm.TPMSTAttestCertify,
+		ExtraData: gotpm.TPM2BData{Buffer: extraData},
+		Attested: gotpm.NewTPMUAttest(gotpm.TPMSTAttestCertify,
+			&gotpm.TPMSCertifyInfo{Name: *name, QualifiedName: *name}),
+	})
+	digest := sha256.Sum256(certInfo)
+	signature, err := ecdsa.SignASN1(rand.Reader, aikKey, digest[:])
+	require.NoError(t, err)
+
+	issuer := newAIKIssuer(t, "AIK issuer")
+	return &AttestationObject{
+		Format: FormatTPM.String(),
+		AttStatement: AttestationStatement{
+			Ver:      "2.0",
+			Alg:      coseES256,
+			X5c:      []interface{}{issuer.issue(t, aikKey.Public(), nil), issuer.cert.Raw},
+			Sig:      signature,
+			CertInfo: certInfo,
+			PubArea:  gotpm.Marshal(area),
+		},
+	}, tpmKeyAuth
 }
 
 // anchoredVerifier is the server's trust policy: x5c must chain to roots.
