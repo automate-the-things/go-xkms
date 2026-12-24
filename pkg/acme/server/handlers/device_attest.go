@@ -25,6 +25,7 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
@@ -86,6 +87,22 @@ import (
 // (bindDeviceAttestationKey).
 func NewDeviceAttestVerifier(formats *format.Registry, verifier deviceattest01.AttestationVerifier) common.AttestingVerifier {
 	return &deviceAttestVerifier{formats: formats, verifier: verifier}
+}
+
+// checkDeviceAttestVerifier refuses a device-attest-01 entry of verifiers that
+// NewDeviceAttestVerifier did not build. Finalization binds the certificate
+// request by the format registry and the trust policy such an entry carries,
+// so any other verifier could pass a challenge and never finalize its order.
+// No entry, or a nil one, leaves the challenge type unserved.
+func checkDeviceAttestVerifier(verifiers map[string]common.AttestingVerifier) error {
+	verifier := verifiers[common.ChallengeTypeDeviceAttest01]
+	if verifier == nil {
+		return nil
+	}
+	if _, ok := verifier.(*deviceAttestVerifier); !ok {
+		return caerrors.MalformedError("handlers: AttestingVerifiers[\"device-attest-01\"] must be built with handlers.NewDeviceAttestVerifier")
+	}
+	return nil
 }
 
 // deviceAttestVerifier is the device-attest-01 common.AttestingVerifier. It
@@ -221,7 +238,8 @@ func (s *RestService) findDeviceAttestation(
 // provisioned key changed, since the challenge is refused as unauthorized.
 // The CSR is judged first, so a request for the wrong key is badCSR whatever
 // the registry says. It is judged by the server's evidence format registry: a
-// record of a format the server no longer registers is badCSR too.
+// record of a format the server no longer registers is badCSR too, with a
+// detail of its own, since the request's key was never compared.
 func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entities.DeviceAttestation, order *entities.ACMEOrder, csr *x509.CertificateRequest) *entities.Error {
 	if rec == nil {
 		return common.BadCSR((&ErrDeviceAttestationNotFound{OrderID: order.ID}).Error())
@@ -242,6 +260,12 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	// request for any key but the attested one is a bad request whatever the
 	// device registry's state.
 	if err := verified.BindCSRKeyIn(registered.formats, csr); err != nil {
+		var unregistered *format.Error
+		if errors.As(err, &unregistered) {
+			s.logger.Warn("Refusing finalization: the attestation's format has no registered verifier",
+				"error", err, "orderID", order.ID)
+			return common.BadCSR("device-attest-01: the server no longer verifies the attestation's format: " + err.Error())
+		}
 		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
 	// A DICE device mints its request from the possession template, so the

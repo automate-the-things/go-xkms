@@ -463,9 +463,40 @@ func TestDeviceAttest_FormatLeftOutOfTheRegistryRefused(t *testing.T) {
 			require.Nil(t, refused)
 
 			setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
-			requireProblem(t, setup.bind(t, attested.Attestation, setup.key), common.ErrTypeBadCSR)
+			problem := setup.bind(t, attested.Attestation, setup.key)
+			requireProblem(t, problem, common.ErrTypeBadCSR)
+			require.Contains(t, problem.Detail, "the server no longer verifies the attestation's format")
+			require.NotContains(t, problem.Detail, "does not match the attested key")
 		})
 	}
+}
+
+// foreignAttestingVerifier is an attesting verifier of an embedder's own.
+type foreignAttestingVerifier struct{}
+
+func (foreignAttestingVerifier) VerifyAttested(*net.Resolver, common.CertificateAuthority, common.AttestationChallenge) (*common.AttestedIdentity, error) {
+	return &common.AttestedIdentity{Identifier: "device"}, nil
+}
+
+// TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn: finalization
+// reads the formats and the trust policy NewDeviceAttestVerifier keeps, so a
+// server is not built with another verifier for device-attest-01.
+func TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn(t *testing.T) {
+	build := func(challengeType string, verifier common.AttestingVerifier) error {
+		_, err := NewRestService(&Params{
+			BaseRESTURI: "https://acme.test.example.com", CA: &MockCA{},
+			Logger: setupTestLogger(), StorageFactory: setupTestStorage(t),
+			AttestingVerifiers: map[string]common.AttestingVerifier{challengeType: verifier},
+		})
+		return err
+	}
+
+	err := build(common.ChallengeTypeDeviceAttest01, foreignAttestingVerifier{})
+	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier")
+
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), nil)))
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, nil))
+	require.NoError(t, build(common.ChallengeTypeEndorse01, foreignAttestingVerifier{}))
 }
 
 // TestNewDeviceAttestVerifier_UndecodablePayloadRefused proves a client that
