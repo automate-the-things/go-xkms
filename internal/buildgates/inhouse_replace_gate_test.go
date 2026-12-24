@@ -82,8 +82,9 @@ func TestGoTPMForkGateJudgesReplaces(t *testing.T) {
 		{"sdk replace removed", require + fork, require, 1},
 		{"both replaces removed", require, require, 2},
 		{"indirect require without the replace", require + fork, "require github.com/google/go-tpm v0.9.8 // indirect\n", 1},
-		{"replaced by another module", require + fork, require + "replace github.com/google/go-tpm => github.com/fork/go-tpm v0.9.8\n", 1},
-		{"replace of one version only", require + fork, require + "replace github.com/google/go-tpm v0.9.7 => github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f\n", 1},
+		{"replaced by another module", require + fork, require + "replace github.com/google/go-tpm => github.com/fork/go-tpm v0.9.8\n", 2},
+		{"replace of one version only", require + fork, require + "replace github.com/google/go-tpm v0.9.7 => github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f\n", 2},
+		{"replace of the required version beside the fork", require + fork, require + fork + "replace github.com/google/go-tpm v0.9.8 => github.com/fork/go-tpm v0.9.8\n", 1},
 		{"another fork version", require + fork, require + "replace github.com/google/go-tpm => github.com/jeremyhahn/go-tpm v0.0.0-20260101000000-abcdefabcdef\n", 1},
 	}
 	for _, tc := range cases {

@@ -558,11 +558,21 @@ Upstream `github.com/google/go-tpm` v0.9.8 panics under `fips140=only` in its
 session parameter encryption (AES-CFB) and in HMAC sessions with a short key.
 Every module of this repository that requires it therefore replaces it with
 the `github.com/jeremyhahn/go-tpm` fork; `internal/buildgates`
-(`TestGoTPMForkPinned`) fails when a `go.mod` drops the `replace` or pins
-another version. `make test-tpm2-simulator-fips` runs the simulator suites of
-`pkg/tpm2` and `pkg/backend/tpm2`, the CA's TCG issuance tests and the
-endorse-01 tests under `GODEBUG=fips140=only`; CI runs it in the coverage
-job's lanes part.
+(`TestGoTPMForkPinned`) fails when a `go.mod` drops the `replace`, adds
+another `replace` of go-tpm, or names a different fork version than the other
+module. The gate compares the two modules' versions with each other; it does
+not know which version is the right one, so moving both to the same wrong
+version passes it.
+
+`make test-tpm2-simulator-fips` runs, under `GODEBUG=fips140=only`, the
+simulator suites of `pkg/tpm2` and `pkg/backend/tpm2`, all of `pkg/ca` (EK, AK,
+IDevID, LAK and device enrollment issuance included) and the
+`pkg/acme/server/handlers` tests named for TCG, EK, AK, IDevID, endorse-01 or
+enrollment. CI runs it in the coverage job's lanes part
+(`make coverage-lanes`), and `internal/buildgates`
+(`TestTPM2FIPSSuiteIsWired`) checks that wiring. The target does not run
+`pkg/xkms`, so CI does not cover that package's TPM simulator tests in
+FIPS-only mode.
 
 ## Known blockers outside this repository's control
 
