@@ -434,15 +434,16 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 
 // ReplacePolicy replaces tenant's policy with the statement sign returns,
 // signed with the tenant's provisioned policy key (RecordPolicyKey), whose
-// public key is committed with it (CurrentPolicyKey). A tenant without a
-// provisioned key is refused with ErrPolicyKeyNotProvisioned, and a
-// statement whose signature does not verify under it with
-// ErrPolicyKeyMismatch; neither stores anything. sign is given the serial of
-// the current policy, 0 when there is none, and returns a statement of
-// tenant with a higher serial, signed. The write is one atomic conditional
-// put against the policy read: a write that lost a race to another is
-// refused with ErrPolicyConflict and stores nothing. A store without atomic
-// writes is refused with a StoreError matching
+// public key is committed with it (CurrentPolicyKey). sign is given the
+// serial of the current policy, 0 when there is none, and returns a statement
+// of tenant with a higher serial, signed. The provisioned key is read after
+// sign returned, so sign may provision it: a tenant that has none then is
+// refused with ErrPolicyKeyNotProvisioned, a malformed one with
+// ErrInvalidPolicy, and a statement whose signature does not verify under it
+// with ErrPolicyKeyMismatch; none of them stores a policy. The write is one
+// atomic conditional put against the policy read: a write that lost a race to
+// another is refused with ErrPolicyConflict and stores nothing. A store
+// without atomic writes is refused with a StoreError matching
 // qrdbsdk.ErrKVAtomicWriteUnsupported.
 //
 // Each write is audited: newEvent returns the JSON audit event of a phase
@@ -450,7 +451,8 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // statement, and emitAudit delivers one. Neither may be nil. The attempt is
 // delivered before the store; the commit is stored with the policy and
 // delivered after it. A commit event still pending is delivered, as its own
-// writer encoded it, before another replacement can proceed.
+// writer encoded it, before another replacement calls sign, so it is delivered
+// also when that replacement is then refused.
 //
 // While one write's commit event is being delivered, other writes of tenant
 // are refused with ErrPolicyConflict. A node that stops during the delivery
@@ -461,7 +463,8 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // the policy is stored, the commit is delivered also when ctx is canceled; a
 // delivery that fails, or that cannot be recorded as done, is returned as an
 // error that says the policy is committed, and the next replacement delivers
-// the event. An event can be delivered twice.
+// the event. That error matches every cause but ErrPolicyConflict, also when
+// emitAudit answered it. An event can be delivered twice.
 func (r *Registry) ReplacePolicy(
 	ctx context.Context,
 	tenant string,

@@ -66,8 +66,9 @@ func isDeviceSharePolicyKeyName(name string) bool {
 // write and the only key a later write signs with. A write that lost a race
 // to another is refused with devicereg.ErrPolicyConflict. Each write's
 // attempt is audited before it commits. A commit audit that fails is retried
-// on the next write, also when that write is then refused for its algorithm
-// or key. A write needs a configured audit sink.
+// on the tenant's next permitted write of a valid policy, before that write's
+// key record, algorithm and key are checked, so also when one of them then
+// refuses it. A write needs a configured audit sink.
 func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.SetDeviceSharePolicyRequest) (*transport.SignedDeviceSharePolicy, error) {
 	if req == nil {
 		return nil, ErrNilConfig
