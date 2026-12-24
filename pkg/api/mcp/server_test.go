@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -61,6 +62,7 @@ func setupTestXKMS(t *testing.T) *xkms.XKMSService {
 
 	// Initialize the xkms service with software backend as default
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software":  ks,
 			"symmetric": ks, // Use same backend for symmetric tests
