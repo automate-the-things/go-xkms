@@ -52,6 +52,17 @@ const (
 	// APKSIGNER_JAR overrides it.
 	apksignerJar = "/usr/local/lib/android/apksigner.jar"
 
+	// androidManifest is a compiled (binary XML) manifest, from which apksigner
+	// reads the lowest Android version. It is the AndroidManifest.xml that
+	// "aapt2 link" of the build-tools r36 wrote, against a framework package
+	// that declares only the attribute minSdkVersion (0x0101020c), from
+	//
+	//	<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+	//	  <uses-sdk android:minSdkVersion="24" />
+	//	  <application />
+	//	</manifest>
+	androidManifest = "testdata/AndroidManifest.xml"
+
 	toolTimeout = 3 * time.Minute
 )
 
@@ -184,7 +195,7 @@ func (s *signer) apksignArgs(in, out string) []string {
 	return []string{
 		"-Djava.security.properties=" + s.security, "-jar", s.apkJar, "sign",
 		"--ks", "NONE", "--ks-type", "PKCS11", "--ks-pass", "env:ANDROID_PIN", "--ks-key-alias", alias,
-		"--min-sdk-version", "24", "--out", out, in,
+		"--out", out, in,
 	}
 }
 
@@ -232,7 +243,9 @@ func TestAndroidSigning(t *testing.T) {
 	aab := filepath.Join(s.dir, "app.aab")
 	archive(t, aab, map[string]string{"BundleConfig.pb": "config", "base/dex/classes.dex": "dex"})
 	apk := filepath.Join(s.dir, "app.apk")
-	archive(t, apk, map[string]string{"AndroidManifest.xml": "manifest", "classes.dex": "dex"})
+	manifest, err := os.ReadFile(androidManifest)
+	require.NoError(t, err)
+	archive(t, apk, map[string]string{"AndroidManifest.xml": string(manifest), "classes.dex": "dex"})
 
 	s.must(t, "pkcs11-tool", "--module", s.library, "--init-token", "--slot", "0", "--label", "android", "--so-pin", "env:ANDROID_SO_PIN")
 	s.must(t, "pkcs11-tool", "--module", s.library, "--init-pin", "--login", "--so-pin", "env:ANDROID_SO_PIN", "--new-pin", "env:ANDROID_PIN")
@@ -270,7 +283,7 @@ func TestAndroidSigning(t *testing.T) {
 	t.Run("apksigner signs an APK", func(t *testing.T) {
 		signed := filepath.Join(s.dir, "signed.apk")
 		s.must(t, "java", s.apksignArgs(apk, signed)...)
-		out := s.must(t, "java", "-jar", s.apkJar, "verify", "--verbose", "--print-certs", "--min-sdk-version", "24", signed)
+		out := s.must(t, "java", "-jar", s.apkJar, "verify", "--verbose", "--print-certs", signed)
 		require.Contains(t, out, "Verified using v2 scheme (APK Signature Scheme v2): true")
 		require.Contains(t, out, "Verified using v3 scheme (APK Signature Scheme v3): true")
 		require.Contains(t, out, fingerprint)
