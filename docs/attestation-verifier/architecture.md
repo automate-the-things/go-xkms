@@ -524,16 +524,24 @@ remote re-attest verb is not served either (`docs/plans/3652.md`).
   not the last write. The composing product builds the engine's store on
   its own DAO factory (sdk/go `NewAttestationVerdictStore`). xkmsd and the
   module (`compose.BuildAttestationVerdictStore`) open the same database
-  to read it.
+  to read it. No code in xkmsd runs the engine: only a host that calls
+  sdk/go `NewContinuousAttestationEngine` does, so xkmsd records no verdict
+  yet and its listing is empty. `NewEmbeddedService` opens no verdict store:
+  an embedded host builds one and sets it itself with
+  `XKMSService.SetAttestationVerdictStore`; until then the listing answers
+  `ErrNotConfigured`.
 - **Listed newest first, a page at a time.**
   `XKMSService.ListAttestationVerdicts`
   (`pkg/xkms/servicer_attestation_verdicts.go`) needs
   `attestation_verdicts:list`, which Admin and Owner hold, and reads the
   caller's own tenant: a device of another tenant answers like one that
   does not exist, with an empty page. The order is the reverse of the save
-  order, and the cursor names a place in the stored history, so a verdict
-  saved between two pages neither repeats nor hides an older one. A page
-  holds 100 verdicts by default and 500 at most.
+  order, not of `At`: a slow writer that saves an appraisal of 10:00 after
+  one of 10:05 puts the 10:00 verdict first, while `Store.LatestVerdict`
+  returns the one of 10:05. The cursor names a place in the stored history,
+  so a verdict saved between two pages neither repeats nor hides an older
+  one; a cursor past the end of the history is refused with an
+  `*InputError`. A page holds 100 verdicts by default and 500 at most.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.

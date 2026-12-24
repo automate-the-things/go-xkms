@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A device's re-attestation verdicts can be listed, newest first and a page at a time.** `XKMSService.ListAttestationVerdicts` returns one page and the cursor of the next; a verdict that arrives between two pages neither repeats nor hides an older one. It needs the new permission `attestation_verdicts:list` (Admin and Owner hold it) and reads the caller's own tenant only: a device of another tenant answers like one that does not exist. xkmsd and the composed module open the verdict store. No transport, SDK export or `xkmsctl` command carries the verb yet. (#3652)
 - **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
 
 ## [0.70.0-alpha] - 2026-12-22
