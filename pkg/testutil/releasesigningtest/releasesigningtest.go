@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -104,6 +105,8 @@ func New(t testing.TB, keyTenant string, perms ...string) *Fixture {
 	versions, err := keyversion.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyVersionStore(versions)
+	// Every key use is audited; signing fails closed without a sink.
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 
 	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
