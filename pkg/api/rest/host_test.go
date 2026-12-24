@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -254,6 +255,7 @@ func TestNewHostServer_MinimalSuccess(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -281,6 +283,7 @@ func TestNewHostServer_WebAuthnServesRealCeremony(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -324,6 +327,7 @@ func TestNewHostServer_AuthenticateHTTP(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
