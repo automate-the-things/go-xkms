@@ -66,7 +66,8 @@ func isDeviceSharePolicyKeyName(name string) bool {
 // write and the only key a later write signs with. A write that lost a race
 // to another is refused with devicereg.ErrPolicyConflict. Each write's
 // attempt is audited before it commits. A commit audit that fails is retried
-// on the next write. A write needs a configured audit sink.
+// on the next write, also when that write is then refused for its algorithm
+// or key. A write needs a configured audit sink.
 func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.SetDeviceSharePolicyRequest) (*transport.SignedDeviceSharePolicy, error) {
 	if req == nil {
 		return nil, ErrNilConfig
@@ -83,20 +84,44 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	if auditLogger == nil {
 		return nil, errDeviceSharePolicyUnaudited
 	}
-	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519)); err != nil {
-		return nil, err
+	permit := func() error {
+		return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519))
 	}
 	tenant := callerTenant(ctx)
-	// Only provisioning is serialised here: the read, signing and
-	// conditional write of the policy are not, so of competing writes the
-	// store's conditional put admits one and refuses the others.
-	deviceSharePolicyMu.Lock()
-	signer, err := s.deviceSharePolicySigner(ctx, reg, tenant)
-	deviceSharePolicyMu.Unlock()
-	if err != nil {
+	var signer crypto.Signer
+	provisioned, err := reg.ProvisionedPolicyKey(ctx, tenant)
+	switch {
+	case errors.Is(err, devicereg.ErrPolicyKeyNotProvisioned):
+		// No key is made for an algorithm that is refused.
+		if err := permit(); err != nil {
+			return nil, err
+		}
+		// Only provisioning is serialised here: the read, signing and
+		// conditional write of the policy are not, so of competing writes the
+		// store's conditional put admits one and refuses the others.
+		deviceSharePolicyMu.Lock()
+		signer, err = s.deviceSharePolicySigner(ctx, reg, tenant)
+		deviceSharePolicyMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	case err != nil:
 		return nil, err
 	}
 	signed, err := reg.ReplacePolicy(ctx, tenant, func(prev uint64) (*devicereg.SignedPolicy, error) {
+		// A provisioned tenant's algorithm and key are checked here, after
+		// ReplacePolicy delivered the commit event of the write before, so
+		// their refusal does not hold that event back.
+		if signer == nil {
+			if err := permit(); err != nil {
+				return nil, err
+			}
+			recorded, err := s.recordedDeviceSharePolicySigner(ctx, provisioned)
+			if err != nil {
+				return nil, err
+			}
+			signer = recorded
+		}
 		st := &devicereg.Statement{
 			Tenant:    tenant,
 			Serial:    prev + 1,
