@@ -729,6 +729,11 @@ func C_Login(hSession C.CK_SESSION_HANDLE, userType C.CK_USER_TYPE, pPin C.CK_UT
 	}
 
 	mrv := module.GetGlobalModule().Login(module.SessionHandle(hSession), module.UserType(userType), pin)
+	// Java's keytool and jarsigner print only "load failed" for a refused
+	// PIN; the return value's name on stderr says which refusal it was.
+	if mrv != module.CKR_OK && mrv != module.CKR_USER_ALREADY_LOGGED_IN {
+		slog.Error("pkcs11: login refused", "reason", mrv.String())
+	}
 	return C.CK_RV(mrv)
 }
 
