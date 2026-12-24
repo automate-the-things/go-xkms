@@ -75,7 +75,7 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	}
 	// The baseline is judged before the branch changes: only values the
 	// authority signed at the scope's epoch may be carried forward.
-	baseline, err := s.authenticatedValues(st, scope, p, idx, c)
+	baseline, err := s.authenticatedValues(st, scope, p, idx)
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +233,12 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 	return out, nil
 }
 
-// authenticatedValues reports whether branch i of p (whose pcr condition is
-// c) holds an approval the policy authority signed at the scope's epoch, and
-// c's stored values are the ones that approval covers: the PolicyPCR digest it
+// authenticatedValues reports whether branch i of p holds an approval the
+// policy authority signed at the scope's epoch, and the stored values of its
+// pcr condition are the ones that approval covers: the PolicyPCR digest it
 // signs is the digest over them. Only then may a signed update carry an
 // uncovered PCR's stored value forward; a revoked branch holds no approval.
-func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, _ *Condition) (bool, error) {
+func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int) (bool, error) {
 	if !p.approvedAt(i) {
 		return false, nil
 	}

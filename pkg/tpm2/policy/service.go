@@ -705,8 +705,8 @@ func (s *Service) SetDescription(ctx context.Context, tenant, name, description 
 }
 
 // DeletePolicy deletes the policy and undefines its NV index, which the TPM
-// identifies: an index its record names but another policy holds stays. It refuses
-// with *PolicyInUseError, listing them, while objects are assigned to it.
+// identifies: an index its record names but another policy holds stays. It
+// refuses with *PolicyInUseError, listing them, while objects are assigned.
 // ownerAuth authorizes the physical TPM's owner hierarchy.
 func (s *Service) DeletePolicy(ctx context.Context, tenant, name string, ownerAuth []byte) error {
 	st, scope, _, unlock, err := s.lockPolicy(ctx, tenant, name)
