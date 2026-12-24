@@ -19,6 +19,10 @@ build_date=$(date -u -d "@$(git log -1 --format=%ct)" +%Y-%m-%dT%H:%M:%SZ)
     cat > "$tmp/bin/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ " $* " != *" -buildvcs=false "* ]]; then
+    echo "go build would invoke Git in the checkout owned by another user" >&2
+    exit 1
+fi
 printf '%s\n' "$@" >> "$STUB_GO_LOG"
 while [[ $# -gt 0 ]]; do
     if [[ "$1" == -o ]]; then : > "$2"; fi
@@ -58,7 +62,13 @@ STUB
     fi
 )
 
-TZ=UTC bash scripts/release-build.sh amd64 fips "$tmp/a"
+# Run every real Go build with Git's ownership check active. The build must
+# succeed even though a child Git process would refuse to stamp VCS metadata.
+(
+    unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+    TZ=UTC bash scripts/release-build.sh amd64 fips "$tmp/a"
+)
 (
     umask 077
     TZ=Pacific/Honolulu bash scripts/release-build.sh amd64 fips "$tmp/b"

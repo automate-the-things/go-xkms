@@ -6894,7 +6894,7 @@ jobs:
     with:
       ref: ${{ github.sha }}
       # Its jobs build in containers, so they need a runner with Docker.
-      runner: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.runner_docker || '"bigdisk"' }}
+      runner: ${{ github.server_url == 'https://github.com' && (needs.preflight.outputs.runner_docker || '"ubuntu-latest"') || '"bigdisk"' }}
       test-clock: true
 
   ci-gate:
