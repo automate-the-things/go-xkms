@@ -49,9 +49,22 @@ The fix is two scripts with one job each, not one script with a flag:
    the commit it is about to tag is exactly what was reviewed, and only then
    creates and pushes the three signed tags atomically.
 
-A direct push to `main` can no longer produce a tag under any circumstance:
-nothing but `release-tag.sh` ever creates one, and it refuses to run against
-anything it did not just fetch and verify.
+A hand-cut release is tagged by `release-tag.sh` alone, and it refuses to run
+against anything it did not just fetch and verify.
+
+## The per-push release (go-xkms#3601)
+
+The one other thing that creates a release tag is
+`scripts/release-on-push.sh`, run by `.github/workflows/release-on-push.yml`
+when CI passes for a push to `main`. It tags that commit with the highest
+`v*` version, PATCH bumped, `-alpha` appended, and dispatches `release.yml`.
+
+It publishes nothing for a commit that a `v*` tag already points at or
+contains. CI runs finish out of order, so a newer commit can be released
+first; a higher version on the older commit would then carry older code. The
+run ends green and its summary names the tag. If an earlier run pushed the tag
+but failed to dispatch the release, a second run does not dispatch it either:
+the summary gives the command to run by hand.
 
 ## The invariant
 

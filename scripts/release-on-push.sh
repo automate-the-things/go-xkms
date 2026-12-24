@@ -14,6 +14,9 @@
 #	DISPATCH_REF  Branch the release workflow is dispatched from (default: main).
 #	GIT, GH       The git and gh commands (default: git, gh).
 #	GH_TOKEN      Read by gh for the dispatch.
+#	GITHUB_STEP_SUMMARY
+#	              When set, the reason a run published nothing (1 and 2 below)
+#	              is appended to this file.
 #
 # What it does, in order, stopping at the first refusal:
 #
@@ -21,16 +24,23 @@
 #	   branch only, when the clone lacks it): a commit not on main is never
 #	   tagged.
 #	1. A v* tag already points at HEAD_SHA: a hand-cut release owns this
-#	   commit, so it is not tagged twice. Notice, exit 0, nothing written.
-#	2. The next version is the highest v* tag (git's version sort with
+#	   commit, or an earlier run of this script tagged it, so it is not
+#	   tagged twice. Notice, exit 0, no tag, no dispatch. When that earlier
+#	   run failed between the tag push and the dispatch, the release is
+#	   still missing: the summary gives the command that dispatches it.
+#	2. Any v* tag contains HEAD_SHA: CI runs finish out of order, so a newer
+#	   commit was released first and that release already has this commit. A
+#	   higher version on it would publish older code. Notice, exit 0, no
+#	   tag, no dispatch.
+#	3. The next version is the highest v* tag (git's version sort with
 #	   versionsort.suffix=-) with PATCH bumped and the -alpha suffix
 #	   (v0.68.0-alpha -> v0.68.1-alpha, v0.68.0 -> v0.68.1-alpha).
-#	3. That version must be strictly greater than every tag in every lockstep
+#	4. That version must be strictly greater than every tag in every lockstep
 #	   namespace with a module here ("" and sdk/go/), and taken in none.
-#	4. Annotated tags v<next> and sdk/go/v<next> are created on HEAD_SHA and
+#	5. Annotated tags v<next> and sdk/go/v<next> are created on HEAD_SHA and
 #	   pushed atomically with an explicit refspec and no force: a tag that
 #	   already exists on the remote fails the push and is never moved.
-#	5. release.yml is dispatched with tag=v<next> per_push=true (a tag
+#	6. release.yml is dispatched with tag=v<next> per_push=true (a tag
 #	   pushed with the workflow token starts no workflow by itself).
 set -euo pipefail
 
@@ -46,6 +56,17 @@ TAG_NAMESPACES=("" "sdk/go/")
 die() {
 	printf 'release-on-push: %s\n' "$1" >&2
 	exit 1
+}
+
+# summary appends one paragraph to the run's step summary, when there is one.
+summary() {
+	[ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+	printf '%s\n\n' "$1" >>"$GITHUB_STEP_SUMMARY"
+}
+
+# dispatch_command prints the command that dispatches the release of tag $1.
+dispatch_command() {
+	printf 'gh workflow run release.yml --ref %s -f tag=%s -f per_push=true' "$DISPATCH_REF" "$1"
 }
 
 # parse_version prints "MAJOR MINOR PATCH" for vMAJOR.MINOR.PATCH with an
@@ -82,10 +103,24 @@ fi
 $GIT merge-base --is-ancestor "$SHA" "$BRANCH_REF" ||
 	die "$SHA is not on ${REMOTE}/${DISPATCH_REF}; only a commit on ${DISPATCH_REF} is tagged"
 
-POINTING=$($GIT tag --points-at "$SHA" --list 'v*')
+POINTING=$($GIT -c versionsort.suffix=- tag --points-at "$SHA" --list 'v*' --sort=-v:refname) ||
+	die "could not list the tags on $SHA"
 if [ -n "$POINTING" ]; then
 	printf '::notice::release-on-push: %s is already tagged (%s); a hand-cut tag is not tagged twice\n' \
 		"$SHA" "${POINTING//$'\n'/, }"
+	summary "Nothing published: $SHA is already tagged (${POINTING//$'\n'/, })."
+	summary "If an earlier run of this job pushed that tag and then failed to dispatch its release, dispatch it by hand: \`$(dispatch_command "${POINTING%%$'\n'*}")\`"
+	exit 0
+fi
+
+# Any containing tag counts, not only the highest: whichever release has this
+# commit, a new version on it would be a higher number with older code.
+CONTAINING=$($GIT tag --contains "$SHA" --list 'v*') ||
+	die "could not list the tags that contain $SHA"
+if [ -n "$CONTAINING" ]; then
+	printf '::notice::release-on-push: %s is already released in %s; nothing is published for it\n' \
+		"$SHA" "${CONTAINING%%$'\n'*}"
+	summary "Nothing published: $SHA is already contained in the release tag ${CONTAINING%%$'\n'*}."
 	exit 0
 fi
 
@@ -127,5 +162,5 @@ $GIT push --atomic "$REMOTE" "${TAGS[@]}" ||
 printf 'release-on-push: tagged %s with %s\n' "$SHA" "$NEXT"
 
 $GH workflow run release.yml --ref "$DISPATCH_REF" -f "tag=$NEXT" -f per_push=true ||
-	die "the tags are pushed but dispatching release.yml for $NEXT failed; dispatch it by hand: gh workflow run release.yml --ref $DISPATCH_REF -f tag=$NEXT -f per_push=true"
+	die "the tags are pushed but dispatching release.yml for $NEXT failed; dispatch it by hand: $(dispatch_command "$NEXT")"
 printf 'release-on-push: dispatched release.yml for %s\n' "$NEXT"
