@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/require"
 )
 
@@ -418,7 +419,7 @@ func TestNewDeviceAttestVerifier_ReturnsAttestedIdentityAndEvidence(t *testing.T
 // A device the registry does not provision is refused at the challenge, as
 // unauthorized, however well formed its evidence (go-xkms#1441).
 func TestNewDeviceAttestVerifier_UnregisteredDeviceRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 	key := newDICEAliasDeviceKey(t)
 
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
@@ -431,10 +432,44 @@ func TestNewDeviceAttestVerifier_UnregisteredDeviceRefused(t *testing.T) {
 	require.Nil(t, attested)
 }
 
+// TestDeviceAttest_FormatLeftOutOfTheRegistryRefused proves the server's own
+// format registry decides what device-attest-01 accepts, at the challenge and
+// again at finalization: a server composed without "dice" verifies no DICE
+// attestation, and binds no key by a DICE record an earlier composition left
+// (go-xkms#3491).
+func TestDeviceAttest_FormatLeftOutOfTheRegistryRefused(t *testing.T) {
+	setup := newDeviceBindSetup(t)
+	challenge := common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: hex.EncodeToString(setup.ueid),
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth,
+		Payload: deviceAttestPayload(t, newDICEAliasCert(t, setup.key, deviceAttestTestKeyAuth, setup.ueid)),
+	}
+
+	// The same device passes both steps while "dice" is registered.
+	attested, err := setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01].VerifyAttested(nil, nil, challenge)
+	require.NoError(t, err)
+	require.Nil(t, setup.bind(t, attested.Attestation, setup.key))
+
+	for name, formats := range map[string]*format.Registry{
+		"tpm only":    deviceTestFormats(t, deviceattest01.FormatTPM),
+		"no registry": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			verifier := NewDeviceAttestVerifier(formats, setup.registry)
+			refused, err := verifier.VerifyAttested(nil, nil, challenge)
+			require.ErrorIs(t, err, format.ErrUnknownFormat)
+			require.Nil(t, refused)
+
+			setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
+			requireProblem(t, setup.bind(t, attested.Attestation, setup.key), common.ErrTypeBadCSR)
+		})
+	}
+}
+
 // TestNewDeviceAttestVerifier_UndecodablePayloadRefused proves a client that
 // answers with anything but {"attObj": base64url(CBOR)} gets no identity.
 func TestNewDeviceAttestVerifier_UndecodablePayloadRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 
 	for name, payload := range map[string][]byte{
 		"an empty object (what a bare accept sends)": []byte(`{}`),
@@ -454,7 +489,7 @@ func TestNewDeviceAttestVerifier_UndecodablePayloadRefused(t *testing.T) {
 // no trust policy refuses every attestation rather than accepting a chain it
 // cannot anchor.
 func TestNewDeviceAttestVerifier_NoVerifierRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(nil)
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), nil)
 
 	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
@@ -471,7 +506,7 @@ func TestNewDeviceAttestVerifier_NoVerifierRefused(t *testing.T) {
 // identity binding is defined for permanent-identifier, and this server offers
 // no other identifier type for device-attest-01.
 func TestNewDeviceAttestVerifier_WrongIdentifierTypeRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
 		IdentifierType: common.AuthzTypeDNS, IdentifierValue: "example.com",

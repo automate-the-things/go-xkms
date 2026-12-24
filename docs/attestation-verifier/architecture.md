@@ -352,7 +352,8 @@ v0.49.0-alpha, which predates the move).
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
   `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:666`, `:810`,
-  `:889`).
+  `:889`). The ACME `device-attest-01` challenge verifies evidence, and
+  finalization binds its key, by a registry of the same formats.
 - **Reference values.** `PutReferenceValues` (`verifier.go:900`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
