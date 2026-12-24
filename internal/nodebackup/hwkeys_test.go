@@ -325,7 +325,7 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 		want = append(want, hardwareName+"/"+id)
 	}
 
-	keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client})
+	keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client}, node.service)
 	require.NoError(t, err)
 	assert.Equal(t, want, names(keys))
 
@@ -338,7 +338,7 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 		"page loses keys": func(r *transport.ListKeysResponse) error { r.Keys = r.Keys[:1]; r.HasMore = false; return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client, mangle: mangle})
+			keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client, mangle: mangle}, node.service)
 			incomplete := requireIncomplete(t, keys, err)
 			assert.Equal(t, hardwareName, incomplete.Backend)
 		})
