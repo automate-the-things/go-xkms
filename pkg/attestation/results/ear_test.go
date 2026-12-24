@@ -29,6 +29,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -223,6 +224,40 @@ func TestIssueDICE_Refusals(t *testing.T) {
 				t.Fatalf("a refused EAR was issued: %+v %q", ear, token)
 			}
 		})
+	}
+}
+
+// TestIssueDICE_IssuerFailures: when the issuer cannot draw an identifier or
+// sign, IssueDICE returns the cause and no EAR.
+func TestIssueDICE_IssuerFailures(t *testing.T) {
+	cause := errors.New("device offline")
+	for name, fail := range map[string]func(iss *Issuer, key *ecdsa.PrivateKey){
+		"identifier": func(iss *Issuer, _ *ecdsa.PrivateKey) { iss.random = iotest.ErrReader(cause) },
+		"signature":  func(iss *Issuer, key *ecdsa.PrivateKey) { iss.key = &rotatingKey{cur: key, signErr: cause} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			iss, key := newIssuer(t)
+			fail(iss, key)
+			ear, token, err := iss.IssueDICE("acme", tfwEvidence(dice.HardwareAppraisal{}))
+			if ear != nil || token != "" || !errors.Is(err, cause) {
+				t.Fatalf("IssueDICE = %+v, %q, %v, want the cause and no EAR", ear, token, err)
+			}
+		})
+	}
+}
+
+// TestVerifyEAR_PayloadNotJSON: a signed payload that is no JSON object is
+// ErrInvalidResult.
+func TestVerifyEAR_PayloadNotJSON(t *testing.T) {
+	_, key := newIssuer(t)
+	for _, payload := range []string{"", "not json", `"text"`, `{"iat":"soon"}`} {
+		token, err := signTyped(key, jose.ES256, EARMediaType, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ear, err := VerifyEAR(token, []crypto.PublicKey{&key.PublicKey}, es256, fixedAt.Add(time.Minute), earWant()); ear != nil || !errors.Is(err, ErrInvalidResult) {
+			t.Errorf("payload %q: VerifyEAR = %+v, %v, want ErrInvalidResult", payload, ear, err)
+		}
 	}
 }
 
