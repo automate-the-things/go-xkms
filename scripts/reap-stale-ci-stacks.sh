@@ -187,9 +187,11 @@ done < <(dk ps -a --filter "name=^$prefix" \
 # the content tags of the integration images that read no source tree,
 # <prefix>dev:, <prefix>softhsm: and <prefix>swtpm:<hash>, and a handed-over
 # image's host tag, <prefix>handoff:<digest hex> (all scripts/ci-registry.sh
-# handoff), under the same age rule. A handed-over
-# image also carries the digest reference it was pulled by, which is removed
-# with its host tag so the image itself is reclaimed.
+# handoff), under the same age rule. A job removes the handed-over images it
+# took in its last step (#3838); the host tag finds those of a job killed
+# before it. A handed-over image also carries the digest reference it was
+# pulled by, which is removed with its host tag so the image itself is
+# reclaimed.
 images=0
 for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --filter "reference=${prefix}softhsm" --filter "reference=${prefix}swtpm" --filter "reference=${prefix}handoff" --format '{{.Repository}}:{{.Tag}}'); do
   case $ref in "${prefix}it:"* | "${prefix}dev:"* | "${prefix}softhsm:"* | "${prefix}swtpm:"* | "${prefix}handoff:"*) ;; *) continue ;; esac
@@ -248,11 +250,18 @@ done
 # go-xkms-toolchain). Both are reclaimed by the same rules; a name under an
 # owner path (<registry>/<owner>/...) or a Docker Hub owner (<owner>/...) is
 # not one of them.
+#
+# #3838, CUSTOMIZE (go-xkms): a handed-over image, <registry>/<owner>/
+# <prefix>handoff, whose job died between its pull and its host tag (or in
+# its release) has a digest reference alone, which the loop above never sees.
+# It goes by the same rules. A handoff name with a tag is a push on its way
+# (handoff publish removes it) and is not touched.
 alias=""
 case $prefix in *ci-) alias=${prefix%ci-}toolchain ;; esac
 while read -r repo tag digest; do
   case $repo in
     */"${prefix}it" | */"${prefix}toolchain") ;;
+    */"${prefix}handoff") [ "$tag" = '<none>' ] || continue ;;
     *)
       [ -n "$alias" ] || continue
       case $repo in "$alias" | */"$alias") ;; *) continue ;; esac
