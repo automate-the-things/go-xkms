@@ -88,7 +88,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 
 ## 4. Transparency log (`transparency-log`)
 
-**Built on go-qrdb's verifiable-log type** (#722, `pkg/vlog`, not yet merged). go-xkms ships no log, Merkle-tree or proof code.
+**Built on go-qrdb's verifiable-log type** (#722, `pkg/vlog`, in the go-qrdb release go-xkms pins). go-xkms ships no log, Merkle-tree or proof code.
 
 **Entry kinds.**
 - xkms appends three itself:
@@ -102,7 +102,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 - Verbs: append; read the signed tree head; inclusion proof; consistency proof.
 - New permissions follow go-qrdb's built-in role placement.
 
-**Head signing (correction 5).** Normative in the `transparency-log` row of [SPEC.md](../SPEC.md). The checkpoint format and its algorithm registry are implemented in `pkg/ca/checkpoint` ([engineering contract](../transparency-log/engineering.md)); the `HeadSignerProvider` waits on go-qrdb's verifiable log.
+**Head signing (correction 5).** Normative in the `transparency-log` row of [SPEC.md](../SPEC.md). The checkpoint format and its algorithm registry are implemented in `pkg/ca/checkpoint` ([engineering contract](../transparency-log/engineering.md)); the `HeadSignerProvider` over the CA key is in `pkg/ca/tlog`, and the server passes it to its go-qrdb node.
 - go-xkms implements go-qrdb's `HeadSignerProvider` (#722 §6). For the transparency log it returns a signer over the CA key, the `crypto.Signer` the SPEC row names.
 - The checkpoint body is a C2SP tlog-checkpoint ([c2sp-tlog-checkpoint.md](../references/c2sp-tlog-checkpoint.md) §Note text), carried in a C2SP signed note ([c2sp-signed-note.md](../references/c2sp-signed-note.md) §Format, §Signatures). Both are pinned at C2SP commit `e5746a0b`.
 - The signing algorithm is never hardcoded:

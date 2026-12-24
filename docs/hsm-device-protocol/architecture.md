@@ -31,7 +31,7 @@ Nothing device-specific. The device node is an ordinary xkmsd:
   and the init ceremony root bundle (`configuredClientCAs`,
   `pkg/server/tls_pool.go:86`).
 - The tenant of an mTLS peer is resolved by go-qrdb,
-  `qrdbsdk.TenantFromClientCert` (SPIFFE tenant SAN, then subject OU[0]),
+  `qrdbsdk.TenantFromClientCert` (the SPIFFE SAN and the first subject OU must name the same tenant),
   called by `certIdentity` (`pkg/auth/mtls.go:288-289`); a peer bound to a
   go-qrdb user is identified by its SPKI thumbprint (`userIdentity`,
   `pkg/auth/mtls.go:238`). Every call is then decided by `auth.Authorizer`

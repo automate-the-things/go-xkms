@@ -222,8 +222,8 @@ one the verifier trusts, so its declaration — a hardware root, say — is neve
 read. Without a trusted root, or when the chain did not verify to one, the
 root type is `RootTypeUnreported` whatever the certificates declare. That
 includes device-attest-01's raw-key records, whose leaf is authenticated by
-the provisioned DeviceID key rather than by a root (`registry.go:193`); its
-endorsed DeviceID path reports one (`registry.go:218`). `attestation.Verifier`
+the provisioned DeviceID key rather than by a root (`registry.go:293`); its
+endorsed DeviceID path reports one (`registry.go:311`). `attestation.Verifier`
 anchors a `dice` statement through `dice.VerifyChain` (`verifier.go:317`),
 which handles the critical DiceTcbInfo that `crypto/x509` alone would refuse.
 `dice.Verify` puts the result on

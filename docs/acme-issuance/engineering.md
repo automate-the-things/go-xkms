@@ -571,7 +571,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:609`, `pkg/acme/client/trustedca.go:443`). It reads
+  (`cmd/xkmsd/acme.go:783`, `pkg/acme/client/trustedca.go:443`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
@@ -620,7 +620,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:722`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:948`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
@@ -977,13 +977,13 @@ type ProvisionedDevice struct {
   (`ErrPossessionApplicationEvidenceMismatch`): the possession request's
   measurements are matched against the registered reference, always.
 - At finalization the verifier selects the reference through
-  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:118`),
+  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:258`),
   where `record` is the finalization's one registry snapshot
   (`RegistrySnapshot`); a nil `record` means the registry is queried again for
   `ueid`. A verifier that overrides it can refuse the device, and finalization
   honours that refusal.
 
-**The two paths.** `VerifyRegisteredDevice` (`registry.go:116`) reads the UEID
+**The two paths.** `VerifyRegisteredDevice` (`registry.go:149`) reads the UEID
 from the alias leaf only as the lookup key, then anchors the leaf along the path
 its record selects. Nothing else the leaf says is believed until then.
 
@@ -1265,7 +1265,7 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:486`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:636`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
 `http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, deviceAttest)`.
 
@@ -1771,7 +1771,7 @@ appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:1615`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:221`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:982`):
+`cmd/xkmsd/acme.go:1135`):
 
 ```yaml
 acme:
@@ -2441,10 +2441,10 @@ events it counts, not left to accumulate unread (#734):
 
 `metrics.Mount` (`middleware.go:31`) is the single call both ACME server
 compositions use to initialize the registry and attach `Middleware`:
-`cmd/xkmsd/acme.go:576` (embedded xkmsd) and
+`cmd/xkmsd/acme.go:775` (embedded xkmsd) and
 `pkg/acme/client/trustedca.go` (standalone TrustedCA). xkmsd additionally
 calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
-(`cmd/xkmsd/acme.go:330`), so the ACME registry - which is deliberately
+(`cmd/xkmsd/acme.go:461`), so the ACME registry - which is deliberately
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`

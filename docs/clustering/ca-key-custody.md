@@ -181,7 +181,7 @@ Each product supplies the same three things and gets identical behavior:
 2. **Delivery mount** — build `SecretDeliveryService` from
    `EnrollmentSecretStrategyOf(strategy).SecretProvider()` + the CA pool, and
    mount its handler on the node's server (xkmsd mounts it on the ACME mux at
-   `SecretDeliveryPath`, `cmd/xkmsd/acme.go:458-462`).
+   `SecretDeliveryPath`, `composeACMEHTTPRouter`, `cmd/xkmsd/acme.go:841-843`).
 3. **Joiner fetch** — after enrollment, read the TPM EK/AK material, fetch, and
    `ConsumeEnrollmentSecret` before the runtime CA is built.
 

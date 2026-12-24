@@ -40,8 +40,9 @@ chain and POSTs. `deviceattest01.EncodeAttestationRequest` builds the payload
 (`ACMEEncodeDeviceAttestRequest` in `sdk/go/acme`).
 
 The server anchors the alias certificate in the **device's provisioning
-record**, never in a root pool alone: a DICE alias is signed by the key it
-carries, so on its own it vouches for nothing. The embedder that owns
+record**, never in a root pool alone: a DICE alias is signed by the
+device's DeviceID key, which is the key it carries or the key that certified it,
+so on its own it vouches for nothing. The embedder that owns
 enrollment injects a `deviceattest01.DeviceResolver` through
 `TrustAnchors.Devices` (`ACMEDeviceResolver` in `sdk/go/acme`).
 `TrustAnchorVerifier` looks the alias's UEID up in it — 34 lowercase hex digits,

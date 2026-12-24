@@ -285,5 +285,5 @@ error: it answers the fixed message `"ssh: internal error"`
 - Integration (devcontainer only, per this repo's testing rules):
   `make integration-test-ssh-backends` runs `./test/integration/sshbackend/...`
   with the `tpm_simulator pkcs11 awskms gcpkms azurekv` tags against a Floci
-  AWS KMS emulator (`Makefile:5575`), confirming generate → derive
+  AWS KMS emulator (`Makefile:5585`), confirming generate → derive
   public key → sign → verify per backend.

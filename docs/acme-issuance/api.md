@@ -323,7 +323,7 @@ permanent identifier — only its DNS/IP SANs are.
 ## Transport adapters
 
 xkmsd serves the RFC 8555 surface on its own ACME listener
-(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:409`). No
+(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:471`). No
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
@@ -493,7 +493,6 @@ Query parameters, with defaults in parentheses:
 | `/admin/orders` | `page`, `per_page`, `status`, `account_id` | `handlers.go:340-345` |
 | `/admin/orders/{id}` | `account_id`, required; `400` without it | `handlers.go:379-383` |
 | `/admin/audit` | see [audit-log/api.md](../audit-log/api.md#acme-audit-trail) | `handlers.go:500-516` |
-| `/api/v1/tenants` | `page`, `per_page`, `status` | `tenant_handlers.go:344-346` |
 | `/api/v1/tenants/{id}/eab` | `page`, `per_page`, `status`, `purpose` | `tenant_handlers.go:753-756` |
 | `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:1062-1076` |
 
@@ -543,20 +542,18 @@ declared with its own qrdb permission. The tenant lifecycle rows
 are gated by the reach of the call (`gate.WrapTenant`,
 `pkg/acme/admin/authz.go`): within the caller's own tenant the self-scoped
 `tenants:*` grant, beyond it qrdb's cross-scope `qrdbsdk.PermissionTenants*Cross`
-grant, which only a system-tenant caller (the platform Admin) can exercise. A
-tenant-scoped caller lists only its own tenant, and naming any other tenant is
-answered `404 Tenant not found`, exactly as a missing tenant is (go-xkms#1225).
-Creating a tenant always reaches beyond the caller's own, so the handler carries
-no platform-scope check of its own. On the unified server the tenant lifecycle
+grant, which only a system-tenant caller (the platform Admin) can exercise. For
+a tenant-scoped caller, naming any other tenant is answered `404 Tenant not
+found`, exactly as a missing tenant is (go-xkms#1225). The core REST API serves
+create, list, get and delete of a tenant; see
+[`../multi-tenancy/api.md`](../multi-tenancy/api.md). On the unified server the tenant lifecycle
 rows are mounted identity-gated (`Route.SelfPermission`) and the admin router
 applies the reach gate (`RegisterAuthorizedRoutes`); a standalone host applies
 it route by route (`RegisterRoutes`):
 
 | Route | Method | Permission (own tenant / other tenant) |
 |---|---|---|
-| `/api/v1/tenants` | `GET` | `tenants:list` (tenant-scoped caller) / `tenants:list:cross` (system-tenant caller) |
-| `/api/v1/tenants` | `POST` | `tenants:create:cross` |
-| `/api/v1/tenants/{id}` | `GET` / `PUT` / `DELETE` | `tenants:read` / `tenants:update` / `tenants:delete`, or the `:cross` grant |
+| `/api/v1/tenants/{id}` | `PUT` | `tenants:update`, or `tenants:update:cross` |
 | `/api/v1/tenants/{id}/status` | `PUT` | `tenants:update`, or `tenants:update:cross` |
 | `/api/v1/tenants/{id}/root-ca` | `POST` | `ca:create` |
 | `/api/v1/tenants/{id}/intermediate-cas` | `GET` / `POST` | `ca:list` / `ca:create` |

@@ -514,7 +514,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   when it already names the tenant. An empty tenant is refused with
   `ErrTenantRequired`; the system tenant's own certificates name
   `qrdbsdk.SystemTenantID`. `qrdbsdk.TenantFromClientCert` reads the tenant
-  back when the certificate has no SPIFFE tenant SAN. The tenant is the
+  back only when the certificate's SPIFFE SAN names the same tenant. The tenant is the
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:2018`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
