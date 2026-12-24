@@ -222,9 +222,8 @@ Two consequences follow directly from this table:
   Callers reach it differently on purpose. `xkms.Initialize` fails closed when
   `DefaultBackend` names a backend that is not loaded
   (`ErrDefaultBackendNotFound`) and consults the rule only when none was
-  configured. The server (`initializeKeyStore`) resolves through the rule in
-  both cases so a `default_backend` naming a backend absent from the build is
-  not fatal, and logs a warning naming the configured and resolved backends.
+  configured. The server (`initializeKeyStore`) does the same: a configured
+  `default_backend` that is not loaded stops start.
 
 - **A listing never renames a key's algorithm.** `PKCS8Backend.ListKeys`
   reconstructs attributes from the storage identifier: an `x25519` key is
@@ -558,12 +557,18 @@ What happens depends on the entry point:
   returns `*server.ErrNotCompiledIn`, which matches
   `server.ErrBackendNotCompiled` with `errors.Is`. Either way the daemon exits
   without waiting for an unseal or a backend PIN, and a restart with such a
-  configuration leaves it down. Tests: `pkg/server/backend_stubs_warn_test.go`
+  configuration leaves it down. `xkmsd init` refuses the same configurations
+  before it writes anything (`refuseBackendsNotCompiledIn` in
+  `cmd/xkmsd/init_node.go`), always with a `*xkms.FeatureNotCompiledError`; a
+  setting added to one of the two checks belongs in the other. Tests:
+  `pkg/server/backend_stubs_warn_test.go`
   `TestNew_ConfiguredBackendNotCompiledStopsStart`,
-  `TestBackendStubs_EnabledButNotCompiledStopsStart`. A configured
+  `TestBackendStubs_EnabledButNotCompiledStopsStart`,
+  `pkg/server/backend_notcompiled_test.go` `TestConfiguredBackendNames`,
+  `cmd/xkmsd/runinit_test.go` `TestRunInit_BackendNotCompiledIn`. A configured
   `default_backend` that did not load stops startup with an error matching
   `xkms.ErrDefaultBackendNotFound` instead of resolving to software
-  (`pkg/server/server.go:1245-1254`). Tests:
+  (`initializeKeyStore` in `pkg/server/server.go`). Tests:
   `pkg/server/server_extra2_test.go`
   `TestInitializeKeyStore_UnloadedConfiguredDefaultFailsClosed`,
   `pkg/server/server_test.go`
