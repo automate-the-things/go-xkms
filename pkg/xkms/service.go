@@ -136,6 +136,14 @@ type XKMSService struct {
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
+	keyUseAudit   subsystem[qrdbsdk.NodeAuditLogger]
+	// localService marks a service only in-process callers reach: a key use
+	// whose context binds no identity is audited under
+	// auth.LocalServiceSubject rather than an empty actor.
+	localService bool
+	// beforeKeyGate, when set, runs between a key's resolution and its
+	// admission decision; tests use it to interleave a rotation there.
+	beforeKeyGate func(k *versionedKey)
 	// onSafetyLevel is the host's callback for a key reaching a safety
 	// level (SetOnSafetyLevel); nil when none is set.
 	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
@@ -310,6 +318,29 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, installed in the same construction as the backends. When
+	// nil, every key use fails closed with ErrKeyUseAuditNotConfigured
+	// until a sink is set with SetKeyUseAuditLogger.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
+
+	// KeyVersions is the key-version store, installed in the same
+	// construction as the backends so no key use runs before it is in
+	// place. When nil, it can be set later with SetKeyVersionStore.
+	KeyVersions *keyversion.Store
+
+	// KeyPolicies is the key-policy store, installed in the same
+	// construction as the backends so no key use runs before its policy
+	// (a revocation included) is enforced. When nil, it can be set later
+	// with SetKeyPolicyStore.
+	KeyPolicies *keypolicy.Store
+
+	// LocalService marks a service only in-process callers reach (an
+	// embedded host): a key use whose context binds no identity is audited
+	// under auth.LocalServiceSubject. It names the audit actor only; it
+	// grants no role.
+	LocalService bool
 
 	// Authorizer is the qrdb-backed authorizer the service decides with,
 	// the same one the transports gate on. NewService wires it as
@@ -854,7 +885,15 @@ func Initialize(config *ServiceConfig) error {
 	var initErr error
 
 	initOnce.Do(func() {
-		service, initErr = NewService(config)
+		// The service is built outside the lock and published under the
+		// same lock Get reads it under, so a concurrent first caller sees
+		// either no service or one fully built (its audit sink and policy
+		// store installed), never a torn pointer.
+		svc, err := NewService(config)
+		initErr = err
+		initMu.Lock()
+		service = svc
+		initMu.Unlock()
 	})
 
 	return initErr
@@ -946,6 +985,16 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
+		localService:   config.LocalService,
+	}
+	if config.KeyUseAudit != nil {
+		svc.keyUseAudit.store(config.KeyUseAudit)
+	}
+	if config.KeyVersions != nil {
+		svc.keyVersions.store(config.KeyVersions)
+	}
+	if config.KeyPolicies != nil {
+		svc.keyPolicies.store(config.KeyPolicies)
 	}
 	svc.SetAuthorizer(config.Authorizer)
 	return svc, nil
@@ -1342,7 +1391,17 @@ func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, err
 		return nil, err
 	}
 
-	return b.Signer(ctx, attrs)
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	// The handle signs only through the key-use gate: each Sign is one
+	// audited use, refused when it cannot be recorded.
+	h, err := newGatedKeyHandle(ctx, b, attrs, signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedSigner{h}, nil
 }
 
 // Decrypter returns a crypto.Decrypter for the specified key attributes.
@@ -1360,7 +1419,17 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 		return nil, err
 	}
 
-	return b.Decrypter(ctx, attrs)
+	decrypter, err := b.Decrypter(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	// The handle decrypts only through the key-use gate: each Decrypt is
+	// one audited use, refused when it cannot be recorded.
+	h, err := newGatedKeyHandle(ctx, b, attrs, decrypter.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedDecrypter{h}, nil
 }
 
 // DeleteKey deletes a key by its attributes.
@@ -1523,12 +1592,21 @@ func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 		return nil, err
 	}
 
-	b, _, err := getBackendForKID(kid)
+	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
 
-	return b.GetSignerByID(ctx, kid)
+	signer, err := b.GetSignerByID(ctx, kid)
+	if err != nil {
+		return nil, err
+	}
+	// Each Sign through the handle is one audited use of the key.
+	h, err := newGatedKeyHandle(ctx, b, attrs, signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedSigner{h}, nil
 }
 
 // DecrypterByID returns a decrypter for the specified key ID (kid).
@@ -1542,12 +1620,21 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 		return nil, err
 	}
 
-	b, _, err := getBackendForKID(kid)
+	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
 
-	return b.GetDecrypterByID(ctx, kid)
+	decrypter, err := b.GetDecrypterByID(ctx, kid)
+	if err != nil {
+		return nil, err
+	}
+	// Each Decrypt through the handle is one audited use of the key.
+	h, err := newGatedKeyHandle(ctx, b, attrs, decrypter.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedDecrypter{h}, nil
 }
 
 // DeleteKeyByID deletes a key by its key ID (kid).
@@ -1780,8 +1867,11 @@ func Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.Sea
 	if err != nil {
 		return nil, err
 	}
-
-	return b.Seal(ctx, data, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.sealWith(ctx, b, svc.defaultBackendName(), data, opts)
 }
 
 // SealWithBackend seals data using a specific backend.
@@ -1796,8 +1886,11 @@ func SealWithBackend(ctx context.Context, backendName string, data []byte, opts 
 	if err != nil {
 		return nil, err
 	}
-
-	return b.Seal(ctx, data, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.sealWith(ctx, b, backendName, data, opts)
 }
 
 // Unseal decrypts/recovers data that was previously sealed.
@@ -1815,14 +1908,15 @@ func Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOpt
 		return nil, ErrInvalidSealedData
 	}
 
-	// Find the backend that matches the sealed data's backend type
-	service.mu.RLock()
-	defer service.mu.RUnlock()
-
-	for _, b := range service.backends {
-		if b.KeyProvider().Type() == sealed.Backend {
-			return b.Unseal(ctx, sealed, opts)
-		}
+	// Find the backend that matches the sealed data's backend type. The
+	// lookup lock is released before the key gate runs.
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	b, name := svc.backendNamed(func(b Backend) bool { return b.KeyProvider().Type() == sealed.Backend })
+	if b != nil {
+		return svc.unsealWith(ctx, b, name, sealed, opts)
 	}
 
 	return nil, &ErrUnsealBackendNotFound{BackendType: sealed.Backend}
@@ -1840,8 +1934,11 @@ func UnsealWithBackend(ctx context.Context, backendName string, sealed *types.Se
 	if err != nil {
 		return nil, err
 	}
-
-	return b.Unseal(ctx, sealed, opts)
+	svc, err := Get()
+	if err != nil {
+		return nil, err
+	}
+	return svc.unsealWith(ctx, b, backendName, sealed, opts)
 }
 
 // CanSeal returns true if the specified backend supports sealing operations.
@@ -2023,56 +2120,62 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	if err := refuseReservedKey(kid); err != nil {
 		return nil, err
 	}
-
-	b, attrs, err := getBackendForKID(kid)
-	if err != nil {
-		return nil, err
-	}
-
-	signer, err := b.Signer(ctx, attrs)
-	if err != nil {
-		return nil, &ErrCryptoOperation{Operation: "signer", Err: err}
-	}
-
 	if opts == nil {
 		opts = &SignOptions{}
 	}
 
-	var digest, signature []byte
-
-	// Ed25519 uses pure signing (no prehashing) by default. The signer
-	// expects the raw message and crypto.Hash(0) as SignerOpts; the digest
-	// persisted for BlobCN is the raw message itself in this case, matching
-	// how signing.SignerOpts.GetDigest treats a zero Hash.
-	if attrs.KeyAlgorithm == x509.Ed25519 {
-		digest = data
-		signature, err = signer.Sign(nil, data, crypto.Hash(0))
-	} else {
-		if opts.Hash == 0 {
-			opts.Hash = crypto.SHA256
+	var (
+		signature, savedDigest []byte
+		saveTo                 Backend
+		saveAttrs              *types.KeyAttributes
+	)
+	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+		signer, err := b.Signer(ctx, attrs)
+		if err != nil {
+			return &ErrCryptoOperation{Operation: "signer", Err: err}
 		}
 
-		hasher := opts.Hash.New()
-		hasher.Write(data)
-		digest = hasher.Sum(nil)
+		var digest, sig []byte
+		// Ed25519 uses pure signing (no prehashing) by default. The signer
+		// expects the raw message and crypto.Hash(0) as SignerOpts; the
+		// digest persisted for BlobCN is the raw message itself in this
+		// case, matching how signing.SignerOpts.GetDigest treats a zero Hash.
+		if attrs.KeyAlgorithm == x509.Ed25519 {
+			digest = data
+			sig, err = signer.Sign(nil, data, crypto.Hash(0))
+		} else {
+			if opts.Hash == 0 {
+				opts.Hash = crypto.SHA256
+			}
 
-		var signerOpts crypto.SignerOpts = opts.Hash
-		if opts.PSSOptions != nil {
-			signerOpts = opts.PSSOptions
+			hasher := opts.Hash.New()
+			hasher.Write(data)
+			digest = hasher.Sum(nil)
+
+			var signerOpts crypto.SignerOpts = opts.Hash
+			if opts.PSSOptions != nil {
+				signerOpts = opts.PSSOptions
+			}
+
+			sig, err = signer.Sign(nil, digest, signerOpts)
+		}
+		if err != nil {
+			return err
 		}
 
-		signature, err = signer.Sign(nil, digest, signerOpts)
-	}
+		signature, savedDigest, saveTo, saveAttrs = sig, digest, b, attrs
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
+	// The signature is saved only once its use's audit event is written: a
+	// use that cannot be audited leaves no saved signature.
 	if opts.BlobCN != "" {
-		if saveErr := b.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN}, signature, digest); saveErr != nil {
+		if saveErr := saveTo.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: saveAttrs, BlobCN: opts.BlobCN}, signature, savedDigest); saveErr != nil {
 			return nil, saveErr
 		}
 	}
-
 	return signature, nil
 }
 
@@ -2083,11 +2186,21 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 		return &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
-	if err != nil {
-		return err
+	if opts == nil {
+		opts = &types.VerifyOpts{Hash: crypto.SHA256}
 	}
+	// A signature names no key version: every enabled version is tried,
+	// newest first, and the event names the one that verified. Only the
+	// signing version's public key passes the check.
+	return gateHelperKeyUse(ctx, kid, keypolicy.OpVerify, helperTrial, func(b Backend, attrs *types.KeyAttributes) error {
+		vopts := *opts
+		return verifyHelperWith(ctx, b, attrs, data, signature, &vopts)
+	})
+}
 
+// verifyHelperWith checks signature over data with the public half of the key
+// version attrs names.
+func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, data, signature []byte, opts *types.VerifyOpts) error {
 	privKey, err := b.GetKey(ctx, attrs)
 	if err != nil {
 		return &ErrKeyOperation{Operation: "get key", Err: err}
@@ -2100,9 +2213,6 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 		return ErrKeySigningNotSupported
 	}
 
-	if opts == nil {
-		opts = &types.VerifyOpts{Hash: crypto.SHA256}
-	}
 	if opts.IntegrityCheck {
 		// The store's Checksum keys its lookup by KeyAttributes.CN; the
 		// caller names the key through kid, not through opts, so attrs
@@ -2149,22 +2259,64 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
-
-	symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
-	if !ok {
+	if _, ok := b.KeyProvider().(types.SymmetricKeyProvider); !ok {
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrEncryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+	// The helper meters its encryption by the mode it requests, as
+	// XKMSService.Encrypt does: a CBC or ECB encryption is not charged to
+	// the AEAD allowance, and one a backend ran as its AEAD anyway is
+	// charged late, its ciphertext withheld when that charge is refused.
+	var (
+		sealed *types.EncryptedData
+		key    *versionedKey
+		mode   meterMode
+		// ranVersion is the version the gate selected, the one that encrypted.
+		ranVersion uint32
+	)
+	var cipherMode string
+	if opts != nil {
+		cipherMode = string(opts.Mode)
 	}
-
-	return encrypter.Encrypt(data, opts)
+	meter := func(k *versionedKey) meterMode {
+		key, mode = k, encryptMeter(k, cipherMode)
+		return mode
+	}
+	err = gateHelperKeyUseMetered(ctx, kid, keypolicy.OpEncrypt, helperCurrent, meter, func(b Backend, attrs *types.KeyAttributes) error {
+		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+		if !ok {
+			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
+		}
+		encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+		if err != nil {
+			return &ErrOperationWrap{Sentinel: ErrEncryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		}
+		ranVersion = 1
+		if base, n, ok := keyversion.Parse(attrs.CN); ok && key != nil && base == key.keyID {
+			ranVersion = n
+		}
+		sealed, err = encrypter.Encrypt(data, opts)
+		return err
+	}, uint64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	if mode == meterCheck && (len(sealed.Nonce) > 0 || len(sealed.Tag) > 0) {
+		svc, err := Get()
+		if err != nil {
+			return nil, err
+		}
+		// The charge is of the version that encrypted, the one the gate
+		// selected; a rotation since then refuses it.
+		if err := svc.meterLateAt(auth.WithLocalCaller(ctx), key, keypolicy.OpEncrypt, ranVersion, uint64(len(data))); err != nil {
+			return nil, err
+		}
+	}
+	return sealed, nil
 }
 
 // Decrypt decrypts data using a symmetric key.
@@ -2174,22 +2326,52 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
-
-	symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
-	if !ok {
+	if _, ok := b.KeyProvider().(types.SymmetricKeyProvider); !ok {
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+	// An EncryptedData names no key version. An authenticated ciphertext is
+	// tried against every enabled version, newest first, and the event names
+	// the one that decrypted: only the right key passes its tag. CBC has no
+	// tag, so a wrong version can "decrypt" to garbage; it is decrypted only
+	// under the single enabled version and refused when there are several.
+	var plaintext []byte
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, helperDecryptVersions(opts), func(b Backend, attrs *types.KeyAttributes) error {
+		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+		if !ok {
+			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
+		}
+		encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+		if err != nil {
+			return &ErrOperationWrap{Sentinel: ErrDecryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		}
+		plaintext, err = encrypter.Decrypt(data, opts)
+		return err
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrDecryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		return nil, err
 	}
+	return plaintext, nil
+}
 
-	return encrypter.Decrypt(data, opts)
+// helperDecryptVersions picks the versions a Decrypt helper call tries. An
+// authenticated (AEAD) mode's tag check makes trying every enabled version
+// safe; the CBC and ECB modes carry no tag, so they use the single enabled
+// version only.
+func helperDecryptVersions(opts *types.DecryptOptions) helperVersions {
+	if opts == nil {
+		return helperTrial
+	}
+	switch opts.Mode {
+	case types.CipherModeCBC, types.CipherModeCBCPad, types.CipherModeECB:
+		return helperSingle
+	default:
+		return helperTrial
+	}
 }
 
 // ========================================================================
@@ -2411,7 +2593,7 @@ func ExportKey(ctx context.Context, kid string, algorithm backend.WrappingAlgori
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
@@ -2424,16 +2606,21 @@ func ExportKey(ctx context.Context, kid string, algorithm backend.WrappingAlgori
 		}
 	}
 
-	// attrs is reconstructed purely from the kid string, so its Exportable is
-	// always the zero value; the backend's ExportKey refuses on exactly that
-	// field. Load the stored record so a key generated with Exportable: true
-	// exports (#925).
-	storedAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
+	// The export is of the current version, gated and audited as the
+	// service's own export is.
+	var wrapped *backend.WrappedKeyMaterial
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+		// The gate's attributes are the admitted version's persisted record
+		// in the caller's tenant, Exportable included (#925); a lookup by
+		// name on the unscoped backend could reach another tenant's key.
+		var err error
+		wrapped, err = exporter.ExportKey(ctx, attrs, algorithm)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	return exporter.ExportKey(ctx, storedAttrs, algorithm)
+	return wrapped, nil
 }
 
 // ========================================================================
@@ -2461,16 +2648,7 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		return &ErrBackendNameValidation{Err: err}
 	}
 
-	sourceB, sourceAttrs, err := getBackendForKID(sourceKID)
-	if err != nil {
-		return &ErrCopyKeyBackend{Role: "source", Err: err}
-	}
-
-	// sourceAttrs is reconstructed purely from sourceKID, so its Exportable is
-	// always the zero value; ExportKeyTo below refuses on exactly that field.
-	// Load the source backend's own record so a key generated with
-	// Exportable: true copies (#925).
-	sourceAttrs, err = loadStoredKeyAttrs(ctx, sourceB, sourceAttrs.CN)
+	sourceB, _, err := getBackendForKID(sourceKID)
 	if err != nil {
 		return &ErrCopyKeyBackend{Role: "source", Err: err}
 	}
@@ -2496,24 +2674,53 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		}
 	}
 
-	if destAttrs == nil {
-		destAttrs = sourceAttrs
+	// The copy is of the source key's current version, gated and audited as
+	// an export of it. The destination key is created only once the use's
+	// audit event is written, so a use that cannot be audited leaves no
+	// copy behind.
+	var wrappedKey *backend.WrappedKeyMaterial
+	err = gateHelperKeyUse(ctx, sourceKID, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+		// The gate's attributes are the admitted version's persisted record
+		// in the caller's tenant, Exportable included (#925); a lookup by
+		// name on the unscoped backend could reach another tenant's key.
+		if destAttrs == nil {
+			// The copy is the logical key, not the backend key of the
+			// version copied: a rotated key's "K--v2" is copied as "K".
+			d := *attrs
+			if base, _, ok := keyversion.Parse(d.CN); ok {
+				d.CN = base
+			}
+			destAttrs = &d
+		}
+		// The same source check as XKMSService.CopyKey: the source's RSA
+		// modulus is measured and checked, and the destination is told the
+		// measured size.
+		measuredBits, err := checkCopySourceRSAKeySize(ctx, b, attrs)
+		if err != nil {
+			return err
+		}
+		if destAttrs.KeyAlgorithm == x509.RSA || destAttrs.RSAAttributes != nil {
+			destAttrs = withMeasuredRSAKeySize(destAttrs, measuredBits)
+		}
+		wrappedKey, err = exportForCopy(ctx, sourceExporter, destImporter, attrs, destAttrs)
+		return err
+	})
+	if errors.Is(err, backend.ErrKeyNotFound) && !errors.As(err, new(*ErrCopyKeyBackend)) {
+		return &ErrCopyKeyBackend{Role: "source", Err: err}
 	}
-
-	// The same source check as XKMSService.CopyKey: the source's RSA modulus
-	// is measured and checked, and the destination is told the measured size.
-	measuredBits, err := checkCopySourceRSAKeySize(ctx, sourceB, sourceAttrs)
 	if err != nil {
 		return err
 	}
-	if destAttrs.KeyAlgorithm == x509.RSA || destAttrs.RSAAttributes != nil {
-		destAttrs = withMeasuredRSAKeySize(destAttrs, measuredBits)
-	}
+	return destImporter.ImportKey(ctx, destAttrs, wrappedKey)
+}
 
+// exportForCopy wraps the source key sourceAttrs names under the
+// destination's own import parameters for destAttrs.
+func exportForCopy(ctx context.Context, sourceExporter keyExporter, destImporter keyImporter, sourceAttrs, destAttrs *types.KeyAttributes) (*backend.WrappedKeyMaterial, error) {
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	importParams, err := destImporter.GetImportParameters(ctx, destAttrs, algorithm)
 	if err != nil {
-		return &ErrImportExportOperation{Operation: "get import parameters", Err: err}
+		return nil, &ErrImportExportOperation{Operation: "get import parameters", Err: err}
 	}
 
 	// The material is wrapped for the DESTINATION's own import parameters via
@@ -2526,10 +2733,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	// unwrap failed for every backend that honours its tokens (go-xkms#154).
 	wrappedKey, err := sourceExporter.ExportKeyTo(ctx, sourceAttrs, importParams)
 	if err != nil {
-		return &ErrImportExportOperation{Operation: "export key", Err: err}
+		return nil, &ErrImportExportOperation{Operation: "export key", Err: err}
 	}
-
-	return destImporter.ImportKey(ctx, destAttrs, wrappedKey)
+	return wrappedKey, nil
 }
 
 // ========================================================================
