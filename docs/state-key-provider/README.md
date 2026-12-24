@@ -74,9 +74,27 @@ That holds only for a key that authenticates the additional data, so every new
 wrap is checked before its keys are written: go-xkms must refuse to decrypt it
 under other additional data, and must give the data key back under its own. The
 caller therefore needs permission to encrypt and to decrypt with `<key-id>`,
-also for the first state file, and each answer adds two decrypts to go-xkms'
-audit log and one failed decrypt to its metrics. An RSA key fails the check:
-its encryption ignores the additional data.
+also for the first state file. Only a failed decryption counts as the refusal;
+a missing permission, a timeout or any other error ends the program. REST, QUIC
+and MCP do not tell a failed decryption from another internal server error; the
+second decrypt, which must succeed, rules out only a fault that lasts.
+
+The check adds two decrypts to each answer in go-xkms' audit log; one of them
+shows as a failed decrypt in the metrics. OpenTofu can run the program several
+times in one command. Each run uses the key:
+
+| Run | Encrypts | Decrypts | Uses |
+|---|---|---|---|
+| first, without stored metadata | 1 | 2 | 3 |
+| with stored metadata | 1 | 3 | 4 |
+
+Every use, the failed decrypt included, counts toward the maximum usage count
+of the key's access policy. Only the encrypt counts toward its AEAD usage
+limits.
+
+An RSA key never gives OpenTofu a data key: go-xkms refuses its PKCS#1 v1.5
+padding unless `crypto.allow_legacy_key_wrap` is set, and with that option the
+check refuses it, because its encryption ignores the additional data.
 
 ## Rotation
 
@@ -108,6 +126,22 @@ These inputs are refused:
 go-xkms authorizes each wrap and unwrap as the caller, like any other encrypt
 or decrypt.
 
+### Metadata without a key version
+
+A state file whose metadata has no `key_version` does not open until the
+operator writes the version back:
+
+1. Back up the state file.
+2. Base64-decode the value of `key_provider.external.xkms` (the provider's name
+   in the stack) in the file's `meta` object. It is JSON.
+3. Set `key_version` in its `external_data` to the version of the key that
+   wrapped the data key: `1` if the key was never rotated. Otherwise try the
+   key's versions in turn; a wrong one is refused and leaves the file as it is.
+4. Base64-encode the JSON and put it back.
+
+The next write of the state stores a version. A saved plan is made again
+instead.
+
 ## Seam
 
 The provider repository's deployments configure the `key_provider "external"`
@@ -118,10 +152,12 @@ block above in their stacks. This repository ships the program, the
 - `cmd/xkmsctl` (`key state-provider`);
 - `test/integration/state-key-provider`, run with
   `make integration-test-state-key-provider`, against a real xkmsd on every
-  transport. Its `TestOpenTofu` runs OpenTofu 1.13.11 over REST with the
-  `key_provider "external"` block above: `init`, `apply`, `xkmsctl key rotate`,
-  `apply` again with the stack unchanged, and a saved plan. It checks that the
-  state and plan files are encrypted, and that the state moves to the new key
-  version. The first run downloads the OpenTofu release from GitHub into the
-  user cache; every run checks it against a pinned SHA-256 and fails, not
-  skips, when it cannot be fetched or does not match.
+  transport. No CI workflow runs this suite yet, `TestOpenTofu` included: run
+  it by hand after a change here. `TestOpenTofu` runs OpenTofu 1.13.11 over
+  REST with the `key_provider "external"` block above: `init`, `apply`,
+  `xkmsctl key rotate`, `apply` again with the stack unchanged, and a saved
+  plan. It checks that the state and plan files are encrypted, that the state
+  moves to the new key version, and that a state without its key version opens
+  once it is written back. The first run downloads the OpenTofu release from
+  GitHub into the user cache; each run of the test checks it against a pinned
+  SHA-256 and fails, not skips, when it cannot be fetched or does not match.
