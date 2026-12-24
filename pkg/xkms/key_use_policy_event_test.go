@@ -15,6 +15,8 @@ package xkms
 
 import (
 	"context"
+	"crypto"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,21 +69,24 @@ func (b aeadListingBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribute
 	return listed, nil
 }
 
-// requireOnePolicyDenial checks that rec holds one event for keyID, the
+// requirePolicyDenials checks that rec holds n events for keyID, each the
 // policy_denied denial of version.
-func requireOnePolicyDenial(t *testing.T, rec *audittest.Recorder, keyID, version string) {
+func requirePolicyDenials(t *testing.T, rec *audittest.Recorder, keyID, version string, n int) {
 	t.Helper()
 	events := keyUseEvents(rec, keyID)
-	require.Len(t, events, 1)
-	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
-	assert.Equal(t, KeyUseReasonPolicyDenied, events[0].Details["reason"])
-	assert.Equal(t, version, events[0].Details["version"])
+	require.Len(t, events, n)
+	for _, ev := range events {
+		assert.Equal(t, audit.OutcomeDeny, ev.Outcome)
+		assert.Equal(t, KeyUseReasonPolicyDenied, ev.Details["reason"])
+		assert.Equal(t, version, ev.Details["version"])
+	}
 }
 
 // TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial pins that a
 // decryption the crypto policy refuses for the version it selects, on a key
-// another version of which the policy permits, is one policy_denied event
-// and charges no use: never an allow followed by a refusal.
+// another version of which the policy permits, is one policy_denied event,
+// one per item of a batch, and charges no use: never an allow followed by a
+// refusal.
 func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 	cases := map[string]struct {
 		requested uint32
@@ -96,29 +101,32 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 		"only a disabled version is permitted":          {refused: []uint32{1, 3}, disabled: 2, recorded: "3,1"},
 		"named, and only a disabled version is allowed": {requested: 1, refused: []uint32{1, 3}, disabled: 2, recorded: "1"},
 	}
-	verbs := map[string]func(*testing.T, *XKMSService, *transport.EncryptResponse, uint32){
-		"Decrypt": func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
+	verbs := map[string]struct {
+		uses    int
+		decrypt func(*testing.T, *XKMSService, *transport.EncryptResponse, uint32)
+	}{
+		"Decrypt": {uses: 1, decrypt: func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
 			_, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
 				Backend: "software", KeyID: "sealed", KeyVersion: version,
 				Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode,
 			})
 			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
-		},
-		"DecryptBatch": func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
+		}},
+		"DecryptBatch": {uses: 2, decrypt: func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
+			item := decryptItem(sealed)
+			item.KeyVersion = version
 			resp, err := svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{
-				Backend: "software", KeyID: "sealed",
-				Items: []transport.DecryptBatchItem{{
-					KeyVersion: version,
-					Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode,
-				}},
+				Backend: "software", KeyID: "sealed", Items: []transport.DecryptBatchItem{item, item},
 			})
 			require.NoError(t, err)
-			require.Len(t, resp.Results, 1)
-			assert.NotEmpty(t, resp.Results[0].Error)
-			assert.Empty(t, resp.Results[0].Plaintext)
-		},
+			require.Len(t, resp.Results, 2)
+			for _, result := range resp.Results {
+				assert.NotEmpty(t, result.Error)
+				assert.Empty(t, result.Plaintext)
+			}
+		}},
 	}
-	for verb, decrypt := range verbs {
+	for verb, v := range verbs {
 		for name, tc := range cases {
 			t.Run(verb+"/"+name, func(t *testing.T) {
 				ctx := context.Background()
@@ -132,9 +140,9 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 				require.NoError(t, err)
 				cns := make(map[string]bool)
 				for _, n := range tc.refused {
-					v, err := k.attrsOf(n)
+					refused, err := k.attrsOf(n)
 					require.NoError(t, err)
-					cns[v.attrs.CN] = true
+					cns[refused.attrs.CN] = true
 				}
 				e.svc.backends["software"] = aeadListingBackend{Backend: e.svc.backends["software"], cns: cns, algorithm: types.SymmetricAES128GCM}
 				if tc.disabled != 0 {
@@ -146,37 +154,90 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 				e.svc.SetKeyUseAuditLogger(rec)
 				usage := keyUsageOf(t, e.svc, "sealed")
 
-				decrypt(t, e.svc, sealed, tc.requested)
+				v.decrypt(t, e.svc, sealed, tc.requested)
 
-				requireOnePolicyDenial(t, rec, "sealed", tc.recorded)
+				requirePolicyDenials(t, rec, "sealed", tc.recorded, v.uses)
 				assert.Equal(t, usage, keyUsageOf(t, e.svc, "sealed"), "a refused use charges nothing")
 			})
 		}
 	}
 }
 
+// TestKeyUseAudit_DecryptBatchRefusedItemIsItsOwnDenial pins that a batch
+// with an item the crypto policy refuses and one it permits is one
+// policy_denied event and one allowed event, and charges one use.
+func TestKeyUseAudit_DecryptBatchRefusedItemIsItsOwnDenial(t *testing.T) {
+	ctx := context.Background()
+	e := newAdmissionPolicyEnforcer(t)
+	genKey(t, e.svc, "", "sealed", "aes-256-gcm", 0)
+	seal := func() *transport.EncryptResponse {
+		sealed, err := e.svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "sealed", Plaintext: []byte("p")})
+		require.NoError(t, err)
+		return sealed
+	}
+	refused := seal()
+	require.Equal(t, uint32(2), rotate(t, e.svc, "", "sealed"))
+	permitted := seal()
+	k, err := e.svc.resolveKeyIn(ctx, "software", "sealed")
+	require.NoError(t, err)
+	v1, err := k.attrsOf(1)
+	require.NoError(t, err)
+	e.svc.backends["software"] = aeadListingBackend{Backend: e.svc.backends["software"], cns: map[string]bool{v1.attrs.CN: true}, algorithm: types.SymmetricAES128GCM}
+	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADAES256GCM)})
+	rec := &audittest.Recorder{}
+	e.svc.SetKeyUseAuditLogger(rec)
+	usage := keyUsageOf(t, e.svc, "sealed")
+
+	// The refused item names its version; the permitted one tries each.
+	trial := decryptItem(permitted)
+	trial.KeyVersion = 0
+	resp, err := e.svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{
+		Backend: "software", KeyID: "sealed",
+		Items: []transport.DecryptBatchItem{decryptItem(refused), trial},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Results, 2)
+	assert.NotEmpty(t, resp.Results[0].Error)
+	assert.Empty(t, resp.Results[0].Plaintext)
+	assert.Empty(t, resp.Results[1].Error)
+	assert.Equal(t, []byte("p"), resp.Results[1].Plaintext)
+
+	events := keyUseEvents(rec, "sealed")
+	require.Len(t, events, 2)
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonPolicyDenied, events[0].Details["reason"])
+	assert.Equal(t, "1", events[0].Details["version"])
+	assert.Equal(t, audit.OutcomeAllow, events[1].Outcome)
+	assert.Equal(t, KeyUseReasonAllowed, events[1].Details["reason"])
+	assert.Equal(t, "2", events[1].Details["version"])
+	assert.Equal(t, usage.Uses+1, keyUsageOf(t, e.svc, "sealed").Uses, "only the permitted item is charged")
+}
+
 // TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial pins that an encryption
 // the crypto policy stops allowing between the first check and admission
 // leaves one policy_denied event per item, and charges no use.
 func TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial(t *testing.T) {
-	verbs := map[string]func(context.Context, *XKMSService) error{
-		"Encrypt": func(ctx context.Context, svc *XKMSService) error {
+	verbs := map[string]struct {
+		uses    int
+		encrypt func(context.Context, *XKMSService) error
+	}{
+		"Encrypt": {uses: 1, encrypt: func(ctx context.Context, svc *XKMSService) error {
 			_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "sealed", Plaintext: []byte("p")})
 			return err
-		},
-		"EncryptBatch": func(ctx context.Context, svc *XKMSService) error {
+		}},
+		"EncryptBatch": {uses: 2, encrypt: func(ctx context.Context, svc *XKMSService) error {
 			_, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
-				Backend: "software", KeyID: "sealed", Items: []transport.EncryptBatchItem{{Plaintext: []byte("p")}},
+				Backend: "software", KeyID: "sealed", Items: []transport.EncryptBatchItem{{Plaintext: []byte("p")}, {Plaintext: []byte("q")}},
 			})
 			return err
-		},
+		}},
 	}
-	for name, encrypt := range verbs {
+	for name, v := range verbs {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			e := newAdmissionPolicyEnforcer(t)
 			genKey(t, e.svc, "", "sealed", "aes-256-gcm", 0)
-			require.NoError(t, encrypt(ctx, e.svc), "no policy limits the key's AEAD")
+			require.NoError(t, v.encrypt(ctx, e.svc), "no policy limits the key's AEAD")
 			rec := &audittest.Recorder{}
 			e.svc.SetKeyUseAuditLogger(rec)
 			usage := keyUsageOf(t, e.svc, "sealed")
@@ -186,15 +247,14 @@ func TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial(t *testing.T) {
 			}
 			t.Cleanup(func() { testHookEncryptBeforeAdmit = nil })
 
-			require.ErrorIs(t, encrypt(ctx, e.svc), cryptoagility.ErrNoAllowedAlgorithm)
+			require.ErrorIs(t, v.encrypt(ctx, e.svc), cryptoagility.ErrNoAllowedAlgorithm)
 
-			requireOnePolicyDenial(t, rec, "sealed", "1")
+			requirePolicyDenials(t, rec, "sealed", "1", v.uses)
 			assert.Equal(t, usage, keyUsageOf(t, e.svc, "sealed"), "a refused use charges nothing")
 		})
 	}
 }
 
-// keyUsageOf is the stored usage of keyID, zero when nothing is recorded.
 // TestKeyUseAudit_FailedVerificationNamesTheVersionsTried pins that the event
 // of a signature no version verifies names the versions tried, not one the
 // crypto policy refused, whose key never checked the signature.
@@ -227,6 +287,59 @@ func TestKeyUseAudit_FailedVerificationNamesTheVersionsTried(t *testing.T) {
 	assert.Equal(t, "2", events[0].Details["version"])
 }
 
+// getKeyHookBackend runs hook before GetKey reads the backend key cn, and
+// fails the read with hook's error.
+type getKeyHookBackend struct {
+	Backend
+	cn   string
+	hook func() error
+}
+
+func (b getKeyHookBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if attrs != nil && attrs.CN == b.cn {
+		if err := b.hook(); err != nil {
+			return nil, err
+		}
+	}
+	return b.Backend.GetKey(ctx, attrs)
+}
+
+// TestKeyUseAudit_FaultedVerificationNamesTheVersionsTried pins that the
+// event of a trial verification a fault stops names the versions tried
+// before the fault, not the version the fault kept from being tried.
+func TestKeyUseAudit_FaultedVerificationNamesTheVersionsTried(t *testing.T) {
+	fault := errors.New("injected fault")
+	for name, hook := range map[string]func(*XKMSService) error{
+		"the public key cannot be read": func(*XKMSService) error { return fault },
+		"the policies cannot be read": func(svc *XKMSService) error {
+			svc.cryptoPolicyFault.Store(&fault)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newAdmissionPolicyEnforcer(t)
+			genKey(t, e.svc, "", "multi", "ecdsa", 0)
+			require.Equal(t, uint32(2), rotate(t, e.svc, "", "multi"))
+			sig := sign(t, e.svc, "multi", []byte("signed"))
+			k, err := e.svc.resolveKeyIn(ctx, "software", "multi")
+			require.NoError(t, err)
+			v1, err := k.attrsOf(1)
+			require.NoError(t, err)
+			e.svc.backends["software"] = getKeyHookBackend{Backend: e.svc.backends["software"], cn: v1.attrs.CN, hook: func() error { return hook(e.svc) }}
+			rec := &audittest.Recorder{}
+			e.svc.SetKeyUseAuditLogger(rec)
+
+			_, err = verify(e.svc, "multi", []byte("another message"), sig.Signature, 0)
+			require.ErrorIs(t, err, fault)
+
+			events := keyUseEvents(rec, "multi")
+			require.Len(t, events, 1)
+			assert.Equal(t, "2", events[0].Details["version"])
+		})
+	}
+}
+
 // TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial pins that a
 // verification the crypto policy stops allowing between the first check and
 // the use's decision is one policy_denied event and charges no use, whether
@@ -255,7 +368,7 @@ func TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial(t *testing.T) {
 			_, err := verify(e.svc, "multi", []byte("d"), sig.Signature, tc.requested)
 			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 
-			requireOnePolicyDenial(t, rec, "multi", tc.recorded)
+			requirePolicyDenials(t, rec, "multi", tc.recorded, 1)
 			assert.Equal(t, usage, keyUsageOf(t, e.svc, "multi"), "a refused use charges nothing")
 		})
 	}
@@ -279,6 +392,7 @@ func TestBatchItemVersions(t *testing.T) {
 	}), "after the run: the version that opened the item")
 }
 
+// keyUsageOf is the stored usage of keyID, zero when nothing is recorded.
 func keyUsageOf(t *testing.T, svc *XKMSService, keyID string) keypolicy.Usage {
 	t.Helper()
 	store, err := svc.requirePolicyStore()

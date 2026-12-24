@@ -877,13 +877,13 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			// refusal only when no version is permitted.
 			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
 			if err != nil {
-				return "", err
+				return keyVersionList(checked...), err
 			}
 			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
 				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
-						return "", err
+						return keyVersionList(checked...), err
 					}
 					if refused == nil {
 						refused = err
