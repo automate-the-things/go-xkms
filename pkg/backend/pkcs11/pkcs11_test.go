@@ -1994,6 +1994,7 @@ func TestCapabilities_QuantumDetection(t *testing.T) {
 
 		// Simulate that probeQuantumMechanisms detected ML-DSA support
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 
 		caps := b.Capabilities()
 
@@ -2042,6 +2043,7 @@ func TestCapabilities_QuantumDetection(t *testing.T) {
 
 		// Simulate full quantum support
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 		b.supportsMLKEM = true
 
 		caps := b.Capabilities()
