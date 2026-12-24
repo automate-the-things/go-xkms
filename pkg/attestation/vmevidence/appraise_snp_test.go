@@ -869,6 +869,36 @@ func TestAppraiseSNP_RefusesAnEmptySelector(t *testing.T) {
 	}
 }
 
+// A triple whose model names no product is refused with the model it must
+// use, whether or not it states a TCB minimum.
+func TestAppraiseSNP_NamesTheProductModelInTheRefusal(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	minSVN := uint64(lowMinSVN)
+	for _, tc := range []struct {
+		name   string
+		minSVN *uint64
+	}{
+		{name: "without a minimum"},
+		{name: "with a minimum", minSVN: &minSVN},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := collateralFor(t, f)
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpTriple(t, tripleSpec{
+				model: vmevidence.SNPReferenceModel, digest: measurement(), minSVN: tc.minSVN,
+			}))
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, vmevidence.ErrReference) || got != nil {
+				t.Fatalf("AppraiseSNP = %+v, %v, want ErrReference", got, err)
+			}
+			if !strings.Contains(err.Error(), "SEV-SNP/Milan") {
+				t.Errorf("the refusal does not name the model SEV-SNP/Milan: %v", err)
+			}
+		})
+	}
+}
+
 // The result never hands a caller the trust store's root: the verified
 // chain stays private to the appraisal, and the one certificate it exposes
 // is the evidence's signing leaf.
