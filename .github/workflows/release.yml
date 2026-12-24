@@ -411,34 +411,14 @@ jobs:
           name: repro-verified-images
           path: verified-images
 
-      # Scan the compared OCI content before any registry upload. Copy the
-      # layout to the scanner container through its API, because the runner's
-      # checkout path may not exist on the shared Docker daemon's host.
+      # Scan the compared OCI content before any registry upload. The script
+      # copies each platform's layout to the scanner container through the
+      # Docker API, because the runner's checkout path may not exist on the
+      # shared Docker daemon's host.
       - name: Trivy image gate
         env:
           IMAGE: ${{ matrix.image }}
-        run: |
-          set -euo pipefail
-          archive="verified-images/$IMAGE.tar"
-          layout=$(mktemp -d)
-          CID=
-          cleanup() {
-            if [[ -n "$CID" ]]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
-            rm -rf "$layout"
-          }
-          trap cleanup EXIT
-          platforms=$(bash .release-tools/scripts/repro-compare-images.sh --platforms "$archive")
-          tar -xf "$archive" -C "$layout"
-          scanner="aquasec/trivy:0.75.0@${TRIVY_DIGEST}"
-          docker pull "$scanner"
-          while read -r platform digest; do
-            CID=$(docker create "$scanner" image --input "/layout@$digest" --platform "$platform" \
-              --format table --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --no-progress)
-            docker cp "$layout/." "$CID:/layout"
-            docker start -a "$CID"
-            docker rm "$CID"
-            CID=
-          done <<< "$platforms"
+        run: bash .release-tools/scripts/release-image-scan.sh "verified-images/$IMAGE.tar"
 
       # Gitea's Actions token cannot authenticate to ghcr.io. Its release
       # still builds, compares and scans the same multi-platform OCI files.
