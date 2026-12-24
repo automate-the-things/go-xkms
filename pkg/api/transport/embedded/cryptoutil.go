@@ -35,7 +35,7 @@ func (t *Transport) Rewrap(ctx context.Context, req *transport.RewrapRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return s.Rewrap(ctx, req)
+	return s.Rewrap(localCaller(ctx), req)
 }
 
 // EncryptBatch encrypts a batch of plaintexts with one key.
@@ -44,7 +44,7 @@ func (t *Transport) EncryptBatch(ctx context.Context, req *transport.EncryptBatc
 	if err != nil {
 		return nil, err
 	}
-	return s.EncryptBatch(ctx, req)
+	return s.EncryptBatch(localCaller(ctx), req)
 }
 
 // DecryptBatch decrypts a batch of ciphertexts with one key.
@@ -53,7 +53,7 @@ func (t *Transport) DecryptBatch(ctx context.Context, req *transport.DecryptBatc
 	if err != nil {
 		return nil, err
 	}
-	return s.DecryptBatch(ctx, req)
+	return s.DecryptBatch(localCaller(ctx), req)
 }
 
 // GenerateDataKey returns a data key in plaintext and wrapped.
@@ -62,7 +62,7 @@ func (t *Transport) GenerateDataKey(ctx context.Context, req *transport.Generate
 	if err != nil {
 		return nil, err
 	}
-	return s.GenerateDataKey(ctx, req)
+	return s.GenerateDataKey(localCaller(ctx), req)
 }
 
 // GenerateWrappedDataKey returns a data key only wrapped.
@@ -71,7 +71,7 @@ func (t *Transport) GenerateWrappedDataKey(ctx context.Context, req *transport.G
 	if err != nil {
 		return nil, err
 	}
-	return s.GenerateWrappedDataKey(ctx, req)
+	return s.GenerateWrappedDataKey(localCaller(ctx), req)
 }
 
 // GenerateHMAC computes an HMAC with a symmetric key.
@@ -80,7 +80,7 @@ func (t *Transport) GenerateHMAC(ctx context.Context, req *transport.GenerateHMA
 	if err != nil {
 		return nil, err
 	}
-	return s.GenerateHMAC(ctx, req)
+	return s.GenerateHMAC(localCaller(ctx), req)
 }
 
 // VerifyHMAC verifies an HMAC with a symmetric key.
@@ -89,7 +89,7 @@ func (t *Transport) VerifyHMAC(ctx context.Context, req *transport.VerifyHMACReq
 	if err != nil {
 		return nil, err
 	}
-	return s.VerifyHMAC(ctx, req)
+	return s.VerifyHMAC(localCaller(ctx), req)
 }
 
 // GenerateRandom returns random bytes.
@@ -98,7 +98,7 @@ func (t *Transport) GenerateRandom(ctx context.Context, req *transport.GenerateR
 	if err != nil {
 		return nil, err
 	}
-	return s.GenerateRandom(ctx, req)
+	return s.GenerateRandom(localCaller(ctx), req)
 }
 
 // Hash computes a digest.
@@ -107,5 +107,5 @@ func (t *Transport) Hash(ctx context.Context, req *transport.HashRequest) (*tran
 	if err != nil {
 		return nil, err
 	}
-	return s.Hash(ctx, req)
+	return s.Hash(localCaller(ctx), req)
 }

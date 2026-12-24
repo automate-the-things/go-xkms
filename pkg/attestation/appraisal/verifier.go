@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -1211,12 +1212,8 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			}
 			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
 		}
-		// A submitted launch log is reported as not evaluated, so every
-		// result of a quote sent with one carries its launch-log check.
 		if host != nil && host.LaunchLog != nil {
-			result.Checks = append(result.Checks, AppraisalCheck{
-				Name: AppraisalCheckLaunchLog, Outcome: AppraisalAbsent, Reason: "not evaluated: the quoted PCR set is invalid",
-			})
+			result.Checks = append(result.Checks, unquotedLaunchLogCheck(host.LaunchLog))
 			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		finishVerdict(result)
@@ -1276,7 +1273,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
 		if quote == nil {
-			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+			launchCheck = unquotedLaunchLogCheck(host.LaunchLog)
 		} else if failure := appraiseLaunchLog(host, quote.Selected); failure != nil {
 			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason
@@ -2300,9 +2297,12 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 		return failure
 	}
 	// The replay reads only the quoted bank, so a launch register extended
-	// in another bank would pass unseen.
+	// in another bank would pass unseen. Only a launch register the
+	// verified quote selects can be contradicted: one it does not cover is
+	// judged absent below, never forged.
 	for _, entry := range ev.LaunchLog {
-		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+		if entry.Bank == ev.PCRBank || !slices.Contains(selected, entry.PCR) ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
 			continue
 		}
 		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
@@ -2362,21 +2362,52 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 	return nil
 }
 
+// unquotedLaunchLogCheck judges a present launch log no verified quote
+// vouches for. Its sequence and hash chain need no quote, so a broken chain
+// is forged; a sound log has nothing to be replayed against and is absent.
+func unquotedLaunchLogCheck(log []MeasurementLogEntry) AppraisalCheck {
+	if err := VerifyMeasurementLog(log); err != nil {
+		return AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalForged, Reason: err.Error()}
+	}
+	return absentCheck(AppraisalCheckLaunchLog, "not evaluated: no verified quote")
+}
+
 // launchLogScope names the registers a passing launch-log replay proved,
 // the logged registers the verified selection quoted but the caller did not
 // select for replay, and the logged registers no quote vouched for, so a signed pass identifies
 // exactly which launches the TPM covered. The text is bounded by the bank
-// size: registers outside the bank are named once, not one by one.
+// size: registers outside the bank, or in a bank no TPM holds, are named
+// once, not one by one.
 func launchLogScope(ev *HostEvidence, selected []int) string {
+	// Coverage is tracked by bank and index: the quote signs only the
+	// registers of its own bank, so an entry in another bank is unquoted
+	// whatever its index.
 	var logged [maxQuotedPCRs]bool
+	otherBanks := map[string]*[maxQuotedPCRs]bool{}
 	outside := false
 	for i := range ev.LaunchLog {
-		pcr := ev.LaunchLog[i].PCR
-		if pcr < 0 || pcr >= maxQuotedPCRs {
+		e := &ev.LaunchLog[i]
+		if e.PCR < 0 || e.PCR >= maxQuotedPCRs {
 			outside = true
 			continue
 		}
-		logged[pcr] = true
+		if e.Bank == ev.PCRBank {
+			logged[e.PCR] = true
+			continue
+		}
+		// The chain covers a bank name but does not judge it: only a bank
+		// a TPM can hold is named, so a caller's text never reaches the
+		// signed basis.
+		if _, err := pcrBankHash(e.Bank); err != nil {
+			outside = true
+			continue
+		}
+		bank := otherBanks[e.Bank]
+		if bank == nil {
+			bank = new([maxQuotedPCRs]bool)
+			otherBanks[e.Bank] = bank
+		}
+		bank[e.PCR] = true
 	}
 	var unquoted, unreplayed []uint32
 	for index, ok := range logged {
@@ -2394,6 +2425,15 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 	}
 	if len(unquoted) > 0 {
 		scope += "; logged but not quoted, unproven: PCR " + pcrList(unquoted)
+	}
+	for _, name := range slices.Sorted(maps.Keys(otherBanks)) {
+		var indices []uint32
+		for index := uint32(0); index < maxQuotedPCRs; index++ {
+			if otherBanks[name][index] {
+				indices = append(indices, index)
+			}
+		}
+		scope += "; logged in bank " + name + ", not quoted, unproven: PCR " + pcrList(indices)
 	}
 	if outside {
 		scope += "; logged registers outside the bank are unproven"
