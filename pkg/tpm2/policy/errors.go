@@ -164,9 +164,10 @@ var (
 
 	// ErrPCRBankNotReferenced is returned (in a ReferenceValuesError) for a
 	// signed update whose CoRIM states no digest, for any PCR, in the bank the
-	// update reads. A sha1 branch is always refused with it: refvalue selects
-	// SHA-256, SHA-384 and SHA-512 only, so a CoRIM never states the SHA-1
-	// values the branch needs.
+	// update reads. A sha1 branch is never updated: refvalue selects SHA-256,
+	// SHA-384 and SHA-512 only, so a CoRIM never states the SHA-1 values the
+	// branch needs. The error is this one when the CoRIM covers the branch's
+	// PCRs in SHA-256.
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
 
 	// errStoredName, errStoredPolicyRef and errStoredCondition are the
@@ -330,10 +331,11 @@ func (e *ConditionOperandError) Error() string {
 	return fmt.Sprintf("tpmpolicy: a %s condition takes no %s", e.Type, e.Operand)
 }
 
-// StoredPolicyError reports a stored policy record the policy authority will
-// not sign: its structure is not one a create stores, or its name or reference
-// is not the policy's own. A record is checked before a branch of it is approved
-// again.
+// StoredPolicyError reports a stored policy record that is not valid: its
+// structure is not one a create stores, or its name or reference is not the
+// policy's own. Every operation that reads one policy checks the record's
+// name; an update and a re-approval check the whole record before a branch of
+// it is approved again.
 type StoredPolicyError struct {
 	Scope  string
 	Policy string
@@ -342,7 +344,7 @@ type StoredPolicyError struct {
 
 // Error implements the error interface.
 func (e *StoredPolicyError) Error() string {
-	return fmt.Sprintf("tpmpolicy: scope %q: the stored policy %q cannot be approved: %v", e.Scope, e.Policy, e.Err)
+	return fmt.Sprintf("tpmpolicy: scope %q: the stored policy %q is not valid: %v", e.Scope, e.Policy, e.Err)
 }
 
 // Unwrap returns the underlying cause.

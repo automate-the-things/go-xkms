@@ -363,9 +363,13 @@ in `<data dir>/tpm-policies`.
   that holds a policy of another name with `*StoredPolicyError`, and a
   re-sign or an authority rotation writes back only the record stored under
   each policy's own name (`Service.storedPolicies`,
-  `pkg/tpm2/policy/stored.go:96`), so each policy keeps its own record
+  `pkg/tpm2/policy/stored.go:93`), so each policy keeps its own record
   (`TestService_RefusesARecordOfAnotherPolicy`,
-  `TestService_RevokeRenewsNoApprovalOfTheRevokedPolicy`).
+  `TestService_RevokeRenewsNoApprovalOfTheRevokedPolicy`). A revoke by name
+  completes whatever record the name holds (`revokeName`,
+  `pkg/tpm2/policy/service.go:606`; `TestService_RevokeCompletesForAnyRecord`),
+  and a rotation writes a policy's NV index from the policy's own scope and
+  name (`TestService_RotationWritesTheIndexFromThePolicysName`).
 - A policy cannot be updated in a way that changes its selection or bank.
   Doing that means creating a new policy and re-keying, because the `policyRef`
   would still match but the meaning would silently change. `update` replaces
@@ -613,8 +617,8 @@ unseal at boot) before its database is reachable.
   the record of every object assigned a named policy (`refreshBindings`,
   `pkg/tpm2/policy/inventory.go:81`, through `RefreshPolicyBinding`,
   `policy_binding_record.go:241`): after re-signing at a new epoch (update,
-  revoke, reconcile; `service.go:487`) and after an authority rotation
-  (`service.go:809`).
+  revoke, reconcile; `service.go:485`) and after an authority rotation
+  (`service.go:858`).
 - **Resolving.** `NewStaticPolicyResolver(records...)`
   (`policy_binding_record.go:296`) builds a `PolicyBindingResolver`
   (`pkg/tpm2/authorized_policy.go:309`) from records alone. It refuses an
@@ -660,7 +664,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:141`) and unique within the policy (`ErrDuplicateBranch`,
-  `errors.go:145`), both as `*InvalidBranchError` (`errors.go:353`;
+  `errors.go:145`), both as `*InvalidBranchError` (`errors.go:355`;
   `validateBranches`, `conditions.go:84`). The branch must exist
   (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:67-70`) and carry a pcr
   condition (`ErrNoPCRCondition`, `errors.go:149`; `branchPCRCondition`,
@@ -694,14 +698,14 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   (`errors.go:163`).
 - **Unreferenced banks.** A CoRIM that states no digest, for any PCR, in the
   bank the update reads is refused with `ErrPCRBankNotReferenced`
-  (`errors.go:170`) before the live values are read (`statesBank`,
+  (`errors.go:171`) before the live values are read (`statesBank`,
   `reference.go:357`). It makes no difference whether the CoRIM states final
   values or components. A CoRIM that states the bank but none of the branch's
-  PCRs is refused with `attestation.ErrNoReferencedPCR`. A `sha1` branch cannot
-  be updated today: it is predicted in the SHA-256 bank and also needs SHA-1
+  PCRs is refused with `attestation.ErrNoReferencedPCR`. A `sha1` branch is
+  never updated today: it is predicted in the SHA-256 bank and also needs SHA-1
   values the CoRIM states (`sha1BankValues`, `reference.go:288`), and
-  `refvalue` selects SHA-256, SHA-384 and SHA-512 only, so it is refused with
-  `ErrPCRBankNotReferenced` as well.
+  `refvalue` selects SHA-256, SHA-384 and SHA-512 only. The error is
+  `ErrPCRBankNotReferenced` when the CoRIM covers the branch's PCRs in SHA-256.
 - **Approval.** The branch's values and digest are replaced and it records a
   `Reference` (`pkg/tpm2/policy/types.go:211`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented, and the named
@@ -714,12 +718,12 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   (`checkStoredPolicy`, `pkg/tpm2/policy/stored.go:30`): its policy reference
   is the one its scope and name give, and its branches and conditions pass the
   rules of a create request. Any other record is refused with
-  `*StoredPolicyError` (`errors.go:337`) and nothing changes
+  `*StoredPolicyError` (`errors.go:339`) and nothing changes
   (`TestService_UpdateBranchRequiresTheCreatedForm`,
   `TestService_ReapproveRequiresTheCreatedForm`,
   `TestService_UpdateBranchChecksTheStoredBranch`). Re-signing the scope's
   other policies drops and logs an approval of such a branch instead
-  (`signedBranches`, `service.go:365`), so a revoke completes for every
+  (`signedBranches`, `service.go:363`), so a revoke completes for every
   policy of the scope.
 - **Verify.** `verify` reports each branch by name with its reference
   (`verifyBranch`, `conditions.go:370`), so a branch that does not match the
@@ -727,7 +731,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   and which image.
 - **Refusals.** A CoRIM that is unsigned, signed by another key or tampered
   with, or whose values cannot be predicted, is refused with
-  `*ReferenceValuesError` (`errors.go:465`), classed as an invalid argument.
+  `*ReferenceValuesError` (`errors.go:467`), classed as an invalid argument.
   A refused update leaves the approvals at their epoch
   (`TestService_UpdateBranchRefusals`,
   `pkg/tpm2/policy/reference_simulator_test.go:537`).
