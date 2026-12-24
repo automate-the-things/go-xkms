@@ -251,6 +251,28 @@ var mutants = []struct {
 		}),
 	},
 	{
+		"new use ignores the tenant's retirements", "a tenant policy only narrows",
+		"the tenant alone retires the name: new use returned error <nil>",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, withoutTenantRetirements(p), name)
+		}),
+	},
+	{
+		"verification ignores the tenant's retirements", "a tenant policy only narrows",
+		"the last date of the tenant alone is past: verification returned error <nil>",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, withoutTenantRetirements(p), name, product)
+		}),
+	},
+	{
+		"the tenant's retirement stops verification at once", "a tenant policy only narrows",
+		"the tenant alone retires the name: verification before the last date: cryptoagility: algorithm retired",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			p.Tenant = withoutDates(Policies{Operator: p.Tenant}).Operator
+			return next(t, p, name, product)
+		}),
+	},
+	{
 		"the default stays outside the policy", "the default gives way to the strongest allowed name",
 		`chose "ECDSA-SHA384" among 3 names`,
 		wrapChoose(func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, error) { return ecdsa384, nil }),
@@ -419,6 +441,11 @@ func edited(p Policies, edit func(up *cryptoagility.UsePolicy)) Policies {
 		edit(&up)
 		*side = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 	}
+	return p
+}
+
+func withoutTenantRetirements(p Policies) Policies {
+	p.Tenant = edited(Policies{Tenant: p.Tenant}, func(up *cryptoagility.UsePolicy) { up.Retired = nil }).Tenant
 	return p
 }
 
