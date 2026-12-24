@@ -1,0 +1,342 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package agilitytest
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// The reference implementation judges dates by a clock that stands still in
+// the past, so a suite that read any other clock would fail it.
+var referenceNow = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+
+const (
+	ecdsa256 = cryptoagility.Name(types.SigECDSAWithSHA256)
+	ecdsa384 = cryptoagility.Name(types.SigECDSAWithSHA384)
+	mldsa65  = cryptoagility.Name("ML-DSA-65")
+	hybrid   = ecdsa384 + "+" + mldsa65
+)
+
+// reference is a correct implementation of a use on the policy functions of
+// pkg/cryptoagility; its product is the name it was made with.
+func reference(use cryptoagility.Use, names ...cryptoagility.Name) Config {
+	return Config{
+		Use:   use,
+		Names: names,
+		Make: func(_ testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if p.Unreadable != nil {
+				return nil, p.Unreadable
+			}
+			return name, cryptoagility.Permit(use, name, p.Operator, p.Tenant)
+		},
+		Verify: func(_ testing.TB, p Policies, _ cryptoagility.Name, product any) error {
+			if p.Unreadable != nil {
+				return p.Unreadable
+			}
+			return cryptoagility.PermitVerify(use, product.(cryptoagility.Name), p.Operator, p.Tenant, referenceNow)
+		},
+		Choice: &Choice{Choose: func(_ testing.TB, p Policies) (cryptoagility.Name, error) {
+			if p.Unreadable != nil {
+				return "", p.Unreadable
+			}
+			allowed, err := cryptoagility.Allowed(use, cryptoagility.NewSet(names...), p.Operator, p.Tenant, nil)
+			if err != nil {
+				return "", err
+			}
+			return cryptoagility.Choose(use, allowed, p.Operator, p.Tenant, nil)
+		}},
+		Now: func() time.Time { return referenceNow },
+	}
+}
+
+// signedDocument is the reference over a name of each class.
+func signedDocument() Config {
+	return reference(cryptoagility.UseSignedDocument, ecdsa256, ecdsa384, mldsa65, hybrid)
+}
+
+func TestRun_ReferencePasses(t *testing.T) {
+	t.Run("every class", func(t *testing.T) { Run(t, signedDocument()) })
+	t.Run("names of no class", func(t *testing.T) {
+		Run(t, reference(cryptoagility.UseStoredSecret,
+			cryptoagility.Name(types.AEADAES128GCM), cryptoagility.Name(types.AEADAES256GCM)))
+	})
+	t.Run("one name and no choice", func(t *testing.T) {
+		c := reference(cryptoagility.UseSignedDocument, mldsa65)
+		c.Choice, c.NoChoice = nil, "every call states its name"
+		c.Absent = map[cryptoagility.Class]string{
+			cryptoagility.ClassClassical: "not built",
+			cryptoagility.ClassHybrid:    "not built",
+		}
+		Run(t, c)
+	})
+	t.Run("a default of its own", func(t *testing.T) {
+		c := signedDocument()
+		choose := c.Choice.Choose
+		c.Choice.Default = ecdsa256
+		c.Choice.Choose = func(t testing.TB, p Policies) (cryptoagility.Name, error) {
+			if p.Unreadable == nil && cryptoagility.Permit(c.Use, ecdsa256, p.Operator, p.Tenant) == nil {
+				return ecdsa256, nil
+			}
+			return choose(t, p)
+		}
+		Run(t, c)
+	})
+}
+
+// mutants each break one rule of the reference implementation.
+var mutants = []struct {
+	name string
+	rule string
+	edit func(c *Config)
+}{
+	{
+		"a class is left out without a word", "every class is supported or reported absent",
+		func(c *Config) { c.Names = []cryptoagility.Name{ecdsa256, ecdsa384, mldsa65} },
+	},
+	{
+		"a class is reported absent and supported", "every class is supported or reported absent",
+		func(c *Config) { c.Absent = map[cryptoagility.Class]string{cryptoagility.ClassHybrid: "not built"} },
+	},
+	{
+		"no policy means nothing but the default", "no policy allows every supported name",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if p == (Policies{}) && name != ecdsa384 {
+				return nil, cryptoagility.ErrNoAllowedAlgorithm
+			}
+			return next(t, p, name)
+		}),
+	},
+	{
+		"any policy refuses", "an allowed name works",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if p.Operator != nil {
+				return nil, cryptoagility.ErrNoAllowedAlgorithm
+			}
+			return next(t, p, name)
+		}),
+	},
+	{
+		"new use never asks the policy", "a name outside the policy is refused",
+		wrapMake(func(next makeFunc, t testing.TB, _ Policies, name cryptoagility.Name) (any, error) {
+			return next(t, Policies{}, name)
+		}),
+	},
+	{
+		"verification never asks the policy", "a name outside the policy is refused",
+		wrapVerify(func(next verifyFunc, t testing.TB, _ Policies, name cryptoagility.Name, product any) error {
+			return next(t, Policies{}, name, product)
+		}),
+	},
+	{
+		"the refusal is another error", "a name outside the policy is refused",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if _, err := next(t, p, name); err != nil {
+				return nil, cryptoagility.ErrUnknownAlgorithm
+			}
+			return name, nil
+		}),
+	},
+	{
+		"verification stops with use", "a retired name verifies until its last date",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, withoutDates(p), name, product)
+		}),
+	},
+	{
+		"new use goes on until the last date", "a retired name verifies until its last date",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if retires(p) {
+				return name, nil
+			}
+			return next(t, p, name)
+		}),
+	},
+	{
+		"the last date is never read", "a retired name is refused after its last date",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			if retires(p) {
+				return nil
+			}
+			return next(t, p, name, product)
+		}),
+	},
+	{
+		"the tenant policy replaces the operator's", "a tenant policy only narrows",
+		func(c *Config) {
+			wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+				return next(t, tenantFirst(p), name)
+			})(c)
+			wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+				return next(t, tenantFirst(p), name, product)
+			})(c)
+		},
+	},
+	{
+		"the tenant policy is not read", "a tenant policy only narrows",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			p.Tenant = nil
+			return next(t, p, name)
+		}),
+	},
+	{
+		"the default stays outside the policy", "the default gives way to the strongest allowed name",
+		wrapChoose(func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, error) { return ecdsa384, nil }),
+	},
+	{
+		"the default gives way to a weaker name", "the default gives way to the strongest allowed name",
+		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
+			if name, err := next(t, p); err != nil || name == ecdsa384 {
+				return name, err
+			}
+			return ecdsa256, nil
+		}),
+	},
+	{
+		"nothing allowed falls back to the default", "nothing allowed is an error",
+		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
+			if name, err := next(t, p); err == nil {
+				return name, nil
+			}
+			return ecdsa384, nil
+		}),
+	},
+	{
+		"new use fails open", "a policy that cannot be read refuses",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			p.Unreadable = nil
+			return next(t, p, name)
+		}),
+	},
+	{
+		"verification fails open", "a policy that cannot be read refuses",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			p.Unreadable = nil
+			return next(t, p, name, product)
+		}),
+	},
+	{
+		"the choice fails open", "a policy that cannot be read refuses",
+		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
+			p.Unreadable = nil
+			return next(t, p)
+		}),
+	},
+}
+
+// TestRules_EachFailsAnImplementationThatBreaksIt: the rule a mutant breaks
+// reports it, and no rule is without a mutant.
+func TestRules_EachFailsAnImplementationThatBreaksIt(t *testing.T) {
+	byName := map[string]rule{}
+	broken := map[string]bool{}
+	for _, r := range rules {
+		byName[r.name] = r
+		require.NoError(t, r.check(t, signedDocument()), "the reference keeps the rule %q", r.name)
+	}
+	for _, m := range mutants {
+		t.Run(m.name, func(t *testing.T) {
+			r, ok := byName[m.rule]
+			require.True(t, ok, "no rule %q", m.rule)
+			broken[m.rule] = true
+			c := signedDocument()
+			m.edit(&c)
+			require.NoError(t, c.validate(), "the mutant breaks a rule, not the configuration")
+			assert.Error(t, r.check(t, c), "the suite passes an implementation that breaks %q", m.rule)
+		})
+	}
+	for _, r := range rules {
+		assert.True(t, broken[r.name], "no mutant breaks the rule %q", r.name)
+	}
+}
+
+func TestConfig_ValidateRefusesWhatCannotRun(t *testing.T) {
+	for name, edit := range map[string]func(c *Config){
+		"an unknown use":              func(c *Config) { c.Use = "no-such-use" },
+		"no names":                    func(c *Config) { c.Names = nil },
+		"a name of another use":       func(c *Config) { c.Names = []cryptoagility.Name{"AES-256-GCM"} },
+		"no Make":                     func(c *Config) { c.Make = nil },
+		"no Verify":                   func(c *Config) { c.Verify = nil },
+		"no Choice and no reason":     func(c *Config) { c.Choice = nil },
+		"a Choice that cannot choose": func(c *Config) { c.Choice = &Choice{} },
+		"a suite with no second suite": func(c *Config) {
+			*c = reference(cryptoagility.UseKeyReleaseWrap, cryptoagility.UseKeyReleaseWrap.Defaults()...)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := signedDocument()
+			edit(&c)
+			assert.Error(t, c.validate())
+		})
+	}
+	assert.NoError(t, signedDocument().validate())
+}
+
+type (
+	makeFunc   = func(testing.TB, Policies, cryptoagility.Name) (any, error)
+	verifyFunc = func(testing.TB, Policies, cryptoagility.Name, any) error
+	chooseFunc = func(testing.TB, Policies) (cryptoagility.Name, error)
+)
+
+func wrapMake(f func(makeFunc, testing.TB, Policies, cryptoagility.Name) (any, error)) func(*Config) {
+	return func(c *Config) {
+		next := c.Make
+		c.Make = func(t testing.TB, p Policies, name cryptoagility.Name) (any, error) { return f(next, t, p, name) }
+	}
+}
+
+func wrapVerify(f func(verifyFunc, testing.TB, Policies, cryptoagility.Name, any) error) func(*Config) {
+	return func(c *Config) {
+		next := c.Verify
+		c.Verify = func(t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return f(next, t, p, name, product)
+		}
+	}
+}
+
+func wrapChoose(f func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, error)) func(*Config) {
+	return func(c *Config) {
+		next := c.Choice.Choose
+		c.Choice.Choose = func(t testing.TB, p Policies) (cryptoagility.Name, error) { return f(next, t, p) }
+	}
+}
+
+// tenantFirst drops the operator policy when there is a tenant policy.
+func tenantFirst(p Policies) Policies {
+	if p.Tenant != nil {
+		p.Operator = nil
+	}
+	return p
+}
+
+// retires reports whether the operator policy retires a name.
+func retires(p Policies) bool {
+	return p.Operator != nil && len(p.Operator.Uses[0].Retired) > 0
+}
+
+// withoutDates takes the last verification dates out of the operator policy.
+func withoutDates(p Policies) Policies {
+	if !retires(p) {
+		return p
+	}
+	up := p.Operator.Uses[0]
+	up.Retired = []cryptoagility.Retirement{{Name: up.Retired[0].Name}}
+	p.Operator = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	return p
+}

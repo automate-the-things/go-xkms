@@ -1,0 +1,450 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package agilitytest is the conformance suite of the cryptographic agility
+// contract (docs/crypto-agility/engineering.md §7): it runs one
+// implementation of a use against the policy rules of §4 and §6. The caller
+// says how to make something under a policy and how to verify it; Run does
+// the rest.
+package agilitytest
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+)
+
+// grace is how far from the clock the suite puts a retirement's last
+// verification date, on either side of it.
+const grace = time.Hour
+
+// Policies are the policies in force for one call.
+type Policies struct {
+	// Operator and Tenant are the two policies; nil limits nothing.
+	Operator, Tenant *cryptoagility.Policy
+	// Unreadable, when set, is the error that reading the policies fails
+	// with; Operator and Tenant are then nil.
+	Unreadable error
+}
+
+// Choice is how an implementation picks a name when a call states none.
+type Choice struct {
+	// Default is the name picked under no policy; empty is the first
+	// default of the use.
+	Default cryptoagility.Name
+	// Names are the names it picks from; empty is Config.Names.
+	Names []cryptoagility.Name
+	// Choose makes something under the policies with no name stated, and
+	// returns the name it was made with.
+	Choose func(t testing.TB, p Policies) (cryptoagility.Name, error)
+}
+
+// Config describes the implementation under test.
+type Config struct {
+	// Use is the use it implements.
+	Use cryptoagility.Use
+	// Names are the names it supports for the use.
+	Names []cryptoagility.Name
+	// Absent gives, per class no name of Names has, the reason. A use whose
+	// names have no class (an AEAD, an AES key wrap) needs none.
+	Absent map[cryptoagility.Class]string
+	// Make does a new operation with the name under the policies and
+	// returns what Verify needs to check it.
+	Make func(t testing.TB, p Policies, name cryptoagility.Name) (product any, err error)
+	// Verify verifies, decrypts or unwraps a product of Make, made under
+	// other policies, under these policies.
+	Verify func(t testing.TB, p Policies, name cryptoagility.Name, product any) error
+	// Choice is how it picks a name; nil when every call states one, and
+	// NoChoice then says why.
+	Choice   *Choice
+	NoChoice string
+	// Now is the clock the implementation judges a last verification date
+	// by; nil is time.Now.
+	Now func() time.Time
+}
+
+// rule is one rule of the contract; check returns what breaks it.
+type rule struct {
+	name  string
+	check func(t testing.TB, c Config) error
+}
+
+var rules = []rule{
+	{"every class is supported or reported absent", checkClasses},
+	{"no policy allows every supported name", checkNoPolicy},
+	{"an allowed name works", checkAllowed},
+	{"a name outside the policy is refused", checkOutside},
+	{"a retired name verifies until its last date", checkInGrace},
+	{"a retired name is refused after its last date", checkPastGrace},
+	{"a tenant policy only narrows", checkTenantNarrows},
+	{"the default gives way to the strongest allowed name", checkChoice},
+	{"nothing allowed is an error", checkNothingAllowed},
+	{"a policy that cannot be read refuses", checkUnreadable},
+}
+
+// Run runs every rule of the suite against the implementation, one subtest
+// per rule.
+func Run(t *testing.T, c Config) {
+	t.Helper()
+	if err := c.validate(); err != nil {
+		t.Fatalf("agilitytest: %v", err)
+	}
+	for class, reason := range c.Absent {
+		t.Logf("use %s: class %s is absent: %s", c.Use, class, reason)
+	}
+	if c.Choice == nil {
+		t.Logf("use %s: no choice of a name: %s", c.Use, c.NoChoice)
+	}
+	for _, r := range rules {
+		t.Run(r.name, func(t *testing.T) {
+			if err := r.check(t, c); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// validate checks that the configuration can be run at all.
+func (c Config) validate() error {
+	if _, err := cryptoagility.ParseUse(string(c.Use)); err != nil {
+		return err
+	}
+	if len(c.Names) == 0 {
+		return fmt.Errorf("use %s: Names is empty", c.Use)
+	}
+	for _, n := range c.Names {
+		if _, err := c.Use.KindOf(n); err != nil {
+			return err
+		}
+		if _, err := c.other(n); err != nil {
+			return err
+		}
+	}
+	if c.Make == nil || c.Verify == nil {
+		return fmt.Errorf("use %s: Make and Verify are required", c.Use)
+	}
+	if c.Choice == nil && c.NoChoice == "" {
+		return fmt.Errorf("use %s: no Choice, and NoChoice gives no reason", c.Use)
+	}
+	if c.Choice != nil && c.Choice.Choose == nil {
+		return fmt.Errorf("use %s: Choice.Choose is required", c.Use)
+	}
+	return nil
+}
+
+// now reads the implementation's clock.
+func (c Config) now() time.Time {
+	if c.Now == nil {
+		return time.Now()
+	}
+	return c.Now()
+}
+
+// other returns a name of the use that is not name: a supported one, or
+// else one of the identifier tables.
+func (c Config) other(name cryptoagility.Name) (cryptoagility.Name, error) {
+	for _, n := range c.Names {
+		if n != name {
+			return n, nil
+		}
+	}
+	for _, id := range append(cryptoagility.Identifiers(), cryptoagility.FormatIdentifiers()...) {
+		if _, err := c.Use.KindOf(id.Name); err == nil && id.Name != name {
+			return id.Name, nil
+		}
+	}
+	return "", fmt.Errorf("use %s: no second name beside %q to write a policy with", c.Use, name)
+}
+
+// allow is a policy that allows only the names for the use.
+func (c Config) allow(names ...cryptoagility.Name) *cryptoagility.Policy {
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: c.Use, Allowed: names}}}
+}
+
+// retire is a policy that retires the name for the use; a zero until gives
+// it no last verification date.
+func (c Config) retire(name cryptoagility.Name, until time.Time) *cryptoagility.Policy {
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: c.Use, Retired: []cryptoagility.Retirement{{Name: name, VerifyUntil: until}},
+	}}}
+}
+
+// each runs check for every supported name and joins what fails.
+func (c Config) each(check func(name cryptoagility.Name) error) error {
+	var errs []error
+	for _, n := range c.Names {
+		if err := check(n); err != nil {
+			errs = append(errs, fmt.Errorf("use %s, name %s: %w", c.Use, n, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// works checks that the name makes and verifies under the policies.
+func (c Config) works(t testing.TB, p Policies, name cryptoagility.Name) error {
+	product, err := c.Make(t, p, name)
+	if err != nil {
+		return fmt.Errorf("new use: %w", err)
+	}
+	if err := c.Verify(t, p, name, product); err != nil {
+		return fmt.Errorf("verification: %w", err)
+	}
+	return nil
+}
+
+// refusesNew checks that new use of the name is refused with
+// ErrNoAllowedAlgorithm.
+func (c Config) refusesNew(t testing.TB, p Policies, name cryptoagility.Name) error {
+	_, err := c.Make(t, p, name)
+	return want("new use", err, cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+// refusesVerify makes a product under no policy and checks that its
+// verification under the policies is refused with target.
+func (c Config) refusesVerify(t testing.TB, p Policies, name cryptoagility.Name, target error) error {
+	product, err := c.Make(t, Policies{}, name)
+	if err != nil {
+		return fmt.Errorf("new use under no policy: %w", err)
+	}
+	return want("verification", c.Verify(t, p, name, product), target)
+}
+
+// want returns an error unless err wraps target.
+func want(what string, err, target error) error {
+	if errors.Is(err, target) {
+		return nil
+	}
+	return fmt.Errorf("%s returned error %v, want %w", what, err, target)
+}
+
+func checkClasses(_ testing.TB, c Config) error {
+	have := map[cryptoagility.Class]bool{}
+	for _, n := range c.Names {
+		kind, err := c.Use.KindOf(n)
+		if err != nil {
+			return err
+		}
+		class, err := cryptoagility.ClassOf(kind, n)
+		if err != nil {
+			return err
+		}
+		have[class] = true
+	}
+	if len(have) == 1 && have[cryptoagility.ClassNone] {
+		return nil
+	}
+	var errs []error
+	for _, class := range []cryptoagility.Class{
+		cryptoagility.ClassClassical, cryptoagility.ClassPostQuantum, cryptoagility.ClassHybrid,
+	} {
+		switch reason := c.Absent[class]; {
+		case have[class] && reason != "":
+			errs = append(errs, fmt.Errorf("use %s: class %s is in Absent, but Names has a name of it", c.Use, class))
+		case !have[class] && reason == "":
+			errs = append(errs, fmt.Errorf("use %s: Names has no %s name, and Absent gives no reason", c.Use, class))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func checkNoPolicy(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error { return c.works(t, Policies{}, name) })
+}
+
+func checkAllowed(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		return c.works(t, Policies{Operator: c.allow(name)}, name)
+	})
+}
+
+func checkOutside(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		other, err := c.other(name)
+		if err != nil {
+			return err
+		}
+		p := Policies{Operator: c.allow(other)}
+		return errors.Join(c.refusesNew(t, p, name),
+			c.refusesVerify(t, p, name, cryptoagility.ErrNoAllowedAlgorithm))
+	})
+}
+
+func checkInGrace(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		p := Policies{Operator: c.retire(name, c.now().Add(grace))}
+		product, err := c.Make(t, Policies{}, name)
+		if err != nil {
+			return fmt.Errorf("new use under no policy: %w", err)
+		}
+		if err = c.Verify(t, p, name, product); err != nil {
+			err = fmt.Errorf("verification before the last date: %w", err)
+		}
+		return errors.Join(c.refusesNew(t, p, name), err)
+	})
+}
+
+func checkPastGrace(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		var errs []error
+		// With no date, verification stops with use.
+		for _, until := range []time.Time{c.now().Add(-grace), {}} {
+			p := Policies{Operator: c.retire(name, until)}
+			errs = append(errs, c.refusesNew(t, p, name),
+				c.refusesVerify(t, p, name, cryptoagility.ErrAlgorithmRetired))
+		}
+		return errors.Join(errs...)
+	})
+}
+
+func checkTenantNarrows(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		other, err := c.other(name)
+		if err != nil {
+			return err
+		}
+		both := c.allow(name, other)
+		narrowed := Policies{Operator: both, Tenant: c.allow(other)}
+		widened := Policies{Operator: c.allow(other), Tenant: c.allow(name)}
+		// The tenant's later date does not extend the operator's.
+		extended := Policies{
+			Operator: c.retire(name, c.now().Add(-grace)),
+			Tenant:   c.retire(name, c.now().Add(grace)),
+		}
+		var errs []error
+		add := func(what string, err error) {
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", what, err))
+			}
+		}
+		add("the tenant allows the name too", c.works(t, Policies{Operator: both, Tenant: c.allow(name)}, name))
+		add("the tenant leaves the name out", c.refusesNew(t, narrowed, name))
+		add("the tenant leaves the name out", c.refusesVerify(t, narrowed, name, cryptoagility.ErrNoAllowedAlgorithm))
+		add("the tenant adds a name", c.refusesNew(t, widened, name))
+		add("the tenant adds a name", c.refusesVerify(t, widened, name, cryptoagility.ErrNoAllowedAlgorithm))
+		add("the tenant extends a last date", c.refusesVerify(t, extended, name, cryptoagility.ErrAlgorithmRetired))
+		return errors.Join(errs...)
+	})
+}
+
+// checkChoice takes the default out of the policy, then each next choice,
+// so every name the implementation picks from is the expected one once.
+func checkChoice(t testing.TB, c Config) error {
+	if c.Choice == nil {
+		return nil
+	}
+	names := c.Choice.Names
+	if len(names) == 0 {
+		names = c.Names
+	}
+	left := cryptoagility.NewSet(names...)
+	next := c.Choice.Default
+	if next == "" {
+		first, err := c.pick(left)
+		if err != nil {
+			return err
+		}
+		next = first
+	}
+	var p Policies
+	for {
+		got, err := c.Choice.Choose(t, p)
+		if err != nil {
+			return fmt.Errorf("use %s: choosing among %d names: %w", c.Use, len(left), err)
+		}
+		if got != next {
+			return fmt.Errorf("use %s: chose %q among %d names, want %q", c.Use, got, len(left), next)
+		}
+		delete(left, next)
+		if len(left) == 0 {
+			return nil
+		}
+		p = Policies{Operator: c.allow(slices.Sorted(maps.Keys(left))...)}
+		if next, err = c.pick(left); err != nil {
+			return err
+		}
+	}
+}
+
+// pick is the contract's choice among the names: the first default of the
+// use that is one of them, else the strongest, ties broken by the lower
+// name. It does not call cryptoagility.Choose, which an implementation may
+// be built on.
+func (c Config) pick(names cryptoagility.Set) (cryptoagility.Name, error) {
+	for _, d := range append(c.Use.Defaults(), cryptoagility.Name(c.Use.FormatDefault())) {
+		if names.Contains(d) {
+			return d, nil
+		}
+	}
+	var best cryptoagility.Name
+	bestBits := -1
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		kind, err := c.Use.KindOf(n)
+		if err != nil {
+			return "", err
+		}
+		bits, err := cryptoagility.Strength(kind, n)
+		if err != nil {
+			return "", err
+		}
+		if bits > bestBits {
+			best, bestBits = n, bits
+		}
+	}
+	return best, nil
+}
+
+func checkNothingAllowed(t testing.TB, c Config) error {
+	name := c.Names[0]
+	other, err := c.other(name)
+	if err != nil {
+		return err
+	}
+	// The two policies have no name in common.
+	p := Policies{Operator: c.allow(name), Tenant: c.allow(other)}
+	err = c.each(func(name cryptoagility.Name) error { return c.refusesNew(t, p, name) })
+	if c.Choice == nil {
+		return err
+	}
+	_, chosen := c.Choice.Choose(t, p)
+	return errors.Join(err, want("a call that states no name", chosen, cryptoagility.ErrNoAllowedAlgorithm))
+}
+
+func checkUnreadable(t testing.TB, c Config) error {
+	p := Policies{Unreadable: errors.New("agilitytest: the policy cannot be read")}
+	err := c.each(func(name cryptoagility.Name) error {
+		product, err := c.Make(t, Policies{}, name)
+		if err != nil {
+			return fmt.Errorf("new use under no policy: %w", err)
+		}
+		var errs []error
+		if _, err := c.Make(t, p, name); err == nil {
+			errs = append(errs, errors.New("new use went ahead"))
+		}
+		if c.Verify(t, p, name, product) == nil {
+			errs = append(errs, errors.New("verification went ahead"))
+		}
+		return errors.Join(errs...)
+	})
+	if c.Choice == nil {
+		return err
+	}
+	if name, chosen := c.Choice.Choose(t, p); chosen == nil {
+		err = errors.Join(err, fmt.Errorf("use %s: a call that states no name went ahead with %q", c.Use, name))
+	}
+	return err
+}
