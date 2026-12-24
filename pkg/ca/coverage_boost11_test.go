@@ -152,26 +152,28 @@ func TestNewIntermediateCA_WithConfig_B11(t *testing.T) {
 	cfg.Identity[1].Keys[0].KeyType = "CA"
 
 	rootParams := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
-		Config:          &CAConfig{DefaultCertValidityDays: 365},
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
+		Config:           &CAConfig{DefaultCertValidityDays: 365},
 	}
 	root, err := NewParentCA(rootParams)
 	require.NoError(t, err)
 	require.NoError(t, root.Init(context.Background()))
 
 	intParams := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
-		Config:          &CAConfig{DefaultCertValidityDays: 365},
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
+		Config:           &CAConfig{DefaultCertValidityDays: 365},
 	}
 	intermediate, err := NewIntermediateCA(context.Background(), intParams, root)
 	require.NoError(t, err)
@@ -269,7 +271,7 @@ func TestCACertificate_NoCert_B11(t *testing.T) {
 // error branch in getSigner.
 func TestGetSigner_GetCAKeyAttributesError_B11(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	ca.initialized.Store(true)
 
 	signer, err := ca.getSigner(context.Background())
@@ -330,13 +332,14 @@ func TestGetOrGenerateCAKey_RSA_B11(t *testing.T) {
 	}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	assert.NotNil(t, ca.rootCert)
@@ -436,12 +439,13 @@ func TestParams_Validate_NilKeyAttributes_B11(t *testing.T) {
 	}
 
 	p := &Params{
-		Config:          caConfig,
-		KeyAttributes:   nil,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           caConfig,
+		KeyAttributes:    nil,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	}
 	err := p.Validate()
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -454,7 +458,7 @@ func TestParams_Validate_NilKeyAttributes_B11(t *testing.T) {
 // TestSigner_NotInitialized_B11 exercises ErrNotInitialized in Signer.
 func TestSigner_NotInitialized_B11(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Signer(context.Background())
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

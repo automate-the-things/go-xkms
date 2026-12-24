@@ -3167,6 +3167,12 @@ func (*mockCertClient) OIDCCredentialGet(context.Context, *transport.OIDCCredent
 func (*mockCertClient) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockCertClient) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockCertClient) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockCertClient) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, nil
 }

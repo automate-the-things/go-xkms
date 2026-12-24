@@ -266,6 +266,8 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/trust-roots/{fingerprint}":                    "trust_roots:get",
 	"DELETE /api/v1/trust-roots/{fingerprint}":                 "trust_roots:delete",
 	"POST /api/v1/trust-roots/{fingerprint}/quarantine":        "trust_roots:update",
+	"GET /api/v1/crypto-policy":                                "crypto_policy:get",
+	"PUT /api/v1/crypto-policy":                                "crypto_policy:update",
 	"GET /api/v1/tenants/{tenantID}/tpm":                       "tenants:read",
 	"PUT /api/v1/tenants/{tenantID}/tpm":                       "tenants:set_tpm_mode",
 	"GET /api/v1/tenants/{tenantID}/tpm/vtpm":                  "tenants:read",

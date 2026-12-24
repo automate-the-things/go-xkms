@@ -502,6 +502,12 @@ func Routes() []RouteSpec {
 	permIf("DELETE", "/trust-roots/{fingerprint}", auth.ResourceTrustRoots, auth.ActionDelete, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.RemoveHandler })
 	permIf("POST", "/trust-roots/{fingerprint}/quarantine", auth.ResourceTrustRoots, auth.ActionUpdate, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.QuarantineHandler })
 
+	// Crypto policies (pkg/cryptoagility/policystore): the operator policy
+	// and the caller's tenant policy. The service binds the tenant.
+	hasCryptoPolicies := func(s *Server) bool { return s.cryptoPolicyHandlers != nil }
+	permIf("GET", "/crypto-policy", auth.ResourceCryptoPolicy, auth.ActionGet, hasCryptoPolicies, func(s *Server) http.HandlerFunc { return s.cryptoPolicyHandlers.GetHandler })
+	permIf("PUT", "/crypto-policy", auth.ResourceCryptoPolicy, auth.ActionUpdate, hasCryptoPolicies, func(s *Server) http.HandlerFunc { return s.cryptoPolicyHandlers.SetHandler })
+
 	// --- Repository signing keys (go-xkms#1697). attestation_signing_keys:*
 	// is an xkms-owned permission family whose tenancy scope
 	// pkg/apimodule/module_scopes.go declares; the service binds each call to

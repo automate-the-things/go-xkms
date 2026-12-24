@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -131,10 +132,14 @@ type XKMSService struct {
 	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
-	devices         subsystem[*devicereg.Registry]
-	peerEvidence    subsystem[*peergate.Collector]
-	appraiser       subsystem[*appraisal.Appraiser]
-	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	cryptoPolicies  subsystem[*policystore.Store]
+	// cryptoPolicyFault is why the crypto policy store could not be built;
+	// nil while it was, or was never asked for.
+	cryptoPolicyFault atomic.Pointer[error]
+	devices           subsystem[*devicereg.Registry]
+	peerEvidence      subsystem[*peergate.Collector]
+	appraiser         subsystem[*appraisal.Appraiser]
+	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
 	webauthnService atomic.Pointer[webauthn.Service]

@@ -90,12 +90,13 @@ func newClusterPeer(t *testing.T, node *CA) *CA {
 // over the given revocation store, without calling Load.
 func newUnloadedPeer(node *CA, revocationStore storage.Backend) *CA {
 	return &CA{
-		keyStore:        node.keyStore,
-		keystoreMap:     node.keystoreMap,
-		certStore:       node.certStore,
-		config:          node.config,
-		revocationStore: revocationStore,
-		revocations:     make(map[string]*RevocationInfo),
+		keyStore:         node.keyStore,
+		keystoreMap:      node.keystoreMap,
+		certStore:        node.certStore,
+		config:           node.config,
+		revocationStore:  revocationStore,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 }
 
@@ -285,7 +286,7 @@ func TestGenerateCRL_CorruptRecord_FailsClosed(t *testing.T) {
 // start the sequence: no artifact has been published. The sequence starts at
 // the current Unix time, not at 1 (row ca-continuity slice 5).
 func TestNextCRLNumber_NotFound_StartsAtUnixTime(t *testing.T) {
-	ca := &CA{revocationStore: storage.NewMemory()}
+	ca := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 	before := time.Now().Unix()
 	n, prev, err := ca.nextCRLNumber(context.Background(), []byte{0x01})
 	require.NoError(t, err)
@@ -303,7 +304,7 @@ func TestNextCRLNumber_EmptyStoreExceedsEarlierNumbers(t *testing.T) {
 	ctx := context.Background()
 	ski := []byte{0x01}
 
-	earlier := &CA{revocationStore: storage.NewMemory()}
+	earlier := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 	first, _, err := earlier.nextCRLNumber(ctx, ski)
 	require.NoError(t, err)
 	stored, err := earlier.putCRLBlob(ctx, ski, &persistedCRL{Number: first.String()}, nil)
@@ -315,7 +316,7 @@ func TestNextCRLNumber_EmptyStoreExceedsEarlierNumbers(t *testing.T) {
 
 	// The data is wiped once the clock has passed the earlier numbers.
 	time.Sleep(time.Until(time.Unix(last.Int64()+1, 0)))
-	wiped := &CA{revocationStore: storage.NewMemory()}
+	wiped := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 	n, prev, err := wiped.nextCRLNumber(ctx, ski)
 	require.NoError(t, err)
 	assert.Nil(t, prev)
@@ -326,7 +327,7 @@ func TestNextCRLNumber_EmptyStoreExceedsEarlierNumbers(t *testing.T) {
 // TestNextCRLNumber_Increments covers the normal path.
 func TestNextCRLNumber_Increments(t *testing.T) {
 	ctx := context.Background()
-	ca := &CA{revocationStore: storage.NewMemory()}
+	ca := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 	stored, err := ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: "41"}, nil)
 	require.NoError(t, err)
 	require.True(t, stored)
@@ -342,7 +343,7 @@ func TestNextCRLNumber_Increments(t *testing.T) {
 // previous number is an error, not a restart at 1 (a CRL number going
 // backwards).
 func TestNextCRLNumber_StoreError_FailsClosed(t *testing.T) {
-	ca := &CA{revocationStore: &revocationFaultStore{
+	ca := &CA{unloggedIssuance: true, revocationStore: &revocationFaultStore{
 		Backend: storage.NewMemory(),
 		failGet: failKeysWithPrefix(crlKeyPrefix),
 	}}
@@ -357,7 +358,7 @@ func TestNextCRLNumber_InvalidNumber_FailsClosed(t *testing.T) {
 	for _, number := range []string{"", "not-a-number", "-3"} {
 		t.Run(number, func(t *testing.T) {
 			ctx := context.Background()
-			ca := &CA{revocationStore: storage.NewMemory()}
+			ca := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory()}
 			_, err := ca.putCRLBlob(ctx, []byte{0x01}, &persistedCRL{Number: number}, nil)
 			require.NoError(t, err)
 

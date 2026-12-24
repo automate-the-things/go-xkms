@@ -58,6 +58,9 @@ const (
 	// UseServiceAccountToken: the signature algorithm of a Kubernetes
 	// service-account token.
 	UseServiceAccountToken Use = "service-account-token"
+	// UseStateDataKey: the data key algorithm of OpenTofu state and plan
+	// files (state-key-provider), wrapped under the tenant state key.
+	UseStateDataKey Use = "state-data-key"
 	// UseStoredSecret: the AEAD of stored secrets and sealed blobs.
 	UseStoredSecret Use = "stored-secret"
 	// UseKeyServiceWrap: the key wrap between keys in the key service.
@@ -83,6 +86,7 @@ var useTable = []useInfo{
 	{UseEvidenceBindingDigest, []Kind{KindHash}, []Name{Name(types.HashSHA512)}},
 	{UseMeasurementLogDigest, []Kind{KindHash}, []Name{Name(types.HashSHA384)}},
 	{UseImageLayerKeyWrap, []Kind{KindKeyWrap, KindSuite}, []Name{Name(types.WrapAES256KWP)}},
+	{UseStateDataKey, []Kind{KindAEAD}, []Name{Name(types.AEADAES256GCM)}},
 	{UseSignedDocument, []Kind{KindSignature}, []Name{Name(types.SigECDSAWithSHA384)}},
 	{UseUnitCertificateKey, []Kind{KindKeyAlgorithm}, []Name{Name(types.AlgorithmECDSA)}},
 	{UseUnitCertificateCurve, []Kind{KindCurve}, []Name{Name(types.CurveP256)}},

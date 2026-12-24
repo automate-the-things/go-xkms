@@ -378,16 +378,16 @@ v0.49.0-alpha, which predates the move).
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
+  (`pkg/auth/permissions.go:143`, `:148`, `:153`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
   `NewAttestationAppraisalStore`, `:48`, `:98`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
-  transport `Client` (`pkg/api/transport/client.go:737`). The server routes
-  are REST (`pkg/api/rest/routes.go:524`), gRPC
+  transport `Client` (`pkg/api/transport/client.go:751`). The server routes
+  are REST (`pkg/api/rest/routes.go:530`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:90`) and MCP
-  (`pkg/api/mcp/server.go:567`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
   (`pkg/api/apierrors/tables.go:424`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over

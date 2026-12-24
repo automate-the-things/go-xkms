@@ -501,6 +501,12 @@ func (*mockService) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OID
 func (*mockService) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
 	return nil, nil
 }
+func (*mockService) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockService) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
+	return nil, nil
+}
 func (*mockService) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {
 	return nil, nil
 }

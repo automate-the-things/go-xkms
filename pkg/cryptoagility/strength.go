@@ -136,3 +136,59 @@ func strengthOfKEM(kem Name) int {
 	}
 	return strengthTable[KindKeyAlgorithm][kem]
 }
+
+// hashOutputTable gives the hash output in bits of each name that names a
+// hash: a hash, a signature over a digest, an RSA key wrap with its OAEP
+// hash. A name absent from it names no hash.
+var hashOutputTable = map[Kind]map[Name]int{
+	KindHash: {
+		Name(types.HashSHA256):   256,
+		Name(types.HashSHA384):   384,
+		Name(types.HashSHA512):   512,
+		Name(types.HashSHA3_256): 256,
+		Name(types.HashSHA3_384): 384,
+		Name(types.HashSHA3_512): 512,
+	},
+	KindSignature: {
+		Name(types.SigECDSAWithSHA256):  256,
+		Name(types.SigECDSAWithSHA384):  384,
+		Name(types.SigECDSAWithSHA512):  512,
+		Name(types.SigSHA256WithRSAPSS): 256,
+		Name(types.SigSHA384WithRSAPSS): 384,
+		Name(types.SigSHA512WithRSAPSS): 512,
+		Name(types.SigSHA256WithRSA):    256,
+		Name(types.SigSHA384WithRSA):    384,
+		Name(types.SigSHA512WithRSA):    512,
+	},
+	KindKeyWrap: {
+		Name(types.WrapRSAOAEPSHA256):  256,
+		Name(types.WrapRSAOAEPSHA384):  384,
+		Name(types.WrapRSAOAEPSHA512):  512,
+		Name(types.WrapRSAAESKWSHA256): 256,
+	},
+}
+
+// HashOutput returns the output in bits of the hash a name of a kind names
+// (contract §4, "minimum hash output"), and false for a name that names no
+// hash. A suite names its KDF's hash; a hybrid signature pair the hash of
+// its classical half.
+func HashOutput(kind Kind, name Name) (int, bool) {
+	switch {
+	case kind == KindSuite:
+		suite, err := ParseSuite(string(name))
+		if err != nil {
+			return 0, false
+		}
+		bits, ok := hashOutputTable[KindHash][Name(suite.KDF)]
+		return bits, ok
+	case kind == KindSignature && strings.Contains(string(name), hybridSeparator):
+		h, err := ParseHybrid(string(name))
+		if err != nil {
+			return 0, false
+		}
+		bits, ok := hashOutputTable[KindSignature][h.Classical]
+		return bits, ok
+	}
+	bits, ok := hashOutputTable[kind][name]
+	return bits, ok
+}

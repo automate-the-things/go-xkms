@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
@@ -437,6 +438,10 @@ type Server struct {
 	// keyPolicies is the key-policy record store. See
 	// initializeKeyPolicyStore.
 	keyPolicies *keypolicy.Store
+
+	// cryptoPolicies is the crypto-agility policy store. See
+	// initializeCryptoPolicyStore.
+	cryptoPolicies *policystore.Store
 
 	// Health checker
 	healthChecker *qrdbsdk.HealthChecker
@@ -1072,6 +1077,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
 	}
 
+	// Initialize the crypto-agility policy store
+	if err := s.initializeCryptoPolicyStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "crypto policy store", Err: err}
+	}
+
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
 	appraiserService, _ := xkms.Get()
@@ -1308,6 +1320,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
 	if invite, err := compose.BuildInviteStore(s.createStorage); err != nil {
@@ -2139,6 +2152,24 @@ func (s *Server) initializeKeyPolicyStore() error {
 	return nil
 }
 
+// initializeCryptoPolicyStore builds the crypto-agility policy store over
+// the embedded node's service principal. Every key verb checks its policies
+// (SPEC crypto-agility), so it is always built: a daemon that cannot open
+// it does not start, rather than serve every key unrestricted.
+func (s *Server) initializeCryptoPolicyStore() error {
+	daos, err := s.daoFactory(policystore.DatabaseName)
+	if err != nil {
+		return err
+	}
+	store, err := compose.BuildCryptoPolicyStore(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "crypto policy storage", Err: err}
+	}
+	s.cryptoPolicies = store
+	s.logger.Info("xkms feature on", "feature", compose.FeatureCryptoPolicies)
+	return nil
+}
+
 // initializePasswordStore builds the system password store through
 // compose.BuildPasswordStore -- the path an embedding host's module takes --
 // over its database on the server's datastore.
@@ -2658,6 +2689,12 @@ func (s *Server) initializeCA() error {
 		AuditLogger:     s.auditLogger,
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and BuildCA warns so on s.logger (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}

@@ -199,6 +199,10 @@ func (ca *CA) IssueSubordinateCA(ctx context.Context, req *SubordinateCARequest)
 	if err != nil {
 		return nil, err
 	}
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrSerialGenerationFailed, Detail: fmt.Sprintf("%v", err)}
@@ -222,6 +226,11 @@ func (ca *CA) IssueSubordinateCA(ctx context.Context, req *SubordinateCARequest)
 		NameConstraints: req.NameConstraints,
 	})
 	if err != nil {
+		return nil, err
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned: a certificate whose entry could not be written is refused.
+	if err := ca.logIssued(ctx, cert, caProfile, ""); err != nil {
 		return nil, err
 	}
 

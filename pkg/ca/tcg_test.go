@@ -142,9 +142,10 @@ func (m *mockCertStoreForTCG) Close() error { return nil }
 func createTestCAForTCG(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		certStore:   newMockCertStoreForTCG(),
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		certStore:        newMockCertStoreForTCG(),
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	ca.initialized.Store(true)
 	return ca
@@ -154,9 +155,10 @@ func createTestCAForTCG(t *testing.T) *CA {
 func createUninitializedTestCA(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		certStore:   newMockCertStoreForTCG(),
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		certStore:        newMockCertStoreForTCG(),
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	return ca
 }

@@ -409,10 +409,18 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
 		RevocationStore: storage.NewMemory(),
 		BackendForStore: backendForStore,
+		// Internal opt-out, never set from configuration: no node has a
+		// verifiable-log appender yet, so this CA issues without a
+		// transparency log entry and the warning below says so (#2661).
+		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
+		// transparency-log) removes this opt-out.
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return nil, err
 	}
+	p.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
+		"ca", "cluster bootstrap", "spec_row", "transparency-log")
 	err = bootstrapCA.Init(ctx)
 	if offlineRoot && errors.Is(err, ca.ErrAwaitingIssuedCA) {
 		err = p.resumeOfflineImport(ctx, bootstrapCA)

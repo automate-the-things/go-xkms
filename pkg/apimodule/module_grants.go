@@ -175,6 +175,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionVerify),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
 	}
 }
 
@@ -207,6 +208,8 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionImport),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
 		xkms.PermissionPasswordsAdministerShared,

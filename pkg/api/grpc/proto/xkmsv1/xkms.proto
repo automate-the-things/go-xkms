@@ -988,6 +988,22 @@ service KeystoreService {
     option (qrdb.v1.permission) = "trust_roots:delete";
   }
 
+  // ==================== Crypto Policy Operations ====================
+  // The operator and tenant crypto policies (pkg/cryptoagility/policystore).
+  // crypto_policy:* is an xkms-owned resource. A tenant policy wider than
+  // the operator's is refused at write; only a system-tenant caller writes
+  // the operator policy.
+
+  // CryptoPolicyGet returns one policy and its revision.
+  rpc CryptoPolicyGet(CryptoPolicyRequest) returns (CryptoPolicy) {
+    option (qrdb.v1.permission) = "crypto_policy:get";
+  }
+
+  // CryptoPolicySet replaces one policy at the stored revision.
+  rpc CryptoPolicySet(CryptoPolicySetRequest) returns (CryptoPolicy) {
+    option (qrdb.v1.permission) = "crypto_policy:update";
+  }
+
   // ==================== OIDC Credential Operations ====================
   // Server-side OIDC credentials (pkg/oidc/credential): named OAuth/OIDC
   // logins held on the tenant barrier and refreshed by the server,
@@ -4627,6 +4643,56 @@ message TrustRootListRequest {
 // TrustRootListResponse lists trust roots, sorted by subject.
 message TrustRootListResponse {
   repeated TrustRoot roots = 1;
+}
+
+// CryptoPolicyRequest names one crypto policy: scope "operator" or "tenant";
+// tenant defaults to the caller's.
+message CryptoPolicyRequest {
+  string scope = 1;
+  string tenant = 2;
+}
+
+// CryptoPolicySetRequest replaces one crypto policy; revision is the stored
+// one, 0 for a policy never written.
+message CryptoPolicySetRequest {
+  string scope = 1;
+  string tenant = 2;
+  uint64 revision = 3;
+  CryptoPolicyDocument policy = 4;
+}
+
+// CryptoPolicy is one stored crypto policy at its revision.
+message CryptoPolicy {
+  string scope = 1;
+  string tenant = 2;
+  uint64 revision = 3;
+  CryptoPolicyDocument policy = 4;
+}
+
+// CryptoPolicyDocument is a policy's uses.
+message CryptoPolicyDocument {
+  repeated CryptoPolicyUse uses = 1;
+}
+
+// CryptoPolicyUse is what one use allows: names, a minimum strength in
+// security bits, a minimum RSA modulus and a minimum hash output in bits, a
+// required class, and retired names. Each minimum ranges from 0 to 65536;
+// a value outside that is refused.
+message CryptoPolicyUse {
+  string use = 1;
+  repeated string allowed = 2;
+  int32 min_strength = 3;
+  string required_class = 4;
+  repeated CryptoPolicyRetirement retired = 5;
+  int32 min_rsa_modulus = 6;
+  int32 min_hash_output = 7;
+}
+
+// CryptoPolicyRetirement retires a name for new use; it still verifies
+// until verify_until, when set.
+message CryptoPolicyRetirement {
+  string name = 1;
+  google.protobuf.Timestamp verify_until = 2;
 }
 
 // TrustRootRequest names a trust root by its SHA-256 fingerprint.

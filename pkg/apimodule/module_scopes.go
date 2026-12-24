@@ -198,6 +198,15 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// system-tenant identity, like acme_endorsements:approve. qrdb does
 		// not declare this name; xkms owns it.
 		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
+
+		// crypto_policy:get and crypto_policy:update read and write the crypto
+		// policies (go-xkms#3211): the caller's own tenant policy, and the
+		// operator policy every tenant's is bounded by. The service refuses
+		// another tenant's policy, and any write of the operator policy,
+		// unless the caller is a system-tenant identity. qrdb does not
+		// declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate),
 	}
 }
 

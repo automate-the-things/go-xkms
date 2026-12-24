@@ -1325,6 +1325,12 @@ func (*TestXKMSService) OIDCCredentialGet(context.Context, *xkms.OIDCCredentialR
 func (*TestXKMSService) OIDCCredentialList(context.Context, *xkms.OIDCCredentialListRequest) (*xkms.OIDCCredentialListResponse, error) {
 	return nil, ErrNotImplemented
 }
+func (*TestXKMSService) CryptoPolicyGet(context.Context, *xkms.CryptoPolicyRequest) (*xkms.CryptoPolicy, error) {
+	return nil, ErrNotImplemented
+}
+func (*TestXKMSService) CryptoPolicySet(context.Context, *xkms.CryptoPolicySetRequest) (*xkms.CryptoPolicy, error) {
+	return nil, ErrNotImplemented
+}
 func (*TestXKMSService) TrustRootList(context.Context, *xkms.TrustRootListRequest) (*xkms.TrustRootListResponse, error) {
 	return nil, ErrNotImplemented
 }
