@@ -194,6 +194,27 @@ func TestCryptoUtilREST_VerifyHMAC(t *testing.T) {
 	assert.False(t, resp.Valid)
 }
 
+// TestCryptoUtilREST_VerifyHMAC_KeyVersion verifies a MAC of version 1
+// after a rotation: valid when the request names version 1, not valid when it
+// names version 2.
+func TestCryptoUtilREST_VerifyHMAC_KeyVersion(t *testing.T) {
+	f := newCryptoUtilRESTFixture(t)
+	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), mac.KeyVersion)
+	require.Equal(t, uint32(2), f.rotate("aead"))
+
+	const path = "/api/v1/keys/aead/hmac/verify"
+	req := transport.VerifyHMACRequest{Backend: "software", Data: []byte("message"), MAC: mac.MAC, KeyVersion: 1}
+	resp := postCryptoUtil[transport.VerifyHMACResponse](f, path, req)
+	assert.True(t, resp.Valid)
+	assert.Equal(t, uint32(1), resp.KeyVersion)
+
+	req.KeyVersion = 2
+	resp = postCryptoUtil[transport.VerifyHMACResponse](f, path, req)
+	assert.False(t, resp.Valid)
+}
+
 // TestCryptoUtilREST_GenerateRandom returns the requested number of bytes,
 // different on each call.
 func TestCryptoUtilREST_GenerateRandom(t *testing.T) {
@@ -240,6 +261,9 @@ func TestCryptoUtilREST_MapsErrors(t *testing.T) {
 			Backend: "software", Items: make([]transport.EncryptBatchItem, transport.MaxBatchItems+1),
 		}, "batch has 101 items"},
 		{"empty decrypt batch", key + "/decrypt-batch", transport.DecryptBatchRequest{Backend: "software"}, "batch has 0 items"},
+		{"oversized decrypt batch", key + "/decrypt-batch", transport.DecryptBatchRequest{
+			Backend: "software", Items: make([]transport.DecryptBatchItem, transport.MaxBatchItems+1),
+		}, "batch has 101 items"},
 		{"data key size", key + "/data-key", transport.GenerateDataKeyRequest{Backend: "software", KeySize: 20}, "data key size 20"},
 		{"wrapped data key size", key + "/wrapped-data-key", transport.GenerateDataKeyRequest{Backend: "software", KeySize: 20}, "data key size 20"},
 		{"hmac hash", key + "/hmac", transport.GenerateHMACRequest{Backend: "software", Hash: "WHIRLPOOL"}, "WHIRLPOOL"},

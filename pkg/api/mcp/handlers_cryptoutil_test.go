@@ -203,6 +203,30 @@ func TestCryptoUtilTools_VerifyHMAC(t *testing.T) {
 	assert.False(t, resp.Valid)
 }
 
+// TestCryptoUtilTools_VerifyHMAC_KeyVersion verifies a MAC of version 1
+// after a rotation: valid when the request names version 1, not valid when it
+// names version 2.
+func TestCryptoUtilTools_VerifyHMAC_KeyVersion(t *testing.T) {
+	f := newCryptoUtilFixture(t)
+	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), mac.KeyVersion)
+	_, err = invokeAs(t, f.server, "", "xkms.rotateKey", RotateKeyParams{KeyID: "aead", Backend: "software"})
+	require.NoError(t, err)
+	rotated, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), rotated.KeyVersion)
+
+	req := transport.VerifyHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), MAC: mac.MAC, KeyVersion: 1}
+	resp := callCryptoUtil[transport.VerifyHMACResponse](f, "xkms.verifyHMAC", req)
+	assert.True(t, resp.Valid)
+	assert.Equal(t, uint32(1), resp.KeyVersion)
+
+	req.KeyVersion = 2
+	resp = callCryptoUtil[transport.VerifyHMACResponse](f, "xkms.verifyHMAC", req)
+	assert.False(t, resp.Valid)
+}
+
 // TestCryptoUtilTools_GenerateRandom returns the requested number of bytes,
 // different on each call.
 func TestCryptoUtilTools_GenerateRandom(t *testing.T) {
@@ -248,6 +272,9 @@ func TestCryptoUtilTools_MapErrors(t *testing.T) {
 			Backend: "software", KeyID: "aead", Items: make([]transport.EncryptBatchItem, transport.MaxBatchItems+1),
 		}, "batch has 101 items"},
 		{"empty decrypt batch", "xkms.decryptBatch", transport.DecryptBatchRequest{Backend: "software", KeyID: "aead"}, "batch has 0 items"},
+		{"oversized decrypt batch", "xkms.decryptBatch", transport.DecryptBatchRequest{
+			Backend: "software", KeyID: "aead", Items: make([]transport.DecryptBatchItem, transport.MaxBatchItems+1),
+		}, "batch has 101 items"},
 		{"data key size", "xkms.generateDataKey", transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20}, "data key size 20"},
 		{"wrapped data key size", "xkms.generateWrappedDataKey", transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20}, "data key size 20"},
 		{"hmac hash", "xkms.generateHMAC", transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Hash: "WHIRLPOOL"}, "WHIRLPOOL"},
