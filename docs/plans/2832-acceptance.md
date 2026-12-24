@@ -1,6 +1,6 @@
 # Acceptance: anonymous-tokens (#2832)
 
-Row: `docs/SPEC.md:159`, status planned; every item below is met, so the
+Row: `anonymous-tokens` in `docs/SPEC.md`, status planned; every item below is met, so the
 row is ready to flip to shipped (the lane's policy guard refuses an edit of
 the protected `docs/SPEC.md`, so the flip waits for a lane or PR edit that
 may touch it). Items 1-6 below are the row text, one per clause and per acceptance sentence; item 7 stands for
