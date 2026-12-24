@@ -240,6 +240,12 @@ func TestDICEIDevIDExchange(t *testing.T) {
 		})
 	}
 
+	// without is a version-2 claims set that lacks one claim.
+	without := func(claim int64) func(*exchange) {
+		return func(e *exchange) {
+			e.uccs = exchangeClaimsV2(t, nonce, func(other map[int64][]byte) { delete(other, claim) })
+		}
+	}
 	refused := []struct {
 		name   string
 		change func(*exchange)
@@ -250,6 +256,14 @@ func TestDICEIDevIDExchange(t *testing.T) {
 		{"an alias another key signed", func(e *exchange) { e.aliasIssuer, e.aliasSigner = impostor, otherKey }, []error{xkms.ErrAttestationVerificationFailed}},
 		{"a chain to a root that is not trusted", func(e *exchange) { e.trusted = otherRoot }, []error{xkms.ErrAttestationVerificationFailed}},
 		{"a truncated claims set", func(e *exchange) { e.uccs = claims[:len(claims)/2] }, []error{xkms.ErrAttestationVerificationFailed}},
+		{"a version-2 claims set without a ueid", without(dice.ClaimUeid), []error{xkms.ErrAttestationVerificationFailed, dice.ErrMalformedClaimsSet}},
+		{"a version-2 claims set without measurements", without(dice.ClaimMeasurements), []error{xkms.ErrAttestationVerificationFailed, dice.ErrMalformedClaimsSet}},
+		{"a version-2 claims set without submods", without(dice.ClaimSubmods), []error{xkms.ErrAttestationVerificationFailed, dice.ErrMalformedSubmods}},
+		{"a version-2 claims set with an unknown submodule", func(e *exchange) {
+			e.uccs = exchangeClaimsV2(t, nonce, func(other map[int64][]byte) {
+				other[dice.ClaimSubmods] = exchangeCBOR(t, map[string]cbor.RawMessage{"another": exchangeSecurityEventDigest(t)})
+			})
+		}, []error{xkms.ErrAttestationVerificationFailed, dice.ErrUnknownSubmodule}},
 		{"a CSR for another key", func(e *exchange) { e.csrKey = otherKey }, []error{xkms.ErrAttestationKeyNotBound}},
 	}
 	for _, tc := range refused {

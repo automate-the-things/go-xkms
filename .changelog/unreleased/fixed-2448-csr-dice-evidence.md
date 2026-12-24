@@ -1,0 +1,1 @@
+- **A signing request's DICE evidence is verified by `dice.Verify` (#2448).** The signing service verifies `dice` evidence with the verifier the `device-attest-01` challenge uses, and a refusal wraps that verifier's error. Device keys must be ECDSA P-256.
