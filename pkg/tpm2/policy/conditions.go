@@ -16,7 +16,6 @@ package policy
 import (
 	"bytes"
 	"crypto/sha256"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -346,33 +345,6 @@ func pcrDigest(pcrs []uint, values map[uint][]byte) []byte {
 		h.Write(values[pcr])
 	}
 	return h.Sum(nil)
-}
-
-// errSelectionNotNormalized is returned (in an InvalidBranchError) by
-// checkStoredBranch.
-var errSelectionNotNormalized = errors.New("tpmpolicy: the stored PCR selection is not normalized")
-
-// checkStoredBranch checks the structure of a branch loaded from the registry
-// before an approval of it is signed. It returns an InvalidBranchError.
-func checkStoredBranch(b *Branch) error {
-	seen := make(map[ConditionType]bool, len(b.Conditions))
-	for _, c := range b.Conditions {
-		if seen[c.Type] {
-			return &InvalidBranchError{Branch: b.Name, Err: &DuplicateConditionError{Type: c.Type}}
-		}
-		seen[c.Type] = true
-		if c.Type != ConditionPCR {
-			continue
-		}
-		bank, _, pcrs, err := validateSelection(c.Bank, c.PCRs)
-		if err != nil {
-			return &InvalidBranchError{Branch: b.Name, Err: err}
-		}
-		if bank != c.Bank || !slices.Equal(pcrs, c.PCRs) {
-			return &InvalidBranchError{Branch: b.Name, Err: errSelectionNotNormalized}
-		}
-	}
-	return nil
 }
 
 // completeValues checks the structure of c's stored values.

@@ -1,1 +1,1 @@
-- **Signed TPM branch updates check the stored branch (#2184)** — A signed branch update and a re-approval check the structure of the stored branch before anything is signed. A CoRIM that states nothing in the branch's PCR bank is refused with `ErrPCRBankNotReferenced`; before, the refusal named another reason.
+- **A TPM branch update names the missing PCR bank (#2184)** — A signed branch update from a CoRIM that states nothing in the branch's PCR bank is refused with `ErrPCRBankNotReferenced`; before, the refusal named another reason.

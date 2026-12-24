@@ -697,9 +697,14 @@ type storedBranchCase struct {
 	want   func(t *testing.T, err error)
 }
 
-// refusedBranch requires err to name branch-1 as invalid.
+// refusedBranch requires err to refuse the stored policy boot of tenant acme
+// and to name its branch-1 as invalid.
 func refusedBranch(t *testing.T, err error) {
 	t.Helper()
+	var stored *StoredPolicyError
+	require.ErrorAs(t, err, &stored)
+	assert.Equal(t, "acme", stored.Scope)
+	assert.Equal(t, "boot", stored.Policy)
 	var branchErr *InvalidBranchError
 	require.ErrorAs(t, err, &branchErr)
 	assert.Equal(t, "branch-1", branchErr.Branch)
@@ -725,7 +730,7 @@ func TestService_UpdateBranchChecksTheStoredBranch(t *testing.T) {
 			want: func(t *testing.T, err error) {
 				t.Helper()
 				refusedBranch(t, err)
-				require.ErrorIs(t, err, errSelectionNotNormalized)
+				require.ErrorIs(t, err, errStoredCondition)
 			},
 		},
 		{

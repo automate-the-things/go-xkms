@@ -42,15 +42,16 @@ import (
 // record no longer matches its approval, is updated only from a CoRIM that
 // covers every PCR of the branch (ErrUncoveredPCRUnauthenticated). A CoRIM
 // that states no digests in the branch's bank is refused with
-// ErrPCRBankNotReferenced. The stored branch is checked for its structure
-// before it is signed (checkStoredBranch). Like ReapprovePolicy, it then
-// moves the scope's counter to its next epoch and re-signs every approved
-// branch of the scope at it, the named branch included; the policy's other
-// branches keep their values, and a branch revoked with the policy, a password
-// or locality recovery branch included, stays revoked: an update restores the
-// named branch alone. Every update needs a signed CoRIM: no branch, and so no
+// ErrPCRBankNotReferenced. Like ReapprovePolicy, it then moves the scope's
+// counter to its next epoch and re-signs every approved branch of the scope
+// at it, the named branch included; the policy's other branches keep their
+// values, and a branch revoked with the policy, a password or locality
+// recovery branch included, stays revoked: an update restores the named
+// branch alone. Every update needs a signed CoRIM: no branch, and so no
 // branch revoked with its policy, is re-approved without one, and an update
 // naming a branch with no pcr condition is refused with ErrNoPCRCondition.
+// A stored record that is not one a create stores is refused with
+// *StoredPolicyError before anything changes.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
@@ -60,14 +61,14 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	idx := p.branchIndex(branch)
 	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
 	}
 	b := &p.Branches[idx]
-	if err := checkStoredBranch(b); err != nil {
-		return nil, err
-	}
 	c := branchPCRCondition(b)
 	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
@@ -121,20 +122,20 @@ func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string,
 // in an InvalidBranchError, its recovery branches included: a branch of
 // such a policy is re-approved only by UpdateBranch from a signed CoRIM, so
 // live PCR capture stays unreachable and no unsigned call restores a
-// branch of it. Every stored branch is checked for its structure, as
-// UpdateBranch checks the branch it updates, before the counter moves.
+// branch of it. A stored record that is not one a create stores is refused
+// with *StoredPolicyError, as by UpdateBranch.
 func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	for i := range p.Branches {
 		if branchPCRCondition(&p.Branches[i]) != nil {
 			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
-		}
-		if err := checkStoredBranch(&p.Branches[i]); err != nil {
-			return nil, err
 		}
 	}
 	epoch, err := s.incrementCounter(st, scope)
@@ -231,8 +232,7 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 // c) holds an approval the policy authority signed at the scope's epoch, and
 // c's stored values are the ones that approval covers: the PolicyPCR digest it
 // signs is the digest over them. Only then may a signed update carry an
-// uncovered PCR's stored value forward: a registry record is not itself
-// authenticated, and a revoked branch holds no approval at all.
+// uncovered PCR's stored value forward; a revoked branch holds no approval.
 func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
 	if !p.approvedAt(i) {
 		return false, nil
