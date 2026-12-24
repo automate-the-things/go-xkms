@@ -306,15 +306,6 @@ func TestSoftHSM2_RefusesPostQuantumObjects(t *testing.T) {
 	}
 }
 
-// TestBackend_Signer_QuantumKeyReachesTheToken proves Signer routes a
-// post-quantum key to a token lookup on the CKA_ID the key would live under,
-// instead of refusing the algorithm before it ever gets there.
-//
-// The token holds no such key -- it cannot -- so the expected answer is
-// ErrKeyNotFound. That it is ErrKeyNotFound and not ErrUnsupportedKeyAlgorithm
-// is the whole point: the second was the answer before ML-DSA keys were
-// dispatchable, and it is indistinguishable from "this backend cannot do
-// post-quantum at all".
 // TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped proves a token that
 // lists no post-quantum mechanism is declared classical only, and that asking
 // it for any post-quantum parameter set is refused as an operation the backend
@@ -344,6 +335,45 @@ func TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped(t *testing.T) {
 	}
 }
 
+// TestBackend_MLKEMToken_RefusesUndeclaredMLKEM proves an ML-KEM key is refused
+// on a token that lists the ML-KEM generation mechanism, because Capabilities
+// declares no ML-KEM, and that the refusal comes before the token is asked.
+//
+// The backend holds no module handle during the request, so a GenerateKeyPair
+// call would panic instead of returning.
+func TestBackend_MLKEMToken_RefusesUndeclaredMLKEM(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-mlkem-undeclared")
+	b.supportsMLKEM = true
+
+	caps := b.Capabilities()
+	require.False(t, caps.KeyEncapsulation)
+	require.Empty(t, caps.KeyAlgorithms.MLKEM)
+
+	module := b.p11ctx
+	b.p11ctx = nil
+	t.Cleanup(func() { b.p11ctx = module })
+
+	require.NotPanics(t, func() {
+		key, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+			CN:                "undeclared-mlkem-key",
+			StoreType:         types.StorePKCS11,
+			QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLKEM768},
+		})
+		assert.ErrorIs(t, err, backend.ErrNotSupported)
+		assert.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+		assert.Nil(t, key)
+	}, "the token must see no GenerateKeyPair call")
+}
+
+// TestBackend_Signer_QuantumKeyReachesTheToken proves Signer routes a
+// post-quantum key to a token lookup on the CKA_ID the key would live under,
+// instead of refusing the algorithm before it ever gets there.
+//
+// The token holds no such key -- it cannot -- so the expected answer is
+// ErrKeyNotFound. That it is ErrKeyNotFound and not ErrUnsupportedKeyAlgorithm
+// is the whole point: the second was the answer before ML-DSA keys were
+// dispatchable, and it is indistinguishable from "this backend cannot do
+// post-quantum at all".
 func TestBackend_Signer_QuantumKeyReachesTheToken(t *testing.T) {
 	b := newProvisionedBackend(t, "pq-signer-lookup")
 
