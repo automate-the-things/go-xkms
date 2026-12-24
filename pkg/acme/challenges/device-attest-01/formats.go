@@ -46,10 +46,12 @@ type CSRBinder interface {
 	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// bindingVerifier is a format.Verifier that is also a CSRBinder.
+// bindingVerifier is a format.Verifier that is also a CSRBinder and holds the
+// format's device identity rule.
 type bindingVerifier struct {
 	format.Verifier
-	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
+	identity func(*VerifiedAttestation) (string, error)
+	bind     func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
 // CSREvidence implements CSRBinder.
@@ -60,8 +62,16 @@ func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.Certifica
 // CSRBindingFormatVerifier is FormatVerifier for a format whose key binding
 // completes against the certificate request: the verifier it returns is also
 // a CSRBinder, whose evidence bind builds.
-func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)) format.Verifier {
-	return bindingVerifier{Verifier: FormatVerifier(verify), bind: bind}
+//
+// identity reads the device identity from evidence verify accepted: the value
+// the order's permanent-identifier must equal. A format without one names no
+// device, so VerifiedAttestation.DeviceIdentity refuses its evidence.
+func CSRBindingFormatVerifier(
+	verify evidenceVerifier,
+	identity func(*VerifiedAttestation) (string, error),
+	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error),
+) format.Verifier {
+	return bindingVerifier{Verifier: FormatVerifier(verify), identity: identity, bind: bind}
 }
 
 // FormatVerifier adapts a device-attest-01 evidence check to a
@@ -188,7 +198,7 @@ func FormatEntries() []format.Entry {
 				claimAKCertificate: claims.ClassEndorsed,
 				claimKeyOrigin:     claims.ClassVerified,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmEvidenceIdentity, tpmCSREvidence),
 		},
 		{
 			Name:  format.Name(FormatDICE),
@@ -198,7 +208,7 @@ func FormatEntries() []format.Entry {
 				claimRootClass:      claims.ClassVerified,
 				claimFirmwareStages: claims.ClassMeasured,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence),
 		},
 	}
 }
@@ -222,6 +232,6 @@ func NewFormats() (*format.Registry, error) {
 	return reg, nil
 }
 
-// defaultFormats is the registry VerifyAttestation and
-// ValidateAttestationFormat use when no registry is given: FormatEntries.
+// defaultFormats is the registry VerifyAttestation, ValidateAttestationFormat
+// and DeviceIdentityFromCertificate use when no registry is given: FormatEntries.
 var defaultFormats = sync.OnceValues(NewFormats)

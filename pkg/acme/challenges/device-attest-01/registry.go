@@ -588,7 +588,7 @@ func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier 
 	if err != nil {
 		return notAuthorized(err)
 	}
-	ueid, err := DeviceIdentityFromCertificate(v.Format, leaf)
+	ueid, err := diceDeviceIdentity(leaf)
 	if err != nil {
 		return notAuthorized(err)
 	}
@@ -611,7 +611,7 @@ func (v *VerifiedAttestation) ApplicationReference(ctx context.Context, verifier
 	if !ok {
 		return nil, notAuthorized(ErrNoDeviceResolver)
 	}
-	ueid, err := v.DeviceIdentity()
+	ueid, err := diceEvidenceIdentity(v)
 	if err != nil {
 		return nil, notAuthorized(err)
 	}
@@ -634,7 +634,7 @@ func (v *VerifiedAttestation) RegistrySnapshot(ctx context.Context, verifier Att
 	if !ok {
 		return nil, notAuthorized(ErrNoDeviceResolver)
 	}
-	ueid, err := v.DeviceIdentity()
+	ueid, err := diceEvidenceIdentity(v)
 	if err != nil {
 		return nil, notAuthorized(err)
 	}
@@ -659,7 +659,7 @@ func (v *VerifiedAttestation) ApplicationReferenceIn(ctx context.Context, verifi
 	if !ok {
 		return nil, notAuthorized(ErrNoDeviceResolver)
 	}
-	ueid, err := v.DeviceIdentity()
+	ueid, err := diceEvidenceIdentity(v)
 	if err != nil {
 		return nil, notAuthorized(err)
 	}

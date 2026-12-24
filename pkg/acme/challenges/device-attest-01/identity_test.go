@@ -77,7 +77,7 @@ func TestVerifiedAttestation_DeviceIdentity_TPM(t *testing.T) {
 
 	verified := &VerifiedAttestation{Format: FormatTPM, Leaf: leaf}
 
-	identity, err := verified.DeviceIdentity()
+	identity, err := verified.DeviceIdentity(shippedFormats(t))
 	require.NoError(t, err)
 	require.Equal(t, "urn:tpm:device:example-001", identity)
 }
@@ -85,7 +85,7 @@ func TestVerifiedAttestation_DeviceIdentity_TPM(t *testing.T) {
 func TestVerifiedAttestation_DeviceIdentity_NoLeaf(t *testing.T) {
 	verified := &VerifiedAttestation{Format: FormatTPM}
 
-	_, err := verified.DeviceIdentity()
+	_, err := verified.DeviceIdentity(shippedFormats(t))
 	require.Error(t, err)
 }
 
