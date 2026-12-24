@@ -136,8 +136,9 @@ are stored formats.
 
 ## Not yet in the code
 
-- **Other Kubernetes-facing plugins** (those beside the `kubernetes-pki` row,
-  which track upstream Kubernetes interface versions): the KMS plugin
+- **Other Kubernetes-facing plugins** (such as the token signer, whose
+  service package is on `main` without a binary; they track upstream
+  Kubernetes interface versions): the KMS plugin
   [above](#kubernetes-plugins) is the only one with a binary on `main`. When
   another lands, add it there with the upstream interface version it
   implements.
