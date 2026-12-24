@@ -36,7 +36,10 @@ export interface TenantInfoResponse {
   isolation_type?: string;
   created_at?: string;
   updated_at?: string;
-  /** go-qrdb's tenant status: "active", "suspended" or "disabled". */
+  /**
+   * go-qrdb's tenant status: "active", "suspended" or "disabled". Absent for a
+   * tenant created before go-qrdb stored one; do not read that as "active".
+   */
   status?: string;
 }
 
