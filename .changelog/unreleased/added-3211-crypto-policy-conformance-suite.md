@@ -1,0 +1,1 @@
+- **Crypto policy conformance suite.** `sdk/go/cryptoagility/agilitytest` lets another repository check that its own implementation of a use follows the operator and tenant crypto policies: allowed, refused and retired names, a tenant that only narrows, the default's replacement, and a policy that cannot be read (#3211).
