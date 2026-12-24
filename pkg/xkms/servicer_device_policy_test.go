@@ -33,14 +33,21 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+const (
+	auditActionSetDeviceSharePolicy = "set_device_share_policy"
+	deviceSharePolicyPhaseAttempt   = "attempt"
+	deviceSharePolicyPhaseCommit    = "commit"
 )
 
 var testPinnedDigest = strings.Repeat("0f", 32)
@@ -577,6 +584,75 @@ func TestDeviceSharePolicy_AuditCommitOnlyWhenWritten(t *testing.T) {
 	assert.Equal(t, "1", ev.Details["serial"])
 	digest := sha256.Sum256(got.Statement)
 	assert.Equal(t, hex.EncodeToString(digest[:]), ev.Details["statement"], "the commit names the statement that won")
+}
+
+var errPolicyCommitSink = errors.New("device-share policy commit audit unavailable")
+
+type policyCommitFaultSink struct {
+	audittest.Recorder
+	fail bool
+}
+
+func (f *policyCommitFaultSink) policyEvents() []*audit.Event {
+	var events []*audit.Event
+	for _, event := range f.Events() {
+		if event.Action == auditActionSetDeviceSharePolicy {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+func (f *policyCommitFaultSink) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if f.fail && ev.Action == auditActionSetDeviceSharePolicy && ev.Attributes["phase"] == deviceSharePolicyPhaseCommit {
+		return errPolicyCommitSink
+	}
+	return f.Recorder.Emit(ctx, ev)
+}
+
+func TestDeviceSharePolicy_RetriesCommitAudit(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	factory := dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+	reg, err := devicereg.NewRegistry(factory)
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reg)
+	sink := &policyCommitFaultSink{fail: true}
+	svc.SetAuditLogger(sink)
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	require.ErrorIs(t, err, errPolicyCommitSink)
+	first, err := svc.FetchDeviceSharePolicy(ctx)
+	require.NoError(t, err)
+	digest := sha256.Sum256(first.Statement)
+	initial := sink.policyEvents()
+	require.Len(t, initial, 1)
+	assert.Equal(t, deviceSharePolicyPhaseAttempt, initial[0].Details["phase"])
+
+	reopened, err := devicereg.NewRegistry(factory)
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reopened)
+	retry := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "another-admin", TenantID: "tenant-1"})
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("second"))
+	assert.ErrorIs(t, err, errPolicyCommitSink)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+
+	sink.fail = false
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("second"))
+	require.NoError(t, err)
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("third"))
+	require.NoError(t, err)
+
+	events := sink.policyEvents()
+	require.Len(t, events, 6)
+	recovered := events[1]
+	assert.Equal(t, deviceSharePolicyPhaseCommit, recovered.Details["phase"])
+	assert.Equal(t, "1", recovered.Details["serial"])
+	assert.Equal(t, "tenant-1", recovered.Details["target_tenant"])
+	assert.Equal(t, hex.EncodeToString(digest[:]), recovered.Details["statement"])
+	assert.Equal(t, "admin", recovered.Subject)
+	assert.Equal(t, deviceSharePolicyPhaseAttempt, events[2].Details["phase"])
+	assert.Equal(t, "2", events[2].Details["serial"])
+	assert.Equal(t, uint64(3), currentPolicySerial(t, svc, ctx))
 }
 
 // policyWriteFaultKV is a memory KV store that refuses, on demand, every

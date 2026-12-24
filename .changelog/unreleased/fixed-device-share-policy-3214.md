@@ -1,1 +1,2 @@
 - **Device-share policy signing enforces the configured algorithm policy.** The service refuses Ed25519 before provisioning or using a tenant's policy key when the operator or tenant policy disallows it (#3214).
+- **Device-share policy writes recover missed commit audits.** The policy and its pending audit event are stored together. A later write retries the audit with the original actor and signed statement digest before advancing the serial (#3214).

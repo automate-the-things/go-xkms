@@ -18,17 +18,23 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -251,11 +257,18 @@ func VerifyPolicy(pub crypto.PublicKey, signed *SignedPolicy, tenant string, min
 // policyEntity is a SignedPolicy as the qrdb DAO stores it, with the
 // public key it was signed under (PKIX DER), the pin a host is handed.
 type policyEntity struct {
-	ID        uint64       `json:"id"`
-	Key       string       `json:"key"`
-	Serial    uint64       `json:"serial"`
-	Signed    SignedPolicy `json:"signed"`
-	PublicKey []byte       `json:"public_key"`
+	ID            uint64        `json:"id"`
+	Key           string        `json:"key"`
+	Serial        uint64        `json:"serial"`
+	Signed        SignedPolicy  `json:"signed"`
+	PublicKey     []byte        `json:"public_key"`
+	PendingCommit *policyCommit `json:"pending_commit,omitempty"`
+}
+
+// A committed policy carries its audit event until the sink accepts it.
+type policyCommit struct {
+	Event      audit.Event `json:"event"`
+	LeaseUntil time.Time   `json:"lease_until,omitzero"`
 }
 
 // PolicyKey is a tenant's policy key provisioning record: the key the node
@@ -417,8 +430,21 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // one atomic conditional put against the policy read: a write that lost a
 // race to another is refused with ErrPolicyConflict and stores nothing. A
 // store without atomic writes is refused with a StoreError matching
-// qrdbsdk.ErrKVAtomicWriteUnsupported.
-func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(prevSerial uint64) (*SignedPolicy, error)) (*SignedPolicy, error) {
+// qrdbsdk.ErrKVAtomicWriteUnsupported. When supplied, emitAudit receives the
+// attempt before publication and the commit afterward. A pending commit is
+// delivered before another replacement can proceed.
+func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(prevSerial uint64) (*SignedPolicy, error), emitAudit ...func(context.Context, *audit.Event) error) (*SignedPolicy, error) {
+	var emit func(context.Context, *audit.Event) error
+	switch len(emitAudit) {
+	case 0:
+	case 1:
+		emit = emitAudit[0]
+		if emit == nil {
+			return nil, fmt.Errorf("%w: nil audit emitter for policy of tenant %q", ErrInvalidPolicy, tenant)
+		}
+	default:
+		return nil, fmt.Errorf("%w: multiple audit emitters for policy of tenant %q", ErrInvalidPolicy, tenant)
+	}
 	key, err := policyKey(tenant)
 	if err != nil {
 		return nil, err
@@ -434,6 +460,12 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 	stored, found, err := r.loadPolicy(ctx, tenant)
 	if err != nil {
 		return nil, err
+	}
+	if found && stored.PendingCommit != nil {
+		stored, err = r.deliverPolicyCommit(ctx, stored, emit)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var prev uint64
 	if found {
@@ -462,6 +494,13 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 		Signed:    SignedPolicy{Statement: bytes.Clone(signed.Statement), Signature: bytes.Clone(signed.Signature)},
 		PublicKey: bytes.Clone(provisioned.PublicKey),
 	}
+	if emit != nil {
+		attempt := policyWriteAuditEvent(ctx, st, signed.Statement, "attempt")
+		if err := emit(ctx, &attempt); err != nil {
+			return nil, fmt.Errorf("audit attempt for device-share policy of tenant %q serial %d: %w", tenant, st.Serial, err)
+		}
+		next.PendingCommit = &policyCommit{Event: policyWriteAuditEvent(ctx, st, signed.Statement, "commit")}
+	}
 	var won bool
 	if !found {
 		won, err = r.policies.SaveIfAbsent(ctx, next)
@@ -475,7 +514,95 @@ func (r *Registry) ReplacePolicy(ctx context.Context, tenant string, sign func(p
 	if !won {
 		return nil, ErrPolicyConflict
 	}
+	if next.PendingCommit != nil {
+		committed, found, err := r.loadPolicy(ctx, tenant)
+		if err != nil {
+			return nil, fmt.Errorf("reload committed device-share policy of tenant %q serial %d: %w", tenant, st.Serial, err)
+		}
+		if !found || committed.Serial < st.Serial {
+			return nil, fmt.Errorf("%w: committed device-share policy of tenant %q serial %d is missing", ErrPolicyConflict, tenant, st.Serial)
+		}
+		// A subsequent replacement can only follow delivery of this commit.
+		if committed.Serial == st.Serial && committed.PendingCommit != nil {
+			if _, err := r.deliverPolicyCommit(ctx, committed, emit); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return &SignedPolicy{Statement: bytes.Clone(next.Signed.Statement), Signature: bytes.Clone(next.Signed.Signature)}, nil
+}
+
+func policyWriteAuditEvent(ctx context.Context, st *Statement, statement []byte, phase string) audit.Event {
+	digest := sha256.Sum256(statement)
+	event := audit.Event{
+		Timestamp: time.Now(),
+		TenantID:  st.Tenant,
+		Action:    "set_device_share_policy",
+		Resource:  auth.ResourceDevice,
+		Outcome:   audit.OutcomeAllow,
+		Details: map[string]string{
+			"layer":         "service",
+			"target_tenant": st.Tenant,
+			"serial":        strconv.FormatUint(st.Serial, 10),
+			"phase":         phase,
+			"statement":     hex.EncodeToString(digest[:]),
+		},
+	}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		event.Subject = identity.Subject
+	}
+	return event
+}
+
+func (r *Registry) deliverPolicyCommit(ctx context.Context, stored *policyEntity, emit func(context.Context, *audit.Event) error) (*policyEntity, error) {
+	pending := *stored.PendingCommit
+	tenant := pending.Event.TenantID
+	if emit == nil {
+		return nil, fmt.Errorf("%w: no audit emitter for pending device-share policy commit of tenant %q serial %d", ErrInvalidPolicy, tenant, stored.Serial)
+	}
+	now := time.Now()
+	if now.Before(pending.LeaseUntil) {
+		return nil, fmt.Errorf("%w: audit in progress for device-share policy of tenant %q serial %d", ErrPolicyConflict, tenant, stored.Serial)
+	}
+
+	// Persist a deadline to other writers so they can retry if this process
+	// stops before releasing its claim on the event.
+	pending.LeaseUntil = now.Add(time.Minute)
+	claimed := *stored
+	claimed.PendingCommit = &pending
+	if err := r.swapPolicyCommit(ctx, stored, &claimed, "claim", tenant); err != nil {
+		return nil, err
+	}
+
+	event := pending.Event
+	event.Details = maps.Clone(event.Details)
+	deliveryCtx, cancel := context.WithDeadline(ctx, pending.LeaseUntil)
+	defer cancel()
+	emitErr := emit(deliveryCtx, &event)
+	finished := claimed
+	if emitErr == nil {
+		finished.PendingCommit = nil
+	} else {
+		emitErr = fmt.Errorf("audit commit for device-share policy of tenant %q serial %d: %w", tenant, stored.Serial, emitErr)
+		retry := pending
+		retry.LeaseUntil = time.Time{}
+		finished.PendingCommit = &retry
+	}
+	if err := r.swapPolicyCommit(ctx, &claimed, &finished, "finish", tenant); err != nil {
+		return nil, errors.Join(emitErr, err)
+	}
+	return &finished, emitErr
+}
+
+func (r *Registry) swapPolicyCommit(ctx context.Context, old, next *policyEntity, op, tenant string) error {
+	won, err := r.policies.CompareAndSwap(ctx, old, next)
+	if err != nil {
+		return &StoreError{Op: fmt.Sprintf("%s audit commit for device-share policy of tenant %q serial %d", op, tenant, old.Serial), Err: err}
+	}
+	if !won {
+		return fmt.Errorf("%w: %s audit commit for device-share policy of tenant %q serial %d", ErrPolicyConflict, op, tenant, old.Serial)
+	}
+	return nil
 }
 
 // loadPolicy reads tenant's stored policy and reports whether there is one.
