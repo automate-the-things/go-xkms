@@ -75,8 +75,8 @@ wrap is checked before its keys are written: go-xkms must refuse to decrypt it
 under other additional data, and must give the data key back under its own. The
 caller therefore needs permission to encrypt and to decrypt with `<key-id>`,
 also for the first state file, and each answer adds two decrypts to go-xkms'
-audit log and one failed decrypt to its metrics. An RSA key fails the check: its encryption
-ignores the additional data.
+audit log and one failed decrypt to its metrics. An RSA key fails the check:
+its encryption ignores the additional data.
 
 ## Rotation
 
@@ -118,4 +118,10 @@ block above in their stacks. This repository ships the program, the
 - `cmd/xkmsctl` (`key state-provider`);
 - `test/integration/state-key-provider`, run with
   `make integration-test-state-key-provider`, against a real xkmsd on every
-  transport.
+  transport. Its `TestOpenTofu` runs OpenTofu 1.13.11 over REST with the
+  `key_provider "external"` block above: `init`, `apply`, `xkmsctl key rotate`,
+  `apply` again with the stack unchanged, and a saved plan. It checks that the
+  state and plan files are encrypted, and that the state moves to the new key
+  version. The first run downloads the OpenTofu release from GitHub into the
+  user cache; every run checks it against a pinned SHA-256 and fails, not
+  skips, when it cannot be fetched or does not match.

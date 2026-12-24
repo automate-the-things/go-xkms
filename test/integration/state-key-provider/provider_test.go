@@ -16,12 +16,21 @@
 package statekeyprovider
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -253,4 +262,245 @@ func TestRefusals(t *testing.T) {
 
 	stdout, stderr, err = xkmsctl(tr, []byte(`{"external_data":`), "key", "state-provider", id, "--backend", "software")
 	assertRefused(t, "malformed input", stdout, stderr, err)
+}
+
+// tofuVersion is the OpenTofu release TestOpenTofu drives, and tofuSHA256
+// the SHA-256 of its release zip per platform, from the release's
+// tofu_<version>_SHA256SUMS.
+const tofuVersion = "1.13.11"
+
+var tofuSHA256 = map[string]string{
+	"linux_amd64": "3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba",
+	"linux_arm64": "9ac9aba534832edfa9d667a818841374ec04c3355dd22d746fc3ca66a50f4c6a",
+}
+
+// tofuBinary returns the pinned tofu binary, fetched once into the user
+// cache and checked against its pinned SHA-256 on every use.
+func tofuBinary(t *testing.T) string {
+	t.Helper()
+	platform := runtime.GOOS + "_" + runtime.GOARCH
+	want, ok := tofuSHA256[platform]
+	if !ok {
+		t.Fatalf("no pinned OpenTofu %s release for %s", tofuVersion, platform)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		cache = os.TempDir()
+	}
+	zipPath := filepath.Join(cache, "go-xkms-it", "opentofu", fmt.Sprintf("tofu_%s_%s.zip", tofuVersion, platform))
+	archive, err := os.ReadFile(zipPath)
+	if err != nil || sha256Hex(archive) != want {
+		archive = downloadTofu(t, platform)
+		if got := sha256Hex(archive); got != want {
+			t.Fatalf("OpenTofu %s %s: SHA-256 %s, want %s", tofuVersion, platform, got, want)
+		}
+		if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
+			t.Fatalf("cache dir: %v", err)
+		}
+		if err := os.WriteFile(zipPath, archive, 0o644); err != nil {
+			t.Fatalf("cache the OpenTofu release: %v", err)
+		}
+	}
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		t.Fatalf("open the OpenTofu release zip: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "tofu")
+	for _, f := range zr.File {
+		if f.Name != "tofu" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open tofu in the zip: %v", err)
+		}
+		body, err := io.ReadAll(rc)
+		if closeErr := rc.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatalf("read tofu from the zip: %v", err)
+		}
+		if err := os.WriteFile(bin, body, 0o755); err != nil {
+			t.Fatalf("write tofu: %v", err)
+		}
+		return bin
+	}
+	t.Fatalf("the OpenTofu %s zip has no tofu binary", tofuVersion)
+	return ""
+}
+
+func downloadTofu(t *testing.T, platform string) []byte {
+	t.Helper()
+	url := fmt.Sprintf("https://github.com/opentofu/opentofu/releases/download/v%s/tofu_%s_%s.zip", tofuVersion, tofuVersion, platform)
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatalf("download OpenTofu %s: %v", url, err)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if closeErr := resp.Body.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatalf("download OpenTofu %s: %v", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("download OpenTofu %s: status %d", url, resp.StatusCode)
+	}
+	return body
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// tofuConfig is a stack with one built-in terraform_data resource (no
+// provider to download) whose state and plan files OpenTofu encrypts with
+// aes_gcm over the keys of the go-xkms state key provider.
+const tofuConfig = `terraform {
+  encryption {
+    key_provider "external" "xkms" {
+      command = %s
+    }
+    method "aes_gcm" "xkms" {
+      keys = key_provider.external.xkms
+    }
+    state {
+      method   = method.aes_gcm.xkms
+      enforced = true
+    }
+    plan {
+      method   = method.aes_gcm.xkms
+      enforced = true
+    }
+  }
+}
+
+variable "secret" {
+  type = string
+}
+
+resource "terraform_data" "secret" {
+  input = var.secret
+}
+
+output "secret" {
+  value = terraform_data.secret.output
+}
+`
+
+// TestOpenTofu drives the pinned OpenTofu through its external key-provider
+// hook against xkmsd: init, apply, a key rotation in go-xkms and apply
+// again, with a saved plan in between. The state and plan files hold no
+// plaintext, and the stack never changes across the rotation.
+func TestOpenTofu(t *testing.T) {
+	const tr = "rest"
+	tofu := tofuBinary(t)
+	id := fmt.Sprintf("tofu-e2e-%d", time.Now().UnixNano())
+	generateKey(t, tr, id)
+
+	command, err := json.Marshal([]string{env.xkmsctl, "--server", env.urls[tr], "--tls-ca", env.caFile,
+		"--tls-cert", env.adminCert, "--tls-key", env.adminKey, "--token", env.token,
+		"key", "state-provider", id, "--backend", "software"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(fmt.Sprintf(tofuConfig, command)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An empty CLI configuration: the user's own one (mirrors, credentials)
+	// stays out of the test.
+	if err := os.WriteFile(filepath.Join(dir, "none.tfrc"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(tofu, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "TF_IN_AUTOMATION=1", "CHECKPOINT_DISABLE=1",
+			"TF_CLI_CONFIG_FILE="+filepath.Join(dir, "none.tfrc"), "TF_DATA_DIR="+filepath.Join(dir, ".terraform"))
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("tofu %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, out.String(), errOut.String())
+		}
+		return out.String()
+	}
+	statePath := filepath.Join(dir, "terraform.tfstate")
+	// sealedUnder checks that OpenTofu encrypted the file at path and that it
+	// holds no plaintext of secret, and returns the go-xkms key version its
+	// stored metadata names.
+	sealedUnder := func(path, secret string) uint64 {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		name := filepath.Base(path)
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("%s holds the plaintext %q", name, secret)
+		}
+		var file struct {
+			Meta          map[string][]byte `json:"meta"`
+			EncryptedData []byte            `json:"encrypted_data"`
+			Resources     json.RawMessage   `json:"resources"`
+		}
+		if err := json.Unmarshal(raw, &file); err != nil {
+			t.Fatalf("%s is not an encrypted file: %v", name, err)
+		}
+		if len(file.EncryptedData) == 0 || file.Resources != nil {
+			t.Fatalf("%s is not encrypted: %s", name, raw)
+		}
+		var meta statekey.Meta
+		if err := json.Unmarshal(file.Meta["key_provider.external.xkms"], &meta); err != nil {
+			t.Fatalf("%s: decode the key provider metadata: %v\n%s", name, err, raw)
+		}
+		if meta.ExternalData == nil || meta.ExternalData.KeyID != id || meta.ExternalData.KeyVersion == 0 {
+			t.Fatalf("%s: metadata %+v names no version of key %s", name, meta.ExternalData, id)
+		}
+		return uint64(meta.ExternalData.KeyVersion)
+	}
+	assertOutput := func(secret string) {
+		t.Helper()
+		if got := strings.TrimSpace(run("output", "-raw", "secret")); got != secret {
+			t.Fatalf("tofu output secret = %q, want %q", got, secret)
+		}
+	}
+
+	run("init", "-input=false", "-no-color")
+	first := "tofu-secret-one-" + id
+	run("apply", "-input=false", "-no-color", "-auto-approve", "-var", "secret="+first)
+	oldVersion := sealedUnder(statePath, first)
+	assertOutput(first)
+
+	if stdout, stderr, err := xkmsctl(tr, nil, "key", "rotate", id, "--backend", "software", "--key-type", "aes"); err != nil {
+		t.Fatalf("key rotate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+	}
+
+	// The same stack after the rotation: the state written under the old
+	// key version still opens, and the next apply wraps under the new one.
+	if got := sealedUnder(statePath, first); got != oldVersion {
+		t.Fatalf("the rotation alone moved the state from key version %d to %d", oldVersion, got)
+	}
+	assertOutput(first)
+	second := "tofu-secret-two-" + id
+	run("apply", "-input=false", "-no-color", "-auto-approve", "-var", "secret="+second)
+	newVersion := sealedUnder(statePath, second)
+	if newVersion <= oldVersion {
+		t.Fatalf("after the rotation the state is wrapped under key version %d, want above %d", newVersion, oldVersion)
+	}
+	assertOutput(second)
+
+	third := "tofu-secret-three-" + id
+	planPath := filepath.Join(dir, "tfplan")
+	run("plan", "-input=false", "-no-color", "-out="+planPath, "-var", "secret="+third)
+	if got := sealedUnder(planPath, third); got != newVersion {
+		t.Fatalf("the plan is wrapped under key version %d, want %d", got, newVersion)
+	}
+	run("apply", "-input=false", "-no-color", "-auto-approve", planPath)
+	sealedUnder(statePath, third)
+	assertOutput(third)
 }
