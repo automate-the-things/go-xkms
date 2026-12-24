@@ -24,6 +24,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,9 +273,19 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 			t.Errorf("token %d = layer %s class %s status %s vector %+v", n, r.Layer, r.Class, r.Status, r.TrustVector)
 		}
 	}
+	// The expected TPM bases come from the appraisal the tokens were issued
+	// from: the hardware result rests on the AK certificate, the boot result
+	// on the quote and the baseline (the skipped event log is no basis).
+	tpm := tpmAppraisal()
+	h := rs[0].Basis
+	if h.TrustAnchor != tpm.TrustAnchor {
+		t.Errorf("hardware trust anchor = %q, want %q", h.TrustAnchor, tpm.TrustAnchor)
+	}
+	requireBasisChecks(t, "hardware", h.Checks, tpm, appraisal.AppraisalCheckAKCertificate)
 	b := rs[1].Basis
+	requireBasisChecks(t, "boot", b.Checks, tpm, appraisal.AppraisalCheckQuote, appraisal.AppraisalCheckBaseline)
 	if b.ReferenceValues != "golden" || b.ManifestID != "manifest-1" || b.Signer != "rv-ca" ||
-		b.BaselineSource != appraisal.BaselineSourceSigned || len(b.Checks) != 2 {
+		b.BaselineSource != appraisal.BaselineSourceSigned {
 		t.Errorf("boot basis = %+v", b)
 	}
 	// The Android result carries the device's boot state and the failed
@@ -292,6 +303,25 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 // alterTenant returns token with its payload's tenant claim changed to
 // tenant and re-encoded, keeping the original protected header and
 // signature.
+// requireBasisChecks fails unless got holds exactly the named checks of the
+// appraisal in, in order, each with the outcome the appraisal gave it.
+func requireBasisChecks(t *testing.T, layer string, got []appraisal.AppraisalCheck, in *appraisal.AttestationResult, names ...string) {
+	t.Helper()
+	if len(got) != len(names) {
+		t.Errorf("%s basis has checks %+v, want %q", layer, got, names)
+		return
+	}
+	for n, name := range names {
+		i := slices.IndexFunc(in.Checks, func(c appraisal.AppraisalCheck) bool { return c.Name == name })
+		if i < 0 {
+			t.Fatalf("the fixture's appraisal has no check %q", name)
+		}
+		if got[n].Name != name || got[n].Outcome != in.Checks[i].Outcome {
+			t.Errorf("%s check %d = %+v, want %s %s", layer, n, got[n], name, in.Checks[i].Outcome)
+		}
+	}
+}
+
 func alterTenant(t *testing.T, token, tenant string) string {
 	t.Helper()
 	var claims map[string]any
