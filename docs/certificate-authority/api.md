@@ -119,7 +119,10 @@ A generic issuance request (`IssueCertificate`, `SignCSR` and their REST,
 gRPC and MCP forms) that selects the `tcg-ak` or `tcg-iak` profile, by name
 or by any registry alias for either, is refused with 403 / `PermissionDenied`
 / `ca.ErrAKProfileRefused` before any key is generated: AK and IAK
-certificates are issued only by device enrollment.
+certificates are issued only by device enrollment. One that selects the
+`tcg-ek` profile, by name or alias, is refused the same way with
+`ca.ErrTCGEKActivationRequired`: EK certificates come only from the paths
+named above.
 
 Device enrollment takes two calls. `EnrollDevice` returns `enrollment_id`,
 `credential_blob` and `encrypted_secret` (TPM2_MakeCredential output) and

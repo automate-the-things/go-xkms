@@ -2599,7 +2599,10 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // key without proof that it is resident in a TPM, so attestation key
 // certificates are issued only by device enrollment, which loads those
 // profiles itself and never reaches the generic paths (owner ruling 2026,
-// #3013). An empty name resolves to no profile; a failed lookup is returned.
+// #3013). The tcg-ek profile is refused the same way, with
+// ErrTCGEKActivationRequired: an EK certificate is issued only by
+// IssueEKCertificate, which takes a completed credential activation and loads
+// the profile itself (#2876). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
 // lookup could answer differently once the alias is re-registered.
 //
@@ -2615,6 +2618,9 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	if isAKProfileName(name) {
 		return nil, ErrAKProfileRefused
 	}
+	if isEKProfileName(name) {
+		return nil, ErrTCGEKActivationRequired
+	}
 	if name == "" {
 		return nil, nil
 	}
@@ -2627,6 +2633,9 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	}
 	if isAKProfileName(provider.Name()) {
 		return nil, ErrAKProfileRefused
+	}
+	if isEKProfileName(provider.Name()) {
+		return nil, ErrTCGEKActivationRequired
 	}
 	if isPublisherProfileName(provider.Name()) {
 		return nil, ErrPublisherProfileRefused
@@ -2666,6 +2675,12 @@ func isAKProfileName(name string) bool {
 		return true
 	}
 	return false
+}
+
+// isEKProfileName reports whether name is the tcg-ek profile name, whatever
+// the case or surrounding space.
+func isEKProfileName(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == ProfileNameTCGEndorsementKey
 }
 
 // signVerifiedCSR issues a certificate for a certificate request whose key
