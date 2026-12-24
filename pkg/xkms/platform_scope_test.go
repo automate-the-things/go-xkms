@@ -242,10 +242,11 @@ func TestPlatformScope_RefusalLeavesPlatformStateUntouched(t *testing.T) {
 }
 
 // TestPlatformScope_SystemIdentityPassesEveryGate proves the refusal is
-// scoped: the platform's own identity -- and a context with no identity at
-// all, the in-process boot path -- still reach every operation. Past the gate
-// some operations fail on their own preconditions (a vTPM cannot start without a supervisor); none may
-// fail with the binding's refusal, so the operations share one fixture.
+// scoped: the platform's own identity reaches every operation. Past the gate
+// some operations fail on their own preconditions (a vTPM cannot start without
+// a supervisor); none may fail with the binding's refusal, so the operations
+// share one fixture. Nor is a context with no identity given that refusal: it
+// is unauthenticated (TestPlatformVerbs_NoIdentityRefused).
 func TestPlatformScope_SystemIdentityPassesEveryGate(t *testing.T) {
 	callers := map[string]context.Context{
 		"system tenant": systemCtx(),
