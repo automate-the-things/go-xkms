@@ -1,0 +1,1 @@
+- xkey: a manual unseal whose post-unseal services fail to start (e.g. the audit sink cannot open) now fails, seals the barrier again and keeps the app locked instead of reporting a successful unlock.

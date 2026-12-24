@@ -123,7 +123,7 @@ describe("OidcCredentialsView", () => {
 
     expect(screen.getByText("active")).toHaveClass("badge-success");
     expect(screen.getByText("re-login required")).toHaveClass("badge-error");
-    expect(screen.getByText("refresh token revoked")).toHaveClass("text-error");
+    expect(screen.getByText("refresh token revoked")).toHaveClass("text-wax-text");
     expect(screen.getByText("expired")).toHaveClass("badge-error");
 
     // Only an active credential offers its token; only a refreshable one a

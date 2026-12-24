@@ -76,9 +76,10 @@ const guardedNightlyIf = "(" + nightlyIf + ") && " + verdictRun
 const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.lint_gates != 'false'"
 
 // codeIf is the whole condition of a `code` job (v1.30; the #2261 split):
-// the guard's `run` and not a docs-only pull request, on which CI Gate
-// accepts its skip.
-const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true'"
+// the guard's `run`, not a docs-only pull request and (ci-template v1.84.0)
+// not a pull request under the merge queue whose diff misses CODE_PATTERN,
+// on either of which CI Gate accepts its skip.
+const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false'"
 
 // diffIf is the whole condition of a `diff` job (ci-template v1.80, the
 // gitleaks job): it scans a pull request's diff, so it runs on pull_request

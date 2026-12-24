@@ -274,7 +274,7 @@
           {#if wrappedKey !== "" && isB64(wrappedKey)}
             <span class="label-text-alt">{b64Bytes(wrappedKey)} bytes</span>
           {:else if wrappedKey !== ""}
-            <span class="label-text-alt text-error">not valid base64</span>
+            <span class="label-text-alt text-wax-text">not valid base64</span>
           {/if}
         </label>
 

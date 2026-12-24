@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -57,6 +58,11 @@ type AutoConfig struct {
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
 	BackendConfigs map[BackendType]map[string]interface{}
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports use. Nil leaves RBAC off, as
+	// SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // AutoInitialize discovers compiled-in backends via the registry and
@@ -209,6 +215,7 @@ func AutoInitialize(config *AutoConfig) (err error) {
 		Backends:       backends,
 		KeyProviders:   keyProviders,
 		DefaultBackend: defaultBackend,
+		Authorizer:     config.Authorizer,
 	})
 }
 

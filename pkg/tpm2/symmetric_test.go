@@ -718,7 +718,7 @@ func createSimWithTracker(t testing.TB, entropy bool) (*slog.Logger, TrustedPlat
 	_ = fmt.Sprintf("%s/%s", TEST_DIR, hexVal)
 
 	// Create storage backend
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	if err != nil {
 		logger.Error("failed to create storage factory", "error", err)
 		panic(err)
