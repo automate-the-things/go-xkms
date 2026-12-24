@@ -32,6 +32,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
 )
 
 // Note: mockClient and newMockClient are defined in crypto_test.go
@@ -253,6 +256,89 @@ func TestInitialize(t *testing.T) {
 }
 
 // TestFinalize tests module finalization.
+// initRefusal initializes a new module with cfg, requires that it refuses with
+// want, and returns why.
+func initRefusal(t *testing.T, cfg *Config, want CK_RV) error {
+	t.Helper()
+	m, err := New()
+	require.NoError(t, err)
+	require.Equal(t, want, m.Initialize(cfg))
+	refusal := m.LastInitError()
+	require.Error(t, refusal)
+	return refusal
+}
+
+// TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
+// it names the host of the target and none of its credentials.
+func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
+	tests := []struct {
+		name          string
+		target        string
+		tls           bool
+		allowInsecure bool
+		rv            CK_RV
+		cause         error
+		host          string
+	}{
+		{
+			name: "mcp", target: "mcp://alice:secret@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrMCPTargetNotSupported, host: "kms.example:9444",
+		},
+		{
+			name: "rest without TLS", target: "rest://alice@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "rest without an injected client", target: "rest://alice@kms.example:9444?key=opened", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: ErrRESTClientMustBeInjected, host: "kms.example:9444",
+		},
+		{
+			name: "dns without TLS", target: "dns:///alice:secret@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "dns, connect", target: "dns:///alice:secret@127.0.0.1:1?key=opened", allowInsecure: true,
+			rv: CKR_DEVICE_ERROR, cause: grpc.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
+			name: "no scheme, without TLS", target: "alice@kms.example:9444",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "no scheme, connect", target: "alice@127.0.0.1:1", allowInsecure: true,
+			rv: CKR_DEVICE_ERROR, cause: grpc.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
+			name: "quic, nothing listens", target: "quic://alice@127.0.0.1:1?key=opened", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Target = tt.target
+			cfg.TLS.Enabled = tt.tls
+			cfg.AllowInsecureTransport = tt.allowInsecure
+			cfg.Timeout = time.Second
+
+			refusal := initRefusal(t, cfg, tt.rv)
+			require.ErrorIs(t, refusal, tt.cause)
+			assert.Contains(t, refusal.Error(), tt.host)
+			for _, hidden := range []string{"alice", "secret", "opened"} {
+				assert.NotContains(t, refusal.Error(), hidden)
+			}
+			assert.Equal(t, tt.target, cfg.Target, "the module dials the target as configured")
+		})
+	}
+
+	t.Run("a unix target keeps its path", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "a@b?c#d.sock")
+		cfg.Timeout = time.Second
+		assert.Contains(t, initRefusal(t, cfg, CKR_DEVICE_ERROR).Error(), cfg.Target)
+	})
+}
+
 func TestFinalize(t *testing.T) {
 	t.Run("finalizes successfully", func(t *testing.T) {
 		m := initializeTestModule(t)

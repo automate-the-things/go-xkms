@@ -20,8 +20,11 @@ import (
 	"bufio"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,7 +229,7 @@ func (c *Config) Validate() error {
 		// gRPC transport falls back to insecure.NewCredentials()). Refuse it
 		// unless the operator has deliberately opted out via
 		// AllowInsecureTransport.
-		return &errs.Detail{Err: ErrInsecureRemoteTarget, Detail: c.Target}
+		return &errs.Detail{Err: ErrInsecureRemoteTarget, Detail: safeTarget(c.Target)}
 	}
 
 	// Validate timeout
@@ -253,6 +256,156 @@ func (c *Config) Validate() error {
 func isLocalTarget(target string) bool {
 	return strings.HasPrefix(target, "unix://")
 }
+
+// hiddenText stands in an error for the part of a target that is not shown.
+const hiddenText = "(hidden)"
+
+// cutScheme splits target after "://". Without a valid scheme all of it is the
+// address.
+func cutScheme(target string) (scheme, address string) {
+	name, address, found := strings.Cut(target, "://")
+	if !found || name == "" || strings.ContainsFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("+-.", r)
+	}) {
+		return "", target
+	}
+	return name + "://", address
+}
+
+// safeTarget returns target without its user information, query and fragment,
+// for an error, a log line or String. A Unix socket path has none of them and
+// is returned as it is. When it is not clear where the credentials end, for
+// example because a password holds a "/", only the scheme is returned.
+//
+// It does not use net/url, which refuses a target without a scheme and reads
+// the user information of dns:///user@host:port as part of the path.
+func safeTarget(target string) string {
+	if isLocalTarget(target) || strings.HasPrefix(target, "/") {
+		return target
+	}
+	scheme, address := cutScheme(target)
+	unclear := scheme
+	if unclear == "" {
+		unclear = hiddenText
+	}
+
+	trimmed := strings.TrimLeft(address, "/")
+	slashes := address[:len(address)-len(trimmed)]
+	host, rest := trimmed, ""
+	if end := strings.IndexAny(trimmed, "/?#"); end >= 0 {
+		host, rest = trimmed[:end], trimmed[end:]
+	}
+	if strings.Contains(rest, "@") {
+		return unclear
+	}
+	host = host[strings.LastIndex(host, "@")+1:]
+	if !isPlainHost(host) {
+		return unclear
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return scheme + slashes + host + rest
+}
+
+// isPlainHost reports whether host is a host name or address with an optional
+// numeric port, and so not a user name and password.
+func isPlainHost(host string) bool {
+	bracketed := strings.HasPrefix(host, "[")
+	if host == "" || (!bracketed && strings.ContainsAny(host, `%\ `)) {
+		return false
+	}
+	if !strings.Contains(host, ":") || (bracketed && strings.HasSuffix(host, "]")) {
+		return true
+	}
+	_, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return false
+	}
+	_, err = strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+// hideTarget returns err with the credentials of target removed from its text.
+// A transport reports the address it dialed, whole or in part. The cause stays
+// reachable for errors.Is and errors.As.
+func hideTarget(target string, err error) error {
+	safe := safeTarget(target)
+	if safe == target {
+		return err
+	}
+	_, address := cutScheme(target)
+	address = strings.TrimLeft(address, "/")
+	_, safeAddress := cutScheme(safe)
+	safeAddress = strings.TrimLeft(safeAddress, "/")
+	if safeAddress == "" {
+		safeAddress = hiddenText
+	}
+
+	hidden := map[string]string{target: safe, address: safeAddress}
+	hide := func(part string) {
+		plain, unescapeErr := url.PathUnescape(part)
+		if unescapeErr != nil {
+			plain = part
+		}
+		for _, form := range []string{part, plain, url.User(plain).String(), url.QueryEscape(plain)} {
+			if _, known := hidden[form]; !known && form != "" {
+				hidden[form] = hiddenText
+			}
+		}
+	}
+	isSeparator := func(r rune) bool { return strings.ContainsRune(":@/?#&", r) }
+
+	user := strings.LastIndex(address, "@")
+	if user >= 0 {
+		info := address[:user]
+		hide(info)
+		_, password, _ := strings.Cut(info, ":")
+		hide(password)
+		for _, part := range strings.FieldsFunc(info, isSeparator) {
+			hide(part)
+		}
+	}
+	query := strings.IndexAny(address, "?#")
+	if query >= 0 {
+		hide(address[query+1:])
+		for _, part := range strings.FieldsFunc(address[query+1:], isSeparator) {
+			hide(part)
+			_, value, _ := strings.Cut(part, "=")
+			hide(value)
+		}
+	}
+	if user < 0 && query < 0 {
+		for _, part := range strings.FieldsFunc(address, isSeparator) {
+			hide(part)
+		}
+	}
+
+	// Longest first: strings.NewReplacer takes the first match in this order.
+	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
+	pairs := make([]string, 0, 2*len(parts))
+	for _, part := range parts {
+		pairs = append(pairs, part, hidden[part])
+	}
+	text := strings.NewReplacer(pairs...).Replace(err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &hiddenTargetError{text: text, err: err}
+}
+
+// hiddenTargetError is an error whose text no longer holds the credentials of
+// the target.
+type hiddenTargetError struct {
+	text string
+	err  error
+}
+
+// Error implements the error interface.
+func (e *hiddenTargetError) Error() string { return e.text }
+
+// Unwrap returns the original error, whose own text still holds them.
+func (e *hiddenTargetError) Unwrap() error { return e.err }
 
 // validateBackends checks that DefaultBackend and every entry of PIVBackends
 // names something. It deliberately does not decide whether the named backend
@@ -403,7 +556,7 @@ func validateTarget(target string) error {
 	// MCP is an AI/LLM-oriented transport, not a cryptographic data plane, so a
 	// target that names it is refused rather than dialed.
 	if strings.HasPrefix(target, "mcp://") {
-		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: target}
+		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: safeTarget(target)}
 	}
 
 	// Direct host:port format, including bracketed IPv6 literals such as
@@ -739,7 +892,7 @@ func (c *Config) String() string {
 	}
 
 	return fmt.Sprintf("PKCS11ModuleConfig{Target: %s, TLS: %s, Timeout: %s, DefaultBackend: %s}",
-		c.Target, tlsStatus, c.Timeout, c.DefaultBackend)
+		safeTarget(c.Target), tlsStatus, c.Timeout, c.DefaultBackend)
 }
 
 // parseBool parses a boolean value from a string.

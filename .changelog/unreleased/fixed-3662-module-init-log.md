@@ -1,0 +1,1 @@
+- **PKCS#11 module: the logged refusal of `C_Initialize` (#3662)** — The line names the scheme and host of `XKMS_PKCS11_TARGET` and no longer its user information, query or fragment.

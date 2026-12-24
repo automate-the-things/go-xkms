@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -875,6 +877,11 @@ func TestConfig_String(t *testing.T) {
 			},
 			want: []string{"dns:///secure:443", "enabled", "1m0s"},
 		},
+		{
+			name:   "target with credentials",
+			config: &Config{Target: "quic://alice@secure:443?key=opened"},
+			want:   []string{"Target: quic://secure:443,"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -888,6 +895,66 @@ func TestConfig_String(t *testing.T) {
 			// Ensure sensitive paths are not exposed (just the status)
 			if strings.Contains(result, "/secret/") {
 				t.Error("Config.String() should not expose file paths")
+			}
+		})
+	}
+}
+
+func TestSafeTarget(t *testing.T) {
+	for target, want := range map[string]string{
+		"unix:///run/a@b?c#d.sock":            "unix:///run/a@b?c#d.sock",
+		"/run/a@b?c#d.sock":                   "/run/a@b?c#d.sock",
+		"localhost:9443":                      "localhost:9443",
+		"dns:///kms.example:9443":             "dns:///kms.example:9443",
+		"quic://[::1]:9443":                   "quic://[::1]:9443",
+		"rest://[fe80::1%25eth0]":             "rest://[fe80::1%25eth0]",
+		"mcp://alice:secret@host:9444":        "mcp://host:9444",
+		"mcp://alice:sec@ret@host:9444/a?b#c": "mcp://host:9444/a",
+		"mcp://host#secret":                   "mcp://host",
+		"dns:///alice:secret@host:9444":       "dns:///host:9444",
+		"alice:secret@host:9444?key=opened":   "host:9444",
+		"alice:secret@host?u=http://x":        "host",
+		"mcp://alice:sec%zzret@host:9444":     "mcp://host:9444",
+
+		// Where the credentials end is not clear.
+		"mcp://alice:sec/ret@host:9444": "mcp://",
+		"mcp://alice:sec?ret@host:9444": "mcp://",
+		"mcp://alice:sec#ret@host:9444": "mcp://",
+		"mcp://alice:secret":            "mcp://",
+		"mcp://alice:secret:9444":       "mcp://",
+		"mcp://alice%40host:9444":       "mcp://",
+		"mcp://alice:secret@":           "mcp://",
+		"alice:sec/ret@host:9444":       hiddenText,
+	} {
+		if got := safeTarget(target); got != want {
+			t.Errorf("safeTarget(%q) = %q, want %q", target, got, want)
+		}
+	}
+}
+
+func TestHideTarget(t *testing.T) {
+	cause := errors.New("refused")
+	tests := []struct {
+		name, target, text, want string
+	}{
+		{"nothing to hide", "host:9444", "dial host:9444", "dial host:9444: refused"},
+		{"not repeated", "mcp://alice@host:9444", "no route", "no route: refused"},
+		{"address", "quic://alice:secret@host:9444", "dial alice:secret@host:9444", "dial host:9444: refused"},
+		{"parts", "quic://alice:secret@host?key=opened", "user alice, secret, opened", "user (hidden), (hidden), (hidden): refused"},
+		{"escaped by the transport", "quic://al{ce@host", "Get https://al%7Bce@host/", "Get https://(hidden)@host/: refused"},
+		{"unescaped by the transport", "quic://al%7Bce@host", "user al{ce", "user (hidden): refused"},
+		{"unclear", "quic://alice:sec/ret@host", "alice, sec, ret, alice:sec/ret@host", "(hidden), (hidden), (hidden), (hidden): refused"},
+		{"unclear, no separator", "quic://alice:secret", "lookup alice on port secret", "lookup (hidden) on port (hidden): refused"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hideTarget(tt.target, &errs.Wrapped{Msg: tt.text, Err: cause})
+			if got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+			var wrapped *errs.Wrapped
+			if !errors.Is(got, cause) || !errors.As(got, &wrapped) {
+				t.Error("hideTarget() lost the cause")
 			}
 		})
 	}
