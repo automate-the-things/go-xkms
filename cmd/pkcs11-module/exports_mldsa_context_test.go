@@ -353,6 +353,58 @@ func TestMLDSAVerifyMessage_AdditionalContext(t *testing.T) {
 	}
 }
 
+// TestMLDSAMessage_NullParameterWithLength proves every message call refuses a
+// NULL parameter that has a length, and that the refusal leaves the operation
+// usable.
+func TestMLDSAMessage_NullParameterWithLength(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	pub, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
+	data := []byte("a message without a parameter")
+
+	// call passes the given arguments after a NULL pParameter with a length.
+	call := func(fn any, rest func(ft reflect.Type) []reflect.Value) module.CK_RV {
+		fv := reflect.ValueOf(fn)
+		ft := fv.Type()
+		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, signContextSize)}
+		out := fv.Call(append(args, rest(ft)...))
+		return module.CK_RV(out[0].Uint())
+	}
+	assertRefused := func(name string, rv module.CK_RV) {
+		t.Helper()
+		if rv != module.CKR_ARGUMENTS_BAD {
+			t.Errorf("%s = %s, want CKR_ARGUMENTS_BAD", name, rv)
+		}
+	}
+	noMore := func(reflect.Type) []reflect.Value { return nil }
+
+	if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_ML_DSA), priv); rv != module.CKR_OK {
+		t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+	}
+	lengthQuery := func(ft reflect.Type) []reflect.Value {
+		return []reflect.Value{setBufferPtr(data, ft, 3), scalarOf(ft, 4, uint64(len(data))), reflect.Zero(ft.In(5)), allocOf(ft, 6)}
+	}
+	assertRefused("C_SignMessageBegin", call(C_SignMessageBegin, noMore))
+	assertRefused("C_SignMessageNext", call(C_SignMessageNext, lengthQuery))
+	assertRefused("C_SignMessage", call(C_SignMessage, lengthQuery))
+	signature, rv := signMessageParamViaC(C_SignMessage, session, nil, data, mldsa65.SignatureSize)
+	if rv != module.CKR_OK || !valid(data, "", signature) {
+		t.Fatalf("C_SignMessage after the refusals = %s, want CKR_OK and a valid signature", rv)
+	}
+
+	if rv := messageInitViaC(t, C_MessageVerifyInit, session, buildCMechanism(module.CKM_ML_DSA), pub); rv != module.CKR_OK {
+		t.Fatalf("C_MessageVerifyInit = %s, want CKR_OK", rv)
+	}
+	verify := func(ft reflect.Type) []reflect.Value {
+		return []reflect.Value{setBufferPtr(data, ft, 3), scalarOf(ft, 4, uint64(len(data))), setBufferPtr(signature, ft, 5), scalarOf(ft, 6, uint64(len(signature)))}
+	}
+	assertRefused("C_VerifyMessageBegin", call(C_VerifyMessageBegin, noMore))
+	assertRefused("C_VerifyMessageNext", call(C_VerifyMessageNext, verify))
+	assertRefused("C_VerifyMessage", call(C_VerifyMessage, verify))
+	if rv := verifyMessageParamViaC(C_VerifyMessage, session, nil, data, signature); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessage after the refusals = %s, want CKR_OK", rv)
+	}
+}
+
 // TestRSAMessage_RefusesMLDSAContext proves a well-formed
 // CK_SIGN_ADDITIONAL_CONTEXT is refused for a mechanism that takes no
 // per-message parameter, instead of being ignored.
