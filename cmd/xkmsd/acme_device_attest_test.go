@@ -30,7 +30,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
@@ -85,6 +88,49 @@ func testDeviceAttestVerifier(t *testing.T) acmesdk.ACMEDeviceAttest01Verifier {
 		t.Fatalf("buildDeviceAttestVerifier: %v", err)
 	}
 	return verifier
+}
+
+// testFormats is the evidence format registry xkmsd is composed with.
+func testFormats(t *testing.T) *format.Registry {
+	t.Helper()
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		t.Fatalf("BuildAttestationFormats: %v", err)
+	}
+	return formats
+}
+
+// TestBuildChallengeMap_DeviceAttestVerifiesByTheGivenFormats proves the
+// device-attest-01 verifier xkmsd registers accepts the formats of the
+// registry it is handed and no other (go-xkms#3491).
+func TestBuildChallengeMap_DeviceAttestVerifiesByTheGivenFormats(t *testing.T) {
+	payload, err := acmesdk.ACMEEncodeDeviceAttestRequest(&acmesdk.ACMEDeviceAttestObject{
+		Format:       string(acmesdk.ACMEDeviceAttestFormatDICE),
+		AttStatement: acmesdk.ACMEDeviceAttestStatement{X5c: []interface{}{[]byte("not a certificate")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name    string
+		formats *format.Registry
+		unknown bool
+	}{
+		{name: "composed", formats: testFormats(t)},
+		{name: "none registered", formats: format.NewRegistry(), unknown: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, attesting := buildChallengeMap(config.ACMEChallengesConfig{DeviceAttest01: true},
+				config.ACMEResilienceConfig{}, nil, tt.formats, testDeviceAttestVerifier(t))
+			_, err := attesting[common.ChallengeTypeDeviceAttest01].VerifyAttested(nil, nil, common.AttestationChallenge{
+				IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "device",
+				Token: "token", KeyAuthorization: "token.thumbprint", Payload: payload,
+			})
+			if err == nil || errors.Is(err, format.ErrUnknownFormat) != tt.unknown {
+				t.Fatalf("err = %v, want a refusal with ErrUnknownFormat: %v", err, tt.unknown)
+			}
+		})
+	}
 }
 
 func TestBuildDeviceAttestVerifier(t *testing.T) {

@@ -70,7 +70,7 @@ func confirmFinalize(t *testing.T, wrap func(*deviceattest01.TrustAnchorVerifier
 	anchors, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAnchors{Devices: registry})
 	require.NoError(t, err)
 	service.attestingVerifiers = map[string]common.AttestingVerifier{
-		common.ChallengeTypeDeviceAttest01: NewDeviceAttestVerifier(wrap(anchors)),
+		common.ChallengeTypeDeviceAttest01: NewDeviceAttestVerifier(deviceTestFormats(t), wrap(anchors)),
 	}
 
 	rec := newDICEDeviceAttestation(t, key, deviceAttestTestKeyAuth, hex.EncodeToString(ueid), ueid)
