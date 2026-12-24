@@ -148,7 +148,7 @@ func postTenant(t *testing.T, router *chi.Mux, body createTenantRequest) *httpte
 	t.Helper()
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(raw))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(raw)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -173,7 +173,7 @@ func TestCreateTenantHandler_FirstAdmin(t *testing.T) {
 			rec := postTenant(t, router, body)
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
-			get := httptest.NewRequest(http.MethodGet, "/tenants/t1", nil)
+			get := httptest.NewRequest(http.MethodGet, "/tenants/t1", nil).WithContext(systemCallerCtx())
 			getRec := httptest.NewRecorder()
 			router.ServeHTTP(getRec, get)
 			assert.Equal(t, http.StatusNotFound, getRec.Code, "a refused create leaves no tenant")

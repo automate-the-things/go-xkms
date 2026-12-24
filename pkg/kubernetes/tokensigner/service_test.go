@@ -516,7 +516,7 @@ func TestFetchKeys_KeyParametersAgainstMinimums(t *testing.T) {
 			req := tc.key
 			req.KeyID = "sa-signer"
 			generateKey(t, inner, &req)
-			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 				Client: inner, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
 				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
 			})

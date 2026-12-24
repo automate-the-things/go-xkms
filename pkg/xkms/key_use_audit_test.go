@@ -104,7 +104,7 @@ func TestKeyUseAudit_DeniedUseWritesOneEvent(t *testing.T) {
 func TestKeyUseAudit_SafetyLimitDenialWritesOneEvent(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc, call := auditedWrap(t, rec)
-	_, err := svc.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "kek", MaxOperations: 1})
+	_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "kek", MaxOperations: 1})
 	require.NoError(t, err)
 
 	require.NoError(t, call())
@@ -133,7 +133,7 @@ func TestKeyUseAudit_FailedWriteDoesNotCharge(t *testing.T) {
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
 	require.NoError(t, err)
 	call := func() error {
@@ -196,7 +196,7 @@ func TestKeyUseAudit_TrialRecordsTheVersionUsed(t *testing.T) {
 // disabled version is an audited denial: exactly one deny event, never an
 // allow event for a use that then fails, and never no event.
 func TestKeyUseAudit_DisabledVersionWritesOneDenyEvent(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	disable := func(t *testing.T, svc *XKMSService, keyID string) {
 		t.Helper()
 		rotate(t, svc, "", keyID)
@@ -269,7 +269,7 @@ func TestKeyUseAudit_NoPolicyStoreNoSinkFailsTheUse(t *testing.T) {
 	svc.SetKeyUseAuditLogger(nil)
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 
-	_, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
+	_, err := svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
 	require.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
 }
 
@@ -285,7 +285,7 @@ func TestKeyUseAudit_NoProcessWideSink(t *testing.T) {
 	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": backend}, DefaultBackend: "software"})
 	require.NoError(t, err)
 	genKey(t, svc, "", "signer", "ecdsa", 0)
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
 	require.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
 	require.Nil(t, resp)
 }
@@ -297,7 +297,7 @@ func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(rec)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
 		Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}},
 	})
@@ -337,7 +337,7 @@ func TestKeyUseAudit_BatchRecordsPerItemVersionDenials(t *testing.T) {
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(rec)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	encrypt := func() transport.DecryptBatchItem {
 		enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
 			Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}},
@@ -392,7 +392,7 @@ func TestKeyUseAudit_SensitiveExportWritesOneDenyEvent(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc := setupDeriveService(t)
 	svc.SetKeyUseAuditLogger(rec)
-	ctx := context.Background()
+	ctx := systemCtx()
 	const keyID = "sensitive-audited"
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: "software",
@@ -425,7 +425,7 @@ func TestKeyUseAudit_AsymmetricMaterialExportWritesOneDenyEvent(t *testing.T) {
 	genKey(t, svc, "", keyID, "rsa", 2048)
 	before := len(keyUseEvents(rec, keyID))
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
 	require.ErrorIs(t, err, backend.ErrAsymmetricKeyExportNotAllowed)
 	require.Nil(t, resp)
 	events := keyUseEvents(rec, keyID)[before:]

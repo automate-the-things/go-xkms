@@ -261,7 +261,7 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 // round 16).
 func TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy(t *testing.T) {
 	svc, caCert := newIssuanceService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	require.NoError(t, svc.PermitIssuerSignature(ctx, "tenant-a", caCert), "no policy retires the issuer")
 
 	_, err := setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
