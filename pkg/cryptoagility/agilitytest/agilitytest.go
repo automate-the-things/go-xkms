@@ -245,6 +245,19 @@ func (c Config) refuses(t testing.TB, p Policies, name cryptoagility.Name) error
 		c.refusesVerify(t, p, name, cryptoagility.ErrNoAllowedAlgorithm))
 }
 
+// verifies makes a product under no policy and checks that it verifies under
+// the policies, which retire its name at a date still to come.
+func (c Config) verifies(t testing.TB, p Policies, name cryptoagility.Name) error {
+	product, err := c.Make(t, Policies{}, name)
+	if err != nil {
+		return fmt.Errorf("new use under no policy: %w", err)
+	}
+	if err := c.Verify(t, p, name, product); err != nil {
+		return fmt.Errorf("verification before the last date: %w", err)
+	}
+	return nil
+}
+
 // want returns an error unless err wraps target.
 func want(what string, err, target error) error {
 	if errors.Is(err, target) {
@@ -323,14 +336,7 @@ func checkOutside(t testing.TB, c Config) error {
 func checkInGrace(t testing.TB, c Config) error {
 	return c.each(func(name cryptoagility.Name) error {
 		p := Policies{Operator: c.retire(name, c.now().Add(grace))}
-		product, err := c.Make(t, Policies{}, name)
-		if err != nil {
-			return fmt.Errorf("new use under no policy: %w", err)
-		}
-		if err = c.Verify(t, p, name, product); err != nil {
-			err = fmt.Errorf("verification before the last date: %w", err)
-		}
-		return errors.Join(c.refusesNew(t, p, name), err)
+		return errors.Join(c.refusesNew(t, p, name), c.verifies(t, p, name))
 	})
 }
 
@@ -431,6 +437,8 @@ func checkTenantNarrows(t testing.TB, c Config) error {
 			Operator: c.retire(name, c.now().Add(-grace)),
 			Tenant:   c.retire(name, c.now().Add(grace)),
 		}
+		inGrace := Policies{Tenant: c.retire(name, c.now().Add(grace))}
+		pastGrace := Policies{Tenant: c.retire(name, c.now().Add(-grace))}
 		var errs []error
 		add := func(what string, err error) {
 			if err != nil {
@@ -441,6 +449,10 @@ func checkTenantNarrows(t testing.TB, c Config) error {
 		add("the tenant leaves the name out", c.refuses(t, narrowed, name))
 		add("the tenant adds a name", c.refuses(t, widened, name))
 		add("the tenant extends a last date", c.refusesVerify(t, extended, name, cryptoagility.ErrAlgorithmRetired))
+		add("the tenant alone retires the name", c.refusesNew(t, inGrace, name))
+		add("the tenant alone retires the name", c.verifies(t, inGrace, name))
+		add("the last date of the tenant alone is past", c.refusesNew(t, pastGrace, name))
+		add("the last date of the tenant alone is past", c.refusesVerify(t, pastGrace, name, cryptoagility.ErrAlgorithmRetired))
 		return errors.Join(errs...)
 	})
 }
