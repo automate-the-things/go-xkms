@@ -244,7 +244,7 @@ parsing a transport's own source (there is no separate QUIC transport) and rejec
 (see Test strategy). `internal/authzscan.Scan` covers the per-call-site
 transports — gRPC's `s.authorize(...)` calls, REST's `routes.go` route-table
 helper calls, and `pkg/acme/admin`'s `adminRoute`/`tenantRoute`/`tenantPermissionRoute`
-route-table entries (`pkg/acme/admin/routes.go:97-174`) —
+route-table entries (`pkg/acme/admin/routes.go:152-248`) —
 `internal/authzscan.ScanMap` covers the `handle(...)` registrations in MCP's
 `rpcMethods` table directly, and `pkg/api/authz_consistency_test` cross-checks all three
 against a hand-built capability table so the same capability cannot require
