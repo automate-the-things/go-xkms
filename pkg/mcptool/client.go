@@ -408,8 +408,32 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 		}
 		args["params_json"] = string(data)
 	}
+	return c.callTool(ctx, ToolName(method), args, result)
+}
 
-	toolName := ToolName(method)
+// CallTool invokes the MCP tool named tool exactly as given -- no "xkms_"
+// prefix and no "params_json" wrapper -- with args, a JSON object, as the
+// tool's arguments. It is the call shape of the tools go-qrdb derives from
+// a module's gRPC methods (for example
+// trustedca_admin_v1_AdminService_GetStatus), whose arguments are the RPC's
+// request message in protojson form. An empty args sends no arguments.
+// Results and errors are handled exactly as in Call.
+func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage, result interface{}) error {
+	if !c.IsConnected() {
+		return ErrNotConnected
+	}
+
+	toolArgs := map[string]any{}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &toolArgs); err != nil {
+			return &MarshalError{Operation: "tool arguments", Err: err}
+		}
+	}
+	return c.callTool(ctx, tool, toolArgs, result)
+}
+
+// callTool runs one tool call and decodes its result for Call and CallTool.
+func (c *Client) callTool(ctx context.Context, toolName string, args map[string]any, result interface{}) error {
 	toolResult, err := c.client.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      toolName,

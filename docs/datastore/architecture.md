@@ -160,7 +160,7 @@ different way: adapting its own barrier-backed `storage.Backend` to a
 every database (`sdk/go.NewStoreDAOFactory`, i.e. `dao.NewStoreFactory`),
 which it hands to the feature's DAO constructor. Same DAO code, same
 factory seam, no go-qrdb node required — see
-`xkey/pkg/gui/services/oidc_service.go`'s `SetBackend`.
+`go-xkey/pkg/gui/services/oidc_service.go`'s `SetBackend`.
 
 ## Features still on `storage.Backend`
 

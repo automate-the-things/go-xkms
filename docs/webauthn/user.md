@@ -131,4 +131,4 @@ debugging, the server log is where the answer is.
 
 - Talking to the authenticator directly: [`../fido2-ctap2/user.md`](../fido2-ctap2/user.md)
 - How WebAuthn becomes an authentication factor: [`../auth-factors/user.md`](../auth-factors/user.md)
-- Logging in with no browser and no human: [`../../xkey/docs/headless-webauthn/user.md`](../../xkey/docs/headless-webauthn/user.md)
+- Logging in with no browser and no human: [`go-xkey/docs/headless-webauthn/user.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/headless-webauthn/user.md)

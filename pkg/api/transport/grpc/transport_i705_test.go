@@ -270,11 +270,6 @@ func TestBootstrapListenerKeys_NotConnected_I705(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotConnected)
 }
 
-func TestGeneratePIVCSR_NotConnected_I705(t *testing.T) {
-	_, err := newDisconnected(t).GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{})
-	assert.ErrorIs(t, err, ErrNotConnected)
-}
-
 func TestPKCS11StatePut_NotConnected(t *testing.T) {
 	_, err := newDisconnected(t).PKCS11StatePut(context.Background(), &transport.PKCS11StatePutRequest{})
 	assert.ErrorIs(t, err, ErrNotConnected)

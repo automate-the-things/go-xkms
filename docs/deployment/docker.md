@@ -24,7 +24,7 @@ All images follow security best practices:
 - Non-root user (appuser, UID 1000)
 - `debian:bookworm-slim` runtime base, matching the builder's libc. The
   binaries are built with `CGO_ENABLED=1` (required for PKCS#11) under
-  `golang:1.27.4-bookworm`, so they are glibc-linked and cannot execute on a
+  `golang:1.27.5-bookworm`, so they are glibc-linked and cannot execute on a
   musl base such as Alpine. Each runtime stage runs `apt-get upgrade` so a
   rebuild picks up security advisories rather than freezing the base's
   packages.
@@ -165,7 +165,9 @@ Make-built image once it exists.
 
 QUIC has no port of its own: it is HTTP/3 served on the REST port above,
 advertised via the `Alt-Svc` response header. There is no separate QUIC
-server package or container profile.
+server package or container profile. With `rest.http3: false`
+(`XKMS_REST_HTTP3=false`) the REST port is TCP only: no UDP socket is bound
+and no `Alt-Svc` header is sent, so there is nothing to publish over UDP.
 
 ### Docker Compose Ports
 

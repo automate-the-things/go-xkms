@@ -60,11 +60,14 @@ var grpcSeams = []authzscan.Seam{
 // restSeams mirrors pkg/api/rest/authz_golden_test.go's authzSeams exactly.
 var restSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBBulk", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBIf", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
-	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
+	{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "ssh", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
 
@@ -110,18 +113,22 @@ type capability struct {
 //     passwords:write every other mutating passwords:* route already
 //     required. REST now gates it the same as its siblings.
 var canonicalCapabilities = map[string]capability{
-	"backends.get":              {GRPC: "GetBackendInfo", MCP: "xkms.getBackend", REST: "GET /api/v1/backends/{id}"},
-	"backends.list":             {GRPC: "ListBackends", MCP: "xkms.listBackends", REST: "GET /api/v1/backends"},
-	"bootstrap.showKeys":        {GRPC: "BootstrapListenerKeys", MCP: "bootstrap.showKeys", REST: "GET /api/v1/bootstrap/keys"},
-	"ca.bundle":                 {GRPC: "GetCABundle", MCP: "xkms.ca.bundle", REST: "GET /api/v1/ca/bundle#0"},
-	"ca.certificate":            {GRPC: "GetCACertificate", MCP: "xkms.ca.certificate", REST: "GET /api/v1/ca/certificate"},
-	"ca.crl":                    {GRPC: "GenerateCRL", MCP: "xkms.ca.crl", REST: "POST /api/v1/ca/crl"},
-	"ca.isRevoked":              {GRPC: "IsRevoked", MCP: "xkms.ca.is-revoked", REST: "GET /api/v1/ca/revoked/{serial}"},
-	"ca.issue":                  {GRPC: "IssueCertificate", MCP: "xkms.ca.issue", REST: "POST /api/v1/ca/issue"},
-	"ca.revoke":                 {GRPC: "RevokeCertificate", MCP: "xkms.ca.revoke", REST: "POST /api/v1/ca/revoke"},
-	"ca.signCSR":                {GRPC: "SignCSR", MCP: "xkms.ca.sign-csr", REST: "POST /api/v1/ca/sign-csr"},
-	"ca.tcg.enroll":             {GRPC: "EnrollDevice", MCP: "xkms.ca.tcg.enroll", REST: "POST /api/v1/ca/tcg/enroll"},
-	"ca.tcg.issueAK":            {GRPC: "IssueAKCertificate", MCP: "xkms.ca.tcg.issue-ak", REST: "POST /api/v1/ca/tcg/ak"},
+	"backends.get":          {GRPC: "GetBackendInfo", MCP: "xkms.getBackend", REST: "GET /api/v1/backends/{id}"},
+	"backends.list":         {GRPC: "ListBackends", MCP: "xkms.listBackends", REST: "GET /api/v1/backends"},
+	"bootstrap.showKeys":    {GRPC: "BootstrapListenerKeys", MCP: "bootstrap.showKeys", REST: "GET /api/v1/bootstrap/keys"},
+	"ca.bundle":             {GRPC: "GetCABundle", MCP: "xkms.ca.bundle", REST: "GET /api/v1/ca/bundle#0"},
+	"ca.certificate":        {GRPC: "GetCACertificate", MCP: "xkms.ca.certificate", REST: "GET /api/v1/ca/certificate"},
+	"ca.crl":                {GRPC: "GenerateCRL", MCP: "xkms.ca.crl", REST: "POST /api/v1/ca/crl"},
+	"ca.isRevoked":          {GRPC: "IsRevoked", MCP: "xkms.ca.is-revoked", REST: "GET /api/v1/ca/revoked/{serial}"},
+	"ca.issue":              {GRPC: "IssueCertificate", MCP: "xkms.ca.issue", REST: "POST /api/v1/ca/issue"},
+	"ca.offline.import":     {GRPC: "ImportIssuedCA", MCP: "xkms.ca.offline-import", REST: "POST /api/v1/ca/offline/import"},
+	"ca.offline.requests":   {GRPC: "OfflineSigningRequests", MCP: "xkms.ca.offline-requests", REST: "GET /api/v1/ca/offline/requests"},
+	"ca.revoke":             {GRPC: "RevokeCertificate", MCP: "xkms.ca.revoke", REST: "POST /api/v1/ca/revoke"},
+	"ca.signCSR":            {GRPC: "SignCSR", MCP: "xkms.ca.sign-csr", REST: "POST /api/v1/ca/sign-csr"},
+	"ca.tcg.enroll":         {GRPC: "EnrollDevice", MCP: "xkms.ca.tcg.enroll", REST: "POST /api/v1/ca/tcg/enroll"},
+	"ca.tcg.enrollComplete": {GRPC: "CompleteDeviceEnrollment", MCP: "xkms.ca.tcg.enroll-complete", REST: "POST /api/v1/ca/tcg/enroll/complete"},
+	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+	// "ca.tcg.issueAK":            {GRPC: "IssueAKCertificate", MCP: "xkms.ca.tcg.issue-ak", REST: "POST /api/v1/ca/tcg/ak"},
 	"ca.tcg.issueEK":            {GRPC: "IssueEKCertificate", MCP: "xkms.ca.tcg.issue-ek", REST: "POST /api/v1/ca/tcg/ek"},
 	"ca.tcg.issueLAK":           {GRPC: "IssueLAKCertificate", MCP: "xkms.ca.tcg.issue-lak", REST: "POST /api/v1/ca/tcg/lak"},
 	"ca.tcg.signCSR":            {GRPC: "SignTCGCSR", MCP: "xkms.ca.tcg.sign-csr", REST: "POST /api/v1/ca/tcg/sign-csr"},
@@ -305,6 +312,7 @@ var canonicalCapabilities = map[string]capability{
 	"attestation.signingKey.list":    {GRPC: "ListSigningKeyBindings", MCP: "attestation.signing_key.list", REST: "GET /api/v1/attestation/signing-keys"},
 	"attestation.signingKey.delete":  {GRPC: "DeleteSigningKeyBinding", MCP: "attestation.signing_key.delete", REST: "DELETE /api/v1/attestation/signing-keys/binding"},
 	"attestation.signingKey.resolve": {GRPC: "ResolveSigningKey", MCP: "attestation.signing_key.resolve", REST: "GET /api/v1/attestation/signing-keys/resolve"},
+	"attestation.signingKey.sign":    {GRPC: "SignReleaseCoRIM", MCP: "attestation.signing_key.sign", REST: "POST /api/v1/attestation/signing-keys/sign"},
 	"peer.attestation.challenge":     {GRPC: "PeerAttestationChallenge", MCP: "peer.attestation.challenge", REST: "POST /api/v1/peer-attestation/challenge"},
 	"peer.attestation.submit":        {GRPC: "SubmitPeerAttestation", MCP: "peer.attestation.submit", REST: "POST /api/v1/peer-attestation/evidence"},
 }

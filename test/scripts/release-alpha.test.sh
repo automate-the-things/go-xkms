@@ -465,7 +465,6 @@ mkfixture() {
 	fxmod "$r" go.mod "$x" "$x/sdk/go" "$x/xkey"
 	fxmod "$r" sdk/go/go.mod "$x/sdk/go" "$x" "$x/xkey"
 	fxmod "$r" xkey/go.mod "$x/xkey" "$x" "$x/sdk/go"
-	fxmod "$r" web/desktop/go.mod "$x/web/desktop" "$x" "$x/sdk/go" "$x/xkey"
 	printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0-alpha] - 2026-01-01\n\n### Fixed\n\n- old entry\n' \
 		>"$r/CHANGELOG.md"
 	printf -- '- **thing** one ([#1](x))\n' >"$r/.changelog/unreleased/fixed-one-1.md"

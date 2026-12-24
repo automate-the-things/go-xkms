@@ -1,1 +1,0 @@
-- **Breaking:** the key name `qrdb-login-ca` and the `qrdb-login-ca-` prefix are reserved for the tenant login CA in every process: the service refuses to create, sign with or certify an application key under them, and PKCS#11 always gives them tenant-scoped token IDs. Rename application keys that use the name before upgrading (#2083).

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,12 +68,12 @@ func TestMatrix_AdminChainOrder(t *testing.T) {
 // is generated at test time with a fresh key on every call, so the SPKI
 // thumbprint admin create binds is unique per run and transport.
 func TestSeedAdminCertificate_WritesFreshCert(t *testing.T) {
-	readKey := func(dir string) []byte {
+	readKey := func(seed func(string) error, dir, name string) []byte {
 		t.Helper()
-		if err := SeedAdminCertificate(dir); err != nil {
-			t.Fatalf("SeedAdminCertificate: %v", err)
+		if err := seed(dir); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, MatrixAdminCertFile))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("read seeded cert: %v", err)
 		}
@@ -88,9 +90,68 @@ func TestSeedAdminCertificate_WritesFreshCert(t *testing.T) {
 		}
 		return cert.RawSubjectPublicKeyInfo
 	}
-	first := readKey(t.TempDir())
-	second := readKey(t.TempDir())
+	dir := t.TempDir()
+	first := readKey(SeedAdminCertificate, dir, MatrixAdminCertFile)
+	second := readKey(SeedAdminCertificate, t.TempDir(), MatrixAdminCertFile)
 	if bytes.Equal(first, second) {
 		t.Error("two seeded admin certificates share a public key")
+	}
+	if tenant := readKey(SeedTenantAdminCertificate, dir, MatrixTenantAdminCertFile); bytes.Equal(first, tenant) {
+		t.Error("the tenant admin and the admin chain share a public key")
+	}
+}
+
+// TestSeedAdminCertificate_UnwritableDir covers the refusal path of both
+// seeders.
+func TestSeedAdminCertificate_UnwritableDir(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	for name, seed := range map[string]func(string) error{
+		MatrixAdminCertFile: SeedAdminCertificate, MatrixTenantAdminCertFile: SeedTenantAdminCertificate,
+	} {
+		if err := seed(missing); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("seed %s into a missing directory = %v, want fs.ErrNotExist", name, err)
+		}
+	}
+}
+
+// commandFlags returns the flag values the matrix passes for the command.
+func commandFlags(t *testing.T, name string) map[string]string {
+	t.Helper()
+	for _, cmd := range AllCommands() {
+		if cmd.Name != name {
+			continue
+		}
+		flags := map[string]string{}
+		for _, arg := range append(slices.Clone(cmd.RequiredArgs), cmd.OptionalArgs...) {
+			flags[arg.Flag] = arg.Value
+		}
+		return flags
+	}
+	t.Fatalf("no command %s", name)
+	return nil
+}
+
+// TestMatrix_TenantCreateNamesFirstAdmin pins the flags tenant create
+// requires: a tenant is created with its first admin, on that admin's own
+// certificate.
+func TestMatrix_TenantCreateNamesFirstAdmin(t *testing.T) {
+	flags := commandFlags(t, "tenant-create")
+	if flags["admin-username"] == "" {
+		t.Error("tenant-create passes no --admin-username")
+	}
+	if want := MatrixWorkDir + "/" + MatrixTenantAdminCertFile; flags["admin-cert"] != want {
+		t.Errorf("tenant-create --admin-cert = %q, want %q", flags["admin-cert"], want)
+	}
+}
+
+// TestMatrix_SSHCellsAddressCallersTenant pins the address of every ssh cell:
+// the CLI's default owner is not the caller, and the server answers it as a
+// missing key.
+func TestMatrix_SSHCellsAddressCallersTenant(t *testing.T) {
+	for _, cmd := range SSHCommands() {
+		flags := commandFlags(t, cmd.Name)
+		if flags["scope"] != "tenant" || flags["owner"] != matrixSSHTenant {
+			t.Errorf("%s addresses scope %q owner %q, want tenant %q", cmd.Name, flags["scope"], flags["owner"], matrixSSHTenant)
+		}
 	}
 }

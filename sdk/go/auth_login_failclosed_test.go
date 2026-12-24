@@ -102,12 +102,20 @@ func TestWithXKMSFactorVerifiers_EmbeddedLoginWithoutProofRefusedAtVerification(
 			if !errors.As(err, &verr) {
 				t.Fatalf("FinishLogin = %v, want *transport.FactorVerificationError", err)
 			}
-			want := (&FactorVerifierNotConfiguredError{Type: tc.wire}).Error()
+			// go-qrdb refuses a fido2 or piv login without a signature
+			// before it resolves the lookup key, so the refusal names no
+			// factor and an enrolled key is not told apart from an
+			// unenrolled one. mtls carries no signature: its proof is the
+			// peer certificate, which the xkms verifier refuses here.
+			want, wantFactor := "a "+string(tc.wire)+" login requires a signature over the challenge", ""
+			if tc.wire == qrdbtransport.FactorTypeMTLS {
+				want, wantFactor = (&FactorVerifierNotConfiguredError{Type: tc.wire}).Error(), store.factor.ID
+			}
 			if verr.Reason != want {
 				t.Fatalf("verification reason = %q, want %q", verr.Reason, want)
 			}
-			if verr.FactorID != store.factor.ID {
-				t.Fatalf("verification factor = %q, want %q", verr.FactorID, store.factor.ID)
+			if verr.FactorID != wantFactor {
+				t.Fatalf("verification factor = %q, want %q", verr.FactorID, wantFactor)
 			}
 			if issuer.issued.Load() {
 				t.Fatal("the session issuer was invoked for a refused login")
@@ -150,8 +158,13 @@ func TestWithXKMSFactorVerifiers_EmbeddedPKCS11LoginEmptyProofRefused(t *testing
 	if !errors.As(err, &verr) {
 		t.Fatalf("FinishLogin = %v, want *transport.FactorVerificationError", err)
 	}
-	if verr.FactorID != store.factor.ID {
-		t.Fatalf("verification factor = %q, want %q", verr.FactorID, store.factor.ID)
+	// The empty proof is refused before the lookup key is resolved, so
+	// the refusal names no factor (no enrollment oracle).
+	if want := "a pkcs11 login requires a signature over the challenge"; verr.Reason != want {
+		t.Fatalf("verification reason = %q, want %q", verr.Reason, want)
+	}
+	if verr.FactorID != "" {
+		t.Fatalf("verification factor = %q, want none", verr.FactorID)
 	}
 	if issuer.issued.Load() {
 		t.Fatal("the session issuer was invoked for a refused login")

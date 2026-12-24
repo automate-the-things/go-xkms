@@ -30,7 +30,7 @@ func CommandFamilies() []CommandCategory {
 		CategoryOIDC, CategoryPassword, CategoryPIN, CategoryPIV,
 		CategoryPlatform, CategoryServer, CategoryAlgorithms,
 		CategoryCluster, CategoryRebalance, CategoryBootstrap, CategoryACME,
-		CategorySSH, CategoryPKCS11, CategoryAttestation,
+		CategorySSH, CategoryPKCS11, CategoryAttestation, CategoryCryptoPolicy,
 	}
 }
 
@@ -94,6 +94,17 @@ const (
 	// certificate storage only, with no key version (rotation) service.
 	ReasonEmbeddedNoKeyVersions = "embedded service installs no key version (rotation) service (sdk/go/embedded.go)"
 
+	// ReasonEmbeddedNoKeyPolicies: key delete schedules the deletion in the
+	// key-policy store (pkg/xkms/servicer_key.go DeleteKey), and refuses it
+	// without one. xkmsctl's embedded service (cmd/xkmsctl/config.go) sets
+	// no EmbeddedServiceConfig.KeyPolicies: the store needs a go-qrdb DAO
+	// factory (pkg/keypolicy.NewStore) the local CLI does not have.
+	ReasonEmbeddedNoKeyPolicies = "embedded service installs no key policy store, and key delete schedules the deletion there (sdk/go/embedded.go)"
+
+	// EmbeddedNoKeyPoliciesError is the refusal the embedded key delete
+	// returns (pkg/xkms.ErrKeyPoliciesNotConfigured).
+	EmbeddedNoKeyPoliciesError = "subsystem not configured: key policy store"
+
 	// ReasonEmbeddedNoAdmin, ReasonEmbeddedNoTenant, ReasonEmbeddedNoUser and
 	// ReasonEmbeddedNoCredential name the account and credential services
 	// sdk/go/embedded.go does not install.
@@ -141,6 +152,27 @@ var serverTransports = []ProtocolType{ProtocolUnix, ProtocolREST, ProtocolGRPC, 
 // with reason.
 func limitToServer(def CommandDefinition, reason string) CommandDefinition {
 	def.Transports = slices.Clone(serverTransports)
+	def.TransportSkip = reason
+	return def
+}
+
+// ReasonCredentialRESTOnly names the credential skip off REST: the
+// credential verbs send their request to <--server>/api/v1/credentials over
+// HTTPS (cmd/xkmsctl/credential.go), so a unix, grpcs, quic or mcps server
+// URL is refused as an unsupported scheme, and embedded installs no
+// credential service.
+const ReasonCredentialRESTOnly = "xkmsctl credential calls the REST credential routes over HTTPS only (cmd/xkmsctl/credential.go); " + ReasonEmbeddedNoCredential
+
+// ReasonUserNoWebAuthnCredential names the user credentials skip:
+// ListUserCredentials reports WebAuthn credentials only
+// (pkg/xkms/servicer_user.go), the fixture user enrolls none, and the CLI
+// exits non-zero on an empty list.
+const ReasonUserNoWebAuthnCredential = "the fixture user enrolls no WebAuthn credential, the only kind ListUserCredentials reports (pkg/xkms/servicer_user.go); xkmsctl user credentials exits non-zero on an empty list"
+
+// limitToREST restricts def to the REST transport; every other cell skips
+// with reason.
+func limitToREST(def CommandDefinition, reason string) CommandDefinition {
+	def.Transports = []ProtocolType{ProtocolREST}
 	def.TransportSkip = reason
 	return def
 }
@@ -267,6 +299,13 @@ func unsupportedOnBackend(cmd CommandDefinition, result *TestResult) (string, bo
 		return PIVSkipReason(output)
 	}
 	return "", false
+}
+
+// WorkflowSkipReason is unsupportedOnBackend for workflow cells: a failed
+// result whose output names a capability the backend or fixture lacks is a
+// named skip, not a failure.
+func WorkflowSkipReason(cmd CommandDefinition, result *TestResult) (string, bool) {
+	return unsupportedOnBackend(cmd, result)
 }
 
 // MatrixCellFor computes the cell of family on protocol.

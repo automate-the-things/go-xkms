@@ -216,3 +216,50 @@ func TestUnsupportedOnBackendSkipsPIVWithoutManager(t *testing.T) {
 		t.Error("passing piv-list skipped")
 	}
 }
+
+// TestPINAlreadySet checks that the PIN workflow tells the PIN service's
+// already-set refusal, as each transport prints it, from any other set
+// failure.
+func TestPINAlreadySet(t *testing.T) {
+	for _, output := range []string{
+		"Error: failed to set SO PIN: pin: PIN already set, use Change instead",
+		"rpc error: code = AlreadyExists desc = pin: PIN already set, use Change instead",
+		`{"error":"pin: PIN already set, use Change instead"}`,
+	} {
+		if !PINAlreadySet(output) {
+			t.Errorf("PINAlreadySet(%q) = false, want true", output)
+		}
+	}
+	for _, output := range []string{
+		"Error: pin: PIN too short",
+		"Error: pin: invalid current PIN",
+		"rpc error: code = Unauthenticated desc = pin: SO PIN required",
+	} {
+		if PINAlreadySet(output) {
+			t.Errorf("PINAlreadySet(%q) = true, want false", output)
+		}
+	}
+}
+
+// TestVaultNotInitialized checks that the password workflow tells a vault
+// with no enrolled factor, as each transport prints it, from an unlock the
+// vault refuses for any other reason.
+func TestVaultNotInitialized(t *testing.T) {
+	for _, output := range []string{
+		"rpc error: code = FailedPrecondition desc = staticpw: personal vault has no enrolled factor",
+		`Error: {"error":"No vault factor is enrolled: enroll a passphrase or passkey first"}`,
+	} {
+		if !VaultNotInitialized(output) {
+			t.Errorf("VaultNotInitialized(%q) = false, want true", output)
+		}
+	}
+	for _, output := range []string{
+		"rpc error: code = Unauthenticated desc = staticpw: vault credential rejected",
+		"rpc error: code = FailedPrecondition desc = store is already unlocked",
+		`Error: {"error":"Store is already unlocked"}`,
+	} {
+		if VaultNotInitialized(output) {
+			t.Errorf("VaultNotInitialized(%q) = true, want false", output)
+		}
+	}
+}

@@ -14,6 +14,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -486,6 +488,104 @@ func TestMatrix_SliceETransports(t *testing.T) {
 	}
 }
 
+// TestMatrix_CryptoPolicyFamily pins the crypto-policy cells: both get
+// scopes run on every server transport, set is a named skip, and embedded,
+// which installs no crypto policy store, names that reason.
+// TestMatrix_CredentialCellsRESTOnly: the credential verbs call the REST
+// credential routes over HTTPS, so their cells run on REST and every other
+// transport (where the CLI refuses the server URL's scheme) skips naming why.
+func TestMatrix_CredentialCellsRESTOnly(t *testing.T) {
+	defs := map[string]CommandDefinition{}
+	for _, def := range AllCommands() {
+		defs[def.Name] = def
+	}
+	for _, name := range []string{"credential-submit", "credential-list", "credential-strategy"} {
+		def, ok := defs[name]
+		if !ok {
+			t.Fatalf("no definition for %s", name)
+		}
+		for _, p := range CLIProtocols() {
+			r, skip := MatrixSkipReason(def, p, nil)
+			if p == ProtocolREST {
+				if skip {
+					t.Errorf("(%s, rest) skips: %s", name, r)
+				}
+				continue
+			}
+			if p == ProtocolEmbedded && !strings.Contains(r, "credential service (sdk/go/embedded.go)") {
+				t.Errorf("(%s, embedded): reason %q does not name the missing credential service", name, r)
+			}
+			if !skip || r != ReasonCredentialRESTOnly {
+				t.Errorf("(%s, %s): skip=%v reason=%q, want the REST-only reason", name, p, skip, r)
+			}
+		}
+	}
+}
+
+// TestMatrix_UserCredentialCells: user bind-cert passes a base64url SHA-256
+// SPKI thumbprint (the user store refuses any other form), and user
+// credentials names the no-WebAuthn-credential skip for the CLI's only
+// output on the fixture user.
+func TestMatrix_UserCredentialCells(t *testing.T) {
+	defs := map[string]CommandDefinition{}
+	for _, def := range AllCommands() {
+		defs[def.Name] = def
+	}
+	bind := defs["user-bind-cert"]
+	var thumb string
+	for _, a := range bind.RequiredArgs {
+		if a.Flag == "thumbprint" {
+			thumb = a.Value
+		}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(thumb)
+	if err != nil || len(raw) != sha256.Size {
+		t.Errorf("user-bind-cert --thumbprint %q is not a base64url SHA-256 digest (err=%v, %d bytes)", thumb, err, len(raw))
+	}
+	creds := defs["user-credentials"]
+	if !slices.Contains(creds.SkipWhenOutputContains, "has no credentials") || creds.SkipWhenReason != ReasonUserNoWebAuthnCredential {
+		t.Errorf("user-credentials: SkipWhenOutputContains=%v SkipWhenReason=%q, want the no-WebAuthn-credential skip", creds.SkipWhenOutputContains, creds.SkipWhenReason)
+	}
+}
+
+func TestMatrix_CryptoPolicyFamily(t *testing.T) {
+	if !slices.Contains(CommandFamilies(), CategoryCryptoPolicy) {
+		t.Fatalf("family %s is not in CommandFamilies", CategoryCryptoPolicy)
+	}
+	verbs := map[string]bool{}
+	for _, def := range CommandsByCategory(CategoryCryptoPolicy) {
+		verbs[strings.Join(def.Command, " ")] = true
+	}
+	for _, v := range []string{"crypto-policy get", "crypto-policy set"} {
+		if !verbs[v] {
+			t.Errorf("no definition for %q", v)
+		}
+	}
+	for _, p := range CLIProtocols() {
+		cell := MatrixCellFor(CategoryCryptoPolicy, p, nil)
+		if p == ProtocolEmbedded {
+			if cell.Runs != 0 || !strings.Contains(cell.Reason, ReasonEmbeddedNoCryptoPolicy) {
+				t.Errorf("(crypto-policy, embedded): runs=%d reason=%q, want the no-store reason", cell.Runs, cell.Reason)
+			}
+			continue
+		}
+		if cell.Runs != 2 {
+			t.Errorf("(crypto-policy, %s): %d verbs run, want both get scopes", p, cell.Runs)
+		}
+	}
+	for _, def := range CommandsByCategory(CategoryCryptoPolicy) {
+		for _, p := range CLIProtocols() {
+			r, skip := MatrixSkipReason(def, p, nil)
+			if def.Name == "crypto-policy-set" && (!skip || r != ReasonCryptoPolicySetSharedServer) {
+				t.Errorf("(%s, %s): skip=%v reason=%q, want the shared-server reason", def.Name, p, skip, r)
+			}
+			if skip && r == "" {
+				t.Errorf("(%s, %s) skipped without a reason", def.Name, p)
+			}
+		}
+	}
+}
+
 // TestMatrix_WorkflowCommands: a workflow command is counted as a run in the
 // matrix but left out of the standalone run, which names its workflow.
 func TestMatrix_WorkflowCommands(t *testing.T) {
@@ -653,11 +753,11 @@ func TestMatrix_FixtureServicesDeclared(t *testing.T) {
 // TestMatrix_EmbeddedCellsNameMissingSubsystem checks the commands whose
 // service sdk/go/embedded.go does not wire (it installs key and certificate
 // storage only) skip on embedded with a reason naming that subsystem, and
-// still run on the server transports.
+// still run on the server transports. The credential verbs, which run on
+// REST alone, are TestMatrix_CredentialCellsRESTOnly's.
 func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 	cases := map[string]string{
 		"key-rotate":              "key version",
-		"key-rotate-all":          "key version",
 		"key-versions":            "key version",
 		"key-version-disable":     "key version",
 		"key-version-enable":      "key version",
@@ -667,8 +767,6 @@ func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 		"admin-list":              "admin",
 		"tenant-list":             "tenant",
 		"user-list":               "user",
-		"credential-list":         "credential",
-		"credential-strategy":     "credential",
 		"admin-status":            "admin",
 		"user-status":             "user",
 		"oidc-list":               "OIDC",
@@ -696,7 +794,7 @@ func TestMatrix_EmbeddedCellsNameMissingSubsystem(t *testing.T) {
 // the server transports only: each embedded CLI call starts a fresh
 // SoftwareBackend, so the import token one step mints is gone by the next.
 func TestMatrix_EmbeddedImportCeremonySkipped(t *testing.T) {
-	for _, name := range []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import"} {
+	for _, name := range []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import", "key-import-exported"} {
 		def := matrixCommand(t, name)
 		if r, skip := MatrixSkipReason(def, ProtocolEmbedded, nil); !skip || r != ReasonEmbeddedImportCeremony {
 			t.Errorf("(key, embedded) %s: skip=%v reason=%q, want %q", name, skip, r, ReasonEmbeddedImportCeremony)
@@ -706,5 +804,99 @@ func TestMatrix_EmbeddedImportCeremonySkipped(t *testing.T) {
 				t.Errorf("(key, %s) %s carries the embedded import reason", p, name)
 			}
 		}
+	}
+}
+
+// TestMatrix_FIDO2ListNoHidrawIsNamedSkip checks the fixture limit (no
+// hidraw class on the CLI host) skips fido2 list-devices with a named
+// reason, and any other failure still fails the cell.
+func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
+	def := matrixCommand(t, "fido2-list-devices")
+	noClass := &TestResult{Stderr: "Error: failed to read hidraw devices: open /sys/class/hidraw: no such file or directory"}
+	if r, skip := unsupportedOnBackend(def, noClass); !skip || r != ReasonFixtureNoHidraw {
+		t.Errorf("no hidraw class: skip=%v reason=%q, want %q", skip, r, ReasonFixtureNoHidraw)
+	}
+	other := &TestResult{Stderr: "Error: failed to open HID device"}
+	if r, skip := unsupportedOnBackend(def, other); skip {
+		t.Errorf("other failure skipped with %q", r)
+	}
+}
+
+// TestMatrix_ClusterNoShardIsNamedSkip checks a node that hosts no Raft
+// shard (the standalone compose fixture) skips every cluster and rebalance
+// command with a named reason, using the errors CI saw, and any other
+// failure still fails the cell.
+func TestMatrix_ClusterNoShardIsNamedSkip(t *testing.T) {
+	noShard := map[string]string{
+		"cluster-status":  "Error: failed to list cluster members: sdk: shard not found in membership view: 1",
+		"rebalance-stats": "Error: GetShardStats: rpc error: code = Internal desc = get shard stats 1 failed: shard not loaded: 1",
+	}
+	for _, def := range AllCommands() {
+		if def.Category != CategoryCluster && def.Category != CategoryRebalance {
+			continue
+		}
+		stderr, ok := noShard[def.Name]
+		if !ok {
+			stderr = noShard["cluster-status"]
+		}
+		if r, skip := WorkflowSkipReason(def, &TestResult{Stderr: stderr}); !skip || r != ReasonFixtureNoShard {
+			t.Errorf("%s with no shard: skip=%v reason=%q, want %q", def.Name, skip, r, ReasonFixtureNoShard)
+		}
+		if r, skip := WorkflowSkipReason(def, &TestResult{Stderr: "Error: connection refused"}); skip {
+			t.Errorf("%s: other failure skipped with %q", def.Name, r)
+		}
+		if _, skip := WorkflowSkipReason(def, &TestResult{Passed: true, Stdout: "shard not loaded"}); skip {
+			t.Errorf("%s: a passing result skipped", def.Name)
+		}
+	}
+	if _, ok := noShard["cluster-status"]; !ok || len(CommandsByCategory(CategoryCluster)) == 0 {
+		t.Fatal("no cluster commands")
+	}
+}
+
+// TestMatrix_AuthRotateNamesReplacement checks auth factor rotate passes the
+// replacement factor's --type and --label, which the CLI requires.
+func TestMatrix_AuthRotateNamesReplacement(t *testing.T) {
+	def := matrixCommand(t, "auth-factor-rotate")
+	argv := (&TestRunner{}).BuildCommandArgs(def, nil)
+	for _, flag := range []string{"--type", "--label", "--user", "--credential-hex"} {
+		i := slices.Index(argv, flag)
+		if i < 0 || i+1 >= len(argv) || argv[i+1] == "" {
+			t.Errorf("auth-factor-rotate argv %v has no %s value", argv, flag)
+		}
+	}
+}
+
+// TestMatrix_AttestationIsDisposableChain checks the attestation family runs
+// as one ordered chain in its workflow: the endorsement put first, the
+// reference values put, read and delete under it, the endorsement delete last.
+func TestMatrix_AttestationIsDisposableChain(t *testing.T) {
+	var names []string
+	for _, cmd := range CommandsByCategory(CategoryAttestation) {
+		if cmd.Workflow != WorkflowAttestation {
+			t.Errorf("%s runs outside %s", cmd.Name, WorkflowAttestation)
+		}
+		names = append(names, cmd.Name)
+	}
+	order := []string{
+		"attestation-endorsement-put",
+		"attestation-reference-values-put",
+		"attestation-reference-values-get",
+		"attestation-reference-values-delete",
+		"attestation-endorsement-delete",
+	}
+	last := -1
+	for _, name := range order {
+		i := slices.Index(names, name)
+		if i < 0 {
+			t.Fatalf("attestation family %v has no %s", names, name)
+		}
+		if i < last {
+			t.Errorf("%s at %d runs before the step it follows (at %d)", name, i, last)
+		}
+		last = i
+	}
+	if names[len(names)-1] != "attestation-endorsement-delete" {
+		t.Errorf("attestation family ends with %s, want the endorsement delete", names[len(names)-1])
 	}
 }

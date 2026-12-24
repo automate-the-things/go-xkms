@@ -146,4 +146,4 @@ touch PKCS#11 or file PINs. Within the authenticator, a FIDO2 PIN set before the
 SO PIN is configured sets `PINSyncPending`
 (`pkg/fido2/authenticator/types.go:166-168`), and the next SO unlock wires it to
 the CMK (`pkg/fido2/authenticator/key_manager.go:467-478`). Both are documented in
-[`../../xkey/docs/virtual-authenticator/`](../../xkey/docs/virtual-authenticator/architecture.md).
+[`go-xkey/docs/virtual-authenticator/`](https://github.com/automate-the-things/go-xkey/blob/main/docs/virtual-authenticator/architecture.md).

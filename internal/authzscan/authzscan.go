@@ -49,6 +49,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // Seam describes one authorize helper: the method name callers invoke, how many
@@ -168,18 +169,81 @@ func (e *UnknownPermissionError) Error() string {
 // re-valued grant fails to compile here rather than drifting silently.
 func Permissions() map[string]qrdbsdk.Permission {
 	return map[string]qrdbsdk.Permission{
-		"PermissionTenantsListCross":   qrdbsdk.PermissionTenantsListCross,
-		"PermissionTenantsCreateCross": qrdbsdk.PermissionTenantsCreateCross,
-		"PermissionTenantsReadCross":   qrdbsdk.PermissionTenantsReadCross,
-		"PermissionTenantsUpdateCross": qrdbsdk.PermissionTenantsUpdateCross,
-		"PermissionTenantsDeleteCross": qrdbsdk.PermissionTenantsDeleteCross,
-		"PermissionUsersCreate":        qrdbsdk.PermissionUsersCreate,
-		"PermissionUsersList":          qrdbsdk.PermissionUsersList,
-		"PermissionUsersRead":          qrdbsdk.PermissionUsersRead,
-		"PermissionUsersUpdate":        qrdbsdk.PermissionUsersUpdate,
-		"PermissionUsersDelete":        qrdbsdk.PermissionUsersDelete,
-		"PermissionUsersEnable":        qrdbsdk.PermissionUsersEnable,
-		"PermissionUsersDisable":       qrdbsdk.PermissionUsersDisable,
+		"PermissionTenantsListCross":    qrdbsdk.PermissionTenantsListCross,
+		"PermissionTenantsCreateCross":  qrdbsdk.PermissionTenantsCreateCross,
+		"PermissionTenantsReadCross":    qrdbsdk.PermissionTenantsReadCross,
+		"PermissionTenantsUpdateCross":  qrdbsdk.PermissionTenantsUpdateCross,
+		"PermissionTenantsDeleteCross":  qrdbsdk.PermissionTenantsDeleteCross,
+		"PermissionUsersCreate":         qrdbsdk.PermissionUsersCreate,
+		"PermissionUsersList":           qrdbsdk.PermissionUsersList,
+		"PermissionUsersRead":           qrdbsdk.PermissionUsersRead,
+		"PermissionUsersUpdate":         qrdbsdk.PermissionUsersUpdate,
+		"PermissionUsersDelete":         qrdbsdk.PermissionUsersDelete,
+		"PermissionUsersEnable":         qrdbsdk.PermissionUsersEnable,
+		"PermissionUsersDisable":        qrdbsdk.PermissionUsersDisable,
+		"PermissionRolesCreate":         qrdbsdk.PermissionRolesCreate,
+		"PermissionRolesList":           qrdbsdk.PermissionRolesList,
+		"PermissionRolesRead":           qrdbsdk.PermissionRolesRead,
+		"PermissionRolesUpdate":         qrdbsdk.PermissionRolesUpdate,
+		"PermissionRolesDelete":         qrdbsdk.PermissionRolesDelete,
+		"PermissionPINRead":             qrdbsdk.PermissionPINRead,
+		"PermissionPINWrite":            qrdbsdk.PermissionPINWrite,
+		"PermissionPIVRead":             qrdbsdk.PermissionPIVRead,
+		"PermissionPIVWrite":            qrdbsdk.PermissionPIVWrite,
+		"PermissionPIVUse":              qrdbsdk.PermissionPIVUse,
+		"PermissionPIVDelete":           qrdbsdk.PermissionPIVDelete,
+		"PermissionSSHRead":             qrdbsdk.PermissionSSHRead,
+		"PermissionSSHWrite":            qrdbsdk.PermissionSSHWrite,
+		"PermissionSSHDelete":           qrdbsdk.PermissionSSHDelete,
+		"PermissionPasswordsRead":       qrdbsdk.PermissionPasswordsRead,
+		"PermissionPasswordsWrite":      qrdbsdk.PermissionPasswordsWrite,
+		"PermissionPasswordsDelete":     qrdbsdk.PermissionPasswordsDelete,
+		"PermissionPasswordsGenerate":   qrdbsdk.PermissionPasswordsGenerate,
+		"PermissionPasswordsLock":       qrdbsdk.PermissionPasswordsLock,
+		"PermissionPasswordsUnlock":     qrdbsdk.PermissionPasswordsUnlock,
+		"PermissionCertsIssue":          qrdbsdk.PermissionCertsIssue,
+		"PermissionCertsEnroll":         qrdbsdk.PermissionCertsEnroll,
+		"PermissionCertsRevoke":         qrdbsdk.PermissionCertsRevoke,
+		"PermissionCertsList":           qrdbsdk.PermissionCertsList,
+		"PermissionCertsRead":           qrdbsdk.PermissionCertsRead,
+		"PermissionKeysSign":            qrdbsdk.PermissionKeysSign,
+		"PermissionKeysVerify":          qrdbsdk.PermissionKeysVerify,
+		"PermissionKeysEncrypt":         qrdbsdk.PermissionKeysEncrypt,
+		"PermissionKeysDecrypt":         qrdbsdk.PermissionKeysDecrypt,
+		"PermissionKeysWrap":            qrdbsdk.PermissionKeysWrap,
+		"PermissionKeysUnwrap":          qrdbsdk.PermissionKeysUnwrap,
+		"PermissionKeysCreate":          qrdbsdk.PermissionKeysCreate,
+		"PermissionKeysRotate":          qrdbsdk.PermissionKeysRotate,
+		"PermissionKeysDelete":          qrdbsdk.PermissionKeysDelete,
+		"PermissionKeysList":            qrdbsdk.PermissionKeysList,
+		"PermissionKeysGet":             qrdbsdk.PermissionKeysGet,
+		"PermissionKeysImport":          qrdbsdk.PermissionKeysImport,
+		"PermissionKeysExport":          qrdbsdk.PermissionKeysExport,
+		"PermissionKeysDerive":          qrdbsdk.PermissionKeysDerive,
+		"PermissionAuditRead":           qrdbsdk.PermissionAuditRead,
+		"PermissionAdminStatus":         qrdbsdk.PermissionAdminStatus,
+		"PermissionACMEAccountsList":    qrdbsdk.PermissionACMEAccountsList,
+		"PermissionACMEAccountsRead":    qrdbsdk.PermissionACMEAccountsRead,
+		"PermissionACMEAccountsDisable": qrdbsdk.PermissionACMEAccountsDisable,
+		"PermissionACMEOrdersList":      qrdbsdk.PermissionACMEOrdersList,
+		"PermissionACMEOrdersRead":      qrdbsdk.PermissionACMEOrdersRead,
+		"PermissionACMEEABList":         qrdbsdk.PermissionACMEEABList,
+		"PermissionACMEEABRead":         qrdbsdk.PermissionACMEEABRead,
+		"PermissionACMEEABCreate":       qrdbsdk.PermissionACMEEABCreate,
+		"PermissionACMEEABDelete":       qrdbsdk.PermissionACMEEABDelete,
+		"PermissionCACreate":            qrdbsdk.PermissionCACreate,
+		"PermissionCAList":              qrdbsdk.PermissionCAList,
+		"PermissionCARead":              qrdbsdk.PermissionCARead,
+		"PermissionCAUpdate":            qrdbsdk.PermissionCAUpdate,
+	}
+}
+
+// xkmsPermissions maps the whole permissions pkg/xkms declares (pairs
+// go-qrdb's registry lacks) by name, so a gate may name them as
+// `xkms.<Name>`. A fresh map is returned on every call.
+func xkmsPermissions() map[string]qrdbsdk.Permission {
+	return map[string]qrdbsdk.Permission{
+		"PermissionKeysUpdate": xkms.PermissionKeysUpdate,
 	}
 }
 
@@ -188,33 +252,22 @@ func Permissions() map[string]qrdbsdk.Permission {
 // pin the constant a call site names *and* the string that constant carries.
 func Constants() map[string]string {
 	return map[string]string{
-		"ResourceKeys":            auth.ResourceKeys,
-		"ResourceCerts":           auth.ResourceCerts,
-		"ResourceBackends":        auth.ResourceBackends,
-		"ResourceUsers":           auth.ResourceUsers,
-		"ResourceRoles":           auth.ResourceRoles,
-		"ResourceTenants":         auth.ResourceTenants,
-		"ResourceAudit":           auth.ResourceAudit,
-		"ResourceAdmin":           auth.ResourceAdmin,
-		"ResourceSeal":            auth.ResourceSeal,
-		"ResourceBarrier":         auth.ResourceBarrier,
-		"ResourcePIV":             auth.ResourcePIV,
-		"ResourceSSH":             auth.ResourceSSH,
-		"ResourcePasswords":       auth.ResourcePasswords,
-		"ResourcePIN":             auth.ResourcePIN,
-		"ResourceTenantBarrier":   auth.ResourceTenantBarrier,
-		"ResourceCeremony":        auth.ResourceCeremony,
-		"ResourceCredentials":     auth.ResourceCredentials,
-		"ResourceACMEAccounts":    auth.ResourceACMEAccounts,
-		"ResourceACMEOrders":      auth.ResourceACMEOrders,
-		"ResourceACMEEAB":         auth.ResourceACMEEAB,
-		"ResourceCA":              auth.ResourceCA,
-		"ResourceBootstrap":       auth.ResourceBootstrap,
-		"ResourceTPMPolicy":       auth.ResourceTPMPolicy,
-		"ResourcePeerAttestation": auth.ResourcePeerAttestation,
-		"ResourceOIDCCredentials": auth.ResourceOIDCCredentials,
-		"ResourceBackup":          auth.ResourceBackup,
-		"ResourceTrustRoots":      auth.ResourceTrustRoots,
+		"ResourceBackends":         auth.ResourceBackends,
+		"ResourceTenants":          auth.ResourceTenants,
+		"ResourceAdmin":            auth.ResourceAdmin,
+		"ResourceSeal":             auth.ResourceSeal,
+		"ResourceBarrier":          auth.ResourceBarrier,
+		"ResourceTenantBarrier":    auth.ResourceTenantBarrier,
+		"ResourceCeremony":         auth.ResourceCeremony,
+		"ResourceCredentials":      auth.ResourceCredentials,
+		"ResourceBootstrap":        auth.ResourceBootstrap,
+		"ResourceTPMPolicy":        auth.ResourceTPMPolicy,
+		"ResourcePeerAttestation":  auth.ResourcePeerAttestation,
+		"ResourceOIDCCredentials":  auth.ResourceOIDCCredentials,
+		"ResourceTrustRoots":       auth.ResourceTrustRoots,
+		"ResourceCryptoPolicy":     auth.ResourceCryptoPolicy,
+		"ResourceDevice":           auth.ResourceDevice,
+		"ResourceACMEEndorsements": auth.ResourceACMEEndorsements,
 
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
 		"ResourceAttestationReferenceValues": auth.ResourceAttestationReferenceValues,
@@ -223,32 +276,21 @@ func Constants() map[string]string {
 
 		"ActionSign":               auth.ActionSign,
 		"ActionVerify":             auth.ActionVerify,
-		"ActionEncrypt":            auth.ActionEncrypt,
-		"ActionDecrypt":            auth.ActionDecrypt,
 		"ActionCreate":             auth.ActionCreate,
 		"ActionRotate":             auth.ActionRotate,
 		"ActionDelete":             auth.ActionDelete,
 		"ActionList":               auth.ActionList,
 		"ActionGet":                auth.ActionGet,
 		"ActionImport":             auth.ActionImport,
-		"ActionExport":             auth.ActionExport,
-		"ActionWrap":               auth.ActionWrap,
-		"ActionUnwrap":             auth.ActionUnwrap,
-		"ActionDerive":             auth.ActionDerive,
-		"ActionGenerate":           auth.ActionGenerate,
-		"ActionIssue":              auth.ActionIssue,
-		"ActionEnroll":             auth.ActionEnroll,
 		"ActionRevoke":             auth.ActionRevoke,
+		"ActionPair":               auth.ActionPair,
+		"ActionShare":              auth.ActionShare,
+		"ActionSync":               auth.ActionSync,
 		"ActionRead":               auth.ActionRead,
 		"ActionUpdate":             auth.ActionUpdate,
 		"ActionSetEntitlements":    auth.ActionSetEntitlements,
 		"ActionSetQuotas":          auth.ActionSetQuotas,
 		"ActionSetTPMMode":         auth.ActionSetTPMMode,
-		"ActionWrite":              auth.ActionWrite,
-		"ActionUse":                auth.ActionUse,
-		"ActionDisable":            auth.ActionDisable,
-		"ActionEnable":             auth.ActionEnable,
-		"ActionStatus":             auth.ActionStatus,
 		"ActionCapabilities":       auth.ActionCapabilities,
 		"ActionBootstrap":          auth.ActionBootstrap,
 		"ActionSeal":               auth.ActionSeal,
@@ -265,17 +307,17 @@ func Constants() map[string]string {
 		"ActionClaimShareBegin":    auth.ActionClaimShareBegin,
 		"ActionClaimShareComplete": auth.ActionClaimShareComplete,
 		"ActionSignCSR":            auth.ActionSignCSR,
-		"ActionIssueService":       auth.ActionIssueService,
 		"ActionBind":               auth.ActionBind,
 		"ActionEnrollCustodian":    auth.ActionEnrollCustodian,
 		"ActionRevokeCustodian":    auth.ActionRevokeCustodian,
 		"ActionSubmit":             auth.ActionSubmit,
 		"ActionStrategy":           auth.ActionStrategy,
 		"ActionChallenge":          auth.ActionChallenge,
-		"ActionLock":               auth.ActionLock,
-		"ActionUnlock":             auth.ActionUnlock,
 		"ActionToken":              auth.ActionToken,
-		"ActionRestore":            auth.ActionRestore,
+		"ActionApprove":            auth.ActionApprove,
+		"ActionConfigure":          auth.ActionConfigure,
+
+		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,
 	}
 }
 
@@ -317,6 +359,7 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 		if err != nil {
 			return nil, &ParseError{File: path, Err: err}
 		}
+		imports := fileImports(file)
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -325,7 +368,7 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 			if _, isHelper := helpers[fn.Name.Name]; isHelper {
 				continue
 			}
-			found, err := scanFunc(fset, fn, seams, constants)
+			found, err := scanFunc(fset, fn, seams, constants, imports)
 			if err != nil {
 				return nil, err
 			}
@@ -350,11 +393,12 @@ func Scan(dir string, seams []Seam) ([]Site, error) {
 }
 
 // scanFunc collects the gates inside a single function declaration.
-func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map[string]string) ([]Site, error) {
+func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map[string]string, imports map[string]string) ([]Site, error) {
 	var (
 		sites []Site
 		fail  error
 	)
+	locals := localScopes(fn)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if fail != nil {
 			return false
@@ -386,7 +430,7 @@ func scanFunc(fset *token.FileSet, fn *ast.FuncDecl, seams []Seam, constants map
 
 		var resource, action string
 		if seam.Permission {
-			resource, action, fail = resolvePermission(fset, call.Args[seam.ResourceArg])
+			resource, action, fail = resolvePermission(fset, call.Args[seam.ResourceArg], imports, locals)
 		} else {
 			resource, action, fail = resolvePair(fset, pos, call.Args, seam, constants)
 		}
@@ -437,24 +481,185 @@ func resolvePair(fset *token.FileSet, pos string, args []ast.Expr, seam Seam, co
 	return resource, action, nil
 }
 
-// resolvePermission resolves a permission seam's argument, which must be a
-// qrdbsdk permission constant listed in Permissions, into the resource and
-// action qrdb splits it into.
-func resolvePermission(fset *token.FileSet, arg ast.Expr) (string, string, error) {
+// resolvePermission resolves a permission seam's argument into the resource
+// and action qrdb splits it into. The argument must be a selector whose
+// package the file imports by path: a go-qrdb SDK constant listed in
+// Permissions, or a pkg/xkms whole permission listed in xkmsPermissions. The
+// package is found through imports (local name to import path), never by the
+// identifier's text, so a name the enclosing function declares in a scope
+// that holds the selector (locals) or a name the file does not import
+// supplies no permission.
+func resolvePermission(fset *token.FileSet, arg ast.Expr, imports map[string]string, locals localDecls) (string, string, error) {
 	pos := position(fset, arg.Pos())
 	switch expr := arg.(type) {
 	case *ast.BasicLit:
 		return "", "", &RawLiteralError{Pos: pos, Literal: expr.Value}
 	case *ast.SelectorExpr:
-		if ident, ok := expr.X.(*ast.Ident); ok && ident.Name == "qrdbsdk" {
-			if p, known := Permissions()[expr.Sel.Name]; known {
-				return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
+		if ident, ok := expr.X.(*ast.Ident); ok {
+			shadowed := locals.shadows(ident.Name, ident.Pos())
+			if path, imported := imports[ident.Name]; imported && !shadowed {
+				if p, known := permissionTable(path)[expr.Sel.Name]; known {
+					return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
+				}
 			}
 		}
 		return "", "", &UnknownPermissionError{Pos: pos, Name: expr.Sel.Name}
 	default:
 		return "", "", &UnknownPermissionError{Pos: pos, Name: fmt.Sprintf("%T", arg)}
 	}
+}
+
+// The import paths whose permission constants a permission seam may name.
+const (
+	qrdbSDKImportPath = "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmsImportPath    = "github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// permissionTable returns the vouched-for permissions of the package at an
+// import path, or nil for any other package.
+func permissionTable(path string) map[string]qrdbsdk.Permission {
+	switch path {
+	case qrdbSDKImportPath:
+		return Permissions()
+	case xkmsImportPath:
+		return xkmsPermissions()
+	default:
+		return nil
+	}
+}
+
+// declaredPackageNames is the package name each supported import path
+// declares where it differs from the path's last element: Go binds an
+// unaliased import to the package's declared name, and go-qrdb's SDK at
+// .../sdk/go declares package sdk.
+var declaredPackageNames = map[string]string{
+	qrdbSDKImportPath: "sdk",
+}
+
+// fileImports maps each name a file's imports bind to the import path. An
+// unaliased import binds the package's declared name: the path's last
+// element (pkg/xkms binds xkms) unless declaredPackageNames names it (the
+// go-qrdb SDK binds sdk); blank and dot imports bind no name.
+func fileImports(file *ast.File) map[string]string {
+	imports := make(map[string]string, len(file.Imports))
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name, ok := declaredPackageNames[path]
+		if !ok {
+			name = path[strings.LastIndex(path, "/")+1:]
+		}
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		if name == "_" || name == "." {
+			continue
+		}
+		imports[name] = path
+	}
+	return imports
+}
+
+// localDecls maps each name a function declares to the source spans in which
+// that declaration is in scope.
+type localDecls map[string][]declSpan
+
+// declSpan is the half-open source range [from, to) a local declaration
+// covers.
+type declSpan struct{ from, to token.Pos }
+
+// shadows reports whether a local declaration of name is in scope at pos.
+func (d localDecls) shadows(name string, pos token.Pos) bool {
+	for _, span := range d[name] {
+		if span.from <= pos && pos < span.to {
+			return true
+		}
+	}
+	return false
+}
+
+// localScopes records every name fn declares (receiver, parameters,
+// results, :=, var and const, range variables, function literal parameters,
+// local types) with the span Go's scoping rules give it: a parameter covers
+// its function's body, and a local declaration covers the rest of its
+// innermost enclosing block or statement from the end of its declaring
+// statement (a type from its name). A selector is shadowed only where such a
+// declaration is in scope, so a callback parameter or a sibling block's
+// variable leaves an import of the same name usable elsewhere in fn.
+func localScopes(fn *ast.FuncDecl) localDecls {
+	decls := make(localDecls)
+	if fn.Body == nil {
+		return decls
+	}
+	add := func(expr ast.Expr, from, to token.Pos) {
+		if ident, ok := expr.(*ast.Ident); ok && ident.Name != "_" {
+			decls[ident.Name] = append(decls[ident.Name], declSpan{from: from, to: to})
+		}
+	}
+	addFields := func(list *ast.FieldList, body *ast.BlockStmt) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				add(name, body.Pos(), body.End())
+			}
+		}
+	}
+	addFields(fn.Recv, fn.Body)
+	addFields(fn.Type.TypeParams, fn.Body)
+	addFields(fn.Type.Params, fn.Body)
+	addFields(fn.Type.Results, fn.Body)
+
+	// stack holds the node being visited and its ancestors from fn.Body down;
+	// the innermost block or statement among the ancestors bounds a
+	// declaration made directly inside it.
+	var stack []ast.Node
+	enclosingEnd := func() token.Pos {
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch stack[i].(type) {
+			case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt,
+				*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt,
+				*ast.CaseClause, *ast.CommClause:
+				return stack[i].End()
+			}
+		}
+		return fn.Body.End()
+	}
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if node == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			addFields(n.Type.TypeParams, n.Body)
+			addFields(n.Type.Params, n.Body)
+			addFields(n.Type.Results, n.Body)
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, lhs := range n.Lhs {
+					add(lhs, n.End(), enclosingEnd())
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				add(n.Key, n.Body.Pos(), n.Body.End())
+				add(n.Value, n.Body.Pos(), n.Body.End())
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				add(name, n.End(), enclosingEnd())
+			}
+		case *ast.TypeSpec:
+			add(n.Name, n.Name.Pos(), enclosingEnd())
+		}
+		stack = append(stack, node)
+		return true
+	})
+	return decls
 }
 
 func matchSeam(seams []Seam, method string, args int) (Seam, bool) {
@@ -627,7 +832,10 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 	constants := Constants()
 	fset := token.NewFileSet()
 
-	var lit *ast.CompositeLit
+	var (
+		lit        *ast.CompositeLit
+		litImports map[string]string
+	)
 	for _, name := range names {
 		path := filepath.Join(dir, name)
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
@@ -653,6 +861,7 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 						return nil, &MapEntryError{Pos: position(fset, value.Values[i].Pos()), Msg: fmt.Sprintf("variable %q is not a composite literal", varName)}
 					}
 					lit = found
+					litImports = fileImports(file)
 				}
 			}
 		}
@@ -687,7 +896,7 @@ func ScanMap(dir, varName, register, permRegister string) ([]MapSite, error) {
 			if len(call.Args) < 1 {
 				return nil, &MapEntryError{Pos: position(fset, kv.Value.Pos()), Msg: fmt.Sprintf("value for key %q does not pass %s a permission", key, permRegister)}
 			}
-			resource, action, err := resolvePermission(fset, call.Args[0])
+			resource, action, err := resolvePermission(fset, call.Args[0], litImports, nil)
 			if err != nil {
 				return nil, err
 			}

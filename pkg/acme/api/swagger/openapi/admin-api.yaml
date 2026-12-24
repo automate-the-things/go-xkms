@@ -123,11 +123,13 @@ paths:
         - Tenants
       summary: Update tenant status
       description: |
-        Refused: the pinned go-qrdb v0.51.0-alpha has no tenant status, so any
-        status answers 400 with problem type
-        urn:trusted-ca:error:tenant-status-unsupported and the tenant record is
-        not changed. The 200 response applies once go-qrdb carries a tenant
-        status. Requires super-admin role.
+        Moves the tenant's go-qrdb status (active, suspended or disabled);
+        go-qrdb owns it. A platform (system-tenant) operation: a tenant-scoped
+        caller is refused 403 for its own tenant and answered 404 for another.
+        A status go-qrdb does not know answers 400 with problem type
+        urn:trusted-ca:error:tenant-status-invalid; a move go-qrdb does not
+        allow from the current status answers 409 with problem type
+        urn:trusted-ca:error:tenant-status-transition.
       operationId: updateTenantStatus
       parameters:
         - $ref: '#/components/parameters/TenantIdParam'
@@ -156,6 +158,12 @@ paths:
           $ref: '#/components/responses/ProblemForbidden'
         '404':
           $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The tenant cannot move from its current status to the one asked
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
         '500':
           $ref: '#/components/responses/ProblemInternalError'
 
@@ -580,6 +588,149 @@ paths:
           $ref: '#/components/responses/ProblemNotFound'
         '500':
           $ref: '#/components/responses/ProblemInternalError'
+
+  /api/v1/tenants/{tenantId}/endorsements:
+    post:
+      tags:
+        - EAB
+      summary: Approve a device endorsement request
+      description: |
+        Records the caller's approval of the endorsement request a device
+        shows in its QR code (EK, MAC and nonce). The approval is the
+        caller's endorsement of the device: the device's endorse-01 order,
+        finalized with the same request, takes it once, and its EK
+        certificate names the approving admin. Gated on the endorse
+        permission acme_endorsements:approve, which xkms registers in
+        go-qrdb's IAM registry and grants to Admin; acme_eab:create does not
+        reach it.
+      operationId: approveTenantEndorsement
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveEndorsementRequest'
+      responses:
+        '201':
+          description: Approval recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndorsementApproval'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The EK already has an approval waiting for its endorse-01 order
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host keeps no endorsement approvals
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /api/v1/tenants/{tenantId}/device-configurations:
+    post:
+      tags:
+        - EAB
+      summary: Define a device configuration
+      description: |
+        Defines the configuration a device of the tenant downloads over the
+        same ACME session once enroll-01 matched its EK and MAC (go-xkms
+        #2615). A device with no configuration is handed to endorse-01.
+        Gated on the configure-devices permission
+        acme_device_configurations:configure, which xkms registers in
+        go-qrdb's IAM registry and grants to Admin.
+      operationId: defineTenantDeviceConfiguration
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DefineDeviceConfigurationRequest'
+      responses:
+        '201':
+          description: Configuration defined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceConfiguration'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The tenant already defined a configuration for this MAC and EK
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '413':
+          description: The template is larger than a device downloads (4 MiB)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host keeps no device configurations
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /api/v1/tenants/{tenantId}/device-configurations/{configId}:
+    delete:
+      tags:
+        - EAB
+      summary: Delete a device configuration
+      description: |
+        Deletes one of the tenant's device configurations; the device then
+        has none and is handed to endorse-01. A configuration of another
+        tenant is not found. Gated on acme_device_configurations:configure.
+      operationId: deleteTenantDeviceConfiguration
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+        - $ref: '#/components/parameters/DeviceConfigurationIdParam'
+      responses:
+        '204':
+          description: Configuration deleted
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host keeps no device configurations
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
 
   # ============================================================================
   # Tenant Role Management Endpoints (roles:*)
@@ -1411,6 +1562,16 @@ components:
         type: string
       example: "eab-abc123"
 
+    DeviceConfigurationIdParam:
+      name: configId
+      in: path
+      required: true
+      description: Device configuration ID (decimal), as the definition returned it
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+      example: "4815162342"
+
     RoleIdParam:
       name: roleID
       in: path
@@ -1963,6 +2124,94 @@ components:
           additionalProperties:
             type: string
           description: Additional metadata key-value pairs
+
+    ApproveEndorsementRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          type: string
+          description: |
+            The endorsement request the device shows in its QR code: the
+            versioned prefix followed by unpadded base64url of its CBOR
+            encoding (EK, MAC, nonce).
+        basis:
+          type: string
+          enum: [endorsed, tofu]
+          default: endorsed
+          description: |
+            How the caller vouches for the device: endorsed is the caller's
+            endorsement; tofu accepts the EK of a node the caller bootstraps
+            trust-on-first-use and records it as TOFU.
+
+    EndorsementApproval:
+      type: object
+      required: [tenant, principal, ek_sha256, mac, basis, approved_at]
+      properties:
+        tenant:
+          type: string
+          description: Tenant whose endorse-01 orders take the approval
+        principal:
+          type: string
+          description: The approving admin, recorded as the endorser
+        ek_sha256:
+          type: string
+          description: Hex SHA-256 of the approved EK's PKIX DER
+        mac:
+          type: string
+          description: The approved device's hardware address
+        basis:
+          type: string
+          enum: [endorsed, tofu]
+          description: endorsed (the admin's endorsement) or tofu (accepted trust-on-first-use)
+        approved_at:
+          type: string
+          format: date-time
+
+    DefineDeviceConfigurationRequest:
+      type: object
+      required: [mac, template]
+      additionalProperties: false
+      properties:
+        mac:
+          type: string
+          description: The device's EUI-48 hardware address, in any of the spellings Go's net.ParseMAC reads
+          example: "02:00:5e:10:26:15"
+        ek_public_key:
+          type: string
+          format: byte
+          description: |
+            Base64 PKIX DER of the device's endorsement key. Set this or
+            ek_sha256, not both.
+        ek_sha256:
+          type: string
+          description: |
+            Hex SHA-256 of the PKIX DER of the device's endorsement key. Set
+            this or ek_public_key, not both.
+        template:
+          type: string
+          format: byte
+          description: |
+            Base64 of the configuration the device downloads once enroll-01
+            matched its EK and MAC; at most 4 MiB, the device's download
+            limit.
+
+    DeviceConfiguration:
+      type: object
+      required: [id, tenant, mac, ek_sha256]
+      properties:
+        id:
+          type: string
+          description: Configuration ID (decimal); names it in the delete route
+        tenant:
+          type: string
+          description: Tenant whose enroll-01 orders look the configuration up
+        mac:
+          type: string
+          description: The device's hardware address, canonical form
+        ek_sha256:
+          type: string
+          description: Hex SHA-256 of the device EK's PKIX DER
 
     CreateEABResponse:
       type: object

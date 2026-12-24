@@ -249,11 +249,7 @@ func getKey(cfg *Config, printer *Printer, keyID string) {
 		return
 	}
 
-	// Convert to KeyAttributes for printing
-	attrs := &client.KeyAttributes{
-		CN:      resp.KeyID,
-		KeyType: client.ParseKeyType(resp.KeyType),
-	}
+	attrs := keyAttributesFromGetKey(resp)
 
 	if err := printer.PrintKeyInfo(attrs); err != nil {
 		handleError(err)
@@ -367,6 +363,9 @@ func sign(cfg *Config, printer *Printer, keyID, data, hashAlg string) {
 	sigBase64 := base64.StdEncoding.EncodeToString(resp.Signature)
 
 	printVerbose("Signed with key version %d", resp.KeyVersion)
+	if resp.Hash != "" {
+		printVerbose("Signed over a %s digest: verify with --hash %s", resp.Hash, resp.Hash)
+	}
 	if err := printer.PrintSignature(sigBase64, resp.KeyVersion); err != nil {
 		handleError(err)
 	}
@@ -919,13 +918,18 @@ func importKeyRequest(backend, keyID string, wrapped *client.WrappedKeyMaterial,
 // exportedWrappedMaterial is the file "key export" writes: the wrapped bytes
 // with the import token and metadata the exporting backend returned, so
 // "key import" of the same file can open it.
-func exportedWrappedMaterial(resp *client.ExportKeyResponse, algorithm client.WrappingAlgorithm) *client.WrappedKeyMaterial {
+func exportedWrappedMaterial(resp *client.ExportKeyResponse, algorithm client.WrappingAlgorithm) (*client.WrappedKeyMaterial, error) {
+	// An empty ciphertext is no key: writing it would replace a valid output
+	// file with an artifact no import can open (go-xkms#3282).
+	if len(resp.WrappedKeyMaterial) == 0 {
+		return nil, &WrappedError{Sentinel: ErrExportKeyFailed, Err: ErrEmptyExportedKey}
+	}
 	return &client.WrappedKeyMaterial{
 		WrappedKey:  resp.WrappedKeyMaterial,
 		Algorithm:   algorithm,
 		ImportToken: resp.ImportToken,
 		Metadata:    resp.Metadata,
-	}
+	}, nil
 }
 
 // keyExportCmd exports a key in wrapped form
@@ -987,7 +991,11 @@ func exportKey(cfg *Config, printer *Printer, keyID, outputFile string, algorith
 
 	printVerbose("Wrapped key size: %d bytes", len(resp.WrappedKeyMaterial))
 
-	wrapped := exportedWrappedMaterial(resp, algorithm)
+	wrapped, err := exportedWrappedMaterial(resp, algorithm)
+	if err != nil {
+		handleError(err)
+		return
+	}
 
 	// Serialize to JSON and write to file
 	wrappedData, err := json.MarshalIndent(wrapped, "", "  ")
@@ -1240,6 +1248,27 @@ var keyWrapCmd = &cobra.Command{
 }
 
 // wrapKey wraps key material using the SDK client
+// wrapResultFile is the file "key wrap" writes. It keeps what the wrapping
+// backend returned -- its token, algorithm and metadata (Vault's
+// hash_function, TPM's duplication marker) -- and falls back to the import
+// parameters only for a field the backend left empty (go-xkms#3282).
+func wrapResultFile(resp *client.WrapKeyResponse, params *client.ImportParameters) *client.WrappedKeyMaterial {
+	importToken := resp.ImportToken
+	if len(importToken) == 0 {
+		importToken = params.ImportToken
+	}
+	algorithm := client.WrappingAlgorithm(resp.Algorithm)
+	if algorithm == "" {
+		algorithm = params.Algorithm
+	}
+	return &client.WrappedKeyMaterial{
+		WrappedKey:  resp.WrappedKeyMaterial,
+		Algorithm:   algorithm,
+		ImportToken: importToken,
+		Metadata:    resp.Metadata,
+	}
+}
+
 func wrapKey(cfg *Config, printer *Printer, keyMaterial []byte, params *client.ImportParameters, outputFile string) {
 	cl, err := cfg.CreateClient()
 	if err != nil {
@@ -1280,12 +1309,7 @@ func wrapKey(cfg *Config, printer *Printer, keyMaterial []byte, params *client.I
 
 	printVerbose("Wrapped key size: %d bytes", len(resp.WrappedKeyMaterial))
 
-	// Create WrappedKeyMaterial structure for file output
-	wrapped := &client.WrappedKeyMaterial{
-		WrappedKey:  resp.WrappedKeyMaterial,
-		Algorithm:   params.Algorithm,
-		ImportToken: params.ImportToken,
-	}
+	wrapped := wrapResultFile(resp, params)
 
 	// Serialize and write wrapped key
 	wrappedData, err := json.MarshalIndent(wrapped, "", "  ")
@@ -1356,6 +1380,29 @@ var keyUnwrapCmd = &cobra.Command{
 }
 
 // unwrapKey unwraps key material using the SDK client
+// unwrapRequest builds the UnwrapKey request for a wrapped-key file. The
+// file's token, falling back to the parameters', and its metadata travel
+// with the blob (go-xkms#3282). The wrapping public key selects the
+// unwrapping private key; the MCP handler refuses an unwrap without it. A
+// params file without one still reaches backends that select by import
+// token alone.
+func unwrapRequest(backend string, wrapped *client.WrappedKeyMaterial, params *client.ImportParameters) *client.UnwrapKeyRequest {
+	importToken := wrapped.ImportToken
+	if len(importToken) == 0 {
+		importToken = params.ImportToken
+	}
+	wrappingPubKey, _ := params.WrappingPublicKey.([]byte)
+	return &client.UnwrapKeyRequest{
+		Backend:            backend,
+		WrappedKeyMaterial: wrapped.WrappedKey,
+		Algorithm:          string(params.Algorithm),
+		ImportToken:        importToken,
+		WrappingPublicKey:  wrappingPubKey,
+		KeySpec:            params.KeySpec,
+		Metadata:           wrapped.Metadata,
+	}
+}
+
 func unwrapKey(cfg *Config, printer *Printer, wrapped *client.WrappedKeyMaterial, params *client.ImportParameters, outputFile string) {
 	cl, err := cfg.CreateClient()
 	if err != nil {
@@ -1372,22 +1419,7 @@ func unwrapKey(cfg *Config, printer *Printer, wrapped *client.WrappedKeyMaterial
 
 	printVerbose("Connected to xkmsd")
 
-	importToken := wrapped.ImportToken
-	if len(importToken) == 0 {
-		importToken = params.ImportToken
-	}
-	// The wrapping public key selects the unwrapping private key; the MCP
-	// handler refuses an unwrap without it. A params file without one still
-	// reaches backends that select by import token alone.
-	wrappingPubKey, _ := params.WrappingPublicKey.([]byte)
-	req := &client.UnwrapKeyRequest{
-		Backend:            cfg.Backend,
-		WrappedKeyMaterial: wrapped.WrappedKey,
-		Algorithm:          string(params.Algorithm),
-		ImportToken:        importToken,
-		WrappingPublicKey:  wrappingPubKey,
-		KeySpec:            params.KeySpec,
-	}
+	req := unwrapRequest(cfg.Backend, wrapped, params)
 
 	resp, err := cl.UnwrapKey(ctx, req)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -136,7 +137,6 @@ func TestResolveMethod_ExactMatch(t *testing.T) {
 		{"/api/v1/seal", "xkms.seal"},
 		{"/api/v1/unseal", "xkms.unseal"},
 		{"/api/v1/ca/bundle", "xkms.ca.bundle"},
-		{"/api/v1/credentials/submit", "credentials.submit"},
 		{"/api/v1/tenants", "xkms.listTenants"},
 	}
 	for _, tt := range tests {
@@ -350,7 +350,6 @@ var mockToolMethods = []string{
 	"health",
 	"bootstrap.showKeys",
 	"credentials.strategy",
-	"credentials.submit",
 	"password.add",
 	"password.delete",
 	"password.generate",
@@ -368,11 +367,14 @@ var mockToolMethods = []string{
 	"xkms.ca.certificate",
 	"xkms.ca.crl",
 	"xkms.ca.is-revoked",
+	"xkms.ca.offline-import",
+	"xkms.ca.offline-requests",
 	"xkms.ca.issue",
 	"xkms.canSeal",
 	"xkms.ca.revoke",
 	"xkms.ca.sign-csr",
 	"xkms.ca.tcg.enroll",
+	"xkms.ca.tcg.enroll-complete",
 	"xkms.ca.tcg.issue-ak",
 	"xkms.ca.tcg.issue-ek",
 	"xkms.ca.tcg.sign-csr",
@@ -386,6 +388,11 @@ var mockToolMethods = []string{
 	"xkms.deleteKey",
 	"xkms.deletePIVCertificate",
 	"xkms.deleteTenant",
+	"device.pair",
+	"device.revoke",
+	"device.share",
+	"device.unshare",
+	"device.sync",
 	"xkms.deriveKey",
 	"xkms.deriveKeyECDH",
 	"xkms.encrypt",
@@ -442,6 +449,7 @@ var mockToolMethods = []string{
 	"attestation.signing_key.list",
 	"attestation.signing_key.delete",
 	"attestation.signing_key.resolve",
+	"attestation.signing_key.sign",
 	"attestation.endorsement.put",
 	"attestation.endorsement.list",
 	"attestation.endorsement.delete",
@@ -492,6 +500,11 @@ var mockToolMethods = []string{
 	"xkms.clearKeySafety",
 	"xkms.safetyCheck",
 	"xkms.safetyReport",
+	"trust.root.list",
+	"trust.root.get",
+	"trust.root.import",
+	"trust.root.quarantine",
+	"trust.root.remove",
 	"xkms.saveCert",
 	"xkms.saveCertChain",
 	"xkms.seal",
@@ -518,8 +531,6 @@ var mockToolMethods = []string{
 	"xkms.unwrapKeyByID",
 	"xkms.updateTenantEntitlements",
 	"xkms.updateTenantQuotas",
-	"invite.get",
-	"invite.pivActivate",
 	"xkms.ca.tcg.issue-lak",
 	"xkms.verify",
 	"xkms.verifySOPIN",
@@ -553,6 +564,36 @@ func startMockServer(t *testing.T, handler func(req jsonrpcRequest) jsonrpcRespo
 			case resp.ErrorText != "" && resp.Envelope != qrdbsdk.MCPCodeOK:
 				res := mcp.NewToolResultError(resp.ErrorText)
 				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(xkmsmcp.ToolName(method), resp.Envelope, resp.ErrorText)
+				return res, nil
+			case resp.ErrorText != "":
+				return mcp.NewToolResultError(resp.ErrorText), nil
+			default:
+				return mcp.NewToolResultText(string(resp.Result)), nil
+			}
+		})
+	}
+
+	// go-qrdb v0.59 serves the protected surface as the tools it derives
+	// from KeystoreService (xkms_v1_KeystoreService_<Rpc>), which is what
+	// the transport's keystore() calls. Each such tool hands handler the
+	// RPC name as Method and the request message's protojson as Params;
+	// the handler's Result is the reply message's protojson ("{}" is the
+	// empty reply).
+	for _, md := range pb.KeystoreService_ServiceDesc.Methods {
+		rpc := md.MethodName
+		tool := derivedToolName("/" + pb.KeystoreService_ServiceDesc.ServiceName + "/" + rpc)
+		srv.AddTool(mcp.Tool{Name: tool}, func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			params, err := json.Marshal(req.GetArguments())
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			resp := handler(jsonrpcRequest{Method: rpc, Params: params})
+			switch {
+			case resp.EmptyError:
+				return &mcp.CallToolResult{IsError: true}, nil
+			case resp.ErrorText != "" && resp.Envelope != qrdbsdk.MCPCodeOK:
+				res := mcp.NewToolResultError(resp.ErrorText)
+				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(tool, resp.Envelope, resp.ErrorText)
 				return res, nil
 			case resp.ErrorText != "":
 				return mcp.NewToolResultError(resp.ErrorText), nil

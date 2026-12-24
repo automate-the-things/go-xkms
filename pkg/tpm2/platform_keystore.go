@@ -14,14 +14,17 @@
 package tpm2
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/google/go-tpm/tpm2"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pintpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -126,10 +129,19 @@ type PlatformKeyStore struct {
 	tpm         TrustedPlatformModule
 	backend     store.KeyBackend
 	config      *Config
-	pinBackend  *pintpm2.TPM2Backend
+	pinBackend  atomic.Pointer[pintpm2.TPM2Backend]
 	srkAttrs    *types.KeyAttributes
 	initialized atomic.Bool
 	authReady   atomic.Bool
+	// credGen is the credential generation (CredentialGeneration).
+	credGen atomic.Uint64
+	// srkMu serialises the SRK probes of rebind and settleSRK.
+	srkMu sync.Mutex
+	// srkUnread is set while the SRK at the handle could not be read after
+	// a transport replacement: neither its presence nor its absence is
+	// known, VerifyAuth reports the read failure, and IsProvisioned keeps
+	// its last known answer until a probe succeeds.
+	srkUnread atomic.Bool
 }
 
 // Compile-time interface check: PlatformKeyStore implements PlatformAuthProvider.
@@ -173,7 +185,7 @@ func NewPlatformKeyStore(
 
 	// Create the PIN backend using the PlatformKeyStore itself as provider.
 	// The TPM2Backend delegates PIN verification to PlatformSRK password auth.
-	pks.pinBackend = pintpm2.NewTPM2Backend(pks)
+	pks.pinBackend.Store(pintpm2.NewTPM2Backend(pks))
 
 	// Probe the TPM for a previously created SRK to determine initialization
 	// state. Note: initialized means "SRK exists", NOT "auth is in a known
@@ -317,7 +329,7 @@ func (pks *PlatformKeyStore) initialize(soPIN, userPIN string, replace bool) err
 	// Register the user PIN in the backend. For TPM2Backend this verifies
 	// the PIN against the newly created SRK and caches the FIDO2 hash.
 	// The soPIN parameter is ignored by TPM2Backend.
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 
@@ -386,7 +398,7 @@ func (pks *PlatformKeyStore) adoptEnrolledSRK(soPIN, userPIN string) error {
 		}
 		return err
 	}
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 	pks.authReady.Store(true)
@@ -407,7 +419,7 @@ func (pks *PlatformKeyStore) ensureSRKAuth(soPIN, userPIN string) error {
 	// Fast path: auth already matches.
 	if err := pks.VerifyAuth(userPIN); err == nil {
 		pks.logger.Info("platform SRK auth already matches user PIN")
-		if setErr := pks.pinBackend.SetUserPIN(soPIN, userPIN); setErr != nil {
+		if setErr := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); setErr != nil {
 			return errors.Join(ErrPlatformKeyStoreSetUserPIN, setErr)
 		}
 		pks.authReady.Store(true)
@@ -452,8 +464,10 @@ func (pks *PlatformKeyStore) ensureSRKAuth(soPIN, userPIN string) error {
 		return errors.Join(ErrPlatformKeyStoreCreateSRK, err)
 	}
 	pks.cacheSRKAttrs(srkAttrs)
+	// The recreated SRK holds a new auth value.
+	pks.credGen.Add(1)
 
-	if err := pks.pinBackend.SetUserPIN(soPIN, userPIN); err != nil {
+	if err := pks.pinBackend.Load().SetUserPIN(soPIN, userPIN); err != nil {
 		return errors.Join(ErrPlatformKeyStoreSetUserPIN, err)
 	}
 	pks.authReady.Store(true)
@@ -536,6 +550,89 @@ func (pks *PlatformKeyStore) InitializeWithDefaults() error {
 	return nil
 }
 
+// rebind attaches the store to the TPM its TPM2 now reaches, after Open
+// replaced the transport (installTransport): it voids every credential
+// confirmed against the old TPM, rebuilds the SRK attributes and reads the
+// SRK at the handle again (see probeSRKLocked). The error is the SRK read
+// failure, or a failure to wipe the PIN backend's cached hash.
+func (pks *PlatformKeyStore) rebind() error {
+	// Nothing confirmed against the SRK the old transport reached holds for
+	// the one the new transport reaches, even under an equal Name: the Name
+	// covers only the public area, not the auth value. The store's auth
+	// readiness is dropped and its PIN backend replaced by a fresh one,
+	// which starts with no confirmed PIN and no FIDO2 hash; the old one is
+	// closed, which destroys its cached FIDO2 hash, so a holder of it can no
+	// longer pass the old PIN's hash either. Every credential is verified
+	// again against this TPM.
+	pks.authReady.Store(false)
+	// Every PIN backend over this store, not only the one it holds (the PIN
+	// selector builds its own), stops honouring what it confirmed.
+	pks.credGen.Add(1)
+	var dropErr error
+	if old := pks.pinBackend.Swap(pintpm2.NewTPM2Backend(pks)); old != nil {
+		dropErr = old.Close()
+	}
+	if pks.srkAttrs == nil || pks.srkAttrs.TPMAttributes == nil {
+		return dropErr
+	}
+	fresh, err := PlatformSRKAttributesFromConfig(pks.config)
+	if err != nil {
+		pks.initialized.Store(false)
+		return errors.Join(ErrPlatformKeyStoreSRKConfig, err, dropErr)
+	}
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	// The SRK's object-derived fields (encoded public key, algorithm
+	// metadata) and its credentials (auth value, hierarchy auth) are the old
+	// SRK's: the attributes are rebuilt from the configuration, as a store
+	// opened on this TPM would build them, and the old credentials are
+	// wiped. The pointer is kept, so a holder of it sees the rebuilt ones.
+	if old := pks.srkAttrs.TPMAttributes.HierarchyAuth; old != nil {
+		old.Clear()
+	}
+	pks.cacheSRKAttrs(*fresh)
+	pks.srkUnread.Store(true)
+	return errors.Join(pks.probeSRKLocked(), dropErr)
+}
+
+// probeSRKLocked reads the SRK at the store's handle and records what it
+// found: its Name and public area when present, an unprovisioned store
+// when the TPM answers that the handle is empty (TPM_RC_HANDLE). Any other
+// failure leaves the SRK unread and is returned: an I/O fault proves
+// nothing about the handle, and the store stays unavailable (see
+// settleSRK) rather than report an enrolled SRK as absent. pks.srkMu must
+// be held.
+func (pks *PlatformKeyStore) probeSRKLocked() error {
+	ta := pks.srkAttrs.TPMAttributes
+	name, pub, err := pks.tpm.ReadHandle(ta.Handle)
+	switch {
+	case err == nil:
+		ta.Name, ta.Public = name, pub
+		pks.initialized.Store(true)
+	case errors.Is(err, tpmRCHandle):
+		pks.initialized.Store(false)
+	default:
+		return &errs.Wrapped{Msg: fmt.Sprintf("tpm2: read the platform SRK at handle 0x%x", uint32(ta.Handle)), Err: err}
+	}
+	pks.srkUnread.Store(false)
+	return nil
+}
+
+// settleSRK reads the SRK again when the last probe could not, so a store
+// whose rebind met a transient fault recovers on the next use. It returns
+// the probe's error while the SRK still cannot be read.
+func (pks *PlatformKeyStore) settleSRK() error {
+	if !pks.srkUnread.Load() {
+		return nil
+	}
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	if !pks.srkUnread.Load() {
+		return nil
+	}
+	return pks.probeSRKLocked()
+}
+
 // SRKAttributes returns the Storage Root Key attributes.
 func (pks *PlatformKeyStore) SRKAttributes() *types.KeyAttributes {
 	return pks.srkAttrs
@@ -554,7 +651,7 @@ func (pks *PlatformKeyStore) IsInitialized() bool {
 
 // PINBackend returns the PIN backend for this key store.
 func (pks *PlatformKeyStore) PINBackend() qrdbsdk.PINBackend {
-	return pks.pinBackend
+	return pks.pinBackend.Load()
 }
 
 // PlatformPolicyEnabled returns true if TPM platform policy is enabled in
@@ -581,6 +678,9 @@ func platformPolicyEnabled(config *Config) bool {
 // verbatim so it is NOT misreported as an invalid PIN — masking such errors
 // previously hid the invalid auth-probe template bug.
 func (pks *PlatformKeyStore) VerifyAuth(userPIN string) error {
+	if err := pks.settleSRK(); err != nil {
+		return err
+	}
 	if !pks.initialized.Load() {
 		return ErrPlatformKeyStoreNotInitialized
 	}
@@ -594,6 +694,12 @@ func (pks *PlatformKeyStore) VerifyAuth(userPIN string) error {
 		// auth being in a known-good state. Recording it here means a PIN
 		// backend built later in the process reports the credential as
 		// known rather than regressing to "unset" and refusing to check it.
+		// The value is also the SRK's parent authorization for its children
+		// (sessions present srkAttrs.Password), which a rebind cleared with
+		// the rest of the old SRK's credentials.
+		if err := pks.installSRKPassword(userPIN); err != nil {
+			return err
+		}
 		pks.authReady.Store(true)
 		return nil
 	}
@@ -629,6 +735,7 @@ func (pks *PlatformKeyStore) ChangeAuth(currentPIN, newPIN string) error {
 		// callers use that flag to skip enrollment and to decide a credential
 		// exists to check against.
 		pks.authReady.Store(false)
+		pks.credGen.Add(1)
 		// The same failure decides whether an SRK exists at all. Re-probe the
 		// handle and let IsProvisioned report what is actually there, so a
 		// retry through Initialize takes the clean-recreate branch when the
@@ -640,9 +747,55 @@ func (pks *PlatformKeyStore) ChangeAuth(currentPIN, newPIN string) error {
 	}
 
 	// The new auth value is the one this application just installed, so the
-	// auth is in a known-good state.
+	// auth is in a known-good state. The generation advances by exactly one,
+	// which is how the backend that made the change tells it apart from a
+	// change made through another one.
+	pks.credGen.Add(1)
+	if err := pks.installSRKPassword(newPIN); err != nil {
+		return err
+	}
 	pks.authReady.Store(true)
 	return nil
+}
+
+// installSRKPassword records pin, which the SRK at the handle has just
+// accepted, as the SRK's auth value in the cached attributes, the parent
+// authorization its child loads and seals present. A password already equal
+// to pin is kept, so a holder of it is not left with a cleared one.
+func (pks *PlatformKeyStore) installSRKPassword(pin string) error {
+	pks.srkMu.Lock()
+	defer pks.srkMu.Unlock()
+	old := pks.srkAttrs.Password
+	if old != nil {
+		same := old.WithBytes(func(b []byte) error {
+			if subtle.ConstantTimeCompare(b, []byte(pin)) == 1 {
+				return nil
+			}
+			return errSRKPasswordDiffers
+		}) == nil
+		if same {
+			return nil
+		}
+	}
+	pw, err := store.NewPassword([]byte(pin))
+	if err != nil {
+		return err
+	}
+	pks.srkAttrs.Password = pw
+	if old != nil {
+		old.Clear()
+	}
+	return nil
+}
+
+// errSRKPasswordDiffers ends installSRKPassword's comparison of the cached
+// password with the accepted PIN.
+var errSRKPasswordDiffers = errors.New("tpm2: cached SRK password differs")
+
+// CredentialGeneration implements pintpm2.PlatformAuthProvider: it advances
+// on every auth change and every rebind onto a replacement transport.
+func (pks *PlatformKeyStore) CredentialGeneration() uint64 {
+	return pks.credGen.Load()
 }
 
 // reconcileSRKPresence sets initialized from whether the persistent SRK
@@ -685,9 +838,23 @@ func (pks *PlatformKeyStore) DictionaryAttackLockoutReset(lockoutAuth []byte) er
 	return pks.tpm.DictionaryAttackLockoutReset(lockoutAuth)
 }
 
-// IsProvisioned returns true if the TPM has been provisioned. Determined by
-// checking whether the SRK handle is readable.
+// Provisioned reports whether the TPM has been provisioned, determined by
+// reading the SRK handle, with the error of a read that failed for a reason
+// other than an empty handle.
+func (pks *PlatformKeyStore) Provisioned() (bool, error) {
+	if err := pks.settleSRK(); err != nil {
+		return false, err
+	}
+	return pks.initialized.Load(), nil
+}
+
+// IsProvisioned reports whether the platform SRK is present. It has no error
+// to give: a probe that fails leaves the last known answer, and the PIN
+// paths, which must not read that as "no PIN", use Provisioned.
 func (pks *PlatformKeyStore) IsProvisioned() bool {
+	// A probe that fails again leaves the last known answer standing; the
+	// failure itself is reported by VerifyAuth.
+	_ = pks.settleSRK()
 	return pks.initialized.Load()
 }
 

@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -68,10 +69,35 @@ type Service struct {
 	// once per process and never leaves memory.
 	decoyKey []byte
 
+	// tenantID scopes the decoy subjects (decoy.go) to the tenant.
+	tenantID string
+
 	// credMu makes the credential ID lookup and Save one step within this
 	// service, whatever the store does on Save. Across services sharing one
 	// store, the store's Save refuses a duplicate ID atomically.
-	credMu sync.Mutex
+	// It is a pointer so tenant-scoped copies (forTenant) share it.
+	credMu *sync.Mutex
+}
+
+// TenantID returns the tenant this relying party serves: the tenant of its
+// user store when that store is tenant-scoped, else the tenant it was built
+// or scoped for (forTenant), or "" for neither.
+func (s *Service) TenantID() string {
+	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
+		if id := scoped.TenantID(); id != "" {
+			return id
+		}
+	}
+	return s.tenantID
+}
+
+// forTenant returns a shallow copy of s whose decoys are scoped to
+// tenantID. The copy shares every store, so a ceremony begun on it is
+// finished on any other copy.
+func (s *Service) forTenant(tenantID string) *Service {
+	c := *s
+	c.tenantID = tenantID
+	return &c
 }
 
 // createCredential saves cred through the store's Save only if no credential
@@ -92,6 +118,11 @@ func (s *Service) createCredential(ctx context.Context, cred *Credential) error 
 
 // ServiceParams contains dependencies for creating a WebAuthn service.
 type ServiceParams struct {
+	// TenantID is the tenant whose accounts this relying party serves. It
+	// scopes the decoy ceremonies (go-xkms#2319); empty for a single-tenant
+	// service.
+	TenantID string
+
 	// Config is the WebAuthn configuration (required).
 	Config *Config
 
@@ -166,6 +197,8 @@ func NewService(params ServiceParams) (*Service, error) {
 		auditLogger: params.AuditLogger,
 		configured:  true,
 		decoyKey:    decoyKey,
+		tenantID:    params.TenantID,
+		credMu:      &sync.Mutex{},
 	}, nil
 }
 
@@ -226,7 +259,7 @@ func (s *Service) BeginRegistration(ctx context.Context, email, displayName stri
 
 	// beginRegistrationFor also checks account standing — which is how
 	// public registration created accounts as active from the start.
-	return s.beginRegistrationFor(ctx, user, existingCreds)
+	return s.beginRegistrationFor(ctx, user, existingCreds, enrolPublic)
 }
 
 // BeginInviteRegistration opens a WebAuthn registration ceremony for a
@@ -266,7 +299,7 @@ func (s *Service) BeginInviteRegistration(ctx context.Context, email string) (*p
 		return nil, "", ErrRegistrationRefused
 	}
 
-	return s.runBeginRegistration(ctx, user, nil)
+	return s.runBeginRegistration(ctx, user, nil, enrolInvite)
 }
 
 // BeginAddCredential starts a registration ceremony that adds a passkey to
@@ -300,7 +333,7 @@ func (s *Service) BeginAddCredential(ctx context.Context, acct SessionAccount) (
 	if err != nil {
 		return nil, "", WrapError("get credentials", err)
 	}
-	return s.beginRegistrationFor(ctx, user, existingCreds)
+	return s.beginRegistrationFor(ctx, user, existingCreds, enrolAddPasskey)
 }
 
 // beginRegistrationFor runs the registration ceremony for an already
@@ -308,12 +341,12 @@ func (s *Service) BeginAddCredential(ctx context.Context, acct SessionAccount) (
 // that is not active is refused with ErrRegistrationRefused, the same answer
 // every other refused enrolment gets, so the refusal does not reveal the
 // account's state (go-xkms#1298).
-func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingCreds []*Credential) (*protocol.CredentialCreation, string, error) {
+func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingCreds []*Credential, purpose enrolPurpose) (*protocol.CredentialCreation, string, error) {
 	if err := checkLifecycle(user); err != nil {
 		s.logStandingRefusal("begin registration", err)
 		return nil, "", ErrRegistrationRefused
 	}
-	return s.runBeginRegistration(ctx, user, existingCreds)
+	return s.runBeginRegistration(ctx, user, existingCreds, purpose)
 }
 
 // runBeginRegistration starts the go-webauthn ceremony for an already
@@ -323,7 +356,11 @@ func (s *Service) beginRegistrationFor(ctx context.Context, user User, existingC
 // reaching here — because BeginInviteRegistration's policy (pending, zero
 // credentials) and beginRegistrationFor's (active) are deliberately
 // different gates in front of the identical ceremony mechanics.
-func (s *Service) runBeginRegistration(ctx context.Context, user User, existingCreds []*Credential) (*protocol.CredentialCreation, string, error) {
+func (s *Service) runBeginRegistration(ctx context.Context, user User, existingCreds []*Credential, purpose enrolPurpose) (*protocol.CredentialCreation, string, error) {
+	scoped, ok := s.sessions.(ScopedSessionStore)
+	if !ok {
+		return nil, "", ErrRegistrationSessionsUnscoped
+	}
 	excludeList := make([]protocol.CredentialDescriptor, len(existingCreds))
 	for i, cred := range existingCreds {
 		excludeList[i] = protocol.CredentialDescriptor{
@@ -340,7 +377,9 @@ func (s *Service) runBeginRegistration(ctx context.Context, user User, existingC
 		return nil, "", WrapError("begin registration", err)
 	}
 
-	sessionID, err := s.sessions.Save(ctx, session)
+	// The session is saved under its enrolment purpose's scope, so only the
+	// finish of that purpose finds it (see takeRegistrationSession).
+	sessionID, err := scoped.SaveScoped(ctx, purpose.scope(), session)
 	if err != nil {
 		return nil, "", WrapError("save session", err)
 	}
@@ -386,7 +425,7 @@ func (s *Service) FinishRegistrationPair(ctx context.Context, sessionID string, 
 // The account must still be active: it may have left that state since the
 // ceremony began.
 func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
-	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
+	return s.runFinishRegistration(ctx, sessionID, response, []enrolPurpose{enrolPublic, enrolAddPasskey}, func(user User) error {
 		if err := checkLifecycle(user); err != nil {
 			s.logStandingRefusal("finish registration", err)
 			return ErrRegistrationRefused
@@ -410,9 +449,20 @@ func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, 
 // retryable rather than a redeemed invite pointing at a still-pending
 // account with no way back in.
 func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
-	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
+	return s.FinishInviteRegistrationBound(ctx, sessionID, response, nil)
+}
+
+// FinishInviteRegistrationBound is FinishInviteRegistration with bind run
+// on the session's account before the credential is created or persisted,
+// so a caller can refuse a session begun for another account than the
+// invitation it redeems (bind's error is returned as is; nil binds none).
+func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error) {
+	return s.runFinishRegistration(ctx, sessionID, response, []enrolPurpose{enrolInvite}, func(user User) error {
 		if user.Lifecycle() != qrdbsdk.LifecyclePending {
 			return ErrRegistrationRefused
+		}
+		if bind != nil {
+			return bind(user)
 		}
 		return nil
 	})
@@ -426,7 +476,7 @@ func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string
 // account must still be pending): everything else about completing a
 // WebAuthn registration ceremony is identical, and duplicating it per caller
 // is how the two could silently drift.
-func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, accept func(User) error) (User, error) {
+func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, purposes []enrolPurpose, accept func(User) error) (User, error) {
 	if !s.configured {
 		return nil, ErrNotConfigured
 	}
@@ -434,9 +484,12 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	// Claim the session BEFORE anything is validated. Take is get-and-delete in
 	// one atomic step, so two concurrent finish requests for one ceremony
 	// cannot both proceed: the loser has nothing to validate against.
-	session, err := s.sessions.Take(ctx, sessionID)
+	session, err := s.takeRegistrationSession(ctx, sessionID, purposes)
 	if err != nil {
 		return nil, sessionClaimError("take registration session", err)
+	}
+	if err := s.checkRegistrationOrigin(response); err != nil {
+		return nil, err
 	}
 
 	// Get user
@@ -468,6 +521,45 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	}
 
 	return user, nil
+}
+
+// enrolPurpose is the enrolment a registration ceremony was begun for. Its
+// session is saved under the purpose's key scope, so a finish claims only
+// sessions of the purposes it serves: an invitation session cannot be
+// finished as an ordinary registration once the account has activated, and
+// a public or add-passkey session never redeems an invitation.
+type enrolPurpose string
+
+const (
+	enrolPublic     enrolPurpose = "public"
+	enrolInvite     enrolPurpose = "invite"
+	enrolAddPasskey enrolPurpose = "add-passkey"
+)
+
+// scope is the purpose's session key scope. Session IDs are hex, so the
+// control-character delimiters never collide with an unscoped key.
+func (p enrolPurpose) scope() string { return "\x02enrol:" + string(p) + "\x00" }
+
+// ErrRegistrationSessionsUnscoped is returned by every registration begin and
+// finish when the Service's SessionStore is not a ScopedSessionStore: without
+// scopes a ceremony could not be bound to its enrolment purpose.
+var ErrRegistrationSessionsUnscoped = NewError("registration session", ErrNotConfigured)
+
+// takeRegistrationSession claims the registration session sessionID under
+// the first of purposes whose scope holds it. A session of any other
+// purpose reads as not found, as a session never issued does.
+func (s *Service) takeRegistrationSession(ctx context.Context, sessionID string, purposes []enrolPurpose) (*webauthn.SessionData, error) {
+	if _, ok := s.sessions.(ScopedSessionStore); !ok {
+		return nil, ErrRegistrationSessionsUnscoped
+	}
+	for _, purpose := range purposes {
+		session, err := s.sessions.Take(ctx, purpose.scope()+sessionID)
+		if errors.Is(err, ErrSessionNotFound) {
+			continue
+		}
+		return session, err
+	}
+	return nil, ErrSessionNotFound
 }
 
 // BeginLogin starts the WebAuthn authentication ceremony.
@@ -529,7 +621,7 @@ func (s *Service) BeginLoginForEmail(ctx context.Context, email string) (*protoc
 		return nil, "", NewError("begin login", ErrInvalidRequest)
 	}
 	user, err := s.users.GetByEmail(ctx, email)
-	return s.beginLoginOrDecoy(ctx, user, err, decoySubject(decoyKindEmail, []byte(email)))
+	return s.beginLoginOrDecoy(ctx, user, err, s.scopedDecoySubject(decoyKindEmail, []byte(email)))
 }
 
 // BeginLoginForHandle is BeginLoginForEmail for a caller that addresses the
@@ -543,7 +635,7 @@ func (s *Service) BeginLoginForHandle(ctx context.Context, userID []byte) (*prot
 		return nil, "", NewError("begin login", ErrInvalidRequest)
 	}
 	user, err := s.users.GetByID(ctx, userID)
-	return s.beginLoginOrDecoy(ctx, user, err, decoySubject(decoyKindHandle, userID))
+	return s.beginLoginOrDecoy(ctx, user, err, s.scopedDecoySubject(decoyKindHandle, userID))
 }
 
 // beginLoginOrDecoy starts the real ceremony for a resolved account in good
@@ -680,6 +772,9 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	if err != nil {
 		return nil, nil, sessionClaimError("take login session", err)
 	}
+	if err := s.checkTenantOrigin(response); err != nil {
+		return nil, nil, err
+	}
 
 	var user User
 	var credential *webauthn.Credential
@@ -784,6 +879,43 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	return user, credential.ID, nil
 }
 
+// checkTenantOrigin refuses an assertion whose signed origin is a host that
+// TenantHosts maps to a tenant other than this service's (go-xkms#2319).
+// Every tenant's relying party carries the full RPOrigins list, and the
+// router picks the tenant from the API request host, which need not be the
+// origin the authenticator signed; without this an origin mapped only to
+// tenant A could vouch for a tenant B login. Unmapped origins stay shared.
+// The refusal is the bare verification failure, like a wrong assertion.
+func (s *Service) checkTenantOrigin(response *protocol.ParsedCredentialAssertionData) error {
+	if response == nil {
+		return nil // validation refuses it
+	}
+	return s.checkSignedOrigin("validate login origin", response.Response.CollectedClientData.Origin)
+}
+
+// checkRegistrationOrigin is checkTenantOrigin for a registration ceremony:
+// an attestation whose signed origin is a host mapped to another tenant
+// does not enrol a credential on this tenant's relying party.
+func (s *Service) checkRegistrationOrigin(response *protocol.ParsedCredentialCreationData) error {
+	if response == nil {
+		return nil // validation refuses it
+	}
+	return s.checkSignedOrigin("validate registration origin", response.Response.CollectedClientData.Origin)
+}
+
+// checkSignedOrigin refuses signed, a client-data origin, when TenantHosts
+// maps its host to a tenant other than this service's.
+func (s *Service) checkSignedOrigin(op, signed string) error {
+	origin, err := url.Parse(signed)
+	if err != nil {
+		return NewVerificationError(op, nil)
+	}
+	if tenant, ok := s.config.TenantForHost(origin.Hostname()); ok && tenant != s.tenantID {
+		return NewVerificationError(op, nil)
+	}
+	return nil
+}
+
 // logStandingRefusal records, for the operator, why a ceremony was refused
 // for an account not in good standing. The client only ever sees the
 // ceremony's generic refusal.
@@ -874,15 +1006,6 @@ func (s *Service) DeleteUser(ctx context.Context, userID []byte) error {
 // Config returns the service configuration.
 func (s *Service) Config() *Config {
 	return s.config
-}
-
-// TenantID returns the tenant of the service's user store, or "" when the
-// store is not tenant-scoped.
-func (s *Service) TenantID() string {
-	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
-		return scoped.TenantID()
-	}
-	return ""
 }
 
 // generateToken creates a token for the authenticated user.

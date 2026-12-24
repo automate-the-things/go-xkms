@@ -208,7 +208,10 @@ func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, e
 
 // secretFlags are the CLI flags whose values are credentials; verbose logs
 // show the flag name and a placeholder instead of the value.
-var secretFlags = []string{"--token", "--password", "--pin", "--so-pin", "--secret"}
+var secretFlags = []string{
+	"--token", "--password", "--pin", "--so-pin", "--secret",
+	"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
+}
 
 // redactArgs returns a copy of args with every credential flag value
 // replaced, in both the "--flag value" and the "--flag=value" form.
@@ -231,14 +234,33 @@ func redactArgs(args []string) []string {
 	return out
 }
 
-// secretOutput matches the secrets a command prints (the EAB MAC key in
-// acme eab create's text and JSON output); group 1 is the label kept.
-var secretOutput = regexp.MustCompile(`(MAC Key:[ \t]*|"mac_key"[ \t]*:[ \t]*")[^\s"]+`)
+// secretOutputs match the secrets a command prints; group 1 is the label
+// kept. They cover the EAB MAC key of "acme eab create", the one-time
+// activation invitation of "user register" (token and link, which carries
+// the token), and the vault recovery code of "password vault enroll" and
+// "recover", each in its text and its JSON form (go-xkms#3282).
+var secretOutputs = []*regexp.Regexp{
+	regexp.MustCompile(`(MAC Key:[ \t]*|"mac_key"[ \t]*:[ \t]*")[^\s"]+`),
+	regexp.MustCompile(`(?m)(^[ \t]*(?:Token|Link):[ \t]*)\S+`),
+	regexp.MustCompile(`("(?:invite_token|invite_url|token|url|recovery_code|recoveryCode)"[ \t]*:[ \t]*")[^"]*`),
+	regexp.MustCompile(`(RECOVERY CODE =+\r?\n[ \t]*)\S+`),
+}
 
 // redactOutput masks the secrets in command output before it is logged.
 func redactOutput(s string) string {
-	return secretOutput.ReplaceAllString(s, "${1}[REDACTED]")
+	for _, re := range secretOutputs {
+		s = re.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	return s
 }
+
+// RedactOutput masks the credentials a command printed, for a workflow that
+// logs command output; the caller keeps the original for its own use.
+func RedactOutput(s string) string { return redactOutput(s) }
+
+// RedactArgs masks the credential flag values of a command line, for a
+// workflow that logs it.
+func RedactArgs(args []string) []string { return redactArgs(args) }
 
 // RunCommandWithProtocol executes a CLI command with a specific protocol
 func (r *TestRunner) RunCommandWithProtocol(t *testing.T, protocol ProtocolType, args ...string) (string, string, error) {
@@ -413,9 +435,15 @@ func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd Com
 		Message:  "",
 	}
 
-	if err != nil {
+	switch {
+	case err != nil:
 		result.Message = fmt.Sprintf("Command failed: %v", err)
-	} else {
+	case cmd.RequiresServer && printedHelp(stdout+stderr):
+		// The CLI prints its help and exits 0 for a verb it does not
+		// register: the command never reached the server.
+		result.Passed = false
+		result.Message = fmt.Sprintf("the CLI printed its help for %q: no such command, nothing was sent to the server", strings.Join(cmd.Command, " "))
+	default:
 		// Check expected output
 		for _, expected := range cmd.ExpectedOutputContains {
 			if !strings.Contains(stdout+stderr, expected) {
@@ -427,6 +455,12 @@ func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd Com
 	}
 
 	return result
+}
+
+// printedHelp reports whether out is the CLI's help for a command group,
+// which it prints, with exit status 0, for a subcommand it does not register.
+func printedHelp(out string) bool {
+	return strings.Contains(out, "Available Commands:")
 }
 
 // RunAllCommandsForProtocol runs all applicable commands for a protocol
@@ -457,6 +491,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
+	}
+	if err := SeedTenantAdminCertificate(workDir); err != nil {
+		t.Fatalf("seed tenant admin certificate: %v", err)
 	}
 
 	// Commands that passed in this run; a SetupSteps command runs only after
@@ -564,9 +601,15 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64, keyIDs map[string]string, workDir string, captured map[string]string) map[string]string {
 	overrides := make(map[string]string)
 	for _, arg := range cmd.RequiredArgs {
+		// BuildCommandArgs reads a positional override by description and a
+		// flagged one by flag name (ssh keys --name, frost --key-id).
 		if arg.Description == "Key ID" {
 			if uniqueID, ok := keyIDs[arg.Value]; ok {
-				overrides[arg.Description] = uniqueID
+				key := arg.Flag
+				if arg.IsPositional {
+					key = arg.Description
+				}
+				overrides[key] = uniqueID
 			}
 		}
 		// Make CA issue CN unique per protocol+run to avoid "certificate
@@ -636,7 +679,6 @@ func pendingCapture(cmd CommandDefinition, captured map[string]string) (string, 
 	}
 	return "", false
 }
-
 
 // runPrepare runs cmd's Prepare step, if any, and stores the values it
 // returns in captured. It reports false with the failure on an error or on
@@ -730,7 +772,7 @@ func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
 	names := map[string]string{
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
-	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin"} {
+	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {
 		names[base] = fmt.Sprintf("%s-%s-%d", base, protocol, runID)
 	}
 	return names

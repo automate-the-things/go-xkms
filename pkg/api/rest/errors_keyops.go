@@ -52,6 +52,7 @@ var keyOpSentinelStatus = []struct {
 	{xkms.ErrInvalidSealedData, http.StatusBadRequest},
 	{xkms.ErrNilData, http.StatusBadRequest},
 	{xkms.ErrOperationNotSupported, http.StatusNotImplemented},
+	{xkms.ErrKeyStoreChanged, http.StatusPreconditionFailed},
 	{xkms.ErrExportKeyMaterialFailed, http.StatusPreconditionFailed},
 	{xkms.ErrBackendNotFound, http.StatusNotFound},
 	{xkms.ErrKeyNotFound, http.StatusNotFound},

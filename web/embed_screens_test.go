@@ -31,7 +31,7 @@ func TestEmbeddedConsoleServesSignInScreens(t *testing.T) {
 	js := embeddedJS(t, assets)
 	for _, want := range []string{"Sign in to xKMS Console", "Checking sign-in options"} {
 		if !strings.Contains(js, want) {
-			t.Errorf("embedded bundle lacks %q: refresh web/dist with make build-web", want)
+			t.Errorf("embedded bundle lacks %q: refresh web/dist from "+ConsoleRepository, want)
 		}
 	}
 	for _, old := range []string{"Authenticate with passkey", "No passkey yet? Enroll one"} {

@@ -84,7 +84,7 @@ func (f *fixture) storedBindingRecord(tenant string, key *types.KeyAttributes) [
 func TestService_ReconcileFinishesAnInterruptedBindingRefresh(t *testing.T) {
 	changes := map[string]func(f *fixture) error{
 		"update": func(f *fixture) error {
-			_, err := f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+			_, err := f.svc.recapturePolicy(f.ctx, "acme", "boot")
 			return err
 		},
 		"rotate": func(f *fixture) error {

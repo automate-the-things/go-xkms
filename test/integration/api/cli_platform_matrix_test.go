@@ -77,9 +77,12 @@ func runWorkflowCell(t *testing.T, runner *commands.TestRunner, protocol command
 				t.Skipf("(%s, %s): %s", family, protocol, reason)
 			}
 			result := runner.RunCommandTest(t, protocol, cmd, overrides)
+			if reason, skip := commands.WorkflowSkipReason(cmd, result); skip {
+				t.Skipf("(%s, %s): %s", family, protocol, reason)
+			}
 			if !result.Passed {
 				t.Fatalf("%s on %s: %s\nstdout: %s\nstderr: %s",
-					cmd.Name, protocol, result.Message, result.Stdout, result.Stderr)
+					cmd.Name, protocol, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
 			}
 			if check != nil {
 				check(t, result)
@@ -141,6 +144,10 @@ func TestCLIClusterMatrix(t *testing.T) {
 			step := func(t *testing.T, cmd commands.CommandDefinition) (map[string]string, string) {
 				switch cmd.Name {
 				case "cluster-add", "cluster-remove":
+					if members < 0 {
+						// cluster status skipped: the node has no shard.
+						return nil, commands.ReasonFixtureNoShard
+					}
 					if members < 2 {
 						return nil, fmt.Sprintf("%s (members=%d)", oneNodeReason, members)
 					}
@@ -150,6 +157,9 @@ func TestCLIClusterMatrix(t *testing.T) {
 					}
 					return map[string]string{"replica-id": id, "raft-address": addr}, ""
 				case "rebalance-execute":
+					if members < 0 {
+						return nil, commands.ReasonFixtureNoShard
+					}
 					if members < 2 {
 						return nil, fmt.Sprintf("%s (members=%d)", oneNodeReason, members)
 					}
@@ -165,7 +175,7 @@ func TestCLIClusterMatrix(t *testing.T) {
 				}
 				m := clusterMembers.FindStringSubmatch(res.Stdout)
 				if m == nil {
-					t.Fatalf("cluster status printed no member count: %s", res.Stdout)
+					t.Fatalf("cluster status printed no member count: %s", commands.RedactOutput(res.Stdout))
 				}
 				members, _ = strconv.Atoi(m[1])
 			}
@@ -198,6 +208,19 @@ func TestCLIAuthMatrix(t *testing.T) {
 			cred := fmt.Sprintf("%016x01", base)
 			rotated := fmt.Sprintf("%016x02", base)
 			factorID := ""
+			removed := false
+			// A step that fails between add and remove leaves the factor
+			// bound: remove whatever factor the run holds last.
+			t.Cleanup(func() {
+				if factorID == "" || removed {
+					return
+				}
+				remove := authCommand(t, "auth-factor-remove")
+				if _, stderr, err := runner.ExecuteCommandWithProtocol(t, protocol, remove,
+					map[string]string{"Factor ID": factorID}); err != nil {
+					t.Errorf("cleanup: remove factor %s: %v: %s", factorID, err, commands.RedactOutput(stderr))
+				}
+			})
 
 			step := func(t *testing.T, cmd commands.CommandDefinition) (map[string]string, string) {
 				switch cmd.Name {
@@ -219,29 +242,43 @@ func TestCLIAuthMatrix(t *testing.T) {
 				case "auth-factor-add", "auth-factor-rotate":
 					m := authFactorID.FindStringSubmatch(res.Stdout)
 					if m == nil {
-						t.Fatalf("%s printed no factor ID: %s", res.Command.Name, res.Stdout)
+						t.Fatalf("%s printed no factor ID: %s", res.Command.Name, commands.RedactOutput(res.Stdout))
 					}
 					if m[1] == factorID {
 						t.Fatalf("%s kept factor ID %s", res.Command.Name, factorID)
 					}
 					factorID = m[1]
+				case "auth-factor-remove":
+					removed = true
 				case "auth-factor-list", "auth-factor-relabel":
 					if !strings.Contains(res.Stdout, factorID) {
-						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, res.Stdout)
+						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, commands.RedactOutput(res.Stdout))
 					}
 				case "auth-login":
 					m := authFactorID.FindStringSubmatch(res.Stdout)
 					if m == nil || m[1] != factorID {
-						t.Fatalf("auth login did not log in with factor %s: %s", factorID, res.Stdout)
+						t.Fatalf("auth login did not log in with factor %s: %s", factorID, commands.RedactOutput(res.Stdout))
 					}
 					if !strings.Contains(res.Stdout, "User ID:   "+user) {
-						t.Fatalf("auth login reports another user than %s: %s", user, res.Stdout)
+						t.Fatalf("auth login reports another user than %s: %s", user, commands.RedactOutput(res.Stdout))
 					}
 				}
 			}
 			runWorkflowCell(t, runner, protocol, commands.CategoryAuth, step, check)
 		})
 	}
+}
+
+// authCommand returns the auth family definition named name.
+func authCommand(t *testing.T, name string) commands.CommandDefinition {
+	t.Helper()
+	for _, cmd := range commands.CommandsByCategory(commands.CategoryAuth) {
+		if cmd.Name == name {
+			return cmd
+		}
+	}
+	t.Fatalf("no auth command %s", name)
+	return commands.CommandDefinition{}
 }
 
 // TestCLIBootstrapMatrix runs bootstrap show-keys on every transport and

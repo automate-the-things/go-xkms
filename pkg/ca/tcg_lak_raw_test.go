@@ -37,7 +37,7 @@ import (
 // adapter's iakCertDER input.
 func issueInternalTestIAK(t *testing.T, ca *CA, iakKey *ecdsa.PrivateKey) []byte {
 	t.Helper()
-	cert, err := ca.IssueAKCertificate(context.Background(), &CertificateRequest{
+	cert, err := ca.issueAKCertificate(context.Background(), &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "iak-raw-fixture"},
 	}, iakKey.Public())

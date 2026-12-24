@@ -116,8 +116,8 @@ sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 | Certificates | `FetchCertificate` (`:990`), `RevokeCertificate` (`:977`) |
 | Lifecycle | `Close` (`:1028`) |
 
-Device and cross-sign flows: `EnrollDevice` (`enrollment.go:178`),
-`RequestEndorsementKeyCertificate` (`:550`), `DeviceAttest` (`:862`);
+Device and cross-sign flows: `EnrollDevice` (`enrollment.go:193`),
+`RequestEndorsementKeyCertificate` (`:565`), `DeviceAttest` (`:896`);
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
 (`cross_sign.go:135,197,424`).
 
@@ -134,9 +134,29 @@ directory (`pkg/acme/server/handlers/directory.go:48`) and serves
 identical 404 when the serial is unknown or the stored certificate's AKI
 differs. An issued certificate's window spans two thirds to five sixths of
 its validity; a revoked certificate's window is already open; every answer
-carries `Retry-After: 21600`. `CreateOrderWithReplaces` (`:195`)
-does **not** send the `replaces` field: it logs a warning and opens an
-ordinary order (`:260-287`).
+carries `Retry-After: 21600`.
+
+The server accepts the RFC 9773 §5 `replaces` member on newOrder
+(`NewOrderRequest.Replaces`, `checkReplaces` at
+`pkg/acme/server/handlers/replaces.go:75`). The named certificate must be one
+this account was issued: the serial's stored certificate must carry the
+identifier's AKI, and one of the account's own valid orders must hold that
+certificate's URL. An unknown certificate and another account's certificate
+both get the same 400 `malformed` detail. The new order must share at least
+one identifier with the predecessor order (DNS compared case-insensitively),
+or newOrder answers 400 `malformed`. The order stores the canonical
+identifier in `ACMEOrder.Replaces` and echoes it as `replaces`. A
+certificate counts as replaced once an order naming it is processing or
+valid. Nothing is written to the certificate row, so no lost update can occur
+there. newOrder then answers 409 `alreadyReplaced` (RFC 9773 §7.4). Finalize
+moves an order to processing through `moveToProcessing` (`:152`), which
+re-checks under `RestService.replacesMu`. Of two ready orders replacing one
+certificate, only the first to finalize proceeds; the other gets 409 and
+stays ready. The mutex orders finalizes on one node only; two nodes
+finalizing replacements of one certificate at the same instant can both
+proceed. The client's `CreateOrderWithReplaces` (`:195`) does **not** send
+the `replaces` field yet: it logs a warning and opens an ordinary order
+(`:260-287`).
 
 Without ARI, the local helpers decide renewal: `ShouldRenewAt(cert, threshold)`
 (`:543`) returns `NotAfter − validity × threshold`, where `threshold` is the
@@ -390,7 +410,8 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:97-174`) is
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Admin holds all but
-  `roles:create`/`roles:update`/`roles:delete`; Operator and Auditor each hold
+  `roles:delete` (go-qrdb v0.58.5 places `roles:create`/`roles:update` on
+  Admin, capped by its rule that a grantor grants only what it holds); Operator and Auditor each hold
   a subset of the read/list permissions (qrdb's placement, not restated by
   xkms). `cmd/xkmsd/admin_authz_test.go` walks the published router
   and pins all three properties against a first-boot-seeded node.
@@ -916,8 +937,9 @@ enabled and no anchor (`config.ErrACMEDeviceAttestNoAnchors`,
 
 ## DICE device registry
 
-A DICE alias certificate is signed by the key it carries, so on its own it
-vouches only for itself: any host can mint one for a key it generated and name
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so on its own it vouches only
+for itself: any host can mint one for a key it generated and name
 any device's UEID. What says which key belongs to a device is the device's
 **provisioning record**, written when the device is provisioned, outside any
 field host (`pkg/acme/challenges/device-attest-01/registry.go`).
@@ -965,16 +987,24 @@ its record selects. Nothing else the leaf says is believed until then.
 
 | Path | Record | The leaf is anchored when | Attested SPKI |
 |---|---|---|---|
-| raw key | `DeviceIDKey` | its SubjectPublicKeyInfo is byte-equal to the provisioned key (`ErrAttestedKeyMismatch`) **and** its ECDSA-SHA256 signature verifies under that key (`ErrAliasSignatureInvalid`) | the provisioned key |
-| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the DeviceID certificate's key |
+| raw key | `DeviceIDKey` | its ECDSA-SHA256 signature verifies under the provisioned key, and it carries either that key (a self-signed alias; another signer is `ErrAliasSignatureInvalid`) or another ECDSA P-256 key, the alias key the DeviceID key certified (the two-tier chain `CN=DeviceID` over `CN=Alias`, #2673; a signature that does not verify is `ErrAttestedKeyMismatch`) | the leaf's key: the provisioned key, or the alias key |
+| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the leaf's key, the alias key |
 
-On the raw-key path neither check is enough alone: a leaf can copy the
+On the raw-key path the signature is the anchor: a leaf can copy the
 registered key and forge its measurements, and `dice.Verify` does not check a
-leaf's signature when it is given no roots. On the endorsement path an empty
-`dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls back to
-the raw-key path. Because the attested SPKI there is the DeviceID certificate's
-key, finalization accepts only a CSR for that key, and the alias must carry it
-too.
+leaf's signature when it is given no roots. The two-tier chain needs no
+DeviceID certificate in the record, and the evidence carries only the alias:
+the DeviceID certificate above it is not sent and not read, since the
+provisioned key is what vouches for the alias key (`rawKeyAnchor`,
+`registry.go`). The record still needs its `ApplicationReference` on every
+path: the challenge passes without one, but finalization refuses the
+possession request (`RegisteredApplicationReference`,
+`ErrPossessionApplicationEvidenceMismatch`, `badCSR`). On the endorsement path
+an empty `dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls
+back to the raw-key path. On both paths the attested SPKI is the alias leaf's
+key, so finalization accepts only a CSR for that key: a CSR for the DeviceID
+key under a two-tier alias is refused (`ErrPossessionKeyMismatch`,
+`TestFinalizeRawKeyTwoTierAlias`).
 
 Only after anchoring does `dice.Verify` check the claims: the `eat_nonce`
 (`DICENonce(keyAuthorization)`), a required `Ueid`, and the configured
@@ -991,7 +1021,7 @@ answered as `incorrectResponse`.
 | the leaf carries no readable UEID | the identity error |
 | the resolver returns an error, including no record | the resolver's error (`ErrDeviceNotProvisioned` for no record) |
 | the record is malformed | `ErrProvisioningRecordInvalid` |
-| raw key: another key, or a signature that does not verify | `ErrAttestedKeyMismatch`, `ErrAliasSignatureInvalid` |
+| raw key: another key the provisioned key did not sign, or a key other than ECDSA P-256; the provisioned key signed by another | `ErrAttestedKeyMismatch`, `ErrAliasSignatureInvalid` |
 | endorsement: no `dice_roots`, another UEID, or no chain to the roots | `ErrNoTrustAnchors`, `ErrDeviceEndorsementInvalid` |
 | at finalization: the record is gone, or its key is no longer `AttestedSPKI` | the resolver's error, `ErrAttestedKeyMismatch` |
 
@@ -1640,7 +1670,7 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 
 | Type | Fields that matter |
 |---|---|
-| `Tenant` | `ID`, `Name`, `Status` (internal `deleted` marker only: a caller cannot set a status or filter by one; `UpdateTenantStatus` and a `ListTenants` status filter return `*UnsupportedFieldError{Field: "status"}` (`errors.Is` `ErrTenantStatusUnsupported`), answered REST 400 `urn:trusted-ca:error:tenant-status-unsupported`, gRPC InvalidArgument and admin GUI API 400 `TENANT_STATUS_UNSUPPORTED`; the REST, gRPC, MCP and QUIC client adapters return the same error without sending a request, until go-qrdb carries a tenant status), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
+| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets, filters on and reads from the admin service (`GetTenant`, `ListTenants`, `UpdateTenant`) is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`, and passes the tenant list's `status` query as the filter), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
 | `TenantRootCA` (`:67-95`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
 | `TenantIntermediateCA` (`:100-145`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
 | `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |
@@ -1791,6 +1821,8 @@ The mapping an implementer needs:
 | request body over `MaxRequestBodySize` (256 KiB) | `malformed` | 413 |
 | more than 100 identifiers in one new-order | `malformed` | 400 |
 | order not ready to finalize | `orderNotReady` | 403 |
+| newOrder `replaces` malformed, unknown, another account's, or sharing no identifier | `malformed` | 400 |
+| certificate named by `replaces` already replaced (another order processing or valid), at newOrder or finalize | `alreadyReplaced` | 409 |
 | CSR does not match the order (`dns`/`ip` orders) | `badCSR` | 400 |
 | permanent-identifier CSR missing/malformed/extra otherName | `badCSR` | 400 |
 | permanent-identifier or DNS/IP SAN not authorized by the order (`ErrCSRIdentifierMismatch`) | `badCSR` | 400 |

@@ -197,45 +197,22 @@ func (b *Backend) DeriveKeyECDH(
 		return nil, &errs.Wrapped{Msg: "failed to parse peer public key", Err: err}
 	}
 
-	// Resolve the slot through the backend's one label-aware resolver rather
-	// than assuming the token is first in the module's enumeration.
-	slot, err := b.resolveSlot()
-	if err != nil {
-		return nil, err
-	}
-
-	// Open session
-	session, err := b.p11ctx.OpenSession(slot, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to open session", Err: err}
-	}
-	defer func() {
-		if closeErr := b.p11ctx.CloseSession(session); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
-
-	// Login if required
-	if b.config.PIN != nil {
-		userPIN, err := b.userPIN()
+	// The derivation runs on a session of the backend's pool, the token
+	// KeyCustody and DeleteKey use too: a pool injected by SetSessionPool
+	// on another slot than the configured one cannot make the custody check
+	// or the deletion judge one token's key while the ECDH uses another's
+	// under the same CKA_ID.
+	var sharedSecret []byte
+	err = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		privKeyHandle, err := b.findPrivateKeyHandle(session, privateKeyAttrs)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if err := b.p11ctx.Login(session, pkcs11.CKU_USER, userPIN); err != nil {
-			if !isCKR(err, pkcs11.CKR_USER_ALREADY_LOGGED_IN) {
-				return nil, &errs.Wrapped{Msg: "failed to login", Err: err}
-			}
-		}
-	}
-
-	// Find the private key
-	privKeyHandle, err := b.findPrivateKeyHandle(session, privateKeyAttrs)
-	if err != nil {
-		return nil, err
-	}
-
-	// Perform ECDH derivation on the HSM using CKD_NULL to get raw shared secret
-	sharedSecret, err := b.deriveECDH(session, privKeyHandle, peerPoint, curve)
+		// Perform ECDH derivation on the HSM using CKD_NULL to get the raw
+		// shared secret.
+		sharedSecret, err = b.deriveECDH(session, privKeyHandle, peerPoint, curve)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
