@@ -302,9 +302,10 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 
 // NewReleaser returns a Releaser judging formats by registry, consuming
 // nonces from nonces, counting each release through records and recording
-// every decision to audit. The allowed
-// sets default to the contract's defaults for the key release wrap and the
-// evidence binding digest.
+// every decision to audit. Every format registered with a verifier in
+// registry must be a release target. The allowed sets default to the
+// contract's defaults for the key release wrap and the evidence binding
+// digest.
 func NewReleaser(registry *format.Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
@@ -681,11 +682,14 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	return d, nil
 }
 
-// releaseFormatClass returns the platform class of name when a key may be
-// released to evidence in that format: it is registered with a verifier. The
-// class alone does not say so, since a measurement log format is registered
-// under the class of the registers it replays to (xkms-launch-log under
-// "tpm") and has no verifier: a log never stands in for evidence.
+// releaseFormatClass returns the platform class of name when the Releaser's
+// registry holds that format as evidence of a release target: an entry with a
+// verifier. NewReleaser's caller registers evidence formats of release
+// targets only, so a format of any other class (dice, of trustzone) is not in
+// that registry and is refused, whatever verifies it elsewhere. The class
+// alone does not say so, since a measurement log format is registered under
+// the class of the registers it replays to (xkms-launch-log under "tpm") and
+// has no verifier: a log never stands in for evidence.
 func releaseFormatClass(registry *format.Registry, name EvidenceFormat) (string, bool) {
 	entry, err := registry.Lookup(name)
 	if err != nil || entry.Verifier == nil {
