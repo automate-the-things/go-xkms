@@ -8,7 +8,7 @@
 #   ci-registry.sh use toolchain|it <ref>  prints <FAMILY>_IMAGE= and <FAMILY>_HOLD= for $GITHUB_ENV
 #   ci-registry.sh release <hold>...       removes the holds
 #   ci-registry.sh retain toolchain|it     push to main: removes all but the newest two local generations
-#   ci-registry.sh handoff publish|use|find  the integration-images job's per-run handoff (below)
+#   ci-registry.sh handoff publish|use|find|release  the integration-images job's per-run handoff (below)
 #   ci-registry.sh cache-login             logs in for the integration-images layer cache, prints its repository
 #   ci-registry.sh cache-save <image:tag>...  push to main, after check-run-images: saves the layer cache
 #   ci-registry.sh cache-handoff           prints the handoff repository whose queue cache tags builds read
@@ -983,7 +983,7 @@ content_main_tag() {
   printf '%s-%s-main\n' "${family#go-xkms-ci-}" "${1##*:}"
 }
 
-# handoff publish <image:tag>... | handoff use <image=ref>...
+# handoff publish <image:tag>... | handoff use <image=ref>... | handoff release
 #
 # #2525: the integration-images job builds the integration images once per
 # run and hands them to the integration shards, which run on other pool
@@ -997,6 +997,8 @@ content_main_tag() {
 # images of the shard's suites), only the images it names. The handoff's
 # INTEGRATION_SERVER_ALIASES are checked against the local go-xkms-server
 # image ID and receive that image's published digest without another push.
+# release, the last step of a job that ran use, takes the shared names of the
+# images use took off this host again (#3838, handoff_release).
 #
 # The images built from their own inputs alone, never the source tree (the
 # devcontainer image go-xkms-dev, from the toolchain inputs; go-xkms-softhsm
@@ -1068,14 +1070,16 @@ handoff_push() {
 #
 # A digest this host already holds is not pulled again: the image is looked
 # up by its digest reference, never by a tag, so only the exact content
-# counts. A miss pulls. The image keeps a host tag, <prefix>handoff:<digest
-# hex>, so it outlives this job's tag (which the shard's teardown removes)
-# and the next shard of any run on this host that is handed the same digest
-# finds it; scripts/reap-stale-ci-stacks.sh removes it once no job has
-# tagged it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags are one step: the
-# reaper can remove the image between them, so a failed tag tries again.
-# Every job tags its own <image>:<job tag>, so concurrent runs never share a
-# name the suites start.
+# counts. A miss pulls. The image also gets a host tag, <prefix>handoff:
+# <digest hex>. This job's handoff release removes it with the digest
+# reference (#3838); after a job killed before that step it is the name
+# scripts/reap-stale-ci-stacks.sh finds the image by, and removes it with,
+# once no job has tagged it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags
+# are one step: the reaper, or the release of another job on this host that
+# took the same digest, can remove the digest reference between them, so
+# when either tag fails the look-up starts over and pulls. Every job tags
+# its own <image>:<job tag>, so concurrent runs never share a name the
+# suites start, and no other job's release removes the image under them.
 handoff_take() {
   local image=$1 ref=$2 keep try how start ct
   keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
@@ -1103,12 +1107,90 @@ handoff_take() {
   fi
 }
 
+# handoff_record prints the path of the file that lists the digest references
+# the job of tag $1 took, one per line: handoff use writes it, handoff release
+# reads it. It is under the runner's per-job RUNNER_TEMP (a local run: the
+# temporary directory), and the job tag in its name keeps two jobs apart where
+# a host gives both the same directory.
+handoff_record() {
+  [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "XKMS_IMAGE_TAG '$1' is not an image tag"
+  printf '%s/%shandoff-%s.refs\n' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" "${CI_STACK_PREFIX:-go-xkms-ci-}" "$1"
+}
+
+# handoff_note adds digest reference $2 to record $1. handoff use calls it in
+# its own shell before it starts the take, so the parallel takes write nothing
+# and a job that dies in a pull has its reference on record. A record that
+# cannot be written costs the release, never the job: the reaper removes the
+# image by its age.
+handoff_note() {
+  if [ -L "$1" ] || ! { printf '%s\n' "$2" >>"$1"; } 2>/dev/null; then
+    warn "handoff use: cannot record $2; this job's release leaves it to the reaper"
+  fi
+}
+
+# handoff_release removes from this host, for each digest reference the job of
+# tag $1 recorded, the two names jobs share: the digest reference and the host
+# tag (#3838). The job's own <image>:<job tag> went with its teardown, so the
+# image goes with its last name, unless a content tag or another job still
+# names it: a removal by name, never forced, only untags such an image.
+#
+# The host tag goes last: whatever stops the release before it leaves the
+# reaper its handle. A name already gone is done. An image in use, or any
+# other refusal, is a warning. One removal gets CI_IMAGE_TIMEOUT seconds, 60 at
+# most; when the daemon does not answer in that time the rest is the reaper's.
+handoff_release() {
+  local record line ref name out rc limit n=0 done_refs=0
+  local -a lines=()
+  local -A seen=()
+  record=$(handoff_record "$1")
+  if [ ! -e "$record" ] && [ ! -L "$record" ]; then
+    echo "==> handoff release: this job took no handed-over image" >&2
+    return 0
+  fi
+  if [ -L "$record" ] || [ ! -f "$record" ] || [ ! -O "$record" ]; then
+    warn "handoff release: this job's record is not a file of its own; its images are left to the reaper"
+    return 0
+  fi
+  limit=$(lan_timeout)
+  [ "$limit" -le 60 ] || limit=60
+  mapfile -t lines <"$record"
+  for line in "${lines[@]}"; do
+    n=$((n + 1))
+    if ! (check_ref "$line") 2>/dev/null; then
+      warn "handoff release: line $n of this job's record is not a digest reference; skipped"
+      continue
+    fi
+    ref=$line
+    [ -z "${seen[$ref]:-}" ] || continue
+    seen[$ref]=1
+    for name in "$ref" "${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}"; do
+      rc=0
+      out=$(timeout -k 5 "$limit" docker rmi "$name" 2>&1) || rc=$?
+      case $rc in
+        0) continue ;;
+        124 | 137)
+          warn "handoff release: the removal of $name did not answer within $limit s; the rest is left to the reaper"
+          rm -f -- "$record"
+          return 0
+          ;;
+      esac
+      case $out in
+        *[Nn]"o such image"* | *"reference does not exist"*) ;;
+        *) warn "handoff release: cannot remove $name: ${out//$'\n'/ }" ;;
+      esac
+    done
+    done_refs=$((done_refs + 1))
+  done
+  rm -f -- "$record"
+  echo "==> handoff release: released $done_refs handed-over image(s)" >&2
+}
+
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>"
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash> | handoff release"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
   local keep how start ct tree="" key name
   local scheme reply rc user token
-  local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k rc
+  local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results record i=0 k rc
   local pull_jobs=${CI_REGISTRY_PULL_JOBS:-8} names=${INTEGRATION_IMAGE_NAMES:-} wanted=${INTEGRATION_PULL_IMAGES:-}
   local server_aliases=${INTEGRATION_SERVER_ALIASES:-} server="" server_id alias alias_ref alias_id server_index=""
   local -a pids=() handed=() aliases=()
@@ -1266,6 +1348,7 @@ handoff() {
       tag=${XKMS_IMAGE_TAG:-}
       [ -n "$tag" ] || die "handoff use needs XKMS_IMAGE_TAG, the tag this job's suites start"
       [[ $pull_jobs =~ ^[1-9][0-9]*$ ]] || die "CI_REGISTRY_PULL_JOBS is not a positive number"
+      record=$(handoff_record "$tag")
       host=$(registry_host)
       private_config
       read_login "$host"
@@ -1307,6 +1390,7 @@ handoff() {
         while [ "$(jobs -rp | wc -l)" -ge "$pull_jobs" ]; do
           wait -n || true
         done
+        handoff_note "$record" "$ref"
         handoff_take "$image" "$ref" >"$results/$i" 2>&1 &
         pids[i]=$!
       done
@@ -1318,7 +1402,12 @@ handoff() {
       [ "$rc" -eq 0 ] || exit 1
       echo "==> handoff use: $i of $# handed-over images in $((SECONDS - start)) s" >&2
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>" ;;
+    release)
+      [ $# -eq 0 ] || die "usage: handoff release (it takes no argument: it reads this job's record)"
+      [ -n "${XKMS_IMAGE_TAG:-}" ] || die "handoff release needs XKMS_IMAGE_TAG, the tag handoff use ran with"
+      handoff_release "$XKMS_IMAGE_TAG"
+      ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash> | handoff release" ;;
   esac
 }
 

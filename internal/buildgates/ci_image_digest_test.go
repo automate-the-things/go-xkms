@@ -837,8 +837,9 @@ func TestCIImageDigest_RegistryScriptCanFail(t *testing.T) {
 // handoffUse runs `ci-registry.sh handoff use <image>=<ref>` against a stub
 // docker that logs each call to calls.log and answers `docker image inspect`
 // (the look-up by digest) with inspectRC: 0 when the host holds the digest.
-// It returns the logged calls, the script's output and its error.
-func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, string, error) {
+// It returns the logged calls, the script's output, the same job's `handoff
+// release` (its calls, output and error) and the error of the use.
+func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, string, func() ([]string, string, error), error) {
 	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls.log")
@@ -846,27 +847,39 @@ func handoffUse(t *testing.T, image, ref string, inspectRC int) ([]string, strin
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755); err != nil { // #nosec G306 -- the test's own stub must run
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", registryScript, "handoff", "use", image+"="+ref) // #nosec G204 -- the repository's own script
-	cmd.Env = []string{
-		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + dir,
-		"GITHUB_SERVER_URL=https://github.com",
-		"XKMS_IMAGE_TAG=go-xkms-77",
+	run := func(args ...string) ([]string, string, error) {
+		cmd := exec.Command("bash", append([]string{registryScript, "handoff"}, args...)...) // #nosec G204 -- the repository's own script
+		cmd.Env = []string{
+			"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME=" + dir,
+			"RUNNER_TEMP=" + dir,
+			"GITHUB_SERVER_URL=https://github.com",
+			"XKMS_IMAGE_TAG=go-xkms-77",
+		}
+		out, err := cmd.CombinedOutput()
+		data, rerr := os.ReadFile(calls)
+		if rerr != nil && !os.IsNotExist(rerr) {
+			t.Fatal(rerr)
+		}
+		return strings.Split(strings.TrimSpace(string(data)), "\n"), string(out), err
 	}
-	out, err := cmd.CombinedOutput()
-	data, rerr := os.ReadFile(calls)
-	if rerr != nil && !os.IsNotExist(rerr) {
-		t.Fatal(rerr)
+	used, out, err := run("use", image+"="+ref)
+	release := func() ([]string, string, error) {
+		if err := os.Remove(calls); err != nil {
+			t.Fatal(err)
+		}
+		return run("release")
 	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n"), string(out), err
+	return used, out, release, err
 }
 
 // TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost: `handoff use` looks
 // each image up by its digest reference, pulls it only when the host does not
 // hold that digest, tags it for the job's suites and with the host tag
 // go-xkms-ci-handoff:<digest hex>, and never untags the digest reference: the
-// next shard on the host that is handed the same digest pulls nothing, and
-// scripts/reap-stale-ci-stacks.sh reclaims the image by age.
+// job's suites run on it. The same job's `handoff release` (#3838) removes
+// the digest reference and the host tag, and nothing else; the host tag is
+// what scripts/reap-stale-ci-stacks.sh finds after a job that never got there.
 func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
 	hex := strings.Repeat("ab", 32)
 	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + hex
@@ -883,7 +896,7 @@ func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
 		{"present digest", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, out, err := handoffUse(t, "go-xkms-it", ref, tc.inspectRC)
+			calls, out, release, err := handoffUse(t, "go-xkms-it", ref, tc.inspectRC)
 			if err != nil {
 				t.Fatalf("handoff use: %v\n%s", err, out)
 			}
@@ -900,6 +913,13 @@ func TestCIImageDigest_HandoffUseKeepsTheImageOnTheHost(t *testing.T) {
 				if strings.HasPrefix(c, "rmi ") {
 					t.Errorf("handoff use removes a reference: %q", c)
 				}
+			}
+			calls, out, err = release()
+			if err != nil {
+				t.Fatalf("handoff release: %v\n%s", err, out)
+			}
+			if want := []string{"rmi " + ref, "rmi go-xkms-ci-handoff:" + hex}; !slices.Equal(calls, want) {
+				t.Errorf("handoff release ran %q, want %q", calls, want)
 			}
 		})
 	}
