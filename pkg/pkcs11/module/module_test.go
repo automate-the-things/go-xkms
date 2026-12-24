@@ -423,6 +423,7 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 	})
 }
 
+// TestFinalize tests module finalization.
 func TestFinalize(t *testing.T) {
 	t.Run("finalizes successfully", func(t *testing.T) {
 		m := initializeTestModule(t)
