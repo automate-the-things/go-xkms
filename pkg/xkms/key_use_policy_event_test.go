@@ -195,6 +195,72 @@ func TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial(t *testing.T) {
 }
 
 // keyUsageOf is the stored usage of keyID, zero when nothing is recorded.
+// TestKeyUseAudit_FailedVerificationNamesTheVersionsTried pins that the event
+// of a signature no version verifies names the versions tried, not one the
+// crypto policy refused, whose key never checked the signature.
+func TestKeyUseAudit_FailedVerificationNamesTheVersionsTried(t *testing.T) {
+	ctx := context.Background()
+	e := newAdmissionPolicyEnforcer(t)
+	genKey(t, e.svc, "", "multi", "ecdsa", 0)
+	genKey(t, e.svc, "", "rsa", "rsa", 2048)
+	require.Equal(t, uint32(2), rotate(t, e.svc, "", "multi"))
+	sig := sign(t, e.svc, "multi", []byte("signed"))
+	k, err := e.svc.resolveKeyIn(ctx, "software", "multi")
+	require.NoError(t, err)
+	v1, err := k.attrsOf(1)
+	require.NoError(t, err)
+	rsaKey, err := e.svc.resolveKeyIn(ctx, "software", "rsa")
+	require.NoError(t, err)
+	// Version 1 holds an RSA key, which the policy refuses.
+	e.svc.backends["software"] = versionSwapBackend{Backend: e.svc.backends["software"], cn: v1.attrs.CN, other: rsaKey.representative()}
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	rec := &audittest.Recorder{}
+	e.svc.SetKeyUseAuditLogger(rec)
+
+	resp, err := verify(e.svc, "multi", []byte("another message"), sig.Signature, 0)
+	require.NoError(t, err)
+	require.False(t, resp.Valid)
+
+	events := keyUseEvents(rec, "multi")
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, "2", events[0].Details["version"])
+}
+
+// TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial pins that a
+// verification the crypto policy stops allowing between the first check and
+// the use's decision is one policy_denied event and charges no use, whether
+// the call names its version or tries each.
+func TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial(t *testing.T) {
+	for name, tc := range map[string]struct {
+		requested uint32
+		recorded  string
+	}{
+		"every version tried": {recorded: "2,1"},
+		"a named version":     {requested: 1, recorded: "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAdmissionPolicyEnforcer(t)
+			genKey(t, e.svc, "", "multi", "ecdsa", 0)
+			sig := sign(t, e.svc, "multi", []byte("d"))
+			rotate(t, e.svc, "", "multi")
+			rec := &audittest.Recorder{}
+			e.svc.SetKeyUseAuditLogger(rec)
+			usage := keyUsageOf(t, e.svc, "multi")
+			e.svc.beforeKeyGate = func(*versionedKey) {
+				e.svc.beforeKeyGate = nil
+				e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+			}
+
+			_, err := verify(e.svc, "multi", []byte("d"), sig.Signature, tc.requested)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+			requireOnePolicyDenial(t, rec, "multi", tc.recorded)
+			assert.Equal(t, usage, keyUsageOf(t, e.svc, "multi"), "a refused use charges nothing")
+		})
+	}
+}
+
 func keyUsageOf(t *testing.T, svc *XKMSService, keyID string) keypolicy.Usage {
 	t.Helper()
 	store, err := svc.requirePolicyStore()
