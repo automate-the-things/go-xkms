@@ -36,7 +36,7 @@ var errTPMPolicyUnclassified = errors.New("test: unclassified")
 // newTPMPolicyGRPC returns a Service over an XKMSService whose TPM policy
 // service has no TPM, and that policy service. The TPM-backed RPCs are
 // exercised end to end over the simulator in pkg/server.
-func newTPMPolicyGRPC(t *testing.T, opts ...tpmpolicytest.Option) (*Service, *tpmpolicy.Service) {
+func newTPMPolicyGRPC(t *testing.T, opts ...func(*tpmpolicy.Config)) (*Service, *tpmpolicy.Service) {
 	t.Helper()
 	policies, _ := tpmpolicytest.NewOffline(t, opts...)
 	svc := &xkms.XKMSService{}

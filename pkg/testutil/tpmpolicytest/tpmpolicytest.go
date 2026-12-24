@@ -40,15 +40,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// Option adjusts the configuration NewOffline builds its service from.
-type Option func(*tpmpolicy.Config)
-
-// WithReferenceSigner returns an option that configures a reference-value
-// signer (a fresh P-256 key), and a CoRIM signed with that key: a signed branch
-// update sending it passes the service's signer check and reaches the tenant's
-// scope, as it does on a server configured with one. The CoRIM is checked with
-// refvalue.VerifySigned under the options the service is configured with.
-func WithReferenceSigner(t *testing.T) (Option, []byte) {
+// WithReferenceSigner returns a function for NewOffline that configures a
+// reference-value signer (a fresh P-256 key), and a CoRIM signed with that key:
+// a signed branch update sending it passes the service's signer check and
+// reaches the tenant's scope, as it does on a server configured with one. The
+// CoRIM is checked with refvalue.VerifySigned under the options the service is
+// configured with.
+func WithReferenceSigner(t *testing.T) (func(*tpmpolicy.Config), []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -100,7 +98,7 @@ func signedCoRIM(t *testing.T, key *ecdsa.PrivateKey) []byte {
 // mapping above the service without a TPM; the service's TPM behaviour is
 // tested over the simulator. The service is closed when the test ends.
 // Each opt adjusts the service's configuration before it is built.
-func NewOffline(t *testing.T, opts ...Option) (*tpmpolicy.Service, *tpmpolicy.Registry) {
+func NewOffline(t *testing.T, opts ...func(*tpmpolicy.Config)) (*tpmpolicy.Service, *tpmpolicy.Registry) {
 	t.Helper()
 	registry, err := tpmpolicy.NewRegistry(testutil.NewMemoryDAOFactory(), 0)
 	require.NoError(t, err)

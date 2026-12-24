@@ -31,7 +31,7 @@ import (
 
 // newTPMPolicyMCP returns a Server whose XKMSService has a TPM policy service
 // without a TPM, and that policy service.
-func newTPMPolicyMCP(t *testing.T, opts ...tpmpolicytest.Option) (*Server, *tpmpolicy.Service) {
+func newTPMPolicyMCP(t *testing.T, opts ...func(*tpmpolicy.Config)) (*Server, *tpmpolicy.Service) {
 	t.Helper()
 	server := createTestServer(t)
 	policies, _ := tpmpolicytest.NewOffline(t, opts...)

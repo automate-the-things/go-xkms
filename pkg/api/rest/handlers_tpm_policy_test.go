@@ -45,7 +45,7 @@ type tpmPolicyRESTFixture struct {
 	svc      *xkms.XKMSService
 }
 
-func newTPMPolicyRESTFixture(t *testing.T, opts ...tpmpolicytest.Option) *tpmPolicyRESTFixture {
+func newTPMPolicyRESTFixture(t *testing.T, opts ...func(*tpmpolicy.Config)) *tpmPolicyRESTFixture {
 	t.Helper()
 	policies, registry := tpmpolicytest.NewOffline(t, opts...)
 	svc := &xkms.XKMSService{}
