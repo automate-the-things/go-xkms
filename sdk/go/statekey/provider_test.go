@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
+
+// errDecryptFailed is xkmsd's answer over gRPC to a decryption that failed.
+var errDecryptFailed = errors.New("rpc error: code = Internal desc = keystore: decryption failed: cipher: message authentication failed")
 
 // fakeKeys is a key service holding one versioned AES-256-GCM key per name.
 type fakeKeys struct {
@@ -109,7 +113,7 @@ func (f *fakeKeys) Decrypt(_ context.Context, req *transport.DecryptRequest) (*t
 	aead := gcm(versions[req.KeyVersion-1])
 	plain, err := aead.Open(nil, req.Nonce, append(append([]byte{}, req.Ciphertext...), req.Tag...), req.AdditionalData)
 	if err != nil {
-		return nil, err
+		return nil, errDecryptFailed
 	}
 	return &transport.DecryptResponse{Plaintext: plain, KeyVersion: req.KeyVersion}, nil
 }
@@ -357,7 +361,6 @@ func TestRun_KeyThatIgnoresAdditionalDataRefused(t *testing.T) {
 // A failing Decrypt alone does not prove the binding: the new wrap must also
 // give its data key back under its own additional data.
 func TestRun_UnprovenBindingRefused(t *testing.T) {
-	denied := errors.New("decrypt denied")
 	keys := newFakeKeys(t, "state")
 	own := additionalData("state", DefaultDataKey)
 	for name, tc := range map[string]struct {
@@ -365,15 +368,15 @@ func TestRun_UnprovenBindingRefused(t *testing.T) {
 		cause   error
 	}{
 		"every decrypt fails": {
-			decrypt: func(*transport.DecryptRequest) (*transport.DecryptResponse, error) { return nil, denied },
-			cause:   denied,
+			decrypt: func(*transport.DecryptRequest) (*transport.DecryptResponse, error) { return nil, errDecryptFailed },
+			cause:   errDecryptFailed,
 		},
 		"empty response": {
 			decrypt: func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
 				if bytes.Equal(req.AdditionalData, own) {
 					return nil, nil
 				}
-				return nil, denied
+				return nil, errDecryptFailed
 			},
 		},
 		"another data key": {
@@ -381,7 +384,7 @@ func TestRun_UnprovenBindingRefused(t *testing.T) {
 				if bytes.Equal(req.AdditionalData, own) {
 					return &transport.DecryptResponse{Plaintext: make([]byte, 32)}, nil
 				}
-				return nil, denied
+				return nil, errDecryptFailed
 			},
 		},
 	} {
@@ -394,6 +397,87 @@ func TestRun_UnprovenBindingRefused(t *testing.T) {
 			headerOnly(t, written)
 		})
 	}
+}
+
+// firstDecryptFails is a key service whose first Decrypt, the one under other
+// additional data, answers err; every later one works.
+func firstDecryptFails(keys *fakeKeys, err error) decryptHook {
+	calls := 0
+	return decryptHook{keys, func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+		if calls++; calls == 1 {
+			return nil, err
+		}
+		return keys.Decrypt(context.Background(), req)
+	}}
+}
+
+func TestRun_DecryptFailureProvesTheBinding(t *testing.T) {
+	for name, text := range map[string]string{
+		"grpc and unix": errDecryptFailed.Error(),
+		"embedded":      "keystore: decryption failed: cipher: message authentication failed",
+		"rest and quic": "server error: internal server error",
+		"mcp":           "rpc error -32603 (Internal): xkms: internal error",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := firstDecryptFails(newFakeKeys(t, "state"), errors.New(text))
+			answer, _, err := call(t, svc, Config{KeyID: "state"}, "null")
+			require.NoError(t, err)
+			assert.Len(t, answer.Keys.EncryptionKey, 32)
+		})
+	}
+}
+
+func TestRun_OtherDecryptErrorIsReturned(t *testing.T) {
+	for name, cause := range map[string]error{
+		"permission over grpc": errors.New("rpc error: code = PermissionDenied desc = permission denied: keys:decrypt"),
+		"permission over rest": errors.New("server error: permission denied"),
+		"permission over mcp":  errors.New("rpc error -32003 (PermissionDenied): permission denied"),
+		"unavailable":          errors.New("rpc error: code = Unavailable desc = connection refused"),
+		"other internal fault": errors.New("rpc error: code = Internal desc = audit sink failed"),
+		"cancelled":            fmt.Errorf("request failed: %w", context.Canceled),
+		"timeout":              fmt.Errorf("keystore: decryption failed: %w", context.DeadlineExceeded),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := firstDecryptFails(newFakeKeys(t, "state"), cause)
+			_, written, err := call(t, svc, Config{KeyID: "state"}, "null")
+			require.ErrorIs(t, err, ErrWrapFailed)
+			require.ErrorIs(t, err, cause)
+			headerOnly(t, written)
+		})
+	}
+}
+
+// A context that ends during the check is returned whatever the transport
+// made of it.
+func TestRun_CancelledContextIsReturned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	keys := newFakeKeys(t, "state")
+	svc := decryptHook{keys, func(*transport.DecryptRequest) (*transport.DecryptResponse, error) {
+		cancel()
+		return nil, errDecryptFailed
+	}}
+	var out bytes.Buffer
+	err := Run(ctx, svc, Config{KeyID: "state"}, strings.NewReader("null"), &out)
+	require.ErrorIs(t, err, ErrWrapFailed)
+	require.ErrorIs(t, err, context.Canceled)
+	headerOnly(t, out.String())
+}
+
+// Each number is one use of the go-xkms key, as docs/state-key-provider
+// states them for a key's usage limit.
+func TestRun_KeyUses(t *testing.T) {
+	svc := newFakeKeys(t, "state")
+	first, _, err := call(t, svc, Config{KeyID: "state"}, "null")
+	require.NoError(t, err)
+	assert.Equal(t, 1, svc.encrypts)
+	assert.Equal(t, 2, svc.decrypts)
+
+	svc.encrypts, svc.decrypts = 0, 0
+	_, _, err = call(t, svc, Config{KeyID: "state"}, metaInput(t, first.Meta.ExternalData))
+	require.NoError(t, err)
+	assert.Equal(t, 1, svc.encrypts)
+	assert.Equal(t, 3, svc.decrypts)
 }
 
 func TestRun_BindingCheckNamesTheNewVersion(t *testing.T) {
