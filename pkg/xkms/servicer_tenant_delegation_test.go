@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -22,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // fakeTenantServicer is a partial ServiceTenantServicer. Embedding the
@@ -88,7 +91,7 @@ func TestCreateTenant_DelegatesToTenantService(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	resp, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:                "acme",
 		Name:              "Acme Corp",
 		IsolationType:     transport.TenantIsolationType(qrdbsdk.TenantIsolationBarrier),
@@ -98,7 +101,7 @@ func TestCreateTenant_DelegatesToTenantService(t *testing.T) {
 	assert.Equal(t, "acme", fake.createID)
 	assert.Equal(t, "Acme Corp", fake.createName)
 	assert.Equal(t, qrdbsdk.TenantIsolationBarrier, fake.createIsolation)
-	assert.Equal(t, 1, fake.createOptCount, "WithBarrierAutoUnseal option must be forwarded")
+	assert.Equal(t, 2, fake.createOptCount, "WithBarrierAutoUnseal and WithFirstAdmin options must be forwarded")
 	assert.Equal(t, "acme", resp.Tenant.ID)
 	assert.Equal(t, transport.TenantIsolationType(qrdbsdk.TenantIsolationBarrier), resp.Tenant.IsolationType)
 }
@@ -142,6 +145,58 @@ func TestListTenants_DelegatesAndMaps(t *testing.T) {
 	assert.Equal(t, "b", resp.Tenants[1].ID)
 }
 
+// TestGetTenant_CarriesGoQRDBStatus proves the tenant lifecycle surfaces
+// go-qrdb's operational tenant status on the wire TenantInfo.
+func TestGetTenant_CarriesGoQRDBStatus(t *testing.T) {
+	fake := &fakeTenantServicer{
+		getReturn: &qrdbsdk.ServiceTenantInfo{ID: "t1", Name: "T1", Status: qrdbsdk.TenantStatusSuspended},
+	}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+
+	resp, err := svc.GetTenant(context.Background(), "t1")
+	require.NoError(t, err)
+	assert.Equal(t, "suspended", string(resp.Tenant.Status))
+}
+
+// TestListTenantDetails_FiltersOnGoQRDBStatus proves the tenant list filters
+// on go-qrdb's status. A tenant with no status (a record written before
+// go-qrdb carried the field) matches no filter: go-qrdb fails it closed.
+func TestListTenantDetails_FiltersOnGoQRDBStatus(t *testing.T) {
+	fake := &fakeTenantServicer{
+		listReturn: []qrdbsdk.ServiceTenantInfo{
+			{ID: "a", Name: "A", Status: qrdbsdk.TenantStatusActive},
+			{ID: "b", Name: "B", Status: qrdbsdk.TenantStatusSuspended},
+			{ID: "c", Name: "C", Status: qrdbsdk.TenantStatusDisabled},
+			{ID: "d", Name: "D"},
+		},
+	}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+	want := map[string]string{"a": "active", "b": "suspended", "c": "disabled", "d": ""}
+
+	for _, tc := range []struct {
+		status string
+		ids    []string
+	}{
+		{"", []string{"a", "b", "c", "d"}},
+		{"active", []string{"a"}},
+		{"suspended", []string{"b"}},
+		{"disabled", []string{"c"}},
+	} {
+		t.Run("status="+tc.status, func(t *testing.T) {
+			details, err := svc.ListTenantDetails(context.Background(), tc.status)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(details))
+			for i := range details {
+				ids = append(ids, details[i].Tenant.ID)
+				assert.Equal(t, want[details[i].Tenant.ID], string(details[i].Tenant.Status))
+			}
+			assert.Equal(t, tc.ids, ids)
+		})
+	}
+}
+
 func TestDeleteTenant_Delegates(t *testing.T) {
 	fake := &fakeTenantServicer{}
 	svc := &XKMSService{}
@@ -149,6 +204,49 @@ func TestDeleteTenant_Delegates(t *testing.T) {
 
 	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
+}
+
+// failingDeleteTenants is a tenant service whose deletion does not commit.
+type failingDeleteTenants struct {
+	*fakeTenantServicer
+	err error
+}
+
+func (f failingDeleteTenants) DeleteTenant(context.Context, string) error { return f.err }
+
+// releaseRecords records whether the inventory was read and released.
+type releaseRecords struct {
+	TenantRecords
+	prepared, released bool
+}
+
+func (r *releaseRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	r.prepared = true
+	return func(context.Context) { r.released = true }
+}
+
+func (r *releaseRecords) DeleteTenantRecord(context.Context, string) error { return nil }
+
+// The tenant's CA data is released only once go-qrdb commits the deletion:
+// a delete that fails keeps a live tenant's CA keys.
+func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
+	failure := errors.New("delete did not commit")
+	records := &releaseRecords{}
+	svc := &XKMSService{}
+	svc.SetTenantRecords(records)
+	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}, err: failure})
+
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	assert.True(t, records.prepared, "the inventory must be read before the deletion")
+	assert.False(t, records.released, "a failed delete released the tenant's CA data")
+
+	records = &releaseRecords{}
+	svc.SetTenantRecords(records)
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	svc.SetTenantService(fake)
+	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	assert.Equal(t, "acme", fake.deletedID)
+	assert.True(t, records.released, "a committed delete must release the tenant's CA data")
 }
 
 func TestUpdateTenantEntitlements_Delegates(t *testing.T) {

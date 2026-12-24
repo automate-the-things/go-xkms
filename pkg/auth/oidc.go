@@ -578,8 +578,11 @@ func (a *OIDCAuthenticator) validateAudience(claims jwt.MapClaims) error {
 //   - email               → Identity.Metadata["email"]
 //   - name                → Identity.Metadata["display_name"]
 //   - preferred_username  → Identity.Metadata["username"]
-//   - roles / groups /    → Identity.Roles (collected via extractRoles)
-//     Keycloak realm_access / resource_access
+//
+// Role claims (roles, groups, Keycloak realm_access / resource_access) are
+// never read: the roles a token carries are the role IDs of the bound
+// go-qrdb user (issue #2605), and go-qrdb does not yet bind an IdP claim
+// subject to a user, so an OIDC identity carries no roles.
 func (a *OIDCAuthenticator) claimsToIdentity(claims map[string]interface{}) *Identity {
 	identity := &Identity{
 		Metadata: make(map[string]string),
@@ -605,63 +608,5 @@ func (a *OIDCAuthenticator) claimsToIdentity(claims map[string]interface{}) *Ide
 		identity.Metadata["username"] = username
 	}
 
-	// Extract roles/groups into the Roles field
-	identity.Roles = extractRoles(claims)
-
 	return identity
-}
-
-// extractRoles extracts roles from various OIDC claims.
-func extractRoles(claims map[string]interface{}) []string {
-	var roles []string
-
-	// Try "roles" claim first
-	if r, ok := claims["roles"]; ok {
-		roles = append(roles, extractStringSlice(r)...)
-	}
-
-	// Try "groups" claim
-	if g, ok := claims["groups"]; ok {
-		roles = append(roles, extractStringSlice(g)...)
-	}
-
-	// Try realm_access.roles (Keycloak)
-	if realmAccess, ok := claims["realm_access"].(map[string]interface{}); ok {
-		if r, ok := realmAccess["roles"]; ok {
-			roles = append(roles, extractStringSlice(r)...)
-		}
-	}
-
-	// Try resource_access.{client}.roles (Keycloak client roles)
-	if resourceAccess, ok := claims["resource_access"].(map[string]interface{}); ok {
-		for _, clientAccess := range resourceAccess {
-			if ca, ok := clientAccess.(map[string]interface{}); ok {
-				if r, ok := ca["roles"]; ok {
-					roles = append(roles, extractStringSlice(r)...)
-				}
-			}
-		}
-	}
-
-	return roles
-}
-
-// extractStringSlice converts interface{} to []string.
-func extractStringSlice(v interface{}) []string {
-	switch val := v.(type) {
-	case []string:
-		return val
-	case []interface{}:
-		result := make([]string, 0, len(val))
-		for _, item := range val {
-			if str, ok := item.(string); ok {
-				result = append(result, str)
-			}
-		}
-		return result
-	case string:
-		return []string{val}
-	default:
-		return nil
-	}
 }

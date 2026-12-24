@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 )
 
 // extractResponseData extracts the actual JSON data from a transport response.
@@ -45,7 +46,7 @@ func extractResponseData(raw interface{}) ([]byte, error) {
 
 	// Try to parse as a map to find Data or Body fields.
 	var wrapper map[string]interface{}
-	if err := json.Unmarshal(jsonBytes, &wrapper); err != nil {
+	if err := transport.DecodeJSON(jsonBytes, &wrapper); err != nil {
 		// Not a map - return the raw bytes (might be a JSON value directly).
 		return jsonBytes, nil
 	}
@@ -67,6 +68,18 @@ func extractResponseData(raw interface{}) ([]byte, error) {
 
 	// Fallback: use the wrapper map itself.
 	return json.Marshal(wrapper)
+}
+
+// jsonInt reads a decoded JSON number as an int.
+func jsonInt(v interface{}) (int, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	case float64:
+		return int(n), true
+	}
+	return 0, false
 }
 
 // mapResponse converts a raw transport response into the target struct.
@@ -101,7 +114,7 @@ func mapListResponse(raw interface{}, itemsKey string, items interface{}, pagina
 	}
 
 	var data map[string]interface{}
-	if err := json.Unmarshal(dataBytes, &data); err != nil {
+	if err := transport.DecodeJSON(dataBytes, &data); err != nil {
 		return errors.Wrap(err, errors.CodeInternal, "admin.mapListResponse",
 			"failed to unmarshal response data")
 	}
@@ -123,26 +136,30 @@ func mapListResponse(raw interface{}, itemsKey string, items interface{}, pagina
 		}
 	}
 
-	// Extract pagination from a nested "pagination" object.
+	// Extract pagination from a nested "pagination" object or, as xkmsd's
+	// HTTP list routes answer ({items, total, page, per_page}), from the
+	// response's top level.
 	if pagination != nil {
-		if pagMap, ok := data["pagination"].(map[string]interface{}); ok {
-			p := &Pagination{}
-			if total, ok := pagMap["total"].(float64); ok {
-				p.Total = int(total)
-			}
-			if page, ok := pagMap["page"].(float64); ok {
-				p.Page = int(page)
-			}
-			if perPage, ok := pagMap["per_page"].(float64); ok {
-				p.PerPage = int(perPage)
-			}
-			// The core xkms collections (/api/v1/tenants/) name it page_size.
-			if pageSize, ok := pagMap["page_size"].(float64); ok {
-				p.PerPage = int(pageSize)
-			}
-			if p.Total > 0 || p.Page > 0 {
-				*pagination = p
-			}
+		pagMap, nested := data["pagination"].(map[string]interface{})
+		if !nested {
+			pagMap = data
+		}
+		p := &Pagination{}
+		if n, ok := jsonInt(pagMap["total"]); ok {
+			p.Total = n
+		}
+		if n, ok := jsonInt(pagMap["page"]); ok {
+			p.Page = n
+		}
+		if n, ok := jsonInt(pagMap["per_page"]); ok {
+			p.PerPage = n
+		}
+		// The core xkms collections (/api/v1/tenants/) name it page_size.
+		if n, ok := jsonInt(pagMap["page_size"]); ok {
+			p.PerPage = n
+		}
+		if p.Total > 0 || p.Page > 0 {
+			*pagination = p
 		}
 	}
 

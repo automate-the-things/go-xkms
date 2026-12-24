@@ -50,7 +50,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -822,38 +821,13 @@ func TestOpenSSL_TLSHandshake_ServerKeyInModule(t *testing.T) {
 	_, err = x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err, "the issued certificate must parse as X.509")
 
-	// Start s_server with the module-resident key.
-	const addr = "127.0.0.1:44330"
-	server := exec.Command(opensslBinary(), "s_server",
+	// s_server holds the module-resident key; the helper binds a
+	// kernel-assigned loopback port and connects once s_server listens.
+	out := opensslTLSHandshake(t, opensslBinary(), cfgPath, "xkms-pkcs11-tls-test",
 		"-key", keyURI, "-cert", certFile,
-		"-accept", "44330", "-naccept", "1", "-www",
 	)
-	server.Env = append(os.Environ(), "OPENSSL_CONF="+cfgPath)
-	require.NoError(t, server.Start(), "starting s_server failed")
-	defer func() {
-		_ = server.Process.Kill()
-		_ = server.Wait()
-	}()
-
-	// Retry the handshake itself rather than probing the port first: with
-	// -naccept 1 the server serves exactly one connection, and a probe would
-	// consume it, leaving the real client with a refused connection.
-	var out []byte
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		client := exec.Command(opensslBinary(), "s_client",
-			"-connect", addr, "-servername", "xkms-pkcs11-tls-test", "-brief",
-		)
-		client.Stdin = strings.NewReader("")
-		out, err = client.CombinedOutput()
-		if err == nil {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	require.NoErrorf(t, err, "the TLS handshake failed: %s", string(out))
 
 	// s_client -brief prints the negotiated protocol and cipher on success.
-	assert.Contains(t, string(out), "Protocol version",
-		"s_client must report a completed handshake; output: %s", string(out))
+	assert.Contains(t, out, "Protocol version",
+		"s_client must report a completed handshake; output: %s", out)
 }

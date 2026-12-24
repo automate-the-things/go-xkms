@@ -94,7 +94,7 @@ docker-compose down -v
   - State: Ephemeral (fresh state per test run)
 
 - **`test`** - Test runner container
-  - Base: golang:1.27.4
+  - Base: golang:1.27.5
   - Includes: tcpdump, tpm2-tools for debugging
   - Working directory: `/app`
 
@@ -298,7 +298,7 @@ Tests require both tags:
 ### Dependencies
 
 Runtime dependencies (in Docker):
-- golang:1.27.4 or later
+- golang:1.27.5 or later
 - TPM 2.0 simulator (SWTPM)
 - netcat (for connectivity checks)
 
@@ -347,7 +347,7 @@ func TestTPMNewFeature(t *testing.T) {
 
 Comprehensive documentation available:
 - [TPM2 Session Encryption](../../../docs/tpm2/engineering.md#bus-protection)
-- [Certificate Management Guide](../../../docs/certificates.md)
+- [Certificate Authority User Guide](../../../docs/certificate-authority/user.md)
 
 ## License
 

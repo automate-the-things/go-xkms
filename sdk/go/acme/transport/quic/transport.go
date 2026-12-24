@@ -313,11 +313,7 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// Resolve the URL: admin routes use dynamic path resolution, ACME uses existing logic.
 	var url string
 	if isAdminRoute(service) {
-		if route.path != "" {
-			url = t.baseURL + route.path
-		} else {
-			url = resolveAdminURL(t.baseURL, key, req)
-		}
+		url = adminURL(t.baseURL, key, route, req)
 		if url == "" {
 			return nil, errors.NewInvalidInput(op, "failed to resolve URL for admin route: "+service+"/"+method)
 		}
@@ -478,10 +474,18 @@ func (t *Transport) parseACMEError(op string, statusCode int, body []byte) error
 
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &acmeErr); err == nil && acmeErr.Type != "" {
+			// Admin problems carry their own types (for example xkmsd's
+			// "urn:trusted-ca:error:not-found") that are not RFC 8555 URNs
+			// and parse to CodeUnknown: fall back to the HTTP status then,
+			// as the REST, unix and embedded transports do, so a 404 problem
+			// stays a not-found error.
 			code := errors.ParseACMEErrorType(acmeErr.Type)
 			detail := acmeErr.Detail
 			if detail == "" {
 				detail = acmeErr.Type
+			}
+			if code == errors.CodeUnknown {
+				code = errors.Code(httpStatusToError(op, statusCode, detail))
 			}
 
 			caErr := errors.NewACMEError(code, op, detail)

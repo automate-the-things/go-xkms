@@ -33,6 +33,14 @@ func (m *authMockClient) UpdateKeyStatus(context.Context, *transport.UpdateKeySt
 	return nil, nil
 }
 
+func (m *authMockClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *authMockClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *authMockClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }

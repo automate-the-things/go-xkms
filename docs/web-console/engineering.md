@@ -26,12 +26,16 @@
 
 - `Assets() (fs.FS, bool)` — two build-tag-selected implementations.
   `web/embed.go` (`//go:build !noui`, every default build) embeds the
-  committed `web/dist` (`//go:embed all:dist`) and returns `(sub, true)`.
+  committed `web/dist` (`//go:embed all:dist`) and returns `(sub, true)`, or
+  `(nil, false)` when `web/dist` holds no `index.html` (the console is built
+  in xkms-console and copied in).
   `web/embed_stub.go` (`//go:build noui`) returns `(nil, false)` for the
   headless binary, which answers 404 at `/ui/`
   (`pkg/api/rest/server_ui_embed_test.go`, `server_ui_embed_noui_test.go`).
   `cmd/xkmsd/main.go` calls `web.Assets()` and, when `ok`, calls
-  `srv.SetUIAssets(assets)`.
+  `srv.SetUIAssets(assets)`; otherwise it logs `web.MissingBundle()` — the
+  `web.MissingBundleMessage` naming xkms-console, empty under `noui` — once as
+  a warning and serves the API only.
 
 ### `pkg/server` — mount wiring
 
@@ -68,24 +72,10 @@ configured authenticator via `auth.NewCompositeAuthenticator`, constructs
 `server.New(cfg, server.WithAuthenticatorDecorator(decorator))`, and starts
 it in a goroutine. Typed error: `LaunchError{Reason, Err}`.
 
-### `web/desktop` — the Wails shell (separate Go module, command `xkms-console`)
+### The desktop shell (`xkms-console`)
 
-- `Connection{Mode, BaseURL, Token}`, `Mode` = `"remote"` or `"standalone"`.
-- `resolveConnection(ctx, logger) (Connection, func(), error)` — reads
-  `XKMS_DESKTOP_MODE`; empty defaults to `remote` when `XKMS_SERVER_URL` is
-  set, else `standalone`. Remote mode falls back to the first saved
-  bookmark (`$XDG_CONFIG_HOME/xkms-desktop/bookmarks.json`, via
-  `os.UserConfigDir()`, mode 0600).
-- `runGUI(conn, logger) error` — build-tag split: `gui_enabled.go`
-  (`//go:build desktop`) opens the real Wails window with a bound `bridge`
-  exposing `GetConnection() string` (JSON), `ListBookmarks() []Bookmark`,
-  `SaveBookmark(name, baseURL string) error`. `gui_disabled.go`
-  (`//go:build !desktop`) returns `*GUIUnavailableError` so a binary built
-  without cgo/WebKit still compiles and the connection logic is still
-  testable headlessly.
-- Typed errors: `ConfigError{Reason, Err}`, `GUIUnavailableError{}`.
-- `web/desktop/frontend` (`//go:embed all:dist`) embeds the same `dist/`
-  `make build-web` stages into `web/dist` for the daemon.
+The Wails shell ([`web/desktop`](https://github.com/automate-the-things/xkms-console/tree/main/web/desktop), its own Go module, command
+`xkms-console`) lives in [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console), with its connection modes, bookmarks and bridge.
 
 ### `pkg/api/rest` — capability and session endpoints the console depends on
 
@@ -106,7 +96,7 @@ it in a goroutine. Typed error: `LaunchError{Reason, Err}`.
 
 ## Invariants
 
-- **The nav sidebar (`web/app/src/lib/nav.ts`) never hides more than the
+- **The nav sidebar ([`web/app/src/lib/nav.ts`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/lib/nav.ts), in xkms-console) never hides more than the
   server would refuse.** A `requires` gate checks `permissions[resource:action]`;
   a `capability` gate checks `capabilities[name]`. Both read from the same
   `GET /api/v1/auth/me` response, cached in `session.svelte.ts`.
@@ -114,13 +104,13 @@ it in a goroutine. Typed error: `LaunchError{Reason, Err}`.
   path**, so client-side routes (`#/keys`, `#/users`, ...) work on a
   hard refresh without a server-side route per screen.
 - **The desktop bridge is the only source of `window.__XKMS_API_BASE_URL__`.**
-  `web/app/src/stores/sdkClient.ts`'s `resolveBaseURL()` reads it if present,
+  [`web/app/src/stores/sdkClient.ts`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/stores/sdkClient.ts)'s `resolveBaseURL()` reads it if present,
   else falls back to `window.location.origin`; there is no other injection
   path into the server-hosted build.
 - **A loopback bearer token is issued once per launch and never persisted.**
   `pkg/server/loopback.Launch` generates it in memory; closing the instance
   invalidates it (the static authenticator goes away with the process).
-- **Every modal renders through `web/app/src/components/Modal.svelte`**, a
+- **Every modal renders through** [`web/app/src/components/Modal.svelte`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/src/components/Modal.svelte), a
   thin wrapper over the native `<dialog>` element (`Modal.svelte:151`) opened
   with `showModal()` (`Modal.svelte:110`), so the browser supplies top-layer
   stacking, the focus trap and Escape-to-close.
@@ -135,51 +125,16 @@ cluster card reads only the `cluster` capability flag, which
 
 ## Test strategy
 
-Four layers, fastest first; the first three run in `make test`, the fourth
-in `make integration-test`:
+The Go side runs in `make test`:
 
 | Layer | Command | What it proves |
 |---|---|---|
-| Go unit | `make test-go` | Handlers, RBAC gates, `pkg/webui`, `pkg/server/loopback` |
-| TS unit + component | `make test-web` | `sdk/ts` wire contracts, the auth store, every Svelte view |
-| Playwright, mock tier | `make test-web-e2e` (`web/app/e2e/`) | The real SPA in a real browser against `page.route()` interception — no server |
-| Playwright, live tier | `make integration-test-web` (`test/integration/web/`) | The real SPA against a real `xkmsd`, including a real WebAuthn ceremony over Chrome's CDP virtual authenticator |
+| Go unit | `make test-go` | Handlers, RBAC gates, `pkg/webui`, `pkg/server/loopback`, the embedded bundle (`web/`) |
+| TS unit | `make test-web` | `sdk/ts` wire contracts and the `svelte-auth` store |
 
-`make test-web` runs under coverage (`vitest run --coverage`, not a plain
-`vitest run`), so the thresholds in each package's `vitest.config.ts` /
-`vite.config.ts` gate the build: statements/lines/functions 90% in all
-three packages (`sdk/ts`, `svelte-auth`, `web/app`); branches 90% in
-`sdk/ts` and `svelte-auth`, 80% in `web/app` (the Svelte compiler emits
-implicit branches for every `{#if}`/keyed `{#each}`/optional prop, so a 90%
-floor there would chase generated-code coverage rather than behavior).
-`make test` runs `test-web` alongside the Go suites, so the web thresholds
-fail CI the same way.
-
-Mock tier (`web/app/e2e/`): `support/mockApi.ts` holds the default response
-table and `support/mockAuth.ts` seeds an authenticated session. A token in
-`localStorage` alone does nothing; the helper injects a fake
-`window.go.main.bridge` so the app's own `bootstrapDesktop()`
-(`web/app/src/lib/desktop.ts:55`) calls the real `setAuthenticated()`
-(`web/app/e2e/support/mockAuth.ts:28`) — production code, no source change.
-
-Live tier (`test/integration/web/`): `run-server.sh` stages the SPA with
-`make build-web` when `web/dist/index.html` is missing, builds `xkmsd` with
-`ui pkcs8 frost webauthn fido2 codec_cbor codec_json codec_msgpack`
-(`run-server.sh:23`; the `ui` tag there is inert, the console is embedded
-by default), and runs it with `XKMS_CONFIG=config.yaml`
-(`run-server.sh:47`). Playwright waits on the REST port with a TCP-only
-readiness check (`playwright.config.ts:55`). Passkey login runs through
-Chrome's CDP virtual authenticator (`tests/support/virtualAuthenticator.ts`),
-so registration and login exercise the real WebAuthn RP. It boots a daemon
-and writes a keystore: run it in the devcontainer.
-
-`make integration-test-web` is deliberately **not** part of the
-`integration-test` aggregate (`Makefile`'s `integration-test` target lists
-it out): `test/integration/web/tests/auth.spec.ts` passes against a real
-server, but `key-lifecycle.spec.ts` is
-documented red for a server-side tenant-scoping reason unrelated to the
-console itself (every tenant-scoped call 403s for the first registered
-user because tenant `system` has no barrier-registry entry).
+The SPA's own suites (Svelte component tests, the Playwright mock tier and
+the Playwright live tier against a real `xkmsd`) run in
+[automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console).
 
 ## Configuration
 

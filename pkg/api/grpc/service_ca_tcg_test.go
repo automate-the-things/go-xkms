@@ -16,10 +16,12 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -162,73 +164,82 @@ func TestIssueEKCertificate(t *testing.T) {
 	})
 }
 
+// TestIssueAKCertificate pins owner ruling 2026 (#3013): Service no longer
+// implements IssueAKCertificate, so the embedded
+// pb.UnimplementedKeystoreServiceServer answers codes.Unimplemented, whatever
+// the CA wiring and request. The xkms.proto wire contract is unchanged.
 func TestIssueAKCertificate(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
-	t.Run("returns error when CA not configured", func(t *testing.T) {
+	t.Run("answers Unimplemented when CA not configured", func(t *testing.T) {
 		svc.SetCA(nil)
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when common name is empty", func(t *testing.T) {
+	t.Run("answers Unimplemented when common name is empty", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			PublicKey: []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when public key is empty", func(t *testing.T) {
+	t.Run("answers Unimplemented when public key is empty", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when CA does not support TCG", func(t *testing.T) {
+	t.Run("answers Unimplemented when CA does not support TCG", func(t *testing.T) {
 		svc.SetCA("not-tcg-ca")
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns error when issuance fails", func(t *testing.T) {
+	t.Run("answers Unimplemented when issuance would fail", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{err: errors.New("ak issue failed")})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
+		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
 			CommonName: "test",
 			PublicKey:  []byte("key"),
 		})
 		require.Error(t, err)
+		assert.Nil(t, resp)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Internal, st.Code())
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 
-	t.Run("returns certificate on success", func(t *testing.T) {
+	t.Run("answers Unimplemented when issuance would succeed", func(t *testing.T) {
 		svc.SetCA(&mockCAIssueAK{resp: &transport.IssueAKCertificateResponse{
 			CertificateDER: []byte("der"),
 			CertificatePEM: []byte("pem"),
@@ -240,10 +251,11 @@ func TestIssueAKCertificate(t *testing.T) {
 			Organization: "org",
 			PublicKey:    []byte("key"),
 		})
-		require.NoError(t, err)
-		assert.Equal(t, []byte("der"), resp.CertificateDer)
-		assert.Equal(t, []byte("pem"), resp.CertificatePem)
-		assert.Equal(t, "def456", resp.SerialNumber)
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.Unimplemented, st.Code())
 	})
 }
 
@@ -390,11 +402,9 @@ func TestEnrollDevice(t *testing.T) {
 
 	t.Run("returns enrollment response on success", func(t *testing.T) {
 		svc.SetCA(&mockCAEnrollDevice{resp: &transport.EnrollDeviceResponse{
-			IAKCertDER:      []byte("iak-der"),
-			IDevIDCertDER:   []byte("idevid-der"),
+			EnrollmentID:    "enrollment-1",
 			CredentialBlob:  []byte("cred-blob"),
 			EncryptedSecret: []byte("enc-secret"),
-			PlainSecret:     []byte("plain-secret"),
 		}})
 
 		resp, err := svc.EnrollDevice(context.Background(), &pb.EnrollDeviceRequest{
@@ -403,11 +413,78 @@ func TestEnrollDevice(t *testing.T) {
 			PackedCsr:    []byte("csr"),
 		})
 		require.NoError(t, err)
-		assert.Equal(t, []byte("iak-der"), resp.IakCertDer)
-		assert.Equal(t, []byte("idevid-der"), resp.IdevidCertDer)
+		assert.Equal(t, "enrollment-1", resp.EnrollmentId)
 		assert.Equal(t, []byte("cred-blob"), resp.CredentialBlob)
 		assert.Equal(t, []byte("enc-secret"), resp.EncryptedSecret)
-		assert.Equal(t, []byte("plain-secret"), resp.PlainSecret)
+	})
+}
+
+// mockCACompleteEnrollment implements grpcCAMethodCompleteDeviceEnrollment.
+type mockCACompleteEnrollment struct {
+	resp *transport.CompleteDeviceEnrollmentResponse
+	err  error
+}
+
+func (m *mockCACompleteEnrollment) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return m.resp, m.err
+}
+
+func TestService_CompleteDeviceEnrollment(t *testing.T) {
+	svc := NewService(nil, nil, nil)
+	valid := &pb.CompleteDeviceEnrollmentRequest{EnrollmentId: "id-1", ActivatedSecret: []byte("secret")}
+
+	codeOf := func(t *testing.T, err error) codes.Code {
+		t.Helper()
+		require.Error(t, err)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		return st.Code()
+	}
+
+	t.Run("missing enrollment id", func(t *testing.T) {
+		svc.SetCA(&mockCACompleteEnrollment{})
+		_, err := svc.CompleteDeviceEnrollment(context.Background(), &pb.CompleteDeviceEnrollmentRequest{ActivatedSecret: []byte("s")})
+		assert.Equal(t, codes.InvalidArgument, codeOf(t, err))
+	})
+
+	t.Run("missing activated secret", func(t *testing.T) {
+		svc.SetCA(&mockCACompleteEnrollment{})
+		_, err := svc.CompleteDeviceEnrollment(context.Background(), &pb.CompleteDeviceEnrollmentRequest{EnrollmentId: "id-1"})
+		assert.Equal(t, codes.InvalidArgument, codeOf(t, err))
+	})
+
+	t.Run("CA without TCG support", func(t *testing.T) {
+		svc.SetCA("not-tcg-ca")
+		_, err := svc.CompleteDeviceEnrollment(context.Background(), valid)
+		assert.Equal(t, codes.Unavailable, codeOf(t, err))
+	})
+
+	for name, tc := range map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"wrong secret": {xkmsca.ErrTCGActivationSecretMismatch, codes.PermissionDenied},
+		"unknown id":   {xkmsca.ErrTCGEnrollmentNotFound, codes.NotFound},
+		"expired":      {xkmsca.ErrTCGEnrollmentExpired, codes.NotFound},
+		"no secret":    {xkmsca.ErrTCGActivationSecretRequired, codes.InvalidArgument},
+		"other":        {errors.New("boom"), codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc.SetCA(&mockCACompleteEnrollment{err: fmt.Errorf("complete: %w", tc.err)})
+			_, err := svc.CompleteDeviceEnrollment(context.Background(), valid)
+			assert.Equal(t, tc.want, codeOf(t, err))
+		})
+	}
+
+	t.Run("returns both certificates", func(t *testing.T) {
+		svc.SetCA(&mockCACompleteEnrollment{resp: &transport.CompleteDeviceEnrollmentResponse{
+			IAKCertDER:    []byte("iak-der"),
+			IDevIDCertDER: []byte("idevid-der"),
+		}})
+		resp, err := svc.CompleteDeviceEnrollment(context.Background(), valid)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("iak-der"), resp.IakCertDer)
+		assert.Equal(t, []byte("idevid-der"), resp.IdevidCertDer)
 	})
 }
 

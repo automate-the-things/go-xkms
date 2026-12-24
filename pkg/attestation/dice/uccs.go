@@ -72,6 +72,31 @@ const ClaimUeid = 256
 // package does not model.
 const ClaimMeasurements = 273
 
+// ClaimEatProfile is the CWT claim key of the EAT eat_profile claim, 265
+// (RFC 9711 §4.3.2). A version-2 alias claims set names its profile here, as
+// a text URI; see ProfileAliasClaimsSetV2.
+const ClaimEatProfile = 265
+
+// ClaimSubmods is the CWT claim key of the EAT submods claim, 266 (RFC 9711
+// §4.2.18): a map of submodule names to the submodules' claims or digests. A
+// version-2 alias claims set carries the security-event record's Detached
+// Submodule Digest here, under SubmodSecurityEvent.
+const ClaimSubmods = 266
+
+// ProfileAliasClaimsSetV2 is the eat_profile URI of the version-2 alias
+// claims set: the nonce, ueid, eat_profile, submods and measurements.
+//
+// The value is set by the device's firmware project, which writes it as a
+// CBOR text string. trusted-firmware confirms it: sdk/go/appevidence.go
+// uses the same value (trusted-firmware #283). This is the one place it is
+// named.
+const ProfileAliasClaimsSetV2 = "https://github.com/jeremyhahn/trusted-firmware/uccs/2"
+
+// SubmodSecurityEvent is the submodule name under which a version-2 alias
+// claims set carries the security-event record's Detached Submodule Digest
+// (RFC 9711 §4.2.18.2, securityevent.DetachedDigest).
+const SubmodSecurityEvent = "a6"
+
 // nonceMinLen is the shortest nonce this verifier will read, 8 bytes, which is
 // the lower bound EAT places on eat_nonce.
 //
@@ -100,6 +125,8 @@ const nonceMinLen = 8
 // decoder's failure to fit it into a Go map.
 const (
 	cborMajorTypeShift      = 5
+	cborMajorTypeUnsigned   = 0
+	cborMajorTypeNegative   = 1
 	cborMajorTypeByteString = 2
 	cborMajorTypeArray      = 4
 	cborMajorTypeMap        = 5
@@ -107,6 +134,12 @@ const (
 
 	// cborHeadIndefiniteMap is 0xBF, a map of indefinite length.
 	cborHeadIndefiniteMap = 0xBF
+
+	// cborAdditionalInfoMask selects a head's additional information, whose
+	// values 24 to 27 say the argument follows in 1, 2, 4 or 8 bytes.
+	cborAdditionalInfoMask = 0x1F
+	cborInfoOneByte        = 24
+	cborInfoEightBytes     = 27
 
 	// cborMaxNestedLevels bounds how deep a claim value may nest. A claims set
 	// arrives inside a certificate an unauthenticated peer supplies, so the
@@ -199,6 +232,13 @@ type ClaimsSet struct {
 	// the value as the raw CBOR item it was encoded as. Nil when the claims
 	// set carried nothing else.
 	Other map[int64][]byte
+
+	// nonDeterministic is set by ParseClaimsSet when a set naming an OID
+	// profile was read from an encoding that is not core deterministic, so
+	// that the trusted-firmware rules refuse the set and every copy of it. A
+	// set built in memory is encoded deterministically by MarshalClaimsSet
+	// and leaves it false.
+	nonDeterministic bool
 }
 
 // Ueid returns the device identifier the claims set carries at ClaimUeid, type
@@ -232,6 +272,16 @@ func (c *ClaimsSet) Ueid() ([]byte, error) {
 // which of the two is the evidence undecidable -- and silently decided by
 // position.
 func ParseUccsEvidence(der []byte) (*ClaimsSet, error) {
+	uccs, err := uccsOctets(der)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClaimsSet(uccs)
+}
+
+// uccsOctets returns the claims set an encoded UccsEvidence carries, as the
+// bytes that were signed.
+func uccsOctets(der []byte) ([]byte, error) {
 	elements, err := sequenceElements(der, ErrMalformedUccsEvidence)
 	if err != nil {
 		return nil, err
@@ -250,7 +300,17 @@ func ParseUccsEvidence(der []byte) (*ClaimsSet, error) {
 	if len(uccs.Bytes) == 0 {
 		return nil, &errs.Detail{Err: ErrMalformedUccsEvidence, Detail: "the uccs octet string is empty"}
 	}
-	return ParseClaimsSet(uccs.Bytes)
+	return uccs.Bytes, nil
+}
+
+// uccsBytesFromCertificate returns the claims set a certificate's
+// UccsEvidence extension carries, as the bytes that were signed.
+func uccsBytesFromCertificate(cert *x509.Certificate) ([]byte, error) {
+	value, err := extensionValue(cert, OIDUccsEvidence, ErrUccsEvidenceNotFound)
+	if err != nil {
+		return nil, err
+	}
+	return uccsOctets(value)
 }
 
 // MarshalUccsEvidence encodes a tcg-dice-UCCS-evidence extension value.
@@ -307,12 +367,20 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 	}
 
 	raw := make(map[int64]cbor.RawMessage)
-	decoder := uccsDecMode.NewDecoder(bytes.NewReader(uccs))
+	decoder := profileDecMode.NewDecoder(bytes.NewReader(uccs))
 	if err := decoder.Decode(&raw); err != nil {
 		return nil, claimsSetDecodeError(err)
 	}
 	if decoder.NumBytesRead() != len(uccs) {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after the claims set map"}
+	}
+	if err := checkClaimKeys(uccs); err != nil {
+		return nil, err
+	}
+	for key, value := range raw {
+		if err := checkClaimTags(key, value); err != nil {
+			return nil, err
+		}
 	}
 	if len(raw) == 0 {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set is empty, so it states nothing"}
@@ -337,11 +405,174 @@ func ParseClaimsSet(uccs []byte) (*ClaimsSet, error) {
 		}
 		claims.Other[key] = bytes.Clone(value)
 	}
+	// Only the trusted-firmware rules read the flag, so it is computed for
+	// a set naming an OID profile, and a set read by other rules equals the
+	// same set built in memory whatever encoding it arrived in.
+	if isOIDProfile(claims) {
+		claims.nonDeterministic = deterministicClaim(uccs, "the claims set") != nil
+	}
+	// A trusted-firmware claims set has one encoding (eat-profile.md §1,
+	// §5), the whole map in core deterministic encoding, so every reader of
+	// the set refuses another. An eat_profile that cannot be read is left to
+	// ClaimsSetProfile's callers to refuse.
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
+		if err := canonicalClaimsCBOR(uccs, "the claims set"); err != nil {
+			return nil, err
+		}
+	}
 	return claims, nil
 }
 
+// checkClaimKeys refuses a claim key that is not a bare CBOR integer on the
+// wire, and a claim value under the self-described CBOR tag. The map ParseClaimsSet reads is keyed by int64, and a decoder that
+// reads tags passes a tagged key through as the integer inside -- the
+// self-described CBOR tag (55799) is dropped whatever the decode mode -- so
+// the keys are read from the encoding itself by cborItem.
+func checkClaimKeys(uccs []byte) error {
+	major, count, n, err := cborHead(uccs)
+	if err != nil {
+		return err
+	}
+	if major != cborMajorTypeMap {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set is not a CBOR map"}
+	}
+	for i := uint64(0); i < count; i++ {
+		if n >= len(uccs) {
+			return errCBORTruncated
+		}
+		if kind := uccs[n] >> cborMajorTypeShift; kind != cborMajorTypeUnsigned && kind != cborMajorTypeNegative {
+			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim key is not a bare CBOR integer"}
+		}
+		size, _, err := cborItem(uccs[n:], 1)
+		if err != nil {
+			return err
+		}
+		n += size
+		// The decoder drops a self-described tag at the head of a value
+		// before it keeps the value's bytes, so checkClaimTags never sees it.
+		if major, number, _, err := cborHead(uccs[n:]); err == nil && major == cborMajorTypeTag && number == cborTagSelfDescribed {
+			return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim value carries the self-described CBOR tag"}
+		}
+		size, _, err = cborItem(uccs[n:], 1)
+		if err != nil {
+			return err
+		}
+		n += size
+	}
+	return nil
+}
+
+// checkClaimTags refuses a CBOR tag anywhere in a claim, RFC 9090's tag 111
+// on eat_profile (265) included: the profile's OID has one encoding, untagged
+// (§1). The claim is read from its encoding by cborItem, which sees the
+// self-described tag the decoder drops.
+func checkClaimTags(key int64, value cbor.RawMessage) error {
+	if key == ClaimEatProfile && len(value) > 0 && value[0]>>cborMajorTypeShift == cborMajorTypeTag {
+		// One encoding per OID: RFC 9711 §7.2.1 sends it without RFC 9090's
+		// tag 111, as ClaimsSetProfile reads it, so the codec neither reads
+		// nor emits the tagged form.
+		return &errs.Detail{Err: ErrMalformedEatProfile, Detail: "eat_profile is tagged, and an OID is sent untagged"}
+	}
+	var check cbor.RawMessage
+	if err := uccsDecMode.Unmarshal(value, &check); err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag", Cause: err}
+	}
+	_, tagged, err := cborItem(value, 1)
+	if err != nil {
+		return err
+	}
+	if tagged {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries a CBOR tag"}
+	}
+	return nil
+}
+
+// cborTagSelfDescribed is the self-described CBOR tag (RFC 8949 §3.4.6).
+const cborTagSelfDescribed = 55799
+
+// errCBORTruncated is an item whose head promises more bytes than follow.
+var errCBORTruncated = &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a CBOR item is truncated"}
+
+// cborHead reads the head of the CBOR item at the start of data: its major
+// type, its argument and the head's length. An indefinite length or a
+// reserved additional-information value is refused (RFC 8949 §3).
+func cborHead(data []byte) (major byte, arg uint64, n int, err error) {
+	if len(data) == 0 {
+		return 0, 0, 0, errCBORTruncated
+	}
+	major = data[0] >> cborMajorTypeShift
+	info := data[0] & cborAdditionalInfoMask
+	switch {
+	case info < cborInfoOneByte:
+		return major, uint64(info), 1, nil
+	case info <= cborInfoEightBytes:
+		size := 1 << (info - cborInfoOneByte)
+		if len(data) < 1+size {
+			return 0, 0, 0, errCBORTruncated
+		}
+		for _, b := range data[1 : 1+size] {
+			arg = arg<<8 | uint64(b)
+		}
+		return major, arg, 1 + size, nil
+	default:
+		return 0, 0, 0, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a CBOR item has an indefinite length or a reserved head"}
+	}
+}
+
+// cborItem returns the length of the one CBOR item at the start of data and
+// whether a tag stands anywhere in it. It walks the encoding itself, so a
+// self-described CBOR tag (55799), which the decoder drops wherever it
+// stands, counts like any other tag. depth is the item's nesting level,
+// bounded by cborMaxNestedLevels.
+func cborItem(data []byte, depth int) (int, bool, error) {
+	if depth > cborMaxNestedLevels {
+		return 0, false, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim nests deeper than " + strconv.Itoa(cborMaxNestedLevels) + " levels"}
+	}
+	major, arg, n, err := cborHead(data)
+	if err != nil {
+		return 0, false, err
+	}
+	switch major {
+	case cborMajorTypeByteString, cborMajorTypeText:
+		if arg > uint64(len(data)-n) {
+			return 0, false, errCBORTruncated
+		}
+		return n + int(arg), false, nil
+	case cborMajorTypeArray, cborMajorTypeMap:
+		// Each item is at least one byte, so a count beyond the data is
+		// truncated before it is multiplied or walked.
+		if arg > uint64(len(data)) {
+			return 0, false, errCBORTruncated
+		}
+		count := arg
+		if major == cborMajorTypeMap {
+			count *= 2
+		}
+		tagged := false
+		for i := uint64(0); i < count; i++ {
+			size, inner, err := cborItem(data[n:], depth+1)
+			if err != nil {
+				return 0, false, err
+			}
+			n += size
+			tagged = tagged || inner
+		}
+		return n, tagged, nil
+	case cborMajorTypeTag:
+		size, _, err := cborItem(data[n:], depth+1)
+		if err != nil {
+			return 0, false, err
+		}
+		return n + size, true, nil
+	default:
+		// Integers and simple values: the head is the whole item.
+		return n, false, nil
+	}
+}
+
 // MarshalClaimsSet encodes a claims set as the CBOR the uccs octet string
-// carries.
+// carries. A trusted-firmware claims set whose claims are not each in
+// preferred serialization is refused, as ParseClaimsSet refuses it.
 func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet
@@ -366,7 +597,7 @@ func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 				Detail: "claim " + strconv.FormatInt(ClaimEatNonce, 10) + " is the nonce and cannot also be supplied verbatim",
 			}
 		}
-		if err := checkClaimValue(value); err != nil {
+		if err := checkClaimValue(key, value); err != nil {
 			return nil, err
 		}
 		raw[key] = value
@@ -375,6 +606,13 @@ func MarshalClaimsSet(claims *ClaimsSet) ([]byte, error) {
 	encoded, err := uccsEncMode.Marshal(raw)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "could not encode the claims set", Cause: err}
+	}
+	// A claim value is written verbatim, so a trusted-firmware set is held
+	// here to the one encoding ParseClaimsSet reads it in.
+	if version, err := ClaimsSetProfile(claims); err == nil && version.trustedFirmware() {
+		if err := canonicalClaimsCBOR(encoded, "the claims set"); err != nil {
+			return nil, err
+		}
 	}
 	return encoded, nil
 }
@@ -482,18 +720,26 @@ func checkNonceLength(length int) error {
 // A claims set assembled from raw items is only as sound as the items, and an
 // encoder that emitted something this package's own parser refuses would
 // produce evidence no verifier could read.
-func checkClaimValue(value []byte) error {
+func checkClaimValue(key int64, value []byte) error {
 	if len(value) == 0 {
 		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "a claim value is zero bytes long"}
 	}
 
 	var item cbor.RawMessage
-	decoder := uccsDecMode.NewDecoder(bytes.NewReader(value))
+	decoder := profileDecMode.NewDecoder(bytes.NewReader(value))
 	if err := decoder.Decode(&item); err != nil {
 		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: "a claim value is not a well-formed CBOR item", Cause: err}
 	}
 	if decoder.NumBytesRead() != len(value) {
 		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "trailing data after a claim value"}
 	}
-	return nil
+	// The decoder drops a self-described tag at the head of an item before
+	// it keeps the item's bytes, so the bytes checked are the bytes emitted:
+	// an item the decoder kept otherwise than given is refused.
+	if !bytes.Equal(item, value) {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "claim " + strconv.FormatInt(key, 10) + " carries the self-described CBOR tag"}
+	}
+	// The tags ParseClaimsSet reads, and no other: a set it accepts encodes
+	// again, and a set it refuses is never encoded.
+	return checkClaimTags(key, value)
 }

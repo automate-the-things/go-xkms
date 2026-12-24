@@ -403,15 +403,26 @@ func TestCLIDeleteKey(t *testing.T) {
 
 	t.Logf("Deleted key via CLI: %s", keyID)
 
-	// Verify key is gone by trying to list it
-	listArgs := []string{"key", "get", keyID,
+	// Delete schedules deletion (kms-key-state): the key stays readable
+	// until it is purged after the deletion window.
+	getArgs := []string{"key", "get", keyID,
 		"--backend", "software",
 		"--key-type", "rsa",
 		"--key-dir", keyDir,
 	}
-	_, _, err = execCLI(t, cfg, listArgs...)
-	if err == nil {
-		t.Fatal("Key still exists after deletion")
+	stdout, stderr, err = execCLI(t, cfg, getArgs...)
+	if err != nil {
+		t.Logf("stdout: %s", stdout)
+		t.Logf("stderr: %s", stderr)
+		t.Fatalf("A key pending deletion must stay readable until purge: %v", err)
+	}
+	if !strings.Contains(stdout+stderr, keyID) {
+		t.Fatalf("key get after delete does not report %s: %s", keyID, stdout+stderr)
+	}
+
+	// The key is pending deletion, so a second delete is refused.
+	if _, _, err = execCLI(t, cfg, delArgs...); err == nil {
+		t.Fatal("A second delete of a key pending deletion must be refused")
 	}
 }
 

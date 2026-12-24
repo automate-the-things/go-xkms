@@ -26,10 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/securityevent"
 )
 
 // rootTypeStatement is a signed, self-signed statement in format whose
@@ -125,6 +127,115 @@ func TestVerifyReportsTheDICERootType(t *testing.T) {
 			assert.Equal(t, test.expected, result.RootType)
 		})
 	}
+}
+
+// claimsStatement is a DICE statement whose self-signed alias carries a
+// tcg-dice-UCCS-evidence claims set with the given claims beside a nonce.
+func claimsStatement(t *testing.T, other map[int64][]byte) *AttestationStatement {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	nonce := make([]byte, 32)
+	_, err = rand.Read(nonce)
+	require.NoError(t, err)
+	extension, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce, Other: other})
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test DICE Alias"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		ExtraExtensions:       []pkix.Extension{extension},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	data := []byte("dice attestation data")
+	digest := sha256.Sum256(data)
+	signature, err := key.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+
+	return &AttestationStatement{
+		Format:                FormatDICE,
+		AttestingKeyAlgorithm: x509.ECDSA,
+		AttestingKeyPublic:    key.Public(),
+		Signature:             signature,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		CertificateChain:      []*x509.Certificate{cert},
+		AttestedKeyPublic:     key.Public(),
+		AttestationData:       data,
+	}
+}
+
+// claimsV2Other is a version-2 alias claims set's claims beside the nonce,
+// with the given eat_profile URI and a security-event digest built at test
+// time. It returns the claims and the digest.
+func claimsV2Other(t *testing.T, profile string) (map[int64][]byte, []byte) {
+	t.Helper()
+	record, err := securityevent.Encode(securityevent.Record{})
+	require.NoError(t, err)
+	dsd, err := securityevent.DetachedDigest(record, securityevent.AlgSHA256)
+	require.NoError(t, err)
+	other := claimsV1Other(t)
+	other[dice.ClaimEatProfile] = mustCBOR(t, profile)
+	other[dice.ClaimSubmods] = mustCBOR(t, map[string]cbor.RawMessage{dice.SubmodSecurityEvent: dsd})
+	return other, dsd
+}
+
+// claimsV1Other is a version-1 alias claims set's claims beside the nonce.
+func claimsV1Other(t *testing.T) map[int64][]byte {
+	t.Helper()
+	return map[int64][]byte{
+		dice.ClaimUeid:         mustCBOR(t, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}),
+		dice.ClaimMeasurements: mustCBOR(t, []any{[]any{258, []byte{0x00}}}),
+	}
+}
+
+func mustCBOR(t *testing.T, v any) []byte {
+	t.Helper()
+	mode, err := cbor.CoreDetEncOptions().EncMode()
+	require.NoError(t, err)
+	encoded, err := mode.Marshal(v)
+	require.NoError(t, err)
+	return encoded
+}
+
+func TestVerifyReportsTheDICEClaimsSetV2(t *testing.T) {
+	t.Run("a version-2 alias", func(t *testing.T) {
+		other, dsd := claimsV2Other(t, dice.ProfileAliasClaimsSetV2)
+		stmt := claimsStatement(t, other)
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{})
+		require.NoError(t, err)
+		assert.True(t, result.Valid)
+		require.NotNil(t, result.DICEClaimsV2)
+		assert.Equal(t, dice.ProfileAliasClaimsSetV2, result.DICEClaimsV2.Profile)
+		assert.Equal(t, dsd, result.DICEClaimsV2.SecurityEventDigest)
+	})
+
+	t.Run("a version-1 alias", func(t *testing.T) {
+		stmt := claimsStatement(t, claimsV1Other(t))
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{})
+		require.NoError(t, err)
+		assert.True(t, result.Valid)
+		assert.Nil(t, result.DICEClaimsV2)
+	})
+
+	t.Run("a version-2 alias with an unknown profile", func(t *testing.T) {
+		other, _ := claimsV2Other(t, "urn:example:another-profile")
+		stmt := claimsStatement(t, other)
+		result, err := NewVerifier(stmt.CertificateChain).Verify(stmt, &VerifyOptions{})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, dice.ErrUnknownEatProfile)
+		require.NotNil(t, result)
+		assert.False(t, result.Valid)
+		assert.Nil(t, result.DICEClaimsV2)
+	})
 }
 
 func TestVerifyReadsNoDICERootTypeWithoutATrustedRoot(t *testing.T) {

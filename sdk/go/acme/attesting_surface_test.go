@@ -14,11 +14,14 @@
 package trustedca
 
 import (
+	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"errors"
 	"math/big"
 	"testing"
@@ -171,22 +174,54 @@ func TestACMEAttestingVerifiers_CapabilityChecks(t *testing.T) {
 // refused.
 func TestACMEAttestingVerifiers_EndorseReportsTheEABAuthorizedIdentity(t *testing.T) {
 	verifier := ACMEAttestingVerifiers(nil, false, true, nil)[ACMEChallengeTypeEndorse01]
-
-	attested, err := verifier.VerifyAttested(nil, nil, ACMEAttestationChallenge{
+	activator := &sdkActivatingCA{}
+	completed := ACMEAttestationChallenge{
 		IdentifierType: acmecommon.AuthzTypePermanentIdentifier, IdentifierValue: "the-order-identifier",
 		AuthorizedIdentity: "the-eab-bound-ek",
-	})
+		TenantID:           "tenant-a",
+		EKActivationID:     "ca-challenge-1",
+		Payload:            []byte(`{"challengeId":"ca-challenge-1","secret":"` + base64.RawURLEncoding.EncodeToString([]byte("activated")) + `"}`),
+	}
+
+	attested, err := verifier.VerifyAttested(nil, activator, completed)
 	if err != nil {
 		t.Fatalf("VerifyAttested: %v", err)
 	}
-	if attested.Identifier != "the-eab-bound-ek" || attested.Attestation != nil {
-		t.Fatalf("attested = %+v, want the EAB-bound identity and no evidence", attested)
+	if attested.Identifier != "the-eab-bound-ek" || attested.Attestation == nil || attested.Attestation.EKActivation != "token-1" {
+		t.Fatalf("attested = %+v, want the EAB-bound identity and the CA's activation token", attested)
 	}
 
-	attested, err = verifier.VerifyAttested(nil, nil, attestationChallengeFor(acmecommon.AuthzTypePermanentIdentifier))
+	// The EAB alone, with no completed EK credential activation, is refused.
+	unanswered := completed
+	unanswered.Payload = nil
+	attested, err = verifier.VerifyAttested(nil, activator, unanswered)
+	if !errors.Is(err, acmehandler.ErrEndorseActivationRequired) || attested != nil {
+		t.Fatalf("got (%v, %v), want (nil, ErrEndorseActivationRequired)", attested, err)
+	}
+
+	attested, err = verifier.VerifyAttested(nil, activator, attestationChallengeFor(acmecommon.AuthzTypePermanentIdentifier))
 	if !errors.Is(err, ACMEErrEndorseNoAuthorizedIdentity) || attested != nil {
 		t.Fatalf("got (%v, %v), want (nil, ACMEErrEndorseNoAuthorizedIdentity)", attested, err)
 	}
+}
+
+// sdkActivatingCA is a CA that completes EK credential activation
+// "ca-challenge-1" for the secret "activated" in tenant-a, once.
+type sdkActivatingCA struct {
+	ACMECertificateAuthority
+	spent bool
+}
+
+func (a *sdkActivatingCA) BeginEKActivation(context.Context, string, crypto.PublicKey, []byte) (*pkgca.EKActivationChallenge, error) {
+	return nil, errors.New("not used")
+}
+
+func (a *sdkActivatingCA) CompleteEKActivation(_ context.Context, challengeID string, secret []byte, tenantID string) (string, error) {
+	if a.spent || challengeID != "ca-challenge-1" || string(secret) != "activated" || tenantID != "tenant-a" {
+		return "", pkgca.ErrTCGEnrollmentNotFound
+	}
+	a.spent = true
+	return "token-1", nil
 }
 
 // anchoredDeviceAttestVerifier is the production device-attest-01 trust policy

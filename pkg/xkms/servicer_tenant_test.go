@@ -19,6 +19,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // Request-validation guards run before the TenantService check, and are
@@ -33,13 +35,13 @@ func TestCreateTenant_NilRequest(t *testing.T) {
 
 func TestCreateTenant_EmptyID(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{Name: "Acme"})
+	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
 }
 
 func TestCreateTenant_EmptyName(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{ID: "acme"})
+	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantNameRequired)
 }
 
@@ -48,7 +50,7 @@ func TestCreateTenant_EmptyName(t *testing.T) {
 // instead of falling back to direct barrier-registry operations.
 func TestCreateTenant_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"})
+	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme", Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
@@ -70,20 +72,22 @@ func TestListTenants_RequiresTenantService(t *testing.T) {
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
-// TestListTenantDetails_StatusRefused proves a status filter is refused with
-// the typed unsupported-field error until go-qrdb carries a tenant status.
-// The service has no TenantService, so the typed error winning over
-// ErrTenantServiceNotConfigured shows the refusal comes before any lookup.
-func TestListTenantDetails_StatusRefused(t *testing.T) {
+// TestListTenantDetails_UnknownStatusRefused proves a status filter go-qrdb
+// does not know is refused with the typed invalid-status error. "deleted" is
+// refused too: go-qrdb has no deleted status (a deleted tenant is gone, and
+// one whose CA record marks it deleted is never listed). The service has no
+// TenantService, so the typed error winning over
+// ErrTenantServiceNotConfigured shows the refusal comes before any read.
+func TestListTenantDetails_UnknownStatusRefused(t *testing.T) {
 	svc := &XKMSService{}
-	for _, status := range []string{"active", "suspended", "deleted", "bogus"} {
+	for _, status := range []string{"deleted", "bogus", "Active"} {
 		t.Run(status, func(t *testing.T) {
 			details, err := svc.ListTenantDetails(context.Background(), status)
 			assert.Nil(t, details)
-			assert.ErrorIs(t, err, ErrTenantStatusUnsupported)
-			var unsupported *TenantUnsupportedFieldError
-			if assert.ErrorAs(t, err, &unsupported) {
-				assert.Equal(t, "status", unsupported.Field)
+			assert.ErrorIs(t, err, ErrTenantStatusInvalid)
+			var invalid *TenantInvalidStatusError
+			if assert.ErrorAs(t, err, &invalid) {
+				assert.Equal(t, status, invalid.Value)
 			}
 		})
 	}

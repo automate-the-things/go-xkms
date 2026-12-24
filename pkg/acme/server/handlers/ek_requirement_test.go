@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
 // fakeEKRequirement stands in for go-qrdb's EK-required IAM setting.
@@ -78,6 +79,36 @@ func TestOrderFinalize_Endorse01WithoutEK_IssuedWithoutHardwareProvenance(t *tes
 	require.NotNil(t, f.mockCA.lastSignOptions)
 	assert.Empty(t, f.mockCA.lastSignOptions.OtherNames, "no hardware identity is asserted")
 	assert.Equal(t, []string{issuanceTenant(f.account)}, requirement.tenants)
+}
+
+// With approvals configured, a device without an EK needs the tenant admin's
+// approval as an EK does: its certificate names the approving admin, and the
+// approval is consumed, so it never endorses a second certificate.
+func TestOrderFinalize_Endorse01WithoutEK_ConsumesTheApproval(t *testing.T) {
+	ctx := context.Background()
+	f := newEndorse01Fixture(t)
+	f.service.ekRequirement = &fakeEKRequirement{required: false}
+	store := newMemoryApprovalStore(t)
+	approval := approvalFor(t, f, issuanceTenant(f.account))
+	require.NoError(t, store.Put(ctx, *approval))
+	f.service.endorsementApprovals = store
+
+	resp := f.finalize(t, noEKCSR(t, f))
+
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastSignOptions)
+	want, err := approval.Extension()
+	require.NoError(t, err)
+	assert.Contains(t, f.mockCA.lastSignOptions.ExtraExtensions, want)
+	_, err = store.ApprovalFor(ctx, approval.Tenant, approval.EKSHA256)
+	require.ErrorIs(t, err, endorsement.ErrNoApproval)
+
+	nextEndorse01Order(t, f)
+	f.mockCA.lastSignOptions = nil
+	resp = f.finalize(t, noEKCSR(t, f))
+
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assert.Nil(t, f.mockCA.lastSignOptions)
 }
 
 // A relaxed tenant still binds the request to the identified key: a request

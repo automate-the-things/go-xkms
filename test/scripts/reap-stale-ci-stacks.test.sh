@@ -30,6 +30,16 @@ cat >"$FAKE_BIN/docker" <<'FAKE'
 echo "docker $*" >>"$FAKE_LOG"
 removed() { grep -qxF "rm $1" "$FAKE_LOG.rm" 2>/dev/null; }
 case "$1 $2" in
+  "ps -a")
+    # FAKE_HUNG: the id of a go-xkms-ci-tc-1 container outside compose whose
+    # lock a `docker cp` holds, so its inspect does not answer.
+    case "$4" in "name=^"*) [ -z "${FAKE_HUNG:-}" ] || echo "$FAKE_HUNG go-xkms-ci-tc-1 " ;; esac
+    exit 0
+    ;;
+  "inspect -f")
+    [ -z "${FAKE_HUNG:-}" ] || [ "${*: -1}" != "$FAKE_HUNG" ] || exec sleep 600
+    exit 1
+    ;;
   "ps -aq")
     case "$4" in
       ancestor=*) case " ${FAKE_USED:-} " in *" ${4#ancestor=} "*) echo c0ffee000000 ;; esac ;;
@@ -37,9 +47,11 @@ case "$1 $2" in
     exit 0
     ;;
   "images --filter")
-    want=${3#reference=}
+    # Every reference= filter counts, as docker ORs them.
+    wants=" "
+    for a in "$@"; do case $a in reference=*) wants+="${a#reference=} " ;; esac; done
     while read -r repo tag _ _ _; do
-      [ "$repo" = "$want" ] || continue
+      case $wants in *" $repo "*) ;; *) continue ;; esac
       removed "$repo:$tag" || echo "$repo:$tag"
     done <"$FAKE_STATE"
     exit 0
@@ -52,10 +64,15 @@ case "$1 $2" in
     ;;
   "image inspect")
     ref=${*: -1}
+    # FAKE_HUNG_IMAGE: the image whose tag-time inspect does not answer.
+    [ "$3" != -f ] || [ -z "${FAKE_HUNG_IMAGE:-}" ] || [ "$ref" != "$FAKE_HUNG_IMAGE" ] || exec sleep 600
     removed "$ref" && exit 1
-    while read -r repo tag _ created tagged; do
+    while read -r repo tag digest created tagged; do
       [ "$repo:$tag" = "$ref" ] || continue
-      [ "$3" != -f ] || echo "$created $tagged"
+      case "$3 $4" in
+        "-f "*RepoDigests*) [ "$digest" = "<none>" ] || echo "$digest" ;;
+        "-f "*) echo "$created $tagged" ;;
+      esac
       exit 0
     done <"$FAKE_STATE"
     exit 1
@@ -154,6 +171,72 @@ if grep -qF "dry   docker image rm go-xkms-toolchain:0123456789abcdef" "$WORK_DI
 else
   fail "no dry line for go-xkms-toolchain:0123456789abcdef"
 fi
+
+# v5: merge queue runs 48243503866, 48242085749 and 48270619089 timed out in
+# this step: the inspect of a go-xkms-ci-tc-* container blocked while a
+# `docker cp` held its lock.
+start_case "reap: a container whose inspect does not answer is kept, and the reap finishes"
+SECONDS=0
+run_reaper go-xkms-ci- FAKE_HUNG=deadbeef0001 FAKE_USED="$HELD" REAP_CMD_TIMEOUT=1
+if [ "$SECONDS" -lt 30 ]; then pass "finished in ${SECONDS}s"; else fail "took ${SECONDS}s"; fi
+if grep -qF "warn  container deadbeef0001 kept" "$WORK_DIR/stdout"; then
+  pass "says it kept the container"
+else
+  fail "no keep line for the hung container"
+fi
+if grep -qxF "docker rm -v deadbeef0001" "$CALL_LOG"; then fail "removed the hung container"; else pass "kept the hung container"; fi
+removed "go-xkms-toolchain:0123456789abcdef"
+
+# #2735: an image whose tag-time inspect times out has no age to judge, so it
+# is kept and the loop goes on to the next image.
+start_case "reap: an image whose tag-time inspect does not answer is kept, and the reap finishes"
+SECONDS=0
+run_reaper go-xkms-ci- FAKE_HUNG_IMAGE="$LAN/go-xkms-toolchain:0123456789abcdef" FAKE_USED="$HELD" REAP_CMD_TIMEOUT=1
+if [ "$SECONDS" -lt 30 ]; then pass "finished in ${SECONDS}s"; else fail "took ${SECONDS}s"; fi
+kept "$LAN/go-xkms-toolchain:0123456789abcdef"
+removed "go-xkms-toolchain:0123456789abcdef"
+
+start_case "reap: a spent REAP_BUDGET stops the reap with a warning and exit 0"
+run_reaper go-xkms-ci- FAKE_USED="$HELD" REAP_BUDGET=0
+kept "go-xkms-toolchain:0123456789abcdef"
+if grep -qF "::warning::reaper: the 0s budget is spent" "$WORK_DIR/stdout"; then
+  pass "warns once the budget is spent"
+else
+  fail "no budget warning"
+fi
+
+# A handed-over image's host tag (scripts/ci-registry.sh handoff use): reaped
+# with its digest reference once no job tagged it for REAP_IMAGE_MIN_AGE,
+# kept while fresh or in use.
+HO=ghcr.io/example/go-xkms-ci-handoff
+HA=$(printf 'a%.0s' {1..64}) HB=$(printf 'b%.0s' {1..64}) HC=$(printf 'c%.0s' {1..64})
+cat >"$STATE" <<EOF
+go-xkms-ci-handoff $HA $HO@sha256:$HA $OLD 1577836800
+go-xkms-ci-handoff $HB $HO@sha256:$HB $NOW $NOW_UNIX
+go-xkms-ci-handoff $HC $HO@sha256:$HC $OLD 1577836800
+EOF
+start_case "reap: a stale handoff host tag goes with its digest reference; a fresh or used one stays"
+run_reaper go-xkms-ci- FAKE_USED="go-xkms-ci-handoff:$HC"
+removed "go-xkms-ci-handoff:$HA"
+removed "$HO@sha256:$HA"
+kept "go-xkms-ci-handoff:$HB"
+kept "$HO@sha256:$HB"
+kept "go-xkms-ci-handoff:$HC"
+kept "$HO@sha256:$HC"
+
+# The content tags of the images that read no source tree
+# (scripts/ci-registry.sh handoff): reaped once no job tagged them for
+# REAP_IMAGE_MIN_AGE, kept while fresh or in use.
+cat >"$STATE" <<EOF
+go-xkms-ci-softhsm 0123456789abcdef <none> $OLD 1577836800
+go-xkms-ci-swtpm 0123456789abcdef <none> $NOW $NOW_UNIX
+go-xkms-ci-dev 0123456789abcdef <none> $OLD 1577836800
+EOF
+start_case "reap: a stale softhsm or dev content tag goes; a fresh swtpm one stays"
+run_reaper go-xkms-ci-
+removed "go-xkms-ci-softhsm:0123456789abcdef"
+kept "go-xkms-ci-swtpm:0123456789abcdef"
+removed "go-xkms-ci-dev:0123456789abcdef"
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES assertion(s)"

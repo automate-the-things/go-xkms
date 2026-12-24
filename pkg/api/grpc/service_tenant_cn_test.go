@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -47,6 +48,7 @@ func twoTenantService(t *testing.T) *Service {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))
@@ -103,15 +105,14 @@ func TestDeleteKey_DoesNotReachAnotherTenantsKey(t *testing.T) {
 // break the ordinary case. tenant-b deletes its own key and tenant-a keeps its.
 func TestDeleteKey_ResolvesTheCallersOwnKey(t *testing.T) {
 	s := twoTenantService(t)
+	svc := withKeyPolicyStore(t)
 
 	_, err := s.DeleteKey(tenantCtx("tenant-b"), &pb.DeleteKeyRequest{
 		KeyId:   sharedCN221,
 		Backend: "software",
 	})
 	require.NoError(t, err, "a tenant must be able to delete its own key")
-
-	svc, err := xkms.Get()
-	require.NoError(t, err)
+	purgeDeletedKeys(t, svc)
 
 	scopedB, err := svc.LookupTenantBackend("software", "tenant-b")
 	require.NoError(t, err)

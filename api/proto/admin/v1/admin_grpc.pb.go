@@ -33,33 +33,36 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AdminService_CreateTenant_FullMethodName      = "/trustedca.admin.v1.AdminService/CreateTenant"
-	AdminService_GetTenant_FullMethodName         = "/trustedca.admin.v1.AdminService/GetTenant"
-	AdminService_UpdateTenant_FullMethodName      = "/trustedca.admin.v1.AdminService/UpdateTenant"
-	AdminService_DeleteTenant_FullMethodName      = "/trustedca.admin.v1.AdminService/DeleteTenant"
-	AdminService_ListTenants_FullMethodName       = "/trustedca.admin.v1.AdminService/ListTenants"
-	AdminService_CreateEAB_FullMethodName         = "/trustedca.admin.v1.AdminService/CreateEAB"
-	AdminService_GetEAB_FullMethodName            = "/trustedca.admin.v1.AdminService/GetEAB"
-	AdminService_DeleteEAB_FullMethodName         = "/trustedca.admin.v1.AdminService/DeleteEAB"
-	AdminService_ListEABs_FullMethodName          = "/trustedca.admin.v1.AdminService/ListEABs"
-	AdminService_CreateTenantRole_FullMethodName  = "/trustedca.admin.v1.AdminService/CreateTenantRole"
-	AdminService_GetTenantRole_FullMethodName     = "/trustedca.admin.v1.AdminService/GetTenantRole"
-	AdminService_UpdateTenantRole_FullMethodName  = "/trustedca.admin.v1.AdminService/UpdateTenantRole"
-	AdminService_DeleteTenantRole_FullMethodName  = "/trustedca.admin.v1.AdminService/DeleteTenantRole"
-	AdminService_ListTenantRoles_FullMethodName   = "/trustedca.admin.v1.AdminService/ListTenantRoles"
-	AdminService_CreateTenantUser_FullMethodName  = "/trustedca.admin.v1.AdminService/CreateTenantUser"
-	AdminService_GetTenantUser_FullMethodName     = "/trustedca.admin.v1.AdminService/GetTenantUser"
-	AdminService_UpdateTenantUser_FullMethodName  = "/trustedca.admin.v1.AdminService/UpdateTenantUser"
-	AdminService_DeleteTenantUser_FullMethodName  = "/trustedca.admin.v1.AdminService/DeleteTenantUser"
-	AdminService_ListTenantUsers_FullMethodName   = "/trustedca.admin.v1.AdminService/ListTenantUsers"
-	AdminService_ListCertificates_FullMethodName  = "/trustedca.admin.v1.AdminService/ListCertificates"
-	AdminService_GetCertificate_FullMethodName    = "/trustedca.admin.v1.AdminService/GetCertificate"
-	AdminService_RevokeCertificate_FullMethodName = "/trustedca.admin.v1.AdminService/RevokeCertificate"
-	AdminService_ListAccounts_FullMethodName      = "/trustedca.admin.v1.AdminService/ListAccounts"
-	AdminService_GetAccount_FullMethodName        = "/trustedca.admin.v1.AdminService/GetAccount"
-	AdminService_DisableAccount_FullMethodName    = "/trustedca.admin.v1.AdminService/DisableAccount"
-	AdminService_GetStatus_FullMethodName         = "/trustedca.admin.v1.AdminService/GetStatus"
-	AdminService_GetStats_FullMethodName          = "/trustedca.admin.v1.AdminService/GetStats"
+	AdminService_CreateTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/CreateTenant"
+	AdminService_GetTenant_FullMethodName          = "/trustedca.admin.v1.AdminService/GetTenant"
+	AdminService_UpdateTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/UpdateTenant"
+	AdminService_UpdateTenantStatus_FullMethodName = "/trustedca.admin.v1.AdminService/UpdateTenantStatus"
+	AdminService_DeleteTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/DeleteTenant"
+	AdminService_ListTenants_FullMethodName        = "/trustedca.admin.v1.AdminService/ListTenants"
+	AdminService_CreateEAB_FullMethodName          = "/trustedca.admin.v1.AdminService/CreateEAB"
+	AdminService_GetEAB_FullMethodName             = "/trustedca.admin.v1.AdminService/GetEAB"
+	AdminService_DeleteEAB_FullMethodName          = "/trustedca.admin.v1.AdminService/DeleteEAB"
+	AdminService_ListEABs_FullMethodName           = "/trustedca.admin.v1.AdminService/ListEABs"
+	AdminService_CreateTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/CreateTenantRole"
+	AdminService_GetTenantRole_FullMethodName      = "/trustedca.admin.v1.AdminService/GetTenantRole"
+	AdminService_UpdateTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/UpdateTenantRole"
+	AdminService_DeleteTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/DeleteTenantRole"
+	AdminService_ListTenantRoles_FullMethodName    = "/trustedca.admin.v1.AdminService/ListTenantRoles"
+	AdminService_CreateTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/CreateTenantUser"
+	AdminService_GetTenantUser_FullMethodName      = "/trustedca.admin.v1.AdminService/GetTenantUser"
+	AdminService_UpdateTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/UpdateTenantUser"
+	AdminService_DeleteTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/DeleteTenantUser"
+	AdminService_ListTenantUsers_FullMethodName    = "/trustedca.admin.v1.AdminService/ListTenantUsers"
+	AdminService_ListCertificates_FullMethodName   = "/trustedca.admin.v1.AdminService/ListCertificates"
+	AdminService_GetCertificate_FullMethodName     = "/trustedca.admin.v1.AdminService/GetCertificate"
+	AdminService_RevokeCertificate_FullMethodName  = "/trustedca.admin.v1.AdminService/RevokeCertificate"
+	AdminService_ListAccounts_FullMethodName       = "/trustedca.admin.v1.AdminService/ListAccounts"
+	AdminService_GetAccount_FullMethodName         = "/trustedca.admin.v1.AdminService/GetAccount"
+	AdminService_DisableAccount_FullMethodName     = "/trustedca.admin.v1.AdminService/DisableAccount"
+	AdminService_ListOrders_FullMethodName         = "/trustedca.admin.v1.AdminService/ListOrders"
+	AdminService_GetOrder_FullMethodName           = "/trustedca.admin.v1.AdminService/GetOrder"
+	AdminService_GetStatus_FullMethodName          = "/trustedca.admin.v1.AdminService/GetStatus"
+	AdminService_GetStats_FullMethodName           = "/trustedca.admin.v1.AdminService/GetStats"
 )
 
 // AdminServiceClient is the client API for AdminService service.
@@ -76,6 +79,9 @@ type AdminServiceClient interface {
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*TenantInfo, error)
 	GetTenant(ctx context.Context, in *GetTenantRequest, opts ...grpc.CallOption) (*TenantInfo, error)
 	UpdateTenant(ctx context.Context, in *UpdateTenantRequest, opts ...grpc.CallOption) (*TenantInfo, error)
+	// UpdateTenantStatus moves a tenant to a go-qrdb tenant status (active,
+	// suspended, disabled) along go-qrdb's transition table.
+	UpdateTenantStatus(ctx context.Context, in *UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	DeleteTenant(ctx context.Context, in *DeleteTenantRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	ListTenants(ctx context.Context, in *ListTenantsRequest, opts ...grpc.CallOption) (*ListTenantsResponse, error)
 	// EAB operations
@@ -103,6 +109,9 @@ type AdminServiceClient interface {
 	ListAccounts(ctx context.Context, in *ListAccountsRequest, opts ...grpc.CallOption) (*ListAccountsResponse, error)
 	GetAccount(ctx context.Context, in *GetAccountRequest, opts ...grpc.CallOption) (*AccountInfo, error)
 	DisableAccount(ctx context.Context, in *DisableAccountRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// Order operations
+	ListOrders(ctx context.Context, in *ListOrdersRequest, opts ...grpc.CallOption) (*ListOrdersResponse, error)
+	GetOrder(ctx context.Context, in *GetOrderRequest, opts ...grpc.CallOption) (*OrderInfo, error)
 	// Status operations
 	GetStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStatus, error)
 	GetStats(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStats, error)
@@ -140,6 +149,16 @@ func (c *adminServiceClient) UpdateTenant(ctx context.Context, in *UpdateTenantR
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantInfo)
 	err := c.cc.Invoke(ctx, AdminService_UpdateTenant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) UpdateTenantStatus(ctx context.Context, in *UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, AdminService_UpdateTenantStatus_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +385,26 @@ func (c *adminServiceClient) DisableAccount(ctx context.Context, in *DisableAcco
 	return out, nil
 }
 
+func (c *adminServiceClient) ListOrders(ctx context.Context, in *ListOrdersRequest, opts ...grpc.CallOption) (*ListOrdersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOrdersResponse)
+	err := c.cc.Invoke(ctx, AdminService_ListOrders_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) GetOrder(ctx context.Context, in *GetOrderRequest, opts ...grpc.CallOption) (*OrderInfo, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OrderInfo)
+	err := c.cc.Invoke(ctx, AdminService_GetOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *adminServiceClient) GetStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStatus, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CAStatus)
@@ -400,6 +439,9 @@ type AdminServiceServer interface {
 	CreateTenant(context.Context, *CreateTenantRequest) (*TenantInfo, error)
 	GetTenant(context.Context, *GetTenantRequest) (*TenantInfo, error)
 	UpdateTenant(context.Context, *UpdateTenantRequest) (*TenantInfo, error)
+	// UpdateTenantStatus moves a tenant to a go-qrdb tenant status (active,
+	// suspended, disabled) along go-qrdb's transition table.
+	UpdateTenantStatus(context.Context, *UpdateTenantStatusRequest) (*emptypb.Empty, error)
 	DeleteTenant(context.Context, *DeleteTenantRequest) (*emptypb.Empty, error)
 	ListTenants(context.Context, *ListTenantsRequest) (*ListTenantsResponse, error)
 	// EAB operations
@@ -427,6 +469,9 @@ type AdminServiceServer interface {
 	ListAccounts(context.Context, *ListAccountsRequest) (*ListAccountsResponse, error)
 	GetAccount(context.Context, *GetAccountRequest) (*AccountInfo, error)
 	DisableAccount(context.Context, *DisableAccountRequest) (*emptypb.Empty, error)
+	// Order operations
+	ListOrders(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error)
+	GetOrder(context.Context, *GetOrderRequest) (*OrderInfo, error)
 	// Status operations
 	GetStatus(context.Context, *emptypb.Empty) (*CAStatus, error)
 	GetStats(context.Context, *emptypb.Empty) (*CAStats, error)
@@ -448,6 +493,9 @@ func (UnimplementedAdminServiceServer) GetTenant(context.Context, *GetTenantRequ
 }
 func (UnimplementedAdminServiceServer) UpdateTenant(context.Context, *UpdateTenantRequest) (*TenantInfo, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateTenant not implemented")
+}
+func (UnimplementedAdminServiceServer) UpdateTenantStatus(context.Context, *UpdateTenantStatusRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateTenantStatus not implemented")
 }
 func (UnimplementedAdminServiceServer) DeleteTenant(context.Context, *DeleteTenantRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteTenant not implemented")
@@ -514,6 +562,12 @@ func (UnimplementedAdminServiceServer) GetAccount(context.Context, *GetAccountRe
 }
 func (UnimplementedAdminServiceServer) DisableAccount(context.Context, *DisableAccountRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DisableAccount not implemented")
+}
+func (UnimplementedAdminServiceServer) ListOrders(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListOrders not implemented")
+}
+func (UnimplementedAdminServiceServer) GetOrder(context.Context, *GetOrderRequest) (*OrderInfo, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetOrder not implemented")
 }
 func (UnimplementedAdminServiceServer) GetStatus(context.Context, *emptypb.Empty) (*CAStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStatus not implemented")
@@ -592,6 +646,24 @@ func _AdminService_UpdateTenant_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AdminServiceServer).UpdateTenant(ctx, req.(*UpdateTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_UpdateTenantStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateTenantStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).UpdateTenantStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_UpdateTenantStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).UpdateTenantStatus(ctx, req.(*UpdateTenantStatusRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -992,6 +1064,42 @@ func _AdminService_DisableAccount_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AdminService_ListOrders_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOrdersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).ListOrders(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_ListOrders_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).ListOrders(ctx, req.(*ListOrdersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_GetOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).GetOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_GetOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).GetOrder(ctx, req.(*GetOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AdminService_GetStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
@@ -1046,6 +1154,10 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateTenant",
 			Handler:    _AdminService_UpdateTenant_Handler,
+		},
+		{
+			MethodName: "UpdateTenantStatus",
+			Handler:    _AdminService_UpdateTenantStatus_Handler,
 		},
 		{
 			MethodName: "DeleteTenant",
@@ -1134,6 +1246,14 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DisableAccount",
 			Handler:    _AdminService_DisableAccount_Handler,
+		},
+		{
+			MethodName: "ListOrders",
+			Handler:    _AdminService_ListOrders_Handler,
+		},
+		{
+			MethodName: "GetOrder",
+			Handler:    _AdminService_GetOrder_Handler,
 		},
 		{
 			MethodName: "GetStatus",

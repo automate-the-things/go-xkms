@@ -20,24 +20,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
-// Canonical go-qrdb role names assignable from Unix peer credentials. They are
-// the same six FIPS 140-3 / PCI-DSS v4 system roles the rest of the stack uses;
-// this package defines no role vocabulary of its own. Any role name qrdb knows
-// may be configured in a RoleMapping — these constants simply name the ones a
-// default deployment assigns.
-const (
-	// RoleAdmin manages key lifecycle and tenant configuration.
-	RoleAdmin = qrdbsdk.RoleNameAdmin
-	// RoleOperator performs routine operational tasks.
-	RoleOperator = qrdbsdk.RoleNameOperator
-	// RoleAuditor has read-only access to system state and the audit trail.
-	RoleAuditor = qrdbsdk.RoleNameAuditor
-)
-
-// RoleMapping defines how Unix UIDs and GIDs map to canonical qrdb role names.
+// RoleMapping defines how Unix UIDs and GIDs map to go-qrdb built-in roles.
 // SO_PEERCRED gives the kernel-verified identity of the calling process; this
-// mapping turns that identity into the role grants the qrdb RBAC engine then
-// evaluates. It performs no authorization itself.
+// mapping turns that identity into the deterministic go-qrdb system role ID
+// (qrdbsdk.SystemRoleID) of a built-in role in the mapping's tenant, where an
+// empty tenant is the system tenant. An identity carries role IDs, not role
+// names: go-qrdb's RBAC resolves Identity.Roles as role IDs, and a role name
+// on an identity confers nothing. It performs no authorization itself.
 //
 // There is deliberately no implicit default role. A peer that matches no entry
 // yields an identity with no roles, and every privileged method is denied. The
@@ -78,8 +67,11 @@ func DefaultRoleMapping() *RoleMapping {
 	}
 }
 
-// Roles returns the canonical qrdb role names for the given peer credentials,
-// checked in order of privilege: admin -> operator -> auditor. It returns nil
+// Roles returns the go-qrdb system role ID (qrdbsdk.SystemRoleID in the
+// mapping's tenant) of the first built-in role the given peer credentials
+// match, checked in order of privilege: admin -> operator -> auditor. It
+// returns role IDs, never role names, because a role name on an identity
+// confers nothing in go-qrdb's RBAC. It returns nil
 // for nil credentials and for a peer that matches no configured entry, so the
 // resulting identity holds no grants and fails closed at the authorizer.
 func (rm *RoleMapping) Roles(creds *PeerCredentials) []string {
@@ -92,18 +84,18 @@ func (rm *RoleMapping) Roles(creds *PeerCredentials) []string {
 		uids []uint32
 		gids []uint32
 	}{
-		{RoleAdmin, rm.AdminUIDs, rm.AdminGIDs},
-		{RoleOperator, rm.OperatorUIDs, rm.OperatorGIDs},
-		{RoleAuditor, rm.AuditorUIDs, rm.AuditorGIDs},
+		{qrdbsdk.RoleNameAdmin, rm.AdminUIDs, rm.AdminGIDs},
+		{qrdbsdk.RoleNameOperator, rm.OperatorUIDs, rm.OperatorGIDs},
+		{qrdbsdk.RoleNameAuditor, rm.AuditorUIDs, rm.AuditorGIDs},
 	} {
 		for _, uid := range role.uids {
 			if creds.UID == uid {
-				return []string{role.name}
+				return []string{qrdbsdk.SystemRoleID(rm.TenantID, role.name)}
 			}
 		}
 		for _, gid := range role.gids {
 			if creds.GID == gid {
-				return []string{role.name}
+				return []string{qrdbsdk.SystemRoleID(rm.TenantID, role.name)}
 			}
 		}
 	}
@@ -112,7 +104,9 @@ func (rm *RoleMapping) Roles(creds *PeerCredentials) []string {
 }
 
 // Identity builds the canonical auth.Identity for the given peer credentials.
-// The subject records the kernel-reported UID/PID so denials are attributable.
+// The subject records the kernel-reported UID/PID so denials are attributable,
+// and Roles carries the go-qrdb system role IDs from Roles, scoped to the
+// mapping's tenant.
 // It returns nil for nil credentials — the caller must then deny.
 func (rm *RoleMapping) Identity(creds *PeerCredentials) *auth.Identity {
 	if creds == nil {

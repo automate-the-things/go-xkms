@@ -4,8 +4,35 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v4 (ci-template v1.29.4), with v5's bridge GOPROXY
-# (ci-template v1.34.1). Ships beside ci.yml; copy it to
+# in-toolchain-template: v9 (go-xkms #3336; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# v9: a `pr` or `mq` volume is no longer seeded from main's (go-xkms #3336).
+#   v8's `cp -a ... 2>/dev/null || true` hid a copy cut off partway, which
+#   left root directories of mode 700 that the root-only chown check
+#   skipped, so every later job on the volume failed with "permission
+#   denied". Now a new volume starts empty, only its top directory is given
+#   to IN_IMAGE_UID, and the first job fills it. A volume whose top
+#   directory has another owner (or is root's and not empty) is refused by
+#   name. SEED_MIN_KIB is gone. A pr or mq set is named per job uid
+#   (<prefix>cache-<class>-u<uid>-<kind>, #3356), so a uid change gets
+#   new empty volumes. `main` is unchanged.
+# v8: a `pr` or `mq` volume that is nearly empty is seeded too, not only an
+#   empty one: each kind (gobuild, golangci, gomod) is copied from main's
+#   when the class's holds less than SEED_MIN_KIB (512 MiB) and less than a
+#   quarter of main's, so a volume a cancelled or failed first run left with
+#   a few files no longer runs cold (a go-quicbaas lint ran 29 minutes on an
+#   81 MiB pr volume). The quarter keeps a seeded volume from being copied
+#   again until main's grows fourfold.
+# v7 (Tenant Agent, ruling 1906 and the cache trust split):
+# - CI_CACHE_CLASS takes `mq` for a merge_group run beside `main` (a push or
+#   a schedule on main) and `pr` (everything else). A merge group is about
+#   to become main, so it never shares the `pr` caches a pull request
+#   writes. A `pr` or `mq` volume that is still empty is seeded once from
+#   main's, which the helper mounts read-only: both read main's cache, write
+#   only their own, and no class but main ever writes main's.
+# - CI_GO_CACHE_DIR (a GitHub-hosted job's restored Actions cache, ci.yml
+#   v1.85.0): when set, the stage binds <dir>/gobuild, <dir>/golangci and,
+#   on a bridge stage, <dir>/gomod in place of the named volumes, owned by
+#   IN_IMAGE_UID for the run. The job saves the directory only on main. Ships beside ci.yml; copy it to
 # scripts/ with the workflow. From go-quicraft's scripts/in-toolchain-image.sh
 # (a141c3c), with the container prefix and uid taken from the environment.
 #
@@ -37,20 +64,21 @@
 # this environment (the four variables dependency-resolution.md §6 has the
 # runner inject), so no token ever appears on a command line.
 #
-# v2 (ci-template v1.22, Company Agent m616 item 2): the caches live in named
+# v2 (ci-template v1.22, Tenant Agent m616 item 2): the caches live in named
 # volumes on the daemon's host (ci-standard.md §6), never in the container's
 # writable layer or its 3 GB /tmp: GOCACHE at /cache/gobuild and
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod} (v9: pr
+# and mq add -u<uid> before the kind), one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
 # IN_IMAGE_UID by a helper container holding CHOWN and nothing else.
 # scripts/trim-ci-caches.sh bounds their size. CI_CACHE=off mounts none (v1).
 #
-# v3 (ci-template v1.22.2, Company Agent m641 item 2 and m646 item 3): the
+# v3 (ci-template v1.22.2, Tenant Agent m641 item 2 and m646 item 3): the
 # stage runs in this sibling container, so the sibling holds the job slot's
 # CPU bound. The job container's cgroup cpu.max gives it (rounded up; nproc
 # when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
@@ -58,7 +86,7 @@
 # concurrency follows the container CPU quota, so lint takes N with no flag.
 # A 4-CPU runner slot gives 4; never a hardcoded number.
 #
-# v4 (ci-template v1.29.4, Company Agent ruling 261(c); claude-agents #379
+# v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
 # comment 157032):
 # - The sibling holds the job slot's memory bound the same way (go-qrdb, from
 #   dept-infra #1337; go-trusted-platform #1182). The job container's cgroup
@@ -81,12 +109,38 @@
 #   Unset, the chain is https://proxy.golang.org. There is no `direct` entry
 #   (v5, dependency-resolution.md, "No direct fetch, anywhere"); a private
 #   path is fetched by GOPRIVATE/GONOPROXY, never through GOPROXY.
+# - v6 (ci-template v1.36): a bridge stage also takes TRIVY_DB_REPOSITORY,
+#   TRIVY_JAVA_DB_REPOSITORY and TRIVY_INSECURE when the runner sets them (the
+#   self-hosted pools name the dev-cache ghcr mirror first, the public
+#   repositories after), so trivy's databases come from the LAN.
 #
 # The container is named <CI_STACK_PREFIX>tc-<pid>-<random>, under the prefix
 # scripts/reap-stale-ci-stacks.sh reaps (default <checkout dir>-ci-, which in CI
 # is <repo>-ci-), and is removed on every exit. IN_IMAGE_UID is the non-root
 # uid the command runs as (default 10001; devcontainer.md §5: any non-root uid).
 set -euo pipefail
+
+# v9: hands a pr or mq volume's top directory to the job, in a root
+# container holding CHOWN only:
+#   sh -c "$CLAIM_SH" claim <uid> <volume dir> <volume name prefix> <class>
+# A top directory the job uid owns is used as it is. A new volume (top
+# directory owned by root and empty) has its top directory, and nothing
+# else, given to the job uid. Anything else is refused by name: nothing is
+# copied into a volume, so a half copy can never be trusted again.
+# shellcheck disable=SC2016 # expands in the container, not here
+CLAIM_SH='set -eu
+uid=$1 c=$2 vols=$3 class=$4
+for k in gobuild golangci gomod; do
+  d=$c/$k/.
+  o=$(stat -c %u:%g "$d")
+  [ "$o" = "$uid:$uid" ] && continue
+  if [ "$o" = 0:0 ] && [ -z "$(ls -A "$d")" ]; then
+    chown "$uid:$uid" "$d"
+    continue
+  fi
+  echo "in-toolchain-image: the $class cache volume $vols-$k is owned by $o, not the job'"'"'s $uid:$uid, and is not a new empty volume; remove it (docker volume rm $vols-$k) and the next job starts it empty" >&2
+  exit 1
+done'
 
 if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
@@ -113,8 +167,8 @@ case $cache in
 esac
 class=${CI_CACHE_CLASS:-pr}
 case $class in
-  pr | main) ;;
-  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
 esac
 cpus=${IN_IMAGE_CPUS:-}
 if [ -z "$cpus" ]; then
@@ -191,12 +245,46 @@ args=(
   --env CI="${CI:-}"
 )
 modcache=/tmp/gomodcache
-if [ "$cache" = on ]; then
-  vols="${prefix}cache-${class}"
+if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
+  # v7: the hosted Actions cache directory, bound in place of the volumes.
+  case $CI_GO_CACHE_DIR in
+    /*) ;;
+    *) echo "CI_GO_CACHE_DIR must be an absolute path: $CI_GO_CACHE_DIR" >&2; exit 2 ;;
+  esac
+  mkdir -p "$CI_GO_CACHE_DIR/gobuild" "$CI_GO_CACHE_DIR/golangci" "$CI_GO_CACHE_DIR/gomod"
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
-    --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
-    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+    --security-opt no-new-privileges:true --user 0:0 -v "$CI_GO_CACHE_DIR:/c" \
+    "$image" chown -R "$uid:$uid" /c/gobuild /c/golangci /c/gomod >/dev/null
+  args+=(
+    -v "$CI_GO_CACHE_DIR/gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
+    -v "$CI_GO_CACHE_DIR/golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+  )
+  if [ "$network" = bridge ]; then
+    args+=(-v "$CI_GO_CACHE_DIR/gomod:/cache/gomod")
+    modcache=/cache/gomod
+  fi
+elif [ "$cache" = on ]; then
+  vols="${prefix}cache-${class}"
+  # v9 (#3356): a pr or mq volume set is per job uid,
+  # <prefix>cache-<class>-u<uid>-<kind>, so a change of IN_IMAGE_UID starts a
+  # new empty set instead of reusing one the previous uid owns (which the
+  # new uid could not write, nor traverse into its mode-700 entries). The
+  # old set is never chowned or emptied under a job that may still use it;
+  # scripts/trim-ci-caches.sh removes it once unused. CLAIM_SH still refuses
+  # a set whose top directory another uid owns.
+  if [ "$class" != main ]; then vols="$vols-u$uid"; fi
+  vargs=(-v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod")
+  if [ "$class" = main ]; then
+    docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+      --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
+  else
+    # v9: nothing is seeded from main's (one slower first job is cheaper
+    # than a shared copy that can break many): CLAIM_SH, above.
+    docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+      --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      "$image" sh -c "$CLAIM_SH" claim "$uid" /c "$vols" "$class" >/dev/null
+  fi
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
