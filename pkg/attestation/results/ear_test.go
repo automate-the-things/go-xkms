@@ -246,18 +246,23 @@ func TestIssueDICE_IssuerFailures(t *testing.T) {
 	}
 }
 
-// TestVerifyEAR_PayloadNotJSON: a signed payload that is no JSON object is
-// ErrInvalidResult.
-func TestVerifyEAR_PayloadNotJSON(t *testing.T) {
-	_, key := newIssuer(t)
-	for _, payload := range []string{"", "not json", `"text"`, `{"iat":"soon"}`} {
-		token, err := signTyped(key, jose.ES256, EARMediaType, []byte(payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ear, err := VerifyEAR(token, []crypto.PublicKey{&key.PublicKey}, es256, fixedAt.Add(time.Minute), earWant()); ear != nil || !errors.Is(err, ErrInvalidResult) {
-			t.Errorf("payload %q: VerifyEAR = %+v, %v, want ErrInvalidResult", payload, ear, err)
-		}
+// TestVerifyEAR_ClaimOfWrongType: an EAR that is valid but for one claim of
+// another JSON type is refused by the decoder, not by a later check.
+func TestVerifyEAR_ClaimOfWrongType(t *testing.T) {
+	iss, key := newIssuer(t)
+	valid, _, err := iss.IssueDICE("acme", tfwEvidence(dice.HardwareAppraisal{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(jti any) (*EAR, error) {
+		token := signClaims(t, key, valid, func(claims, _ map[string]any) { claims["jti"] = jti })
+		return VerifyEAR(token, []crypto.PublicKey{&key.PublicKey}, es256, fixedAt.Add(time.Minute), earWant())
+	}
+	if _, err := verify(valid.ID); err != nil {
+		t.Fatalf("the unchanged EAR: %v", err)
+	}
+	if ear, err := verify(7); ear != nil || !errors.Is(err, ErrInvalidResult) {
+		t.Errorf("VerifyEAR = %+v, %v, want ErrInvalidResult", ear, err)
 	}
 }
 
