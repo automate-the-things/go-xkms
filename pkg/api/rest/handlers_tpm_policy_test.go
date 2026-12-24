@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -174,11 +175,12 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 // reference signer configured the service's signer check passes, so only the
 // tenant scope can refuse it. The empty re-approval is refused the same way.
 func TestTPMPolicyREST_ModeNoneRefusesASignedUpdate(t *testing.T) {
-	f := newTPMPolicyRESTFixture(t, tpmpolicytest.WithReferenceSigner(t))
+	withSigner, corim := tpmpolicytest.WithReferenceSigner(t)
+	f := newTPMPolicyRESTFixture(t, withSigner)
 	require.NoError(t, f.registry.PutScope(context.Background(), &tpmpolicy.Scope{Tenant: "initech", Mode: tpmpolicy.ModeNone}))
 
 	for name, body := range map[string]string{
-		"signed branch update": `{"branch":"next","reference_values":"0oQ="}`,
+		"signed branch update": `{"branch":"next","reference_values":"` + base64.StdEncoding.EncodeToString(corim) + `"}`,
 		"re-approval":          `{}`,
 	} {
 		t.Run(name, func(t *testing.T) {
