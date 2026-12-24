@@ -81,6 +81,70 @@ is a decision to accept that gap for a specific deployment; it does not widen
 any other check. Key binding and challenge freshness stay enforced no matter
 what.
 
+## Appraising a running Linux system
+
+A firmware event log never records what the running kernel measures. The
+kernel's Integrity Measurement Architecture (IMA) keeps its own list: one
+entry for each file its policy measures, each extended into TPM register 10. Send that list with a
+quote and the Verifier compares each file it proves with the signed file
+digests of your reference values.
+
+**Take the quote and the list.** The quote must select registers 0 to 10.
+Take the quote first and copy the list after it. Entries the kernel adds after
+the quote are counted as unjudged and do no harm; a list that ends before the
+quoted value is reported as forged.
+
+**Send the list.**
+
+- CLI: `xkmsctl attestation appraise ... --ima-log <file>`, with any protocol.
+  See [`cli.md`](cli.md).
+- Go: set `IMALog` in the `AppraiseAttestationQuote` request, with any
+  transport or embedded.
+- Other clients: the field `ima_log`, base64 in JSON.
+
+REST, QUIC and MCP take a list of about 3 MiB; gRPC and the Unix socket take
+almost 4 MiB. The Go clients and `xkmsctl` refuse a larger list before they send
+it, with an error that names the size and the limit. The exact limits and
+errors are in [`api.md`](api.md) §"The IMA list".
+
+**Read the result.** The appraisal is verified only when the `ima-log` check
+passes with the others. That check needs all of the following:
+
+- a verified quote that selects register 10, and a list that replays to it;
+- a first entry, `boot_aggregate`, that matches the quoted registers 0 to 9;
+- at least one file entry after it;
+- every proven file in the signed reference values with the same digest, or in
+  a folder they excuse;
+- no violation (a file the kernel could not measure) and no entry of another
+  register before the quoted value.
+
+**"Unanchored"** means no verified quote proves the list, so it is only what
+the sender says. This happens when the quote does not verify, does not select
+register 10, uses a bank whose hash the Verifier does not support, or holds
+register 10 at its reset value. The files are still compared and the
+differences reported, but the claims have the class `declared` in place of
+`measured`, the `ima-log` check is `absent`, and the result is not verified.
+Do not act on an unanchored list as if it were proof.
+
+**What the kernel's IMA policy must cover.** The kernel records only what its
+policy tells it to. A file the policy does not measure leaves no entry, and
+the Verifier cannot report it: a list that passes says that the recorded files
+are the signed ones, not that nothing else ran. So the policy must:
+
+- measure every kind of file you want judged;
+- use the template `ima-ng` or `ima-sig`; a list with an entry of another
+  template does not pass, and the result names the template;
+- hash files with an algorithm your reference values state a digest in, one of
+  SHA-256, SHA-384 or SHA-512;
+- record `boot_aggregate` in the bank you quote; in another bank it cannot be
+  compared;
+- extend register 10, not another register.
+
+It must also not measure files you have no signed digest for, such as logs or
+caches: each one is an unknown file and fails the check. Either keep them out
+of the policy, or have the signed reference values excuse their folder. An
+excused folder is a path that ends in `/`, and never `/` itself.
+
 ## Troubleshooting
 
 | What you see | What it means | What to do |
@@ -91,9 +155,13 @@ what.
 | a genuine device's CSR is refused, "key not bound" | the attestation chain does not attest to the key in this specific CSR | the client attached the wrong chain, or an old one; regenerate the attestation for this key |
 | a genuine device's CSR is refused, "challenge does not match" | the evidence carries a different (or no) challenge than the one this server expects | for formats with a challenge mechanism, confirm the client used the nonce the server actually issued |
 | TCG-CSR-IDEVID enrollment fails at the same kind of check | the TCG carrier calls this same gate for the TPM2 format — same causes, different route (`SignTCGCSR`, not `SignCSR`) | see [`../certificate-authority/user.md`](../certificate-authority/user.md) for the TCG enrollment ceremony itself |
+| an appraisal with an IMA list says "unanchored" | no verified quote proves the list | quote registers 0 to 10 in a SHA-256, SHA-384 or SHA-512 bank, and check the quote's own check |
+| "attestation evidence is over the ... limit" | the request is larger than the transport carries | use gRPC or the Unix socket for a list between 3 and 4 MiB; see [`api.md`](api.md) §"The IMA list" |
+| `ErrAttestationIMALogIgnored` | the server did not judge the list, for example because it is older than the field | upgrade xkmsd; do not use the verdict |
 
 ## Where to go next
 
+- Appraising a quote, with or without an IMA list: [`cli.md`](cli.md)
 - Reporting a device's boot stage by stage with a signed stage table:
   [`stage-table.md`](stage-table.md)
 - The CSR route this gates, and its error responses on the wire:

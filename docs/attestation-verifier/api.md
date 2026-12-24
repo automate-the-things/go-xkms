@@ -160,6 +160,50 @@ classify is `Internal`, and a caller without the permission gets
 `PermissionDenied`. A refused evidence error carries `EVIDENCE_REFUSED` in
 its `ErrorInfo`.
 
+### The IMA list
+
+`AppraiseAttestationQuote` takes the Linux kernel's IMA measurement list, in
+the kernel's binary form, in the optional request field `ima_log` (`IMALog`
+in Go). It adds the `ima-log` check to the result, and the claims
+`ima_measurements` and `ima_policy_exceptions`. A request without the field
+gets neither. A field that is set and empty is a list: it is judged as
+malformed evidence.
+
+| Transport | How the list travels | Limit |
+| --- | --- | --- |
+| REST, QUIC | `ima_log` in the JSON body, base64 | 4 MiB for the whole body; a list of about 3 MiB fills it |
+| gRPC, Unix | `optional bytes ima_log` in the protobuf request | 4 MiB for the whole message |
+| MCP | `ima_log` in the tool's arguments, base64 | 4 MiB for the whole JSON-RPC request; a list of about 3 MiB fills it |
+| Embedded | `IMALog` in the Go request | none of its own |
+| USB | not carried: every appraisal verb returns `ErrNotSupported` | - |
+
+The limit covers the whole request: the quote, the certificate and the event
+log count too. On every transport the Verifier reads at most 64 MiB and
+1,000,000 entries; a list over that is not judged and its check is `absent`.
+
+The Go clients measure the request first and send nothing that is over the
+limit. The error names the size and the limit:
+
+| Transport | The Go client's error | A larger request from another client |
+| --- | --- | --- |
+| REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
+| gRPC, Unix | status `ResourceExhausted`, "attestation evidence is over the transport's message limit", with the size of the request and of the list | `ResourceExhausted` |
+| MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused as a malformed request |
+
+A list is never cut to fit: register 10 is replayed from the first entry. Send
+a larger list over gRPC or the Unix socket, or call the service embedded.
+
+The Go clients also refuse a verdict that did not judge the list they sent.
+`ErrIMALogIgnored` means the result has no `ima-log` check, or one that was
+skipped; a server older than the field answers this way.
+`ErrIMALogVerdictContradicted` means the result says verified while the
+`ima-log` check did not pass. sdk/go exports them as
+`ErrAttestationIMALogIgnored` and `ErrAttestationIMALogVerdictContradicted`.
+A client in another language must make the same check itself:
+an older server ignores a field it does not know.
+
+### Scope, status codes and errors
+
 Every call is scoped to the caller's tenant. A route is served only when the
 server is built with an `XKMSService`; a service without an Appraiser answers
 503. Deletes answer 204. An appraisal of evidence that does not verify is a
