@@ -15,7 +15,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"testing"
 
@@ -31,7 +30,7 @@ import (
 
 // newTPMPolicyMCP returns a Server whose XKMSService has a TPM policy service
 // without a TPM, and that policy service.
-func newTPMPolicyMCP(t *testing.T, opts ...func(*tpmpolicy.Config)) (*Server, *tpmpolicy.Service) {
+func newTPMPolicyMCP(t *testing.T, opts ...tpmpolicytest.Option) (*Server, *tpmpolicy.Service) {
 	t.Helper()
 	server := createTestServer(t)
 	policies, _ := tpmpolicytest.NewOffline(t, opts...)
@@ -144,13 +143,12 @@ func TestTPMPolicyTools_CarryBranchAndReferenceValues(t *testing.T) {
 // signed named-branch update and a re-approval of a tenant whose TPM mode is
 // none are both refused for that mode.
 func TestTPMPolicyTools_ModeNoneRefusesASignedUpdate(t *testing.T) {
-	withSigner, corim := tpmpolicytest.WithReferenceSigner(t)
-	s, _ := newTPMPolicyMCP(t, withSigner)
+	s, _ := newTPMPolicyMCP(t, tpmpolicytest.WithReferenceSigner(t))
 	var mode map[string]any
 	require.NoError(t, invokeTPM(t, s, qrdbsdk.SystemTenantID, "xkms.setTenantTPMMode", `{"tenant_id":"initech","mode":"none"}`, &mode))
 
 	for name, params := range map[string]string{
-		"signed branch update": `{"name":"boot","branch":"next","reference_values":"` + base64.StdEncoding.EncodeToString(corim) + `"}`,
+		"signed branch update": `{"name":"boot","branch":"next","reference_values":"0oRDoQEm"}`,
 		"re-approval":          `{"name":"boot"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
