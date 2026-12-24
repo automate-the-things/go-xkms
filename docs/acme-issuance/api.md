@@ -566,6 +566,15 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
+Give a system-tenant role that lists tenants both `tenants:list` and
+`tenants:list:cross`. REST and the standalone admin gRPC and MCP listeners ask
+a system-tenant caller for the cross grant alone. The unified gRPC and MCP
+listeners first ask every caller for the permission `ListTenants` declares,
+`tenants:list`, so there a role holding only the cross grant is refused. The
+difference is kept: no role is admitted on the unified listeners and refused
+on the others (`TestListTenants_EffectivePermissionsPerListener`,
+`TestUnifiedAPIServer_E2E_ListTenantsMCPToolGrants`).
+
 Resource names are `pkg/auth/permissions.go:52,122,124,136`.
 `acme_endorsements:approve` is the endorse permission: who may approve a
 device's endorsement request, or accept a bootstrapped node's EK TOFU, so

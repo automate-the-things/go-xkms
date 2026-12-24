@@ -163,11 +163,11 @@ func TestUnifiedAPIServer_E2E_NonAdminRolesConnectOverGRPC(t *testing.T) {
 	}
 }
 
-// startGateTestServer starts a real xkmsd server, every protocol on, whose
-// node barrier is adopted, so the barrier registry holds the tenants and the
-// xkms tenant gate reads it. It returns the server, its config and the CA
+// startGateTestServer starts a real xkmsd server, every protocol on, built
+// with opts, whose node barrier is adopted, so the barrier registry holds the
+// tenants and the xkms tenant gate reads it. It returns the server, its config and the CA
 // file its TLS certificate chains to.
-func startGateTestServer(t *testing.T) (*Server, *config.Config, string) {
+func startGateTestServer(t *testing.T, opts ...Option) (*Server, *config.Config, string) {
 	t.Helper()
 	tempDir := t.TempDir()
 	ports := reserveLoopbackPorts(t, 4)
@@ -210,7 +210,7 @@ func startGateTestServer(t *testing.T) (*Server, *config.Config, string) {
 	}
 
 	ports.Release(t)
-	server, err := newServerWithCleanup(t, cfg)
+	server, err := newServerWithCleanup(t, cfg, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = server.Shutdown() })
 	require.NotNil(t, server.BarrierRegistry(), "the node barrier registry must be adopted")
