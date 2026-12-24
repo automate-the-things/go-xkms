@@ -1352,6 +1352,7 @@ func (h *HandlerContext) ExportKeyHandler(w http.ResponseWriter, r *http.Request
 		WrappedKey:  resp.WrappedKeyMaterial,
 		Algorithm:   resp.Algorithm,
 		ImportToken: resp.ImportToken,
+		Metadata:    resp.Metadata,
 	}, http.StatusOK)
 }
 

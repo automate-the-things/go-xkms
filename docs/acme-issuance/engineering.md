@@ -987,18 +987,23 @@ its record selects. Nothing else the leaf says is believed until then.
 | Path | Record | The leaf is anchored when | Attested SPKI |
 |---|---|---|---|
 | raw key | `DeviceIDKey` | its ECDSA-SHA256 signature verifies under the provisioned key, and it carries either that key (a self-signed alias; another signer is `ErrAliasSignatureInvalid`) or another ECDSA P-256 key, the alias key the DeviceID key certified (the two-tier chain `CN=DeviceID` over `CN=Alias`, #2673; a signature that does not verify is `ErrAttestedKeyMismatch`) | the leaf's key: the provisioned key, or the alias key |
-| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the DeviceID certificate's key |
+| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the leaf's key, the alias key |
 
 On the raw-key path the signature is the anchor: a leaf can copy the
 registered key and forge its measurements, and `dice.Verify` does not check a
-leaf's signature when it is given no roots. The record needs nothing more for
-the two-tier chain, and the evidence carries only the alias: the DeviceID
-certificate above it is not sent and not read, since the provisioned key is what
-vouches for the alias key (`rawKeyAnchor`, `registry.go`). On the endorsement path an empty
-`dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls back to
-the raw-key path. Because the attested SPKI there is the DeviceID certificate's
-key, finalization accepts only a CSR for that key, and the alias must carry it
-too.
+leaf's signature when it is given no roots. The two-tier chain needs no
+DeviceID certificate in the record, and the evidence carries only the alias:
+the DeviceID certificate above it is not sent and not read, since the
+provisioned key is what vouches for the alias key (`rawKeyAnchor`,
+`registry.go`). The record still needs its `ApplicationReference` on every
+path: the challenge passes without one, but finalization refuses the
+possession request (`RegisteredApplicationReference`,
+`ErrPossessionApplicationEvidenceMismatch`, `badCSR`). On the endorsement path
+an empty `dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls
+back to the raw-key path. On both paths the attested SPKI is the alias leaf's
+key, so finalization accepts only a CSR for that key: a CSR for the DeviceID
+key under a two-tier alias is refused (`ErrPossessionKeyMismatch`,
+`TestFinalizeRawKeyTwoTierAlias`).
 
 Only after anchoring does `dice.Verify` check the claims: the `eat_nonce`
 (`DICENonce(keyAuthorization)`), a required `Ueid`, and the configured
