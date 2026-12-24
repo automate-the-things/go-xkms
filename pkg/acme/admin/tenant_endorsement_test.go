@@ -35,6 +35,8 @@ type recordingApprovals struct {
 	onPut func()
 	// commits makes a Put that returns err keep the approval all the same.
 	commits bool
+	// taken makes an endorse-01 order consume every approval before a read.
+	taken bool
 	// readErr is what every ApprovalFor fails with; reads counts them.
 	readErr error
 	reads   int
@@ -55,6 +57,9 @@ func (s *recordingApprovals) Put(ctx context.Context, a endorsement.Approval) er
 
 func (s *recordingApprovals) ApprovalFor(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error) {
 	s.reads++
+	if s.taken {
+		s.puts = nil
+	}
 	if err := errors.Join(liveAndBounded(ctx), s.readErr); err != nil {
 		return nil, err
 	}
