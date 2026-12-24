@@ -965,6 +965,8 @@ func TestHideTarget(t *testing.T) {
 		{"escaped by the transport", "quic://al{ce@host", "Get https://al%7Bce@host/", "Get https://(hidden)@host/: refused"},
 		{"unescaped by the transport", "quic://al%7Bce@host", "user al{ce", "user (hidden): refused"},
 		{"unclear", "quic://alice:sec/ret@host", "alice, sec, ret, alice:sec/ret@host", "(hidden), (hidden), (hidden), (hidden): refused"},
+		{"no address, dns", "dns:///", "dial dns:///", "dial dns:///: refused"},
+		{"no address, quic", "quic:///", `Get "quic:///"`, `Get "quic:///": refused`},
 		{"unclear, no separator", "quic://alice:secret", "lookup alice on port secret", "lookup (hidden) on port (hidden): refused"},
 		{"user name, quoted target", `quic://al"i\ce@host:9444`, `parse "quic://al\"i\\ce@host:9444"`, `parse "quic://host:9444": refused`},
 		{"user name, quoted address", `quic://al"i\ce@host:9444`, `dial "al\"i\\ce@host:9444"`, `dial "host:9444": refused`},

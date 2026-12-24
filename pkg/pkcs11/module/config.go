@@ -336,6 +336,9 @@ func hideTarget(target string, err error) error {
 	}
 	_, address := cutScheme(target)
 	address = strings.TrimLeft(address, "/")
+	if address == "" {
+		return err // nothing to hide, and an empty key would match everywhere
+	}
 	_, safeAddress := cutScheme(safe)
 	safeAddress = strings.TrimLeft(safeAddress, "/")
 	if safeAddress == "" {
