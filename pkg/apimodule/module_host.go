@@ -107,9 +107,12 @@ func (m *Module) restServer() (*rest.Server, error) {
 		SSHClient:     stores.SSH,
 	}
 	if m.resolveQRDBClient != nil {
-		hc.QRDBClient = m.resolveQRDBClient()
-	}
-	if hc.QRDBClient != nil {
+		// The stores composed on an earlier answer, but this server is kept
+		// for the life of the process: built without the client it would
+		// never serve its login plane.
+		if hc.QRDBClient = m.resolveQRDBClient(); hc.QRDBClient == nil {
+			return nil, nil
+		}
 		// WebAuthn credentials persist through the host datastore's DAO
 		// factory; without one the WebAuthn routes stay unmounted.
 		ds, err := m.openDatastore(hc.QRDBClient)
@@ -203,8 +206,10 @@ func (m *Module) composeHostStores() bool {
 // answers that its node is not yet available: composing then would keep the
 // module storeless, and its key verbs outside every crypto policy, for the
 // life of the process. Callers answer "still composing" and the next use
-// tries again; until one succeeds the service refuses every operation a
-// crypto policy could govern.
+// tries again. From the module's first use until one succeeds the service
+// refuses every operation a crypto policy could govern. Before that first
+// use the module has not resolved the service, so it has recorded no fault:
+// an in-process call the host makes on its own service then is not refused.
 func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	if st := m.stores.Load(); st != nil {
 		return st

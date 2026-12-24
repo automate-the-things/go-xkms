@@ -128,6 +128,13 @@ type QRDBClientResolver func() *qrdbsdk.Client
 // WebAuthn and mTLS/PIV login route families stay disabled — the same
 // RouteEnabled gating a resolver-supplied server with no qrdb client would
 // produce.
+//
+// A resolver that answers nil says the host's datastore is still starting,
+// not that there is none: from the module's first use every transport the
+// module composes itself answers "still composing", and the service refuses
+// every operation a crypto policy could govern, until the resolver answers a
+// client. One that answers nil for ever is refused for ever, so a host
+// without a qrdb client leaves this option out.
 func WithQRDBClient(resolve QRDBClientResolver) Option {
 	return func(m *Module) {
 		m.resolveQRDBClient = resolve

@@ -20,7 +20,7 @@
 
 | Option | SDK name | Enables |
 |---|---|---|
-| `WithQRDBClient(func() *qrdbsdk.Client)` | `WithServiceModuleQRDBClient` | Storage for every store (host KV under `xkms/`); the WebAuthn and mTLS/PIV login plane |
+| `WithQRDBClient(func() *qrdbsdk.Client)` | `WithServiceModuleQRDBClient` | Storage for every store (host KV under `xkms/`); the WebAuthn and mTLS/PIV login plane. While the resolver answers nil, from the module's first use, every transport answers "still composing" and the service refuses what a crypto policy could govern; a host without a qrdb client leaves the option out |
 | `WithBarrierRegistry(func() *qrdbsdk.BarrierRegistry)` | `WithServiceModuleBarrierRegistry` | The `barrier` credential strategy |
 | `WithTenantStores(func() qrdbsdk.TenantStoreResolver)` | `WithServiceModuleTenantStores` | Per-tenant Password Manager stores: each tenant's entries in that tenant's go-qrdb system database, behind its barrier |
 | `WithPINBackend(qrdbsdk.PINBackend)` | `WithServiceModulePINBackend` | Unlocking a tenant Password Manager session (user PIN); the `/api/v1/pin/*` routes |

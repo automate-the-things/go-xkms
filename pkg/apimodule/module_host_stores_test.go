@@ -387,6 +387,37 @@ func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
+// TestModule_HostMount_ClientLostAfterStoresBuildsNoRESTServer: a resolver
+// that answers a client for the stores and nil for the REST server builds no
+// server. One built then would lack its login plane for the life of the
+// process; the request answers "still composing" and the next one builds it.
+func TestModule_HostMount_ClientLostAfterStoresBuildsNoRESTServer(t *testing.T) {
+	ready := newHostNodeClient(t)
+	var calls atomic.Int64
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc }, WithQRDBClient(func() *qrdbsdk.Client {
+		if calls.Add(1) == 2 {
+			return nil
+		}
+		return ready
+	}))
+	require.NoError(t, err)
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+	h := &hostMount{module: m, routes: recs, svc: svc}
+
+	w := h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "still composing")
+	assert.Equal(t, int64(2), calls.Load(), "the stores and the REST server each resolve the client")
+	require.NotNil(t, m.HostStores(), "the first answer composed the stores")
+	assert.Nil(t, m.selfREST.Load(), "no REST server is kept without the host's client")
+
+	w = h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotNil(t, m.selfREST.Load())
+}
+
 // TestModule_MCPFirst_StartingDatastoreIsStillComposing: an MCP-first
 // request that arrives before the XKMSService, or the host's datastore, is
 // available reaches no key verb. The tool answers "not yet available", even
