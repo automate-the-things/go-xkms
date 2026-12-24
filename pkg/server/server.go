@@ -1212,13 +1212,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
-		// Published under the lock: with the unified API server enabled the
-		// embedded node serves module RPCs concurrently with this
-		// composition, and the module resolver reads the reference through
-		// XKMSService.
-		s.mu.Lock()
-		s.xkmsService = svc
-		s.mu.Unlock()
 		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
@@ -1227,6 +1220,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
+		// Published under the lock, and only once the stores, the key-use
+		// policy store and audit sink among them, are wired: with the
+		// unified API server enabled the embedded node serves module RPCs
+		// concurrently with this composition, and the module resolver reads
+		// the reference through XKMSService. A request that reached the
+		// service before its key policies were wired could be admitted
+		// unchecked.
+		s.mu.Lock()
+		s.xkmsService = svc
+		s.mu.Unlock()
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1371,6 +1374,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		KeyUseAudit:     s.auditLogger,
 		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
