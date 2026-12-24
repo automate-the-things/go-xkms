@@ -4828,11 +4828,13 @@ jobs:
     # -openssl-all 67, -module-external 79, -conformance 45, -cabi 12,
     # -provider-keygen 11; challenges 167; awskms 79, gcpkms 21, azurekv 13,
     # vault 18, storage 46, utils 226, quantum 4, frost 188, webauthn and
-    # fido2 289, cli 402, initceremony 117. Each shard pays about 150 s of
+    # fido2 289, cli 402, initceremony 117. pkcs11-android-signing is not in
+    # that run: its 85 s is an estimate until a merge_group run has measured
+    # it. Each shard pays about 150 s of
     # setup (checkout, runner prep, image pull), and each group with a
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
-    # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # 6 9.5, 7 (challenges alone) 5.3, 8 9.8, 9 (cli alone) 9.2; none over 10.
     strategy:
       fail-fast: false
       matrix:
@@ -4848,11 +4850,11 @@ jobs:
           - shard: 5
             suites: integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
           - shard: 6
-            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
+            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-pkcs11-android-signing
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-sshagent
           - shard: 9
             suites: integration-test-cli
           - shard: 10
