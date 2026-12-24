@@ -498,7 +498,8 @@ func verifyChainStructure(chain []*x509.Certificate, now time.Time) error {
 // critical DiceTcbInfo every DICE certificate carries (TCG DICE Attestation
 // Architecture r0.23 section 6.1.1: it SHOULD be critical) before marking it
 // handled; crypto/x509 alone refuses that extension, and without a verified
-// path CA m452 leaves the root type unreported.
+// path CA m452 leaves the root type unreported. Its refusal is
+// ErrChainNotAnchored wrapping the dice error.
 //
 // It returns the verified paths, so that a caller reading claims out of the
 // chain can confine itself to the certificates they authenticate.
@@ -512,9 +513,12 @@ func verifyChainAnchoring(chain []*x509.Certificate, anchors []*x509.Certificate
 	var err error
 	if Normalize(format) == FormatDICE {
 		paths, err = dice.VerifyChain(chain, roots, now)
-	} else {
-		paths, err = verifyX509Chain(chain, roots, now)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrChainNotAnchored, Cause: err}
+		}
+		return paths, nil
 	}
+	paths, err = verifyX509Chain(chain, roots, now)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrChainNotAnchored, Detail: fmt.Sprintf("%v", err)}
 	}
