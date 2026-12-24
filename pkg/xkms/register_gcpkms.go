@@ -44,7 +44,9 @@ func init() {
 //   - "endpoint" (string): Custom KMS API endpoint (optional)
 //   - "insecure" (bool): Plaintext, unauthenticated connection for local emulators (optional, requires "endpoint")
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
-//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
 func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	return keyProvider(gcpkms.NewBackend(context.Background(), gcpKMSFactoryConfig(config)))
 }

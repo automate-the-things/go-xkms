@@ -448,6 +448,40 @@ func TestResolveBackendConfig_SetsCertStorage(t *testing.T) {
 	assert.NotContains(t, result, "cert_storage")
 }
 
+// requireCertInSharedStore initializes the service with bt as its default
+// backend, saves a certificate through bt's keystore, and requires datastore
+// to hold it below "certs/" and nothing below bt's own "<type>-certs/".
+func requireCertInSharedStore(t *testing.T, bt BackendType, datastore storage.Backend, settings map[string]interface{}) {
+	t.Helper()
+	ctx := context.Background()
+	Reset()
+	t.Cleanup(Reset)
+	require.NoError(t, AutoInitialize(&AutoConfig{
+		Datastore:      datastore,
+		DefaultBackend: string(bt),
+		BackendConfigs: map[BackendType]map[string]interface{}{bt: settings},
+	}))
+	keystore, err := GetBackend(string(bt))
+	require.NoError(t, err)
+	cert, _ := makeSelfSignedECDSA(t, "cert-location")
+	require.NoError(t, keystore.SaveCert(ctx, "cert-location", cert))
+
+	shared, err := datastore.List(ctx, "certs/")
+	require.NoError(t, err)
+	require.Len(t, shared, 1)
+	assert.Contains(t, shared[0], "cert-location")
+	own, err := datastore.List(ctx, string(bt)+"-certs/")
+	require.NoError(t, err)
+	assert.Empty(t, own, "the backend's own certificate prefix must stay empty")
+}
+
+// TestAutoInitialize_SavesCertInSharedStore proves a certificate saved through
+// a keystore lands in the Datastore's shared "certs/" view, not in the
+// certificate storage its backend was handed.
+func TestAutoInitialize_SavesCertInSharedStore(t *testing.T) {
+	requireCertInSharedStore(t, BackendSoftware, storage.New(), nil)
+}
+
 func TestResolveBackendConfig_MergesUserConfigKeys(t *testing.T) {
 	config := &AutoConfig{
 		BackendConfigs: map[BackendType]map[string]interface{}{

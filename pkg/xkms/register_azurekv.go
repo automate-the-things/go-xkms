@@ -49,7 +49,9 @@ func init() {
 //     fails with ErrInvalidBackendConfigValue rather than being ignored
 //     (#140).
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
-//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
 func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := azureKVFactoryConfig(config)
 	if err != nil {

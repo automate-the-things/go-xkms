@@ -29,7 +29,8 @@ import (
 
 // TestVaultBackendConfig_PassesValidate proves the configuration xkmsd builds
 // from backends.vault is one the backend's constructor accepts, with key
-// metadata and certificates in separate namespaces of the shared storage.
+// metadata and the certificate storage Validate requires in separate
+// namespaces of the shared storage.
 func TestVaultBackendConfig_PassesValidate(t *testing.T) {
 	ctx := context.Background()
 	token, err := types.NewLiteralSecretValue(ctx, []byte("test-token"))
