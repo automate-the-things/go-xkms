@@ -16,6 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/veraison/corim/comid"
+	"github.com/veraison/corim/corim"
+	cose "github.com/veraison/go-cose"
+	"github.com/veraison/swid"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
 )
@@ -107,21 +113,82 @@ func arkCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
 	return signCRL(t, spec, f.ark, ark)
 }
 
-// fakeCollateral is a tenant's collateral cache: a CRL per product.
+// fakeCollateral is a tenant's collateral cache: a CRL per product, signed
+// CoRIMs by name and the reference signers' pinned keys.
 type fakeCollateral struct {
-	crls map[string][]byte
-	err  error
+	crls    map[string][]byte
+	err     error
+	corims  map[string][]byte
+	signers []crypto.PublicKey
+	refErr  error
 }
 
 func (c fakeCollateral) AMDCRL(_ context.Context, product string) ([]byte, error) {
 	return c.crls[product], c.err
 }
 
+func (c fakeCollateral) ReferenceValues(_ context.Context, name string) ([]byte, error) {
+	return c.corims[name], c.refErr
+}
+
+func (c fakeCollateral) ReferenceSigners(context.Context) ([]*x509.Certificate, []crypto.PublicKey, error) {
+	return nil, c.signers, nil
+}
+
+// refSignerKey is the tenant's reference signer.
+var refSignerKey = mustP256()
+
+// launchIn is a reference value naming digest under alg in register reg of
+// the vendor/model environment.
+func launchIn(vendor, model string, reg uint64, alg uint64, digest []byte) comid.ReferenceValue {
+	class := comid.NewClassOID("1.3.6.1.4.1.3704")
+	class.SetVendor(vendor).SetModel(model)
+	m, err := comid.NewMeasurement(reg, comid.UintType)
+	if err != nil {
+		panic(err)
+	}
+	m.AddDigest(alg, digest)
+	return comid.ReferenceValue{
+		Environment:  comid.Environment{Class: class},
+		Measurements: *comid.NewMeasurements().AddMeasurement(m),
+	}
+}
+
+// snpLaunch is a reference value naming an SEV-SNP launch measurement.
+func snpLaunch(alg uint64, digest []byte) comid.ReferenceValue {
+	return launchIn(vmevidence.SNPReferenceVendor, vmevidence.SNPReferenceModel, vmevidence.SNPLaunchMeasurementRegister, alg, digest)
+}
+
+// signedSNPCoRIM is a CoRIM carrying rvs, signed by key.
+func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceValue) []byte {
+	t.Helper()
+	c := comid.NewComid().SetTagIdentity("snp-guest", 0)
+	for _, rv := range rvs {
+		if c = c.AddReferenceValue(rv); c == nil {
+			t.Fatal("comid builder rejected a reference value")
+		}
+	}
+	unsigned, err := corim.NewUnsignedCorim().SetID("snp-guest").AddComid(*c).ToCBOR()
+	if err != nil {
+		t.Fatalf("unsigned corim: %v", err)
+	}
+	signed, err := refvalue.Sign(context.Background(), unsigned, key, cose.AlgorithmES256, "tenant reference signer")
+	if err != nil {
+		t.Fatalf("sign corim: %v", err)
+	}
+	return signed
+}
+
 // collateralFor caches a current, empty CRL from each fixture's ARK under
-// the product its ARK names.
+// the product its ARK names, and reference values "snp-guest" naming the
+// fixture's measurement and another, signed by refSignerKey.
 func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 	t.Helper()
-	c := fakeCollateral{crls: map[string][]byte{}}
+	c := fakeCollateral{
+		crls:    map[string][]byte{},
+		corims:  map[string][]byte{"snp-guest": signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x01}, 48)), snpLaunch(swid.Sha384, measurement()))},
+		signers: []crypto.PublicKey{&refSignerKey.PublicKey},
+	}
 	for _, f := range fs {
 		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = arkCRL(t, f, currentCRL())
 	}
@@ -135,7 +202,11 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	report := snpReportWith(t, f, boundData(t), withHostData)
 	_, askKey := amdKeys(t)
 	now := time.Now()
-	milan := func(der []byte) fakeCollateral { return fakeCollateral{crls: map[string][]byte{"Milan": der}} }
+	milan := func(der []byte) fakeCollateral {
+		c := collateralFor(t, f)
+		c.crls = map[string][]byte{"Milan": der}
+		return c
+	}
 
 	cases := []struct {
 		name string
@@ -180,10 +251,10 @@ func hostData() []byte {
 // floor at the test TCB and its host data.
 func snpReference() vmevidence.SNPReference {
 	return vmevidence.SNPReference{
-		Measurements: [][]byte{bytes.Repeat([]byte{0x01}, 48), measurement()},
-		VMPL:         0,
-		TCBFloors:    map[string]vmevidence.SNPTCB{"Milan": testFloor()},
-		HostData:     hostData(),
+		ReferenceValues: "snp-guest",
+		VMPL:            0,
+		TCBFloors:       map[string]vmevidence.SNPTCB{"Milan": testFloor()},
+		HostData:        hostData(),
 	}
 }
 
@@ -307,13 +378,13 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
-	coll := collateralFor(t, f)
 	otherNonce := bytes.Repeat([]byte{0xEE}, 32)
 
 	cases := []struct {
 		name    string
 		nonce   []byte // the report's REPORT_DATA; boundData when nil
 		binding func(b *vmevidence.SNPBinding)
+		coll    func(c *fakeCollateral)
 		edit    func(r []byte)
 		ref     func(ref *vmevidence.SNPReference)
 		want    error
@@ -366,17 +437,45 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 		{name: "no protocol", binding: func(b *vmevidence.SNPBinding) {
 			b.Protocol = ""
 		}, want: vmevidence.ErrUnbound},
-		{name: "unknown measurement", ref: func(ref *vmevidence.SNPReference) {
-			ref.Measurements = [][]byte{bytes.Repeat([]byte{0x02}, 48)}
+		{name: "unknown measurement", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x02}, 48)))
 		}, want: vmevidence.ErrMeasurement},
+		// The CoRIM stored under the name is what counts, not a value the
+		// caller holds: an unapproved image is refused.
+		{name: "reference values not stored", ref: func(ref *vmevidence.SNPReference) {
+			ref.ReferenceValues = "other-guest"
+		}, want: vmevidence.ErrReference},
+		{name: "reference store error", coll: func(c *fakeCollateral) {
+			c.refErr = errors.New("store down")
+		}, want: vmevidence.ErrReference},
+		{name: "reference signer withdrawn", coll: func(c *fakeCollateral) {
+			c.signers = []crypto.PublicKey{&otherRecipientKey.PublicKey}
+		}, want: vmevidence.ErrReferenceSigner},
+		{name: "no reference signer", coll: func(c *fakeCollateral) {
+			c.signers = nil
+		}, want: vmevidence.ErrReferenceSigner},
+		{name: "CoRIM signed by an unendorsed key", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, otherRecipientKey, snpLaunch(swid.Sha384, measurement()))
+		}, want: vmevidence.ErrReferenceSigner},
+		{name: "tampered CoRIM", coll: func(c *fakeCollateral) {
+			signed := bytes.Clone(c.corims["snp-guest"])
+			signed[len(signed)-1] ^= 1
+			c.corims["snp-guest"] = signed
+		}, want: vmevidence.ErrReferenceSigner},
+		{name: "measurement under a digest algorithm the report does not state", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha512, append(measurement(), make([]byte, 16)...)))
+		}, want: vmevidence.ErrReference},
+		{name: "measurement of another environment", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, launchIn("Intel", "TDX", 0, swid.Sha384, measurement()))
+		}, want: vmevidence.ErrReference},
+		{name: "measurement in another register", coll: func(c *fakeCollateral) {
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, launchIn(vmevidence.SNPReferenceVendor, vmevidence.SNPReferenceModel, 1, swid.Sha384, measurement()))
+		}, want: vmevidence.ErrReference},
 		{name: "other host data", ref: func(ref *vmevidence.SNPReference) {
 			ref.HostData = bytes.Repeat([]byte{0x5A}, 32)
 		}, want: vmevidence.ErrHostData},
-		{name: "no measurement", ref: func(ref *vmevidence.SNPReference) {
-			ref.Measurements = nil
-		}, want: vmevidence.ErrReference},
-		{name: "short measurement", ref: func(ref *vmevidence.SNPReference) {
-			ref.Measurements = [][]byte{measurement()[:32]}
+		{name: "no reference values named", ref: func(ref *vmevidence.SNPReference) {
+			ref.ReferenceValues = ""
 		}, want: vmevidence.ErrReference},
 		{name: "no TCB floor", ref: func(ref *vmevidence.SNPReference) {
 			ref.TCBFloors = nil
@@ -411,7 +510,11 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			if tc.binding != nil {
 				tc.binding(&binding)
 			}
-			got, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), binding, ref)
+			c := collateralFor(t, f)
+			if tc.coll != nil {
+				tc.coll(&c)
+			}
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), binding, ref)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("AppraiseSNP error = %v, want %v", err, tc.want)
 			}

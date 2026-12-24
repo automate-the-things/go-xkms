@@ -18,10 +18,16 @@
 // quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. No AMD or
 // Intel CRL is read, so a revoked VCEK, VLEK or PCK verifies too.
 //
-// AppraiseSNP appraises an SEV-SNP report after verifying it: the guest
-// policy must not allow debugging, the report must come from the reference
-// VMPL, its REPORTED_TCB must be at or above the reference floor in every
-// SPL, its launch measurement must be a reference one and its HOST_DATA the
+// AppraiseSNP appraises an SEV-SNP report after verifying it, from the
+// tenant's cached collateral and with no network call: the AMD CRL for the
+// chain's product must be signed by its ARK, current and list no chain
+// member; the REPORT_DATA must bind the verifier's challenge, the protocol
+// and the recipient key (SNPBinding); the guest policy must not allow
+// debugging; the report must come from the reference VMPL; its
+// REPORTED_TCB must be at or above, in every SPL, the floor for the
+// product whose ARK anchors the chain; its launch measurement must be one
+// the tenant's stored CoRIM names, verified at appraisal time against the
+// tenant's current reference signers; and its HOST_DATA must be the
 // reference's when that is named. Appraising TDX quotes (RTMR and CCEL
 // replay) and SVSM vTPM service attestation is the rest of the
 // confidential-vm-appraisal row's work (#2892).
