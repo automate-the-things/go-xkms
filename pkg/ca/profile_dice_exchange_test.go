@@ -194,6 +194,8 @@ func TestDICEIDevIDExchange(t *testing.T) {
 		csrKey      *ecdsa.PrivateKey
 		trusted     *x509.Certificate
 		nonce       []byte
+		noUccs      bool
+		unbound     bool
 	}
 	enroll := func(t *testing.T, change func(*exchange)) (*transport.SignCSRResponse, error) {
 		t.Helper()
@@ -202,15 +204,20 @@ func TestDICEIDevIDExchange(t *testing.T) {
 
 		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: e.uccs})
 		require.NoError(t, err)
-		alias := exchangeCert(t, "DICE Alias", false, aliasKey, e.aliasIssuer, e.aliasSigner,
-			tcbInfo, pkix.Extension{Id: dice.OIDUccsEvidence, Value: value})
+		extensions := []pkix.Extension{tcbInfo}
+		if !e.noUccs {
+			extensions = append(extensions, pkix.Extension{Id: dice.OIDUccsEvidence, Value: value})
+		}
+		alias := exchangeCert(t, "DICE Alias", false, aliasKey, e.aliasIssuer, e.aliasSigner, extensions...)
 		csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 			Subject:         pkix.Name{CommonName: "dice-device-1"},
 			ExtraExtensions: []pkix.Extension{tcbInfo},
 		}, e.csrKey)
 		require.NoError(t, err)
 
-		return exchangeService(t, issuer, e.trusted).SignCSR(
+		svc := exchangeService(t, issuer, e.trusted)
+		svc.AllowUnboundAttestationFormats(e.unbound)
+		return svc.SignCSR(
 			auth.WithIdentity(context.Background(), &auth.Identity{Subject: "caller", TenantID: e2eTenant}),
 			&transport.SignCSRRequest{
 				CSRPEM:            pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}),
@@ -251,10 +258,12 @@ func TestDICEIDevIDExchange(t *testing.T) {
 		change func(*exchange)
 		want   []error
 	}{
-		{"a wrong nonce", func(e *exchange) { e.nonce = []byte("another-verifier-nonce") }, []error{xkms.ErrAttestationStale}},
-		{"no nonce", func(e *exchange) { e.nonce = nil }, []error{xkms.ErrAttestationStale}},
-		{"an alias another key signed", func(e *exchange) { e.aliasIssuer, e.aliasSigner = impostor, otherKey }, []error{xkms.ErrAttestationVerificationFailed}},
-		{"a chain to a root that is not trusted", func(e *exchange) { e.trusted = otherRoot }, []error{xkms.ErrAttestationVerificationFailed}},
+		{"a wrong nonce", func(e *exchange) { e.nonce = []byte("another-verifier-nonce") }, []error{xkms.ErrAttestationStale, dice.ErrNonceMismatch}},
+		{"no nonce", func(e *exchange) { e.nonce = nil }, []error{xkms.ErrAttestationStale, dice.ErrNonceRequired}},
+		{"an alias another key signed", func(e *exchange) { e.aliasIssuer, e.aliasSigner = impostor, otherKey }, []error{xkms.ErrAttestationVerificationFailed, attestation.ErrInvalidChainSignature}},
+		{"a chain to a root that is not trusted", func(e *exchange) { e.trusted = otherRoot }, []error{xkms.ErrAttestationVerificationFailed, attestation.ErrChainNotAnchored, dice.ErrChainVerificationFailed}},
+		{"a leaf without a claims set", func(e *exchange) { e.noUccs = true }, []error{xkms.ErrAttestationVerificationFailed, dice.ErrUccsEvidenceNotFound}},
+		{"a leaf without a claims set, unbound formats allowed,", func(e *exchange) { e.noUccs, e.unbound = true, true }, []error{xkms.ErrAttestationVerificationFailed, dice.ErrUccsEvidenceNotFound}},
 		{"a truncated claims set", func(e *exchange) { e.uccs = claims[:len(claims)/2] }, []error{xkms.ErrAttestationVerificationFailed}},
 		{"a version-2 claims set without a ueid", without(dice.ClaimUeid), []error{xkms.ErrAttestationVerificationFailed, dice.ErrMalformedClaimsSet}},
 		{"a version-2 claims set without measurements", without(dice.ClaimMeasurements), []error{xkms.ErrAttestationVerificationFailed, dice.ErrMalformedClaimsSet}},
