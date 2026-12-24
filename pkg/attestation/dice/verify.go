@@ -153,6 +153,17 @@ type VerifyOptions struct {
 	// registered as (the SDK's DICELayerReference and DICEOEMID); the
 	// device's own claims never choose the model it is appraised against.
 	LayerReferences []LayerReference
+
+	// TierEndorsements are the crypto-tier endorsements the caller holds,
+	// each read from a CoRIM that verified under a signer the caller trusts
+	// to endorse that model (docs/dice-device-identity/eat-profile.md
+	// section 4.4). With a trusted-firmware claims set, Verify appraises the
+	// device's hardware against the endorsement of the model of
+	// LayerReferences and reports it in Evidence.Hardware: none covering
+	// that model is no claim. An unknown tier anywhere in the list is
+	// refused with ErrUnknownCryptoTier, and two different tiers for the
+	// model with ErrConflictingTierEndorsement.
+	TierEndorsements []TierEndorsement
 }
 
 // Evidence is what a verified DICE chain established.
@@ -192,6 +203,13 @@ type Evidence struct {
 	// (VerifyClaimsSetTrustedFirmware), or nil when the leaf carried a
 	// version-1 or version-2 set.
 	ClaimsTrustedFirmware *ClaimsSetTrustedFirmware
+
+	// Hardware is the EAR hardware claim of a trusted-firmware claims set
+	// and the endorsed tier beside it (AppraiseHardware), appraised against
+	// the model of VerifyOptions.LayerReferences and the endorsements of
+	// VerifyOptions.TierEndorsements. It is the zero value, no claim, for
+	// any other claims set: nothing binds such a device to a model.
+	Hardware HardwareAppraisal
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -355,6 +373,17 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
+	// The model the caller registered the device as binds it (section 4.4,
+	// point 2); AppraiseModelLayers has already refused an empty list.
+	var hardware HardwareAppraisal
+	if claimsTFW != nil {
+		bound := &Model{OEMID: opts.LayerReferences[0].OEMID, HWModel: opts.LayerReferences[0].HWModel}
+		hardware, err = AppraiseHardware(claimsTFW, rootType, bound, opts.TierEndorsements)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// info is non-nil here whenever RequireMeasurement is set: the switch above
 	// returns ErrTcbInfoNotFound rather than reaching this with a nil.
 	if opts.RequireMeasurement && len(info.FWIDs) == 0 {
@@ -366,7 +395,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW, Hardware: hardware}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the
