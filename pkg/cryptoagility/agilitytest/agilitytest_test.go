@@ -102,6 +102,33 @@ func TestRun_ReferencePasses(t *testing.T) {
 	})
 }
 
+// TestCheckChoice_RanksByStrength leaves two names that are not a default of
+// the use, so only their strength says which is next.
+func TestCheckChoice_RanksByStrength(t *testing.T) {
+	const ecdsa512 = cryptoagility.Name(types.SigECDSAWithSHA512)
+	config := func(next cryptoagility.Name) (Config, *[]cryptoagility.Name) {
+		c := reference(cryptoagility.UseSignedDocument, ecdsa256, ecdsa384, ecdsa512)
+		var chosen []cryptoagility.Name
+		choose := c.Choice.Choose
+		c.Choice.Choose = func(t testing.TB, p Policies) (cryptoagility.Name, error) {
+			name, err := choose(t, p)
+			if len(chosen) == 1 {
+				name = next
+			}
+			chosen = append(chosen, name)
+			return name, err
+		}
+		return c, &chosen
+	}
+
+	c, chosen := config(ecdsa512)
+	require.NoError(t, checkChoice(t, c))
+	assert.Equal(t, []cryptoagility.Name{ecdsa384, ecdsa512, ecdsa256}, *chosen)
+
+	c, _ = config(ecdsa256)
+	assert.ErrorContains(t, checkChoice(t, c), `chose "ECDSA-SHA256" among 2 names, want "ECDSA-SHA512"`)
+}
+
 // mutants each break one rule of the reference implementation; want is a
 // part of what the rule then reports.
 var mutants = []struct {
