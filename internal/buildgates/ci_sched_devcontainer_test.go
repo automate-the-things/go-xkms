@@ -287,7 +287,8 @@ func TestCIImageSplitTimeouts(t *testing.T) {
 	bounded(splitLintJob, jobs[splitLintJob].TimeoutMinutes)
 
 	// #3841: the image job's bound is the build's, as above, plus the limit
-	// of the unit test step that only a short pull request run has. The build
+	// of the unit test step that only a short pull request run has. The
+	// sdk/ts test step of such a run fits in the build's share. The build
 	// step has a limit of its own, so a hung build ends as early in every
 	// other run as it did before that step came.
 	image := jobs[splitBuildJob]
