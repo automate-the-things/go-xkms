@@ -185,48 +185,95 @@ func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte
 	return context, true, CKR_OK
 }
 
-// setQuantumMessageContext sets the context of one message of a message-based
-// operation (v3.2 §5.14, §5.16). A nil parameter means the message named none
-// and runs under the context of the init call.
+// quantumMessageContexts returns where an in-process ML-DSA operation keeps the
+// context of the current message, and the context of its init call. The first is
+// nil for any other operation.
+func quantumMessageContexts(opState *OperationState) (current *[]byte, initial []byte) {
+	switch op := opState.CryptoOp.(type) {
+	case *QuantumSignOperation:
+		if op != nil {
+			return &op.context, op.initContext
+		}
+	case *QuantumVerifyOperation:
+		if op != nil {
+			return &op.context, op.initContext
+		}
+	}
+	return nil, nil
+}
+
+// readQuantumMessageContext reads the context a message names.
 //
 // parameter reads the caller's CK_SIGN_ADDITIONAL_CONTEXT and reports whether it
 // is well formed. It is a function, not the bytes, because the structure holds a
 // pointer: only an operation known to be CKM_ML_DSA may follow it, and any other
 // operation refuses the parameter unread.
+func readQuantumMessageContext(opState *OperationState, parameter func() ([]byte, bool)) ([]byte, CK_RV) {
+	if current, _ := quantumMessageContexts(opState); current == nil || opState.Mechanism != CKM_ML_DSA {
+		return nil, CKR_MECHANISM_PARAM_INVALID
+	}
+	named, ok := parameter()
+	if !ok || len(named) > maxMLDSAContextSize {
+		return nil, CKR_MECHANISM_PARAM_INVALID
+	}
+	return copyBytes(named), CKR_OK
+}
+
+// setQuantumMessageContext sets the context of a message that starts (v3.2
+// §5.14, §5.16). A nil parameter means the message named none and runs under the
+// context of the init call.
+//
+// No message starts while another one has parts or a signature over them: a call
+// that names another context is refused with CKR_ARGUMENTS_BAD, and any other
+// with CKR_OPERATION_ACTIVE. This holds for every signature mechanism.
 func setQuantumMessageContext(session *Session, opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
-	var current *[]byte
-	var initial []byte
-	switch op := opState.CryptoOp.(type) {
-	case *QuantumSignOperation:
-		if op != nil {
-			current, initial = &op.context, op.initContext
-		}
-	case *QuantumVerifyOperation:
-		if op != nil {
-			current, initial = &op.context, op.initContext
+	current, context := quantumMessageContexts(opState)
+	if parameter != nil {
+		var rv CK_RV
+		if context, rv = readQuantumMessageContext(opState, parameter); rv != CKR_OK {
+			return rv
 		}
 	}
-	context := initial
-	if parameter != nil {
-		if current == nil || opState.Mechanism != CKM_ML_DSA {
-			return CKR_MECHANISM_PARAM_INVALID
+	if opState.MultiPart {
+		if parameter != nil && !bytes.Equal(*current, context) {
+			return CKR_ARGUMENTS_BAD
 		}
-		named, ok := parameter()
-		if !ok || len(named) > maxMLDSAContextSize {
-			return CKR_MECHANISM_PARAM_INVALID
-		}
-		context = copyBytes(named)
+		return CKR_OPERATION_ACTIVE
 	}
 	if current == nil {
 		return CKR_OK
 	}
-	// A length query leaves its signature cached for the call that collects it.
-	// That signature is over the context of the query, so a call that names
-	// another one must not receive it.
+	// The length query of a one-part message leaves its signature cached for the
+	// call that collects it. That signature is over the context of the query, so
+	// a call that names another one must not receive it. A one-part message has
+	// no buffered part, and the call gives the whole message again.
 	if opState.ResultReady && !bytes.Equal(*current, context) {
 		releaseResult(session, opState.Type)
 	}
 	*current = context
+	return CKR_OK
+}
+
+// continueQuantumMessage applies the context a call names while it continues a
+// message. messageContext is empty or one reader, and nothing or a nil reader
+// leaves the context the message has.
+//
+// A message is signed or verified under one context, so once a part of it is
+// buffered or its result is kept, a call that names another context is refused
+// with CKR_ARGUMENTS_BAD and changes nothing.
+func continueQuantumMessage(opState *OperationState, messageContext []func() ([]byte, bool)) CK_RV {
+	if len(messageContext) == 0 || messageContext[0] == nil {
+		return CKR_OK
+	}
+	named, rv := readQuantumMessageContext(opState, messageContext[0])
+	if rv != CKR_OK {
+		return rv
+	}
+	current, _ := quantumMessageContexts(opState)
+	if (opState.MultiPart || opState.ResultReady) && !bytes.Equal(*current, named) {
+		return CKR_ARGUMENTS_BAD
+	}
+	*current = named
 	return CKR_OK
 }
 
@@ -340,6 +387,7 @@ func (m *Module) quantumSignUpdate(session *Session, opState *OperationState, da
 	}
 
 	opState.MultiPart = true
+	opState.lastPartLen = len(data)
 	opState.CryptoOp = op
 	session.SetOperationState(*opState)
 

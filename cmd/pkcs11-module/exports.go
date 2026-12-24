@@ -2772,25 +2772,23 @@ func C_SignMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, u
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	// A parameter on a part replaces the context the message has; a part without
-	// one leaves the context C_SignMessageBegin set.
-	if signMessageParamPresent(pParameter, ulParameterLen) {
-		if mrv := module.GetGlobalModule().SignMessageBegin(
-			module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, true)); mrv != module.CKR_OK {
-			return C.CK_RV(mrv)
-		}
-	}
+	// The parameter of the first part may name the context of the message. A part
+	// without one leaves the context C_SignMessageBegin set, and a later part
+	// cannot change it.
+	messageContext := signMessageContext(pParameter, ulParameterLen, true)
 
 	// For SignMessageNext, signature is only returned on final call
 	// Check if pulSignatureLen is non-nil to determine if this is final
 	if pulSignatureLen == nil {
 		// Non-final call - just update with data
-		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false)
+		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false, messageContext)
 		return C.CK_RV(mrv)
 	}
 
-	// Final call - get signature
-	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true)
+	// Final call - get signature. The module keeps it until it is released below,
+	// so the call that follows a length query or CKR_BUFFER_TOO_SMALL gets the
+	// same one.
+	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true, messageContext)
 	if mrv != module.CKR_OK {
 		return C.CK_RV(mrv)
 	}
@@ -2916,16 +2914,9 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	// A parameter on a part replaces the context the message has; a part without
-	// one leaves the context C_VerifyMessageBegin set.
-	if signMessageParamPresent(pParameter, ulParameterLen) {
-		if mrv := module.GetGlobalModule().VerifyMessageBegin(
-			module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, false)); mrv != module.CKR_OK {
-			return C.CK_RV(mrv)
-		}
-	}
-
-	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final)
+	// The parameter has the meaning it has for C_SignMessageNext.
+	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final,
+		signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
