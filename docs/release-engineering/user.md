@@ -196,9 +196,11 @@ and one defensive:
 - `build-binaries`' matrix caps at `max-parallel: 2`, so at most two of the
   four legs compete for a runner host's docker daemon at once.
 
-None of this changes what a release publishes: the same 21 assets (20 from
-the build matrix, plus `checksums.txt`), the same names, on the same
-Docker image tags.
+None of this changes what a release publishes: the names
+`scripts/release-assets.sh` states, on the same Docker image tags. They are 33
+assets: 24 from the build matrix, the SDK tarball and its `.sha256`, the three
+files that install one node ([single-node](../deployment/single-node.md)) with
+a `.sha256` each, and `checksums.txt`.
 
 ### Recovery
 
@@ -226,7 +228,8 @@ other job in the run went green — and calls `scripts/release-assets.sh
 verify-complete <version>`. Unlike the checksums job's own verification (which
 necessarily runs *before* `checksums.txt` exists, to decide whether creating
 it is safe), this is the run's true terminal state: it requires the full
-asset set — the build matrix, the SDK pair and `checksums.txt` — names anything `missing:`
+asset set — the build matrix, the SDK pair, the install files with their
+`.sha256` and `checksums.txt` — names anything `missing:`
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run.
