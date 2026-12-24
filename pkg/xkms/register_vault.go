@@ -48,7 +48,9 @@ func init() {
 //   - "tls_key_file" (string): Path to the private key for "tls_cert_file"
 //     (requires "tls_cert_file")
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
-//   - "cert_storage" (storage.Backend): where certificates are kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
 func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	return keyProvider(vault.NewBackend(vaultFactoryConfig(config)))
 }

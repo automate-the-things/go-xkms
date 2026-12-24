@@ -608,8 +608,9 @@ those references resolve is described in
 
 **Key and certificate storage.** The awskms, gcpkms, azurekv and vault
 `Config.Validate` methods require both `KeyStorage` (key metadata) and
-`CertStorage` (certificates). Neither is a configuration key an operator
-sets:
+`CertStorage`. The backend only checks that `CertStorage` is there and writes
+no certificate to it; the keystore saves certificates elsewhere, see
+[Persistence](#persistence). Neither is a configuration key an operator sets:
 
 - `xkmsd` builds both over the server's shared storage, prefixed `<name>/`
   and `<name>-certs/` (`awsKMSBackendConfig` in
@@ -618,7 +619,7 @@ sets:
   `cert_storage`, each a `storage.Backend`. `AutoInitialize` derives both from
   `AutoConfig.Datastore` unless the caller gave them. With neither a
   `Datastore` nor a value, the factory uses in-memory storage, so key metadata
-  and certificates last only as long as the process.
+  lasts only as long as the process.
 
 #### software
 
@@ -808,7 +809,13 @@ Backends persist through their own store: a device, a provider, or — for
 software and PKCS#8 — files under the configured key directory, held under the
 barrier. Certificate blobs go through
 `certstore.CertificateStorageAdapter` (`Backend.CertStorage()`), backed by a
-go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`).
+go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`). All keystores
+share that one store, whichever backend holds the key: `xkmsd` uses `certs/` in
+its shared storage (`initializeKeyStore` in `pkg/server/server.go`), and
+`AutoInitialize` uses a `certs/` view of `AutoConfig.Datastore`
+(`createCertStorage` in `pkg/xkms/auto.go`). Without a `Datastore`,
+`AutoInitialize` keeps certificates in memory, even when the caller gave a
+backend a durable `cert_storage`.
 
 ## Test strategy
 

@@ -16,9 +16,12 @@
 package xkms
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 func init() {
@@ -38,4 +41,31 @@ func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
 	kp, err := newAWSKMSKeyProvider(map[string]interface{}{})
 	require.Error(t, err)
 	require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
+}
+
+// TestAutoInitialize_AWSKMSSavesCertInSharedStore proves the same for a cloud
+// backend: with the derived cert_storage and with one the caller gave, the
+// certificate lands in the shared "certs/" view.
+func TestAutoInitialize_AWSKMSSavesCertInSharedStore(t *testing.T) {
+	settings := func() map[string]interface{} {
+		return map[string]interface{}{
+			"region":            "us-east-1",
+			"access_key_id":     "test",
+			"secret_access_key": "test",
+		}
+	}
+
+	t.Run("derived cert_storage", func(t *testing.T) {
+		requireCertInSharedStore(t, BackendAWSKMS, storage.New(), settings())
+	})
+
+	t.Run("caller cert_storage", func(t *testing.T) {
+		callerCerts := storage.New()
+		own := settings()
+		own["cert_storage"] = callerCerts
+		requireCertInSharedStore(t, BackendAWSKMS, storage.New(), own)
+		saved, err := callerCerts.List(context.Background(), "")
+		require.NoError(t, err)
+		require.Empty(t, saved, "the backend must write no certificate to the caller's cert_storage")
+	})
 }

@@ -54,8 +54,10 @@ type AutoConfig struct {
 	// Common configuration keys supported by most backends:
 	//   - "key_storage" (storage.Backend): pre-built key storage, overriding
 	//     the Datastore-derived default for that one backend.
-	//   - "cert_storage" (storage.Backend): pre-built certificate storage,
-	//     overriding the Datastore-derived default for that one backend.
+	//   - "cert_storage" (storage.Backend): passed to that one backend in
+	//     place of the Datastore-derived default. The cloud backends require
+	//     one but write no certificate to it: keystores save certificates in
+	//     the Datastore's "certs/" view, or in memory without a Datastore.
 	//
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
