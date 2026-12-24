@@ -66,21 +66,32 @@ func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttest
 
 // FormatVerifier adapts a device-attest-01 evidence check to a
 // format.Verifier. Its result's Detail is the *VerifiedAttestation the check
-// returned.
+// returned, and its claims are the ones the check established.
+//
+// The evidence is refused before it is checked when its body is not
+// device-attest-01 evidence, when it brings no AttestationVerifier, and when
+// its nonce is not the key authorization in its body: the check answers for
+// the key authorization alone, so another nonce would go unchecked.
 func FormatVerifier(verify evidenceVerifier) format.Verifier {
 	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
 		in, ok := ev.Body.(*Evidence)
 		if !ok || in == nil || in.Object == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got no device-attest-01 evidence", ev.Format)}
 		}
-		verified, err := verify(ctx, in.Object, in.Verifier, in.KeyAuthorization)
+		if in.Verifier == nil {
+			return nil, ErrNoAttestationVerifier
+		}
+		if string(ev.Nonce) != in.KeyAuthorization {
+			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got a nonce that is not the key authorization of its evidence", ev.Format)}
+		}
+		verified, established, err := verify(ctx, in.Object, in.Verifier, in.KeyAuthorization)
 		if err != nil {
 			return nil, err
 		}
 		if verified == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q verified nothing", ev.Format)}
 		}
-		return &format.Result{Detail: verified}, nil
+		return &format.Result{Claims: established, Detail: verified}, nil
 	})
 }
 
@@ -153,9 +164,20 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 	return attestation.VerifyInvariants(evidence)
 }
 
+// The claims the shipped formats declare. A "tpm" or "dice" result carries the
+// ones its check established.
+const (
+	claimAKCertificate  = "ak_certificate_pem"
+	claimKeyOrigin      = "key_origin"
+	claimRootClass      = "root_class"
+	claimFirmwareStages = "firmware_stages"
+)
+
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
-// authorization) and "dice" (a provisioning record and a DICE nonce).
+// authorization) and "dice" (a provisioning record and a DICE nonce). The
+// platform class of "dice" is trustzone
+// (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
 	return []format.Entry{
 		{
@@ -163,18 +185,18 @@ func FormatEntries() []format.Entry {
 			Class:        "tpm",
 			RootPurposes: []string{"ak-root"},
 			Claims: map[string]claims.Class{
-				"ak_certificate_pem": claims.ClassEndorsed,
-				"key_origin":         claims.ClassVerified,
+				claimAKCertificate: claims.ClassEndorsed,
+				claimKeyOrigin:     claims.ClassVerified,
 			},
 			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
 		},
 		{
 			Name:  format.Name(FormatDICE),
-			Class: "dice",
+			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				"key_origin":      claims.ClassVerified,
-				"root_class":      claims.ClassVerified,
-				"firmware_stages": claims.ClassMeasured,
+				claimKeyOrigin:      claims.ClassVerified,
+				claimRootClass:      claims.ClassVerified,
+				claimFirmwareStages: claims.ClassMeasured,
 			},
 			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
 		},
