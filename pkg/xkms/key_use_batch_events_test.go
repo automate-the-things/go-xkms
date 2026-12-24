@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ import (
 // Each allowed item of a batch is a use of its own: it gets its own allow
 // event, as each refused item gets its own deny event.
 func TestKeyUseAudit_BatchWritesOneAllowEventPerItem(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	rec := &audittest.Recorder{}
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(rec)

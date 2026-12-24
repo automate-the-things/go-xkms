@@ -105,8 +105,8 @@ func GetIdentity(ctx context.Context) *Identity {
 // helpers) that bound no identity of its own.
 const LocalServiceSubject = "xkms:local-service"
 
-// localCallerKey marks a context as coming from a trusted in-process caller.
-type localCallerKey struct{}
+// inProcessCallerKey marks a context as coming from a trusted in-process caller.
+type inProcessCallerKey struct{}
 
 // WithLocalCaller marks ctx as a trusted in-process call. The mark names the
 // audit actor only (LocalServiceSubject when ctx carries no identity); it
@@ -115,12 +115,12 @@ func WithLocalCaller(ctx context.Context) context.Context {
 	if isLocalCaller(ctx) {
 		return ctx
 	}
-	return context.WithValue(ctx, localCallerKey{}, true)
+	return context.WithValue(ctx, inProcessCallerKey{}, true)
 }
 
 // isLocalCaller reports whether ctx was marked by WithLocalCaller.
 func isLocalCaller(ctx context.Context) bool {
-	local, _ := ctx.Value(localCallerKey{}).(bool)
+	local, _ := ctx.Value(inProcessCallerKey{}).(bool)
 	return local
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -42,7 +43,7 @@ func TestEmbeddedKeyUse_FirstUseOfARevokedKeyIsRefused(t *testing.T) {
 		t.Fatalf("NewEmbeddedService: %v", err)
 	}
 	t.Cleanup(pkgxkms.Reset)
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{})
 	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-revoked", Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}

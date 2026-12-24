@@ -138,7 +138,7 @@ func policyFound(t *testing.T, svc *XKMSService, tenant, keyID string) bool {
 
 // purgeTick runs one scheduled purge past the deletion window.
 func purgeTick(svc *XKMSService) error {
-	_, err := svc.PurgeAllDueKeys(context.Background(), dueAfterDefaultWindow())
+	_, err := svc.PurgeAllDueKeys(systemCtx(), dueAfterDefaultWindow())
 	return err
 }
 

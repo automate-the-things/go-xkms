@@ -1849,7 +1849,7 @@ func TestSelfSignExistingPIVKey_Success(t *testing.T) {
 // slot key.
 func TestSelfSignExistingPIVKey_SigningIsAGatedKeyUse(t *testing.T) {
 	store, software := setupPIVAndServiceForSelfSign(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc, err := Get()
 	require.NoError(t, err)
 

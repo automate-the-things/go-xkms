@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -64,7 +63,7 @@ func TestUnwrapKeyByID_AuditFailureWipesRecoveredPlaintext(t *testing.T) {
 	svc := keyOpsService(t)
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
 
-	_, err = svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCtx(), &transport.UnwrapKeyByIDRequest{
 		WrappedKey:           blob,
 		UnwrappingKeyID:      "kek",
 		UnwrappingKeyBackend: "software",

@@ -236,7 +236,7 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	svc.SetTenantRecords(records)
 	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}, err: failure})
 
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), failure)
 	assert.True(t, records.prepared, "the inventory must be read before the deletion")
 	assert.False(t, records.released, "a failed delete released the tenant's CA data")
 
@@ -244,7 +244,7 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	svc.SetTenantRecords(records)
 	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
 	svc.SetTenantService(fake)
-	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, svc.DeleteTenant(systemCtx(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
 	assert.True(t, records.released, "a committed delete must release the tenant's CA data")
 }

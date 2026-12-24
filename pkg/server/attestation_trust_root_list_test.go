@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -58,7 +57,7 @@ func TestServer_AppraisalHonoursSignedTrustRootList(t *testing.T) {
 	require.NotNil(t, svc)
 	store := svc.TrustRootStore()
 	require.NotNil(t, store, "xkmsd serves a trust-root store")
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	akCA, err := appraisaltest.NewAuthority("AK CA")
 	require.NoError(t, err)
@@ -131,7 +130,7 @@ func TestServer_AppraisalReadsReplacedTrustRootStore(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	akCA, err := appraisaltest.NewAuthority("AK CA")
 	require.NoError(t, err)
@@ -184,7 +183,7 @@ func servedAKAppraisal(t *testing.T) (*xkms.XKMSService, *appraisaltest.Authorit
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	akCA, err := appraisaltest.NewAuthority("AK CA")
 	require.NoError(t, err)
@@ -236,7 +235,7 @@ func TestServer_AppraisalKeepsAListWithdrawalAnotherPurposeCarries(t *testing.T)
 	svc, akCA, appraise := servedAKAppraisal(t)
 	store := svc.TrustRootStore()
 	require.NotNil(t, store)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	tpm, tpmKey := newListAuthority(t, truststore.PurposeTPMManufacturer)
 	images, imageKey := newListAuthority(t, truststore.PurposeImageSigner)
@@ -269,7 +268,7 @@ func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
 		svc, akCA, appraise := servedAKAppraisal(t)
 		store := svc.TrustRootStore()
 		require.NotNil(t, store)
-		ctx := context.Background()
+		ctx := systemCallerCtx()
 		tpm, tpmKey := newListAuthority(t, truststore.PurposeTPMManufacturer)
 		images, imageKey := newListAuthority(t, truststore.PurposeImageSigner)
 		_, err := store.ApplyRootList(ctx, tpm, signedTrustRootList(t, tpmKey, tpm.Certificate, truststore.PurposeTPMManufacturer, 1, akCA.Certificate))
@@ -289,7 +288,7 @@ func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
 			svc, akCA, appraise := servedAKAppraisal(t)
 			store := svc.TrustRootStore()
 			require.NotNil(t, store)
-			ctx := context.Background()
+			ctx := systemCallerCtx()
 			// The quarantine is held before the image-signer list is
 			// applied, as the removal is: the list is applied over a
 			// root the operator already withdrew.
@@ -322,7 +321,7 @@ func TestServer_AppraisalIgnoresAnotherPurposeList(t *testing.T) {
 // ErrStoreUnavailable rather than verify a root a store withdrew.
 func TestServer_AppraisalRefusesWhileTheTrustRootStoreIsUnwired(t *testing.T) {
 	svc, akCA, appraise := servedAKAppraisal(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	store := svc.TrustRootStore()
 	require.NotNil(t, store)
 	require.NoError(t, store.Add(ctx, akCA.Certificate, &truststore.AddCertificateOptions{Purpose: truststore.PurposeTPMManufacturer}))

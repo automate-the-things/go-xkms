@@ -40,7 +40,7 @@ import (
 // TestKeyUseAudit_FailedWriteLeavesNoCopiedKey checks that a copy whose
 // audit event cannot be written leaves no destination key behind.
 func TestKeyUseAudit_FailedWriteLeavesNoCopiedKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	storeSymmetricKey(t, svc, "copy-source")
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
@@ -60,13 +60,13 @@ func TestKeyUseAudit_FailedWriteLeavesNoCopiedKey(t *testing.T) {
 func TestKeyUseAudit_FailedWriteLeavesNoSavedSignature(t *testing.T) {
 	software, _ := setupExtendedService(t)
 	attrs := &types.KeyAttributes{CN: "blob-audit-key"}
-	_, err := software.GenerateRSA(context.Background(), attrs)
+	_, err := software.GenerateRSA(systemCtx(), attrs)
 	require.NoError(t, err)
 	svc, err := Get()
 	require.NoError(t, err)
 	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
 
-	sig, err := Sign(context.Background(), "software:::blob-audit-key", []byte("blob contents"), &SignOptions{
+	sig, err := Sign(systemCtx(), "software:::blob-audit-key", []byte("blob contents"), &SignOptions{
 		Hash: crypto.SHA256, BlobCN: "unaudited-blob",
 	})
 	require.Error(t, err)
@@ -102,7 +102,7 @@ func TestKeyUseHelpers_EncryptChargesItsBytes(t *testing.T) {
 	ctx := context.Background()
 	svc := admissionService(t)
 	storeSymmetricKey(t, svc, "helper-bytes")
-	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "helper-bytes", MaxBytes: 16})
+	_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "helper-bytes", MaxBytes: 16})
 	require.NoError(t, err)
 
 	_, err = Encrypt(ctx, "software:::helper-bytes", make([]byte, 10), nil)
@@ -186,7 +186,7 @@ func TestKeyUseHelpers_ExportCopyVerifyWriteOneEvent(t *testing.T) {
 // and an unwrap that try each enabled version record the one that opened
 // the blob, not the versions they might have tried.
 func TestKeyUseAudit_UnsealAndUnwrapRecordTheVersionUsed(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := setupDeriveService(t)
 	sealer := "seal-versions"
 	genKey(t, svc, "", sealer, "rsa", 2048)
@@ -225,7 +225,7 @@ func TestKeyUseAudit_UnsealAndUnwrapRecordTheVersionUsed(t *testing.T) {
 // TestKeyUseAudit_ECDHVersionDenialIsAudited checks that an ECDH derivation
 // refused because the requested version is disabled writes a deny event.
 func TestKeyUseAudit_ECDHVersionDenialIsAudited(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "ecdh-versions", "ecdsa", 0)
 	rotate(t, svc, "", "ecdh-versions")
@@ -256,7 +256,7 @@ func TestKeyUseAudit_ECDHVersionDenialIsAudited(t *testing.T) {
 // audited as version denials and charge nothing against an AEAD key's
 // operation allowance: the one operation allowed still succeeds afterwards.
 func TestKeyUseAudit_MissingVersionIsADenialWithoutCharge(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	genKey(t, svc, "", "missing-verify", "ecdsa", 0)
 	storeSymmetricKey(t, svc, "missing-decrypt")

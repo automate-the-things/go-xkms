@@ -138,7 +138,7 @@ func TestEnforce_DecryptJudgesEachVersionByItsOwnAEAD(t *testing.T) {
 		1: {KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES128GCM},
 		2: {KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES256GCM},
 	}}
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	e.operator(t, cryptoagility.UseStoredSecret, []string{string(types.AEADAES128GCM)})
 	require.NoError(t, e.svc.permitSomeDecryptVersion(ctx, k, ""), "version 1's AEAD is permitted")
@@ -241,7 +241,7 @@ func TestEnforce_RSARatedByItsModulus(t *testing.T) {
 	genKey(t, e.svc, "", "rsa2048", "rsa", 2048)
 	genKey(t, e.svc, "", "rsa3072", "rsa", 3072)
 	sig2048 := sign(t, e.svc, "rsa2048", []byte("d"))
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	e.peMinStrength(t, cryptoagility.UseSignedDocument, 128)
 	resp, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa3072", Data: []byte("d")})
@@ -283,7 +283,7 @@ func TestRSAModulusStrength(t *testing.T) {
 // policy allows the name.
 func TestEnforce_ByValueWrapNamesNoAESKey(t *testing.T) {
 	e := newPolicyEnforcer(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	for _, algorithm := range []types.KeyWrapAlgorithm{types.WrapAES128KWP, types.WrapAES256KWP, types.WrapAESGCM} {
 		_, err := e.svc.WrapKey(ctx, &transport.WrapKeyRequest{Backend: "software", Algorithm: string(algorithm), KeyMaterial: make([]byte, 32)})
 		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "wrap %s", algorithm)
@@ -343,10 +343,10 @@ func TestEnforce_SignRefusesAKeyWithNoVersion(t *testing.T) {
 	require.NoError(t, err)
 	k.present = map[uint32]*types.KeyAttributes{}
 
-	_, err = e.svc.permitSignature(context.Background(), k, signatureRequest{hash: "SHA-256"})
+	_, err = e.svc.permitSignature(systemCtx(), k, signatureRequest{hash: "SHA-256"})
 	require.NoError(t, err, "with no policy the call is not governed")
 
 	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
-	_, err = e.svc.permitSignature(context.Background(), k, signatureRequest{hash: "SHA-256"})
+	_, err = e.svc.permitSignature(systemCtx(), k, signatureRequest{hash: "SHA-256"})
 	require.Error(t, err, "a governed call on a key with no version is refused")
 }

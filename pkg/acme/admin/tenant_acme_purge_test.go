@@ -13,7 +13,6 @@
 package admin
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -26,7 +25,7 @@ import (
 func countAll[T qrdbsdk.Entity](t *testing.T, d qrdbsdk.GenericDAO[T]) int {
 	t.Helper()
 	n := 0
-	require.NoError(t, d.ForEachPage(context.Background(), qrdbsdk.PageQuery{PageSize: 100}, func(p qrdbsdk.PageResult[T]) error {
+	require.NoError(t, d.ForEachPage(platformCtx(), qrdbsdk.PageQuery{PageSize: 100}, func(p qrdbsdk.PageResult[T]) error {
 		n += len(p.Entities)
 		return nil
 	}))
@@ -37,7 +36,7 @@ func countAll[T qrdbsdk.Entity](t *testing.T, d qrdbsdk.GenericDAO[T]) int {
 // a failed cleanup left under a tenant ID do not pass to a tenant created
 // again under that ID.
 func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const reused = "tenant-leftover"
 
@@ -66,7 +65,7 @@ func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 // route, which saves the tenant's record through CreateTenantRecord, leaves
 // no account or order a failed cleanup left under the ID to the new tenant.
 func TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const reused = "tenant-leftover-core"
 
@@ -93,7 +92,7 @@ func TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 // TestDeleteTenant_RemovesAccountOrders: deleting a tenant removes the
 // orders of its accounts with them.
 func TestDeleteTenant_RemovesAccountOrders(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const gone = "tenant-orders"
 

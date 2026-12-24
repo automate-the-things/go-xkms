@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,7 +36,7 @@ func TestAutoInitialize_NoKeyUseAuditFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 
 	genKey(t, svc, "", "signer", "ecdsa", 0)
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
 	assert.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
 	assert.Nil(t, resp, "no signature without an audit sink")
 }

@@ -290,7 +290,7 @@ func TestCopyKeyByKIDRefusesSubFloorRSASource(t *testing.T) {
 func TestCopyKeyRSASizeRefusalIsOneDenial(t *testing.T) {
 	for name, call := range map[string]func(svc *XKMSService) error{
 		"service": func(svc *XKMSService) error {
-			_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+			_, err := svc.CopyKey(systemCtx(), copyRSAKeyRequest())
 			return err
 		},
 		"package": func(*XKMSService) error {
