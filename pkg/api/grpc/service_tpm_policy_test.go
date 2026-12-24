@@ -36,7 +36,7 @@ var errTPMPolicyUnclassified = errors.New("test: unclassified")
 // newTPMPolicyGRPC returns a Service over an XKMSService whose TPM policy
 // service has no TPM, and that policy service. The TPM-backed RPCs are
 // exercised end to end over the simulator in pkg/server.
-func newTPMPolicyGRPC(t *testing.T, opts ...tpmpolicytest.Option) (*Service, *tpmpolicy.Service) {
+func newTPMPolicyGRPC(t *testing.T, opts ...func(*tpmpolicy.Config)) (*Service, *tpmpolicy.Service) {
 	t.Helper()
 	policies, _ := tpmpolicytest.NewOffline(t, opts...)
 	svc := &xkms.XKMSService{}
@@ -249,11 +249,17 @@ func tpmPolicyRPCs(s *Service, tenant string) map[string]func(context.Context) e
 func TestTPMPolicyRPCs_ReachTheCallersScope(t *testing.T) {
 	// A reference signer is configured, so a signed named-branch Update
 	// passes the service's signer check and only the tenant scope refuses it.
-	s, _ := newTPMPolicyGRPC(t, tpmpolicytest.WithReferenceSigner(t))
+	withSigner, corim := tpmpolicytest.WithReferenceSigner(t)
+	s, _ := newTPMPolicyGRPC(t, withSigner)
 	_, err := s.SetTenantTPMMode(platformScopeCtx(qrdbsdk.SystemTenantID), &pb.SetTenantTPMModeRequest{TenantId: "acme", Mode: "none"})
 	require.NoError(t, err)
 
-	for name, call := range tpmPolicyRPCs(s, "") {
+	calls := tpmPolicyRPCs(s, "")
+	calls["TPMPolicyUpdate"] = func(ctx context.Context) error {
+		_, err := s.TPMPolicyUpdate(ctx, &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next", ReferenceValues: corim})
+		return err
+	}
+	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			err := call(platformScopeCtx("acme"))
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
