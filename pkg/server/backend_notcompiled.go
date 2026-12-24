@@ -30,6 +30,9 @@ import (
 // that is not a registered backend (a strategy such as "passphrase", a
 // misspelled default_backend) is left to the step that reads the setting,
 // which knows what the name may be.
+//
+// `xkmsd init` makes the same refusal before it writes anything, in
+// cmd/xkmsd's function of this name; a setting added here belongs there too.
 func refuseBackendsNotCompiledIn(cfg *config.Config) error {
 	for _, name := range configuredBackendNames(cfg) {
 		name = strings.ToLower(strings.TrimSpace(name))
