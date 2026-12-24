@@ -47,10 +47,6 @@ cluster:
   shard_id: 1
   raft_address: "10.0.0.1:63001"
   listen_address: "10.0.0.1:63001"
-  # Optional: host clients use to reach THIS node's xkms APIs. Defaults to
-  # the host portion of raft_address; set it when the API and Raft planes
-  # are reached over different addresses.
-  advertise_host: "10.0.0.1"
   peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
   # Required on every multi-node replica: go-quicraft admits a Raft member by
   # its identity and nothing else. "spki:" + hex SHA-256 of each OTHER
@@ -73,7 +69,6 @@ Nodes 2 and 3 use identical YAML except:
 ```yaml
 cluster:
   node_id: 2  # or 3 for node3
-  advertise_host: "10.0.0.2"  # or 10.0.0.3
   join: true
 ```
 
@@ -83,9 +78,9 @@ never shared or NFS-mounted.
 ### Via environment variables
 
 Each `XKMS_CLUSTER_*` variable below is an instance of the generic
-`XKMS_<SECTION>_<KEY>` environment binding (`pkg/config/load.go:175-182`,
+`XKMS_<SECTION>_<KEY>` environment binding (`pkg/config/load.go:247-279`,
 `SetEnvPrefix("XKMS")` + `AutomaticEnv`) applied to `ClusterConfig`'s
-`cluster.*` keys (`pkg/config/config.go:681-727`) — `XKMS_CLUSTER_ENABLED`
+`cluster.*` keys (`pkg/config/config.go:783-841`) — `XKMS_CLUSTER_ENABLED`
 reads `cluster.enabled`, `XKMS_CLUSTER_NODE_ID` reads `cluster.node_id`, and
 so on. Environment variables take precedence over the config file; see
 [`../xkmsd-configuration/architecture.md`](../xkmsd-configuration/architecture.md)

@@ -403,7 +403,7 @@ exists, and treats any error as fatal (print, exit 1): `xkmsd`
 (`go-xkey/cmd/xkey/main.go:42`) and `e2eprobe` (`go-xkey/cmd/e2eprobe/main.go:93`).
 
 The PKCS#11 module has no `main`. It hardens the host application once, on
-its first `C_Initialize` (`cmd/pkcs11-module/exports.go:216`,
+its first `C_Initialize` (`cmd/pkcs11-module/exports.go:218`,
 `cmd/pkcs11-module/harden.go:38`), which returns `CKR_GENERAL_ERROR` on
 failure (`harden.go:41`). `C_Initialize` is the call the standard requires
 before any PIN or key reaches the module; a library constructor would run

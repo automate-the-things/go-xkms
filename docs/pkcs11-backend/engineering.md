@@ -147,8 +147,8 @@ coerces anything `< 512` to 2048). ECDSA defaults to P-256; an unrecognized
 curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
 Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA/
 ML-KEM are refused unless `probeQuantumMechanisms` saw the key-pair-gen
-mechanism in `C_GetMechanismList`; `Capabilities().QuantumSigning`/
-`.KeyEncapsulation` mirror the same probe. AES accepts 128/192/256 bits
+mechanism in `C_GetMechanismList`. `Capabilities().QuantumSigning` follows the
+same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
 only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
 `CKA_SENSITIVE=true`.
 
@@ -306,6 +306,7 @@ mismatch with a code `ciphertextRejections` lists.
 |---|---|
 | `make integration-test-pkcs11-backend` (alias `integration-test-pkcs11`) | This backend, against SoftHSM2 in Docker (`test/integration/pkcs11`) |
 | `make integration-test-pkcs11-module-all` | The provider module — a different layer, see architecture.md |
+| `make integration-test-pkcs11-android-signing` | The provider module: signs an App Bundle and an APK with a key held in xkmsd, through Java's SunPKCS11 provider. It starts its own xkmsd and is not part of `integration-test-pkcs11-module-all` |
 | `make coverage-pkcs11` | `./test/integration/pkcs11/...` + `./pkg/backend/pkcs11/...`, requires SoftHSM |
 | `make test-quantum-pkcs11` | ML-DSA/ML-KEM capability detection and key generation |
 | `make test-pkcs11-tagged` | The `pkcs11`-tag-gated unit suites against SoftHSM2 |

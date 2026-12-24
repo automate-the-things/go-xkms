@@ -505,7 +505,7 @@ tenant routes in [`../multi-tenancy/api.md`](../multi-tenancy/api.md): these
 carry the ACME tenant's CA hierarchy, settings and EABs
 ([`engineering.md`](engineering.md#acme-tenant-ca-hierarchy)). Each route is
 declared with its own qrdb permission. The tenant lifecycle rows
-are gated by the reach of the call (`gate.WrapTenant`, `gate.WrapTenantList`,
+are gated by the reach of the call (`gate.WrapTenant`,
 `pkg/acme/admin/authz.go`): within the caller's own tenant the self-scoped
 `tenants:*` grant, beyond it qrdb's cross-scope `qrdbsdk.PermissionTenants*Cross`
 grant, which only a system-tenant caller (the platform Admin) can exercise. A

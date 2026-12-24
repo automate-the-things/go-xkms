@@ -76,9 +76,9 @@ transport (REST / gRPC / QUIC / Unix / MCP / embedded)
 ```
 
 `compose.Build` builds the store whenever a DAO factory exists
-(`pkg/compose/compose.go:331-333`), lists its database in `Databases`
-(`:227`) and wires it into the service (`:431-432`). The server builds the same
-store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:2149-2162`).
+(`pkg/compose/compose.go:340-344`), lists its database in `Databases`
+(`:235`) and wires it into the service (`:459-460`). The server builds the same
+store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:2166-2179`).
 
 ## Trust boundaries
 
@@ -103,14 +103,14 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 
 | Reader | Where | Purpose read | Test |
 |---|---|---|---|
-| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:2149` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
+| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:2166` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
 | Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:76`) |
 | Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:368` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:244`) |
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:264` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
 | Configured attestation verifiers | `pkg/config/attestation.go:158` (`Verifiers`, `:89`; `formatChainPurpose`, `:170`) | `tpm-manufacturer` for `tpm` and `tpm2`, `android-hardware` for `android-key-attestation` | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:163` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
 | go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:1625` (`WithPlatformRoots`, `:599`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
-| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:131` (row `confidential-vm-appraisal`, not this row) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
+| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:121` (row `confidential-vm-appraisal`, not this row) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
 
 Not readers of this store:
 

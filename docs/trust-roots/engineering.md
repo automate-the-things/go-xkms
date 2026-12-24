@@ -27,7 +27,7 @@
 
 `pkg/compose`: `BuildTrustRootStore` (`builders.go:130`), feature
 `FeatureTrustRoots` (`errors.go:78`), `Stores.TrustRoots`
-(`compose.go:190`).
+(`compose.go:198`).
 
 `sdk/go`: type aliases `TrustRoot`, `TrustRootRequest`,
 `TrustRootListRequest`, `TrustRootListResponse`, `TrustRootImportRequest`,

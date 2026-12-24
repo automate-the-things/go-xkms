@@ -20,13 +20,14 @@ unlock a barrier, not just to log in.
 type Handler interface {
 	EnrollKey(config *EnrollmentConfig) (*EnrollmentResult, error)
 	UnlockWithKey(config *AuthenticationConfig) ([]byte, error)
+	DeriveHMACSecret(config *AuthenticationConfig) (*AuthenticationResult, error)
 	ListDevices() ([]Device, error)
 	WaitForDevice(ctx context.Context) (*Device, error)
 	Close() error
 }
 ```
 
-Four methods, and the names say what this package is for: **enroll a key, and
+Six methods, and the names say what this package is for: **enroll a key, and
 unlock with it.** `UnlockWithKey` returns `[]byte` — a derived key, not a
 boolean — which is the `hmac-secret` path.
 

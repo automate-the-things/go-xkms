@@ -14,8 +14,8 @@ type ClusterConfig struct {
 	DeploymentID  uint64               `yaml:"deployment_id"`
 	RaftAddress   string               `yaml:"raft_address"`
 	ListenAddress string               `yaml:"listen_address"`
-	AdvertiseHost string               `yaml:"advertise_host"`
 	Peers         string               `yaml:"peers"`
+	MemberIdentities string            `yaml:"member_identities"`
 	Join          bool                 `yaml:"join"`
 	RaftTLS       RaftTLSConfig        `yaml:"raft_tls"`
 	RaftEnrollment RaftEnrollmentConfig `yaml:"raft_enrollment"`
@@ -193,8 +193,8 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 | DeploymentID | `deployment_id` | (config only) | uint64 | Isolates clusters that share a network. Optional; defaults to 0. |
 | RaftAddress | `raft_address` | `XKMS_CLUSTER_RAFT_ADDRESS` | string | This node's advertised address for Raft peer communication. |
 | ListenAddress | `listen_address` | `XKMS_CLUSTER_LISTEN_ADDRESS` | string | The address to bind for Raft communication. Defaults to `RaftAddress`. |
-| AdvertiseHost | `advertise_host` | (config only) | string | Host/IP clients use to reach this node's xkms APIs. Defaults to the host portion of `raft_address`. |
 | Peers | `peers` | `XKMS_CLUSTER_PEERS` | string | Comma-separated `nodeID=address` list of initial members. |
+| MemberIdentities | `member_identities` | `XKMS_CLUSTER_MEMBER_IDENTITIES` | string | Comma-separated `nodeID=spki:<hex>` list of the other members' Raft certificate identities. Required on every multi-node replica. |
 | Join | `join` | `XKMS_CLUSTER_JOIN` | bool | `false` bootstraps a new cluster; `true` joins an existing one. |
 | RaftTLS.{CACertFile,CertFile,KeyFile} | `raft_tls.*` | `XKMS_CLUSTER_RAFT_TLS_*` | string | Raft peer mTLS material; all three or none (`ErrClusterRaftTLSIncomplete` on a partial set). |
 | RaftEnrollment.* | `raft_enrollment.*` | (config only, mostly) | — | Auto-provisioned Raft mTLS — see user.md. |
@@ -206,7 +206,7 @@ underscores). Confirmed in real deployment fixtures
 `XKMS_CLUSTER_RAFT_ADDRESS`, `XKMS_CLUSTER_LISTEN_ADDRESS`,
 `XKMS_CLUSTER_PEERS`, `XKMS_CLUSTER_JOIN`,
 `XKMS_CLUSTER_RAFT_TLS_CA_CERT_FILE`, `_CERT_FILE`, `_KEY_FILE`.
-`deployment_id`, `advertise_host`, and every `raft_enrollment.*` field are
+`deployment_id` and every `raft_enrollment.*` field are
 config-file-only in the fixtures examined (no environment variable observed
 in use), though the general `XKMS_<PATH>` rule would still resolve them if
 set.
@@ -394,9 +394,9 @@ mode writes a `ca-key.pem`.
 
 ## Test strategy
 
-- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_advertise_test.go`,
+- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_adapter_test.go`,
   `cluster_ca_strategy_test.go`, `qrdb_node_cluster_test.go`,
-  `qrdb_node_cluster_hw_test.go`, `qrdb_node_cluster_acme_test.go`,
+  `qrdb_node_cluster_acme_test.go`,
   `node_seal_test.go`, `node_seal_simulator_test.go`,
   `tenant_node_barrier_test.go`; `pkg/embeddednode/node_standalone_test.go`,
   `node_options_test.go` (a standalone node starts and round-trips a write),

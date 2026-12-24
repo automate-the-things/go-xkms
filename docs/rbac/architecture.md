@@ -177,11 +177,11 @@ service's, past the gate (`TestCredentialPermissions_DeclaredSelfScoped`,
 `TestCredentialRoutes_WireAnswersWithPinnedAuthorizer`,
 `pkg/api/rest/credentials_scope_authz_test.go`).
 
-`trust:publish_dane` and `trust:auto_import_aia` (`pkg/auth/permissions.go:142`,
-`:209-210`) gate the trust write verbs — DANE TLSA publication and AIA issuer
+`trust:publish_dane` and `trust:auto_import_aia` (`pkg/auth/permissions.go:170`,
+`:274-275`) gate the trust write verbs — DANE TLSA publication and AIA issuer
 import — that go-quicbaas serves; no go-xkms REST route, RPC or MCP method
 exposes either verb. The module registers them anyway
-(`trustWritePermissions`, `pkg/apimodule/module_grants.go:220`), cross-scoped and of
+(`trustWritePermissions`, `pkg/apimodule/module_grants.go:257`), cross-scoped and of
 governance duty, so Admin and Owner hold them like the `trust_roots` writes; a
 verb with no registered permission would be refused on every transport. The
 SDK re-exports the names as `PermissionResourceTrust`,

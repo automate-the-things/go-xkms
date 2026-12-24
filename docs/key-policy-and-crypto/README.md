@@ -27,7 +27,7 @@ serves it through its `DEKClient`.
    with a typed error.
 4. Key and rotation policies, safety limits, key status and metadata persist
    in the deployment's one go-qrdb datastore through a feature-owned DAO in
-   `pkg/dao`. There is no other store.
+   `pkg/keypolicy`. There is no other store.
 5. Keys, versions and backends are the existing keystore's; this feature adds
    no parallel key model.
 6. Crypto utilities use the backends' keys and the Go standard library. FIPS
