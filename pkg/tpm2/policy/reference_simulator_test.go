@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -658,6 +659,162 @@ func TestService_UpdateBranchRefusesAnUnauthenticatedUncoveredValue(t *testing.T
 			}
 		})
 	}
+}
+
+// storedBranchCase is one changed stored branch: change edits the first
+// branch of the record, and want is the refusal of its next signed update.
+type storedBranchCase struct {
+	name   string
+	pcrs   []uint
+	change func(b *Branch)
+	want   func(t *testing.T, err error)
+}
+
+// refusedBranch requires err to name branch-1 as invalid.
+func refusedBranch(t *testing.T, err error) {
+	t.Helper()
+	var branchErr *InvalidBranchError
+	require.ErrorAs(t, err, &branchErr)
+	assert.Equal(t, "branch-1", branchErr.Branch)
+}
+
+// TestService_UpdateBranchChecksTheStoredBranch proves a signed update checks
+// the structure of the stored branch before anything is signed: a refused
+// update moves no counter, records no reference and leaves the approvals.
+func TestService_UpdateBranchChecksTheStoredBranch(t *testing.T) {
+	uncovered := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, ErrUncoveredPCRUnauthenticated)
+	}
+	tests := []storedBranchCase{
+		{
+			name: "selection order",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				c := &b.Conditions[0]
+				c.PCRs = []uint{testPCR, driftPCR}
+				c.PCRValues = map[uint][]byte{testPCR: c.PCRValues[driftPCR], driftPCR: c.PCRValues[testPCR]}
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				require.ErrorIs(t, err, errSelectionNotNormalized)
+			},
+		},
+		{
+			name: "value widths",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				c := &b.Conditions[0]
+				joined := slices.Concat(c.PCRValues[driftPCR], c.PCRValues[testPCR])
+				c.PCRValues = map[uint][]byte{driftPCR: joined[:39], testPCR: joined[39:]}
+			},
+			want: uncovered,
+		},
+		{
+			name: "value of a PCR not selected",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				b.Conditions[0].PCRValues[0] = unknownImage[:]
+			},
+			want: uncovered,
+		},
+		{
+			name: "PCR selected twice",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				b.Conditions[0].PCRs = []uint{driftPCR, driftPCR, testPCR}
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				var pcrErr *InvalidPCRError
+				require.ErrorAs(t, err, &pcrErr)
+				assert.Equal(t, InvalidPCRError{PCR: driftPCR, Duplicate: true}, *pcrErr)
+			},
+		},
+		{
+			name: "second pcr condition",
+			pcrs: []uint{testPCR},
+			change: func(b *Branch) {
+				values := map[uint][]byte{driftPCR: unknownImage[:]}
+				b.Conditions = append(b.Conditions, Condition{
+					Type: ConditionPCR, Bank: "sha256", PCRs: []uint{driftPCR},
+					PCRValues: values, PCRDigest: pcrDigest([]uint{driftPCR}, values),
+				})
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				var duplicate *DuplicateConditionError
+				require.ErrorAs(t, err, &duplicate)
+				assert.Equal(t, ConditionPCR, duplicate.Type)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signer := newSigner(t)
+			f := referenceFixture(t, signer)
+			f.createComposite("acme", "boot", PCRBranch("sha256", tt.pcrs...))
+			stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			tt.change(&stored.Branches[0])
+			require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+			before, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			counter := readScopeCounter(t, f, "acme")
+
+			_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+			tt.want(t, err)
+
+			assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused update moves no counter")
+			after, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			assert.Nil(t, after.Branches[0].Reference, "a refused update records no reference")
+			assert.Equal(t, before.Approvals, after.Approvals, "a refused update signs nothing")
+		})
+	}
+}
+
+// TestService_UpdateBranchReplacesEveryCoveredValue proves a CoRIM that covers
+// every PCR of the branch does not depend on the stored values it replaces.
+func TestService_UpdateBranchReplacesEveryCoveredValue(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createPolicy("acme", "boot")
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Branches[0].Conditions[0].PCRValues = map[uint][]byte{driftPCR: unknownImage[:]}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	predicted := sha256.Sum256(append(make([]byte, sha256.Size), registeredImage[:]...))
+	assert.Equal(t, map[uint][]byte{testPCR: predicted[:]}, updated.Branches[0].Conditions[0].PCRValues)
+}
+
+// TestService_ReapproveChecksTheStoredBranch proves a re-approval checks the
+// structure of every stored branch before the scope's counter moves.
+func TestService_ReapproveChecksTheStoredBranch(t *testing.T) {
+	f := referenceFixture(t, newSigner(t))
+	f.createComposite("acme", "boot", authValueBranch())
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Branches[0].Conditions = append(stored.Branches[0].Conditions, Condition{Type: ConditionAuthValue})
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+	counter := readScopeCounter(t, f, "acme")
+
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	refusedBranch(t, err)
+	var duplicate *DuplicateConditionError
+	require.ErrorAs(t, err, &duplicate)
+	assert.Equal(t, ConditionAuthValue, duplicate.Type)
+
+	assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused re-approval moves no counter")
+	after, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, stored.Approvals, after.Approvals, "a refused re-approval signs nothing")
 }
 
 // TestService_UpdateBranchOfARevokedBranchNeedsFullCoverage proves a revoked

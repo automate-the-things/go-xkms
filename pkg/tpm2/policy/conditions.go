@@ -16,6 +16,7 @@ package policy
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -345,6 +346,55 @@ func pcrDigest(pcrs []uint, values map[uint][]byte) []byte {
 		h.Write(values[pcr])
 	}
 	return h.Sum(nil)
+}
+
+// errSelectionNotNormalized is returned (in an InvalidBranchError) for a
+// stored pcr condition whose bank or PCRs are not in the form normalizePCR
+// stores: a lower-case bank and ascending PCRs.
+var errSelectionNotNormalized = errors.New("tpmpolicy: the stored PCR selection is not normalized")
+
+// checkStoredBranch checks the structure of a branch loaded from the registry
+// before an approval of it is signed: at most one condition of each type, and
+// a pcr condition's bank and PCRs in the form normalizePCR stores them. It
+// returns an InvalidBranchError.
+func checkStoredBranch(b *Branch) error {
+	seen := make(map[ConditionType]bool, len(b.Conditions))
+	for _, c := range b.Conditions {
+		if seen[c.Type] {
+			return &InvalidBranchError{Branch: b.Name, Err: &DuplicateConditionError{Type: c.Type}}
+		}
+		seen[c.Type] = true
+		if c.Type != ConditionPCR {
+			continue
+		}
+		bank, _, pcrs, err := validateSelection(c.Bank, c.PCRs)
+		if err != nil {
+			return &InvalidBranchError{Branch: b.Name, Err: err}
+		}
+		if bank != c.Bank || !slices.Equal(pcrs, c.PCRs) {
+			return &InvalidBranchError{Branch: b.Name, Err: errSelectionNotNormalized}
+		}
+	}
+	return nil
+}
+
+// completeValues reports whether c stores exactly one value for each PCR it
+// selects and no other, each of the digest size of c's bank.
+func completeValues(c *Condition) bool {
+	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
+	if err != nil {
+		return false
+	}
+	hash, err := bank.Hash()
+	if err != nil || len(c.PCRValues) != len(c.PCRs) {
+		return false
+	}
+	for _, pcr := range c.PCRs {
+		if len(c.PCRValues[pcr]) != hash.Size() {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyBranch compares b's pcr condition, if it has one, with the live PCRs

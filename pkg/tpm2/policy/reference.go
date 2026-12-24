@@ -42,7 +42,10 @@ import (
 // record no longer matches its approval, is updated only from a CoRIM that
 // covers every PCR of the branch (ErrUncoveredPCRUnauthenticated). A CoRIM
 // that states no digests in the branch's bank is refused with
-// ErrPCRBankNotReferenced. Like ReapprovePolicy, it then
+// ErrPCRBankNotReferenced. The stored branch is checked for its structure
+// before it is signed: one with two conditions of a type, or whose PCR
+// selection is not in its normalized form, is refused with an
+// InvalidBranchError. Like ReapprovePolicy, it then
 // moves the scope's counter to its next epoch and re-signs every approved
 // branch of the scope at it, the named branch included; the policy's other
 // branches keep their values, and a branch revoked with the policy, a password
@@ -64,6 +67,9 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
 	}
 	b := &p.Branches[idx]
+	if err := checkStoredBranch(b); err != nil {
+		return nil, err
+	}
 	c := branchPCRCondition(b)
 	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
@@ -117,7 +123,8 @@ func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string,
 // in an InvalidBranchError, its recovery branches included: a branch of
 // such a policy is re-approved only by UpdateBranch from a signed CoRIM, so
 // live PCR capture stays unreachable and no unsigned call restores a
-// branch of it.
+// branch of it. Every stored branch is checked for its structure, as
+// UpdateBranch checks the branch it updates, before the counter moves.
 func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
@@ -127,6 +134,9 @@ func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Po
 	for i := range p.Branches {
 		if branchPCRCondition(&p.Branches[i]) != nil {
 			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
+		}
+		if err := checkStoredBranch(&p.Branches[i]); err != nil {
+			return nil, err
 		}
 	}
 	epoch, err := s.incrementCounter(st, scope)
@@ -220,8 +230,9 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 
 // authenticatedValues reports whether branch i of p (whose pcr condition is
 // c) holds an approval the policy authority signed at the scope's epoch, and
-// c's stored values are the ones that approval covers (the PolicyPCR digest
-// it signs is the digest over them). Only then may a signed update carry an
+// c's stored values are the ones that approval covers: one value of the bank's
+// digest size for each selected PCR and no other, with the PolicyPCR digest it
+// signs the digest over them. Only then may a signed update carry an
 // uncovered PCR's stored value forward: a registry record is not itself
 // authenticated, and a revoked branch holds no approval at all.
 func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
@@ -235,7 +246,7 @@ func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i
 	if !approvalSigned(scope, counterName, p, i, scope.Epoch) {
 		return false, nil
 	}
-	return bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
+	return completeValues(c) && bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
 }
 
 // predictBank runs attestation.PredictPCRs for pcrs in bank (named name)
