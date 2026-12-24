@@ -14,6 +14,7 @@
 package agilitytest
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -237,7 +238,7 @@ var mutants = []struct {
 	},
 	{
 		"new use fails open", "a policy that cannot be read refuses",
-		"new use went ahead",
+		"new use returned error <nil>, want agilitytest: the policy cannot be read",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			p.Unreadable = nil
 			return next(t, p, name)
@@ -245,7 +246,7 @@ var mutants = []struct {
 	},
 	{
 		"verification fails open", "a policy that cannot be read refuses",
-		"verification went ahead",
+		"verification returned error <nil>, want agilitytest: the policy cannot be read",
 		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
 			p.Unreadable = nil
 			return next(t, p, name, product)
@@ -253,10 +254,30 @@ var mutants = []struct {
 	},
 	{
 		"the choice fails open", "a policy that cannot be read refuses",
-		"a call that states no name went ahead",
+		"a call that states no name returned error <nil>, want agilitytest: the policy cannot be read",
 		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
 			p.Unreadable = nil
 			return next(t, p)
+		}),
+	},
+	{
+		"new use takes an unreadable policy for a refusal", "a policy that cannot be read refuses",
+		"new use returned error cryptoagility: no allowed algorithm, want agilitytest: the policy cannot be read",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			if p.Unreadable != nil {
+				return nil, cryptoagility.ErrNoAllowedAlgorithm
+			}
+			return next(t, p, name)
+		}),
+	},
+	{
+		"verification fails for another reason", "a policy that cannot be read refuses",
+		"verification returned error the product is malformed, want agilitytest: the policy cannot be read",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			if p.Unreadable != nil {
+				return errors.New("the product is malformed")
+			}
+			return next(t, p, name, product)
 		}),
 	},
 }

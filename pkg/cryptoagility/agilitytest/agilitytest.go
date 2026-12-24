@@ -38,7 +38,8 @@ type Policies struct {
 	// Operator and Tenant are the two policies; nil limits nothing.
 	Operator, Tenant *cryptoagility.Policy
 	// Unreadable, when set, is the error that reading the policies fails
-	// with; Operator and Tenant are then nil.
+	// with; Operator and Tenant are then nil. The call must fail with an
+	// error that wraps it.
 	Unreadable error
 }
 
@@ -424,6 +425,8 @@ func checkNothingAllowed(t testing.TB, c Config) error {
 	return errors.Join(err, want("a call that states no name", chosen, cryptoagility.ErrNoAllowedAlgorithm))
 }
 
+// checkUnreadable holds every call to the read error itself: any other
+// error may come from a call that never noticed the policies are missing.
 func checkUnreadable(t testing.TB, c Config) error {
 	p := Policies{Unreadable: errors.New("agilitytest: the policy cannot be read")}
 	err := c.each(func(name cryptoagility.Name) error {
@@ -431,20 +434,13 @@ func checkUnreadable(t testing.TB, c Config) error {
 		if err != nil {
 			return fmt.Errorf("new use under no policy: %w", err)
 		}
-		var errs []error
-		if _, err := c.Make(t, p, name); err == nil {
-			errs = append(errs, errors.New("new use went ahead"))
-		}
-		if c.Verify(t, p, name, product) == nil {
-			errs = append(errs, errors.New("verification went ahead"))
-		}
-		return errors.Join(errs...)
+		_, made := c.Make(t, p, name)
+		return errors.Join(want("new use", made, p.Unreadable),
+			want("verification", c.Verify(t, p, name, product), p.Unreadable))
 	})
 	if c.Choice == nil {
 		return err
 	}
-	if name, chosen := c.Choice.Choose(t, p); chosen == nil {
-		err = errors.Join(err, fmt.Errorf("use %s: a call that states no name went ahead with %q", c.Use, name))
-	}
-	return err
+	_, chosen := c.Choice.Choose(t, p)
+	return errors.Join(err, want("a call that states no name", chosen, p.Unreadable))
 }

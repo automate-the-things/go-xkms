@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/agilitytest"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -35,7 +36,7 @@ import (
 // conformingUses are the uses the key verbs enforce, each with its
 // implementation. A use moves here from unenforcedUses with the change that
 // enforces it.
-var conformingUses = map[cryptoagility.Use]func(t *testing.T) agilitytest.Config{
+var conformingUses = map[cryptoagility.Use]func(t *testing.T, f policyFault) agilitytest.Config{
 	cryptoagility.UseSignedDocument: signedDocumentConformance,
 	cryptoagility.UseStoredSecret:   storedSecretConformance,
 	cryptoagility.UseKeyServiceWrap: keyServiceWrapConformance,
@@ -84,7 +85,9 @@ func conformanceEveryUse(t *testing.T) {
 			t.Logf("use %s is not enforced: %s", use, reason)
 			continue
 		}
-		t.Run(string(use), func(t *testing.T) { agilitytest.Run(t, conformance(t)) })
+		for fault, f := range policyFaults {
+			t.Run(string(use)+"/"+fault, func(t *testing.T) { agilitytest.Run(t, conformance(t, f)) })
+		}
 	}
 	assert.Len(t, uses, len(conformingUses)+len(unenforcedUses), "a table lists a use pkg/cryptoagility does not have")
 }
@@ -114,13 +117,38 @@ func conformanceNames(t *testing.T, use cryptoagility.Use, names ...cryptoagilit
 	return out
 }
 
+// policyFault makes reading the policies of the service fail with err.
+type policyFault func(t testing.TB, svc *XKMSService, err error)
+
+// policyFaults are the two ways a service comes to have policies it cannot
+// read. The suite runs once with each.
+var policyFaults = map[string]policyFault{
+	"the store did not open": func(_ testing.TB, svc *XKMSService, err error) {
+		svc.SetCryptoPolicyStoreFailed(err)
+	},
+	"a read of the store fails": func(t testing.TB, svc *XKMSService, err error) {
+		store, openErr := policystore.New(dao.NewStoreFactory(unreadableKV{qrdbsdk.NewMemoryKVStore(), err}))
+		require.NoError(t, openErr)
+		svc.SetCryptoPolicyStore(store)
+	},
+}
+
+// unreadableKV opens like any store, and fails every read with err.
+type unreadableKV struct {
+	qrdbsdk.KVStore
+	err error
+}
+
+func (kv unreadableKV) Get(context.Context, string) ([]byte, error)  { return nil, kv.err }
+func (kv unreadableKV) Exists(context.Context, string) (bool, error) { return false, kv.err }
+
 // enforce puts the policies in force on the service, in a store of their
 // own. The tenant's is written first: the operator then narrows it, which is
 // how a tenant policy comes to name something the operator's does not.
-func enforce(t testing.TB, svc *XKMSService, p agilitytest.Policies) {
+func (f policyFault) enforce(t testing.TB, svc *XKMSService, p agilitytest.Policies) {
 	t.Helper()
 	if p.Unreadable != nil {
-		svc.SetCryptoPolicyStoreFailed(p.Unreadable)
+		f(t, svc, p.Unreadable)
 		return
 	}
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
@@ -138,7 +166,7 @@ func enforce(t testing.TB, svc *XKMSService, p agilitytest.Policies) {
 
 // signedDocumentConformance is Sign and Verify. The names of one key differ
 // in the hash the call states.
-func signedDocumentConformance(t *testing.T) agilitytest.Config {
+func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
 	e, _ := peMLDSA(t)
 	svc := e.svc
 	_, err := svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
@@ -174,7 +202,7 @@ func signedDocumentConformance(t *testing.T) agilitytest.Config {
 			cryptoagility.ClassHybrid: "Sign makes one signature with one key; no key verb makes a hybrid pair",
 		},
 		Make: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name) (any, error) {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			c := calls[name]
 			resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash})
 			if err != nil {
@@ -183,7 +211,7 @@ func signedDocumentConformance(t *testing.T) agilitytest.Config {
 			return resp.Signature, nil
 		},
 		Verify: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name, product any) error {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			c := calls[name]
 			resp, err := svc.Verify(context.Background(), &transport.VerifyRequest{
 				Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash, Signature: product.([]byte),
@@ -201,7 +229,7 @@ func signedDocumentConformance(t *testing.T) agilitytest.Config {
 			Default: cryptoagility.Name(types.SigECDSAWithSHA256),
 			Names:   ecdsaNames,
 			Choose: func(t testing.TB, p agilitytest.Policies) (cryptoagility.Name, error) {
-				enforce(t, svc, p)
+				f.enforce(t, svc, p)
 				resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: data})
 				if err != nil {
 					return "", err
@@ -213,7 +241,7 @@ func signedDocumentConformance(t *testing.T) agilitytest.Config {
 }
 
 // storedSecretConformance is Encrypt and Decrypt, with a key per AEAD.
-func storedSecretConformance(t *testing.T) agilitytest.Config {
+func storedSecretConformance(t *testing.T, f policyFault) agilitytest.Config {
 	svc := newPolicyEnforcer(t).svc
 	const use = cryptoagility.UseStoredSecret
 	algorithms := map[cryptoagility.Name]types.SymmetricAlgorithm{}
@@ -235,11 +263,11 @@ func storedSecretConformance(t *testing.T) agilitytest.Config {
 		Use:   use,
 		Names: names,
 		Make: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name) (any, error) {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			return peEncrypt(svc, string(name))
 		},
 		Verify: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name, product any) error {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			resp, err := peDecrypt(svc, string(name), product.(*transport.EncryptResponse))
 			if err != nil {
 				return err
@@ -254,7 +282,7 @@ func storedSecretConformance(t *testing.T) agilitytest.Config {
 }
 
 // keyServiceWrapConformance is WrapKeyByID and UnwrapKeyByID.
-func keyServiceWrapConformance(t *testing.T) agilitytest.Config {
+func keyServiceWrapConformance(t *testing.T, f policyFault) agilitytest.Config {
 	svc := newPolicyEnforcer(t).svc
 	genKey(t, svc, "", "kek-aes", "aes-256-gcm", 0)
 	genKey(t, svc, "", "kek-rsa", "rsa", 2048)
@@ -283,14 +311,14 @@ func keyServiceWrapConformance(t *testing.T) agilitytest.Config {
 			cryptoagility.ClassHybrid:      "no hybrid key wrap is implemented",
 		},
 		Make: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name) (any, error) {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			return svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
 				WrappingKeyBackend: "software", WrappingKeyID: keks[name],
 				TargetKeyBackend: "software", TargetKeyID: "target", Algorithm: string(name),
 			})
 		},
 		Verify: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name, product any) error {
-			enforce(t, svc, p)
+			f.enforce(t, svc, p)
 			recovered++
 			id := fmt.Sprintf("recovered-%d", recovered)
 			_, err := svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
