@@ -43,9 +43,7 @@ import (
 // covers every PCR of the branch (ErrUncoveredPCRUnauthenticated). A CoRIM
 // that states no digests in the branch's bank is refused with
 // ErrPCRBankNotReferenced. The stored branch is checked for its structure
-// before it is signed: one with two conditions of a type, or whose PCR
-// selection is not in its normalized form, is refused with an
-// InvalidBranchError. Like ReapprovePolicy, it then
+// before it is signed (checkStoredBranch). Like ReapprovePolicy, it then
 // moves the scope's counter to its next epoch and re-signs every approved
 // branch of the scope at it, the named branch included; the policy's other
 // branches keep their values, and a branch revoked with the policy, a password
@@ -231,9 +229,8 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 
 // authenticatedValues reports whether branch i of p (whose pcr condition is
 // c) holds an approval the policy authority signed at the scope's epoch, and
-// c's stored values are the ones that approval covers: one value of the bank's
-// digest size for each selected PCR and no other, with the PolicyPCR digest it
-// signs the digest over them. Only then may a signed update carry an
+// c's stored values are the ones that approval covers: the PolicyPCR digest it
+// signs is the digest over them. Only then may a signed update carry an
 // uncovered PCR's stored value forward: a registry record is not itself
 // authenticated, and a revoked branch holds no approval at all.
 func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
