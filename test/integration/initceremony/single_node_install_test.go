@@ -569,6 +569,54 @@ func TestSingleNodeInstallFromCheckout(t *testing.T) {
 
 // TestSingleNodeDownload proves the runbook's download stops at the first file
 // it cannot get and says which.
+// TestSingleNodeChooseTPM2 proves the runbook's tpm2 block succeeds only when
+// the barrier strategy of the configuration is tpm2 afterwards, and that it
+// changes no other strategy.
+func TestSingleNodeChooseTPM2(t *testing.T) {
+	root := projectRoot(t)
+	block := runbookBlocks(t, filepath.Join(root, "docs/deployment", singleNodeRunbook))["tpm2"]
+	installed, err := os.ReadFile(filepath.Join(root, "configs/xkmsd-single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		passphrase = "  strategy: \"passphrase\"\n"
+		tpm2       = "  strategy: \"tpm2\"\n"
+		refusal    = "the barrier strategy is not tpm2"
+	)
+	chosen := strings.Replace(string(installed), passphrase, tpm2, 1)
+	if chosen == string(installed) {
+		t.Fatal("the installed configuration does not have the passphrase strategy")
+	}
+	shamir := strings.Replace(string(installed), passphrase, "  strategy: \"shamir\"\n", 1)
+	for _, tc := range []struct {
+		name, config, want string
+		chosen             bool
+	}{
+		{"as installed", string(installed), chosen, true},
+		{"already chosen", chosen, chosen, true},
+		{"another strategy", shamir, shamir, false},
+		{"tpm2 only outside the barrier", "pin:\n" + tpm2 + shamir, "pin:\n" + tpm2 + shamir, false},
+		{"passphrase outside the barrier", "pin:\n" + passphrase + string(installed), "pin:\n" + passphrase + chosen, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "xkmsd.yaml")
+			writeSingleNodeFile(t, config, tc.config, 0o640)
+			// A shell without `set -e`, as the reader's.
+			out, err := exec.Command("bash", "-c", strings.ReplaceAll(block, "/etc/xkms/xkmsd.yaml", config)).CombinedOutput()
+			if tc.chosen && err != nil {
+				t.Errorf("choose tpm2: %v\n%s", err, out)
+			}
+			if !tc.chosen && (err == nil || !strings.Contains(string(out), refusal)) {
+				t.Errorf("choose tpm2 = %v, want a failure with %q:\n%s", err, refusal, out)
+			}
+			if got, err := os.ReadFile(config); err != nil || string(got) != tc.want {
+				t.Errorf("the configuration is not the expected one (%v):\n%s", err, got)
+			}
+		})
+	}
+}
+
 func TestSingleNodeDownload(t *testing.T) {
 	block := runbookBlocks(t, filepath.Join(projectRoot(t), "docs/deployment", singleNodeRunbook))["download"]
 	script := strings.Replace(block, "VERSION=<version>", "VERSION="+singleNodeVersion, 1)
