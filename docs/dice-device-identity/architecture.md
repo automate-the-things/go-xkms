@@ -96,8 +96,9 @@ the step that gets skipped.
 
 ### Anchored in the provisioning record
 
-A DICE alias certificate is signed by the key it carries, and a small device
-often keeps no DeviceID certificate to present above it. So the chain a device sends vouches
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, and a small device often keeps
+no DeviceID certificate to present above it. So the chain a device sends vouches
 only for itself: any host can mint one for a key it generated and name any
 device's UEID. What says which key belongs to a device is the record written
 when the device was provisioned, outside any field host. ACME
@@ -105,8 +106,10 @@ when the device was provisioned, outside any field host. ACME
 the enrolling platform injects, and accepts the alias only along the path the
 record selects:
 
-- **raw key** — the record holds the DeviceID public key; the alias carries
-  exactly that key and its signature verifies under it.
+- **raw key** — the record holds the DeviceID public key; the alias's
+  signature verifies under it, and the alias carries that key or the alias
+  key it certified (the two-tier chain; the attested key is then the alias
+  key).
 - **endorsement** — the record holds a DeviceID certificate; it names the same
   UEID, and `[alias, DeviceID certificate]` anchors in `dice_roots`.
 

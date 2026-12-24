@@ -287,6 +287,10 @@ func bootstrapDurableAdmin(ctx context.Context, caInstance initialize.CeremonyCA
 	if err := xkmsserver.PersistAdminCredential(env.dataDir, fbResult, env.logger); err != nil {
 		return &WrappedError{Sentinel: ErrAdminCredentialPersistFailed, Err: err}
 	}
+	// admin-cert.pem carries the intermediates to the CA root (#3405).
+	if err := xkmsserver.CompleteAdminCredentialFrom(env.dataDir, caInstance, env.logger); err != nil {
+		return &WrappedError{Sentinel: ErrAdminCredentialPersistFailed, Err: err}
+	}
 
 	// Resolving the administrator and persisting its factors is xkms's own
 	// work, so it runs as the node's service principal; the embedded client
@@ -371,10 +375,19 @@ func newBootstrapCA(ctx context.Context, env *ceremonyEnv, daos *qrdbsdk.DAOFact
 		Profiles:        ca.NewDefaultProfileRegistry(),
 		BackendForStore: backendForStore,
 		RevocationStore: storage.NewMemory(),
+		// Internal opt-out, never set from configuration: this CA runs
+		// before the go-qrdb node exists, so it has no verifiable log and
+		// issues without a transparency log entry; the warning below says
+		// so (#2661). The node's own CA logs every certificate it issues
+		// to its tenant's log (pkg/server caIssuanceLog, SPEC row
+		// transparency-log).
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return nil, &WrappedError{Sentinel: ErrCAConstructFailed, Err: err}
 	}
+	env.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
+		"ca", "init ceremony", "spec_row", "transparency-log")
 
 	_ = env // reserved for future per-hostname SANs on the CA cert
 	return root, nil

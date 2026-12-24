@@ -61,7 +61,7 @@ func TestEncryptWithHeader_EmptyHeaders(t *testing.T) {
 	enc, err := NewEncrypter("RSA-OAEP-256", "A256GCM", &key.PublicKey)
 	require.NoError(t, err)
 
-	jweStr, ok := requireJWE(t, func() (string, error) {
+	jweStr, ok := requireJWE(t, "RSA-OAEP-256", "A256GCM", func() (string, error) {
 		return enc.EncryptWithHeader([]byte("test data"), map[string]interface{}{})
 	})
 	if !ok {
@@ -84,7 +84,7 @@ func TestEncryptWithHeader_ECDSAKey(t *testing.T) {
 	enc, err := NewEncrypter("ECDH-ES+A256KW", "A256GCM", &key.PublicKey)
 	require.NoError(t, err)
 
-	jweStr, ok := requireJWE(t, func() (string, error) {
+	jweStr, ok := requireJWE(t, "ECDH-ES+A256KW", "A256GCM", func() (string, error) {
 		return enc.EncryptWithHeader([]byte("ecdh payload"), map[string]interface{}{
 			"kid": "ec-key-1",
 		})
@@ -114,7 +114,7 @@ func TestEncryptWithHeader_SymmetricKey(t *testing.T) {
 	enc, err := NewEncrypter("A256KW", "A256GCM", symKey)
 	require.NoError(t, err)
 
-	jweStr, ok := requireJWE(t, func() (string, error) {
+	jweStr, ok := requireJWE(t, "A256KW", "A256GCM", func() (string, error) {
 		return enc.EncryptWithHeader([]byte("symmetric payload"), map[string]interface{}{
 			"kid": "sym-key-1",
 			"cty": "application/json",

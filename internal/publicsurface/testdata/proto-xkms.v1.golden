@@ -19,7 +19,23 @@ field xkms.v1.AlgorithmInfo 3 key_sizes json=keySizes repeated int32
 field xkms.v1.AlgorithmInfo 4 backends json=backends repeated string
 field xkms.v1.AlgorithmInfo 5 post_quantum json=postQuantum singular bool
 field xkms.v1.AlgorithmsResponse 1 signing json=signing repeated xkms.v1.AlgorithmInfo
+field xkms.v1.AlgorithmsResponse 10 luks2_key_sizes json=luks2KeySizes repeated string
+field xkms.v1.AlgorithmsResponse 11 luks2_kdfs json=luks2Kdfs repeated string
+field xkms.v1.AlgorithmsResponse 12 luks2_integrity json=luks2Integrity repeated string
+field xkms.v1.AlgorithmsResponse 13 ocicrypt_ciphers json=ocicryptCiphers repeated string
 field xkms.v1.AlgorithmsResponse 2 key_encapsulation json=keyEncapsulation repeated xkms.v1.AlgorithmInfo
+field xkms.v1.AlgorithmsResponse 3 signatures json=signatures repeated string
+field xkms.v1.AlgorithmsResponse 4 hashes json=hashes repeated string
+field xkms.v1.AlgorithmsResponse 5 aeads json=aeads repeated string
+field xkms.v1.AlgorithmsResponse 6 key_wraps json=keyWraps repeated string
+field xkms.v1.AlgorithmsResponse 7 suites json=suites repeated string
+field xkms.v1.AlgorithmsResponse 8 allowed json=allowed singular xkms.v1.AllowedAlgorithms
+field xkms.v1.AlgorithmsResponse 9 luks2_ciphers json=luks2Ciphers repeated string
+field xkms.v1.AllowedAlgorithms 1 tenant json=tenant singular string
+field xkms.v1.AllowedAlgorithms 2 uses json=uses repeated xkms.v1.AllowedUse
+field xkms.v1.AllowedUse 1 use json=use singular string
+field xkms.v1.AllowedUse 2 allowed json=allowed repeated string
+field xkms.v1.AllowedUse 3 default_name json=defaultName singular string
 field xkms.v1.AppraiseAttestationQuoteRequest 1 ak_certificate_pem json=akCertificatePem singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 10 ek_certificate_pem json=ekCertificatePem singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 2 quote json=quote singular bytes
@@ -95,6 +111,8 @@ field xkms.v1.AttestationResult 17 launch_entries json=launchEntries repeated xk
 field xkms.v1.AttestationResult 18 policy_exceptions json=policyExceptions repeated xkms.v1.AttestationPolicyException
 field xkms.v1.AttestationResult 19 root_class json=rootClass singular string
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
+field xkms.v1.AttestationResult 20 firmware_stages json=firmwareStages repeated xkms.v1.AttestationStageClaim
+field xkms.v1.AttestationResult 21 boot_stages json=bootStages repeated xkms.v1.AttestationStageClaim
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
 field xkms.v1.AttestationResult 5 manifest_id json=manifestId singular string
@@ -102,6 +120,13 @@ field xkms.v1.AttestationResult 6 signer json=signer singular string
 field xkms.v1.AttestationResult 7 baseline_source json=baselineSource singular string
 field xkms.v1.AttestationResult 8 appraised_at json=appraisedAt singular google.protobuf.Timestamp
 field xkms.v1.AttestationResult 9 trust_anchor json=trustAnchor singular string
+field xkms.v1.AttestationStageClaim 1 stage json=stage singular string
+field xkms.v1.AttestationStageClaim 2 class json=class singular string
+field xkms.v1.AttestationStageClaim 3 register json=register optional uint32
+field xkms.v1.AttestationStageClaim 4 position json=position optional uint32
+field xkms.v1.AttestationStageClaim 5 algorithm json=algorithm singular string
+field xkms.v1.AttestationStageClaim 6 digest json=digest singular bytes
+field xkms.v1.AttestationStageClaim 7 report json=report singular string
 field xkms.v1.BackendInfo 1 name json=name singular string
 field xkms.v1.BackendInfo 2 type json=type singular string
 field xkms.v1.BackendInfo 3 description json=description singular string
@@ -173,6 +198,9 @@ field xkms.v1.CreateTenantRequest 2 name json=name singular string
 field xkms.v1.CreateTenantRequest 3 description json=description singular string
 field xkms.v1.CreateTenantRequest 4 isolation_type json=isolationType singular string
 field xkms.v1.CreateTenantRequest 5 barrier_auto_unseal json=barrierAutoUnseal singular bool
+field xkms.v1.CreateTenantRequest 6 admin_username json=adminUsername singular string
+field xkms.v1.CreateTenantRequest 7 admin_key_fingerprint json=adminKeyFingerprint singular string
+field xkms.v1.CreateTenantRequest 8 admin_cert_pem json=adminCertPem singular string
 field xkms.v1.CreateTenantResponse 1 tenant json=tenant singular xkms.v1.TenantInfo
 field xkms.v1.CreateUserRequest 1 username json=username singular string
 field xkms.v1.CreateUserRequest 2 display_name json=displayName singular string
@@ -184,6 +212,26 @@ field xkms.v1.CreateUserRequest 7 invite_ttl_seconds json=inviteTtlSeconds singu
 field xkms.v1.CredentialStrategyResponse 1 strategy json=strategy singular string
 field xkms.v1.CredentialStrategyResponse 2 auto_unseal json=autoUnseal singular bool
 field xkms.v1.CredentialStrategyResponse 3 backend_pin_strategy json=backendPinStrategy singular string
+field xkms.v1.CryptoPolicy 1 scope json=scope singular string
+field xkms.v1.CryptoPolicy 2 tenant json=tenant singular string
+field xkms.v1.CryptoPolicy 3 revision json=revision singular uint64
+field xkms.v1.CryptoPolicy 4 policy json=policy singular xkms.v1.CryptoPolicyDocument
+field xkms.v1.CryptoPolicyDocument 1 uses json=uses repeated xkms.v1.CryptoPolicyUse
+field xkms.v1.CryptoPolicyRequest 1 scope json=scope singular string
+field xkms.v1.CryptoPolicyRequest 2 tenant json=tenant singular string
+field xkms.v1.CryptoPolicyRetirement 1 name json=name singular string
+field xkms.v1.CryptoPolicyRetirement 2 verify_until json=verifyUntil singular google.protobuf.Timestamp
+field xkms.v1.CryptoPolicySetRequest 1 scope json=scope singular string
+field xkms.v1.CryptoPolicySetRequest 2 tenant json=tenant singular string
+field xkms.v1.CryptoPolicySetRequest 3 revision json=revision singular uint64
+field xkms.v1.CryptoPolicySetRequest 4 policy json=policy singular xkms.v1.CryptoPolicyDocument
+field xkms.v1.CryptoPolicyUse 1 use json=use singular string
+field xkms.v1.CryptoPolicyUse 2 allowed json=allowed repeated string
+field xkms.v1.CryptoPolicyUse 3 min_strength json=minStrength singular int32
+field xkms.v1.CryptoPolicyUse 4 required_class json=requiredClass singular string
+field xkms.v1.CryptoPolicyUse 5 retired json=retired repeated xkms.v1.CryptoPolicyRetirement
+field xkms.v1.CryptoPolicyUse 6 min_rsa_modulus json=minRsaModulus singular int32
+field xkms.v1.CryptoPolicyUse 7 min_hash_output json=minHashOutput singular int32
 field xkms.v1.DecryptBatchItem 1 ciphertext json=ciphertext singular bytes
 field xkms.v1.DecryptBatchItem 2 additional_data json=additionalData singular bytes
 field xkms.v1.DecryptBatchItem 3 nonce json=nonce singular bytes
@@ -643,6 +691,9 @@ field xkms.v1.HashResponse 1 digest json=digest singular bytes
 field xkms.v1.HashResponse 2 hash json=hash singular string
 field xkms.v1.HealthResponse 1 status json=status singular string
 field xkms.v1.HealthResponse 2 version json=version singular string
+field xkms.v1.ImportIssuedCARequest 1 certificate_pem json=certificatePem singular bytes
+field xkms.v1.ImportIssuedCAResponse 1 common_name json=commonName singular string
+field xkms.v1.ImportIssuedCAResponse 2 awaiting json=awaiting repeated string
 field xkms.v1.ImportKeyRequest 1 key_id json=keyId singular string
 field xkms.v1.ImportKeyRequest 10 hash json=hash singular string
 field xkms.v1.ImportKeyRequest 11 partition json=partition singular string
@@ -852,11 +903,16 @@ field xkms.v1.OTAImagePublicKeyResponse 2 board_id json=boardId singular string
 field xkms.v1.OTAImagePublicKeyResponse 3 version json=version singular uint32
 field xkms.v1.OTAImagePublicKeyResponse 4 raw json=raw singular bytes
 field xkms.v1.OTAImagePublicKeyResponse 5 cose_key json=coseKey singular bytes
+field xkms.v1.OfflineSigningRequest 1 common_name json=commonName singular string
+field xkms.v1.OfflineSigningRequest 2 csr_pem json=csrPem singular bytes
+field xkms.v1.OfflineSigningRequestsResponse 1 requests json=requests repeated xkms.v1.OfflineSigningRequest
+field xkms.v1.OfflineSigningRequestsResponse 2 awaiting json=awaiting repeated string
 field xkms.v1.OperationParams 1 algorithm json=algorithm singular string
 field xkms.v1.OperationParams 2 iv json=iv singular bytes
 field xkms.v1.OperationParams 3 aad json=aad singular bytes
 field xkms.v1.OperationParams 4 tag_length json=tagLength singular int32
 field xkms.v1.PIVSlotStatus 1 slot json=slot singular string
+field xkms.v1.PIVSlotStatus 10 has_key json=hasKey singular bool
 field xkms.v1.PIVSlotStatus 2 name json=name singular string
 field xkms.v1.PIVSlotStatus 3 description json=description singular string
 field xkms.v1.PIVSlotStatus 4 has_cert json=hasCert singular bool
@@ -1212,6 +1268,7 @@ field xkms.v1.SetKeySafetyRequest 2 max_operations json=maxOperations singular u
 field xkms.v1.SetKeySafetyRequest 3 max_bytes json=maxBytes singular uint64
 field xkms.v1.SetKeySafetyRequest 4 warning_percent json=warningPercent singular int32
 field xkms.v1.SetKeySafetyRequest 5 backend json=backend singular string
+field xkms.v1.SetKeySafetyRequest 6 rotate_at_percent json=rotateAtPercent singular int32
 field xkms.v1.SetKeySafetyResponse 1 key_id json=keyId singular string
 field xkms.v1.SetKeySafetyResponse 2 timestamp json=timestamp singular int64
 field xkms.v1.SetSOPINRequest 1 current_so_pin json=currentSoPin singular string
@@ -1257,6 +1314,7 @@ field xkms.v1.SignRequest 8 key_store json=keyStore singular string
 field xkms.v1.SignRequest 9 key_version json=keyVersion singular uint32
 field xkms.v1.SignResponse 1 signature json=signature singular bytes
 field xkms.v1.SignResponse 2 key_version json=keyVersion singular uint32
+field xkms.v1.SignResponse 3 hash json=hash singular string
 field xkms.v1.SignTCGCSRRequest 1 common_name json=commonName singular string
 field xkms.v1.SignTCGCSRRequest 2 organization json=organization singular string
 field xkms.v1.SignTCGCSRRequest 3 tcg_csr json=tcgCsr singular bytes
@@ -1550,6 +1608,8 @@ message xkms.v1.ActivateInvitePIVResponse
 message xkms.v1.AlgorithmInfo
 message xkms.v1.AlgorithmsRequest
 message xkms.v1.AlgorithmsResponse
+message xkms.v1.AllowedAlgorithms
+message xkms.v1.AllowedUse
 message xkms.v1.AppraiseAttestationQuoteRequest
 message xkms.v1.AttestKeyRequest
 message xkms.v1.AttestKeyResponse
@@ -1561,6 +1621,7 @@ message xkms.v1.AttestationMeasurementLogEntry
 message xkms.v1.AttestationPolicyException
 message xkms.v1.AttestationReferenceValues
 message xkms.v1.AttestationResult
+message xkms.v1.AttestationStageClaim
 message xkms.v1.BackendInfo
 message xkms.v1.BackendStatusRequest
 message xkms.v1.BackendStatusResponse
@@ -1591,6 +1652,12 @@ message xkms.v1.CreateTenantRequest
 message xkms.v1.CreateTenantResponse
 message xkms.v1.CreateUserRequest
 message xkms.v1.CredentialStrategyResponse
+message xkms.v1.CryptoPolicy
+message xkms.v1.CryptoPolicyDocument
+message xkms.v1.CryptoPolicyRequest
+message xkms.v1.CryptoPolicyRetirement
+message xkms.v1.CryptoPolicySetRequest
+message xkms.v1.CryptoPolicyUse
 message xkms.v1.DecryptBatchItem
 message xkms.v1.DecryptBatchRequest
 message xkms.v1.DecryptBatchResponse
@@ -1736,6 +1803,8 @@ message xkms.v1.HashRequest
 message xkms.v1.HashResponse
 message xkms.v1.HealthRequest
 message xkms.v1.HealthResponse
+message xkms.v1.ImportIssuedCARequest
+message xkms.v1.ImportIssuedCAResponse
 message xkms.v1.ImportKeyRequest
 message xkms.v1.ImportKeyResponse
 message xkms.v1.InviteInfo
@@ -1792,6 +1861,9 @@ message xkms.v1.OIDCCredentialTokens
 message xkms.v1.OIDCDeviceLogin
 message xkms.v1.OTAImageKeyRequest
 message xkms.v1.OTAImagePublicKeyResponse
+message xkms.v1.OfflineSigningRequest
+message xkms.v1.OfflineSigningRequestsRequest
+message xkms.v1.OfflineSigningRequestsResponse
 message xkms.v1.OperationParams
 message xkms.v1.PIVSlotStatus
 message xkms.v1.PKCS11StateCADRequest
@@ -2059,6 +2131,8 @@ rpc xkms.v1.KeystoreService.CopyKey(xkms.v1.CopyKeyRequest) returns (xkms.v1.Cop
 rpc xkms.v1.KeystoreService.CreateOTAImageKey(xkms.v1.OTAImageKeyRequest) returns (xkms.v1.GenerateKeyResponse)
 rpc xkms.v1.KeystoreService.CreateTenant(xkms.v1.CreateTenantRequest) returns (xkms.v1.CreateTenantResponse)
 rpc xkms.v1.KeystoreService.CreateUser(xkms.v1.CreateUserRequest) returns (xkms.v1.UserResponse)
+rpc xkms.v1.KeystoreService.CryptoPolicyGet(xkms.v1.CryptoPolicyRequest) returns (xkms.v1.CryptoPolicy)
+rpc xkms.v1.KeystoreService.CryptoPolicySet(xkms.v1.CryptoPolicySetRequest) returns (xkms.v1.CryptoPolicy)
 rpc xkms.v1.KeystoreService.Decrypt(xkms.v1.DecryptRequest) returns (xkms.v1.DecryptResponse)
 rpc xkms.v1.KeystoreService.DecryptBatch(xkms.v1.DecryptBatchRequest) returns (xkms.v1.DecryptBatchResponse)
 rpc xkms.v1.KeystoreService.DeleteAttestationEndorsement(xkms.v1.DeleteAttestationEndorsementRequest) returns (xkms.v1.DeleteAttestationEndorsementResponse)
@@ -2134,6 +2208,7 @@ rpc xkms.v1.KeystoreService.GetTenantTPMMode(xkms.v1.TenantTPMModeRequest) retur
 rpc xkms.v1.KeystoreService.GetUser(xkms.v1.GetUserRequest) returns (xkms.v1.UserResponse)
 rpc xkms.v1.KeystoreService.Hash(xkms.v1.HashRequest) returns (xkms.v1.HashResponse)
 rpc xkms.v1.KeystoreService.Health(xkms.v1.HealthRequest) returns (xkms.v1.HealthResponse)
+rpc xkms.v1.KeystoreService.ImportIssuedCA(xkms.v1.ImportIssuedCARequest) returns (xkms.v1.ImportIssuedCAResponse)
 rpc xkms.v1.KeystoreService.ImportKey(xkms.v1.ImportKeyRequest) returns (xkms.v1.ImportKeyResponse)
 rpc xkms.v1.KeystoreService.ImportPIVCertificate(xkms.v1.StorePIVCertificateRequest) returns (google.protobuf.Empty)
 rpc xkms.v1.KeystoreService.IsRevoked(xkms.v1.IsRevokedRequest) returns (xkms.v1.IsRevokedResponse)
@@ -2161,6 +2236,7 @@ rpc xkms.v1.KeystoreService.OIDCCredentialGetAccessToken(xkms.v1.OIDCCredentialR
 rpc xkms.v1.KeystoreService.OIDCCredentialImport(xkms.v1.OIDCCredentialImportRequest) returns (xkms.v1.OIDCCredential)
 rpc xkms.v1.KeystoreService.OIDCCredentialList(xkms.v1.OIDCCredentialListRequest) returns (xkms.v1.OIDCCredentialListResponse)
 rpc xkms.v1.KeystoreService.OIDCCredentialRefresh(xkms.v1.OIDCCredentialRef) returns (xkms.v1.OIDCCredential)
+rpc xkms.v1.KeystoreService.OfflineSigningRequests(xkms.v1.OfflineSigningRequestsRequest) returns (xkms.v1.OfflineSigningRequestsResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateCAD(xkms.v1.PKCS11StateCADRequest) returns (xkms.v1.PKCS11StateCADResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateCAS(xkms.v1.PKCS11StateCASRequest) returns (xkms.v1.PKCS11StateCASResponse)
 rpc xkms.v1.KeystoreService.PKCS11StateDelete(xkms.v1.PKCS11StateDeleteRequest) returns (xkms.v1.PKCS11StateDeleteResponse)

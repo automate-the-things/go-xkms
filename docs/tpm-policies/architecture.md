@@ -105,8 +105,10 @@ PCR-or-password, and carry a free-text description.
   - A branch whose `PolicyPCR` or `PolicyLocality` fails moves on to the next.
   - If no branch succeeds, the typed errors from the branches tried are
     returned.
-- **Structure is immutable.** An update re-captures the PCR values of every
-  `pcr` condition, re-signs, and never changes the branches. A different
+- **Structure is immutable.** An update replaces the PCR values of one named
+  branch's `pcr` condition from a signed CoRIM (see
+  [Branch update from signed reference values](#branch-update-from-signed-reference-values)),
+  re-signs, and never changes the branches. A different
   structure is a new policy plus a re-key.
 - **The object's own password branch.** The outer
   `PolicyOR(PolicyAuthorizeNV, PolicyAuthValue)` exists only when the object
@@ -359,7 +361,7 @@ in `<data dir>/tpm-policies`.
 - A store failure is a `*StoreError{Op, Key, Err}`, never a not-found answer.
 - A policy cannot be updated in a way that changes its selection or bank.
   Doing that means creating a new policy and re-keying, because the `policyRef`
-  would still match but the meaning would silently change. `update` re-captures
+  would still match but the meaning would silently change. `update` replaces
   values only.
 - An object ID is `<kind>/<CN>`, where kind is `key` or `sealed`, inside the
   scope. The registry key and the TPM blob's natural key (`<tenant>/<CN>/<ext>`,
@@ -571,7 +573,7 @@ and every transport calls it through `XKMSService`.
 |---|---|---|---|---|
 | Create a policy (captures live PCRs) | `POST /api/v1/tpm/policies` | `TPMPolicyCreate` | `tpm.policy.create` | `tpm policy create <name> --pcrs 0,7 --bank sha256 [--auto-unseal]` |
 | List or get | `GET /api/v1/tpm/policies[/{name}]` | `TPMPolicyList/Get` | `tpm.policy.list/get` | `tpm policy list/get` |
-| Update (re-capture, re-approve) | `POST …/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm policy update <name>` |
+| Update (signed branch update, re-approve) | `POST …/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm policy update <name>` |
 | Update one branch from signed reference values | `POST …/{name}/update` `{branch, reference_values}` | `TPMPolicyUpdate{branch, reference_values}` | `tpm.policy.update{branch, reference_values}` | `tpm policy update <name> --branch <name> --reference-values <corim>` |
 | Revoke the current approval | `POST …/{name}/revoke` | `TPMPolicyRevoke` | `tpm.policy.revoke` | `tpm policy revoke <name>` |
 | Verify live PCRs against a policy | `POST …/{name}/verify` | `TPMPolicyVerify` | `tpm.policy.verify` | `tpm policy verify <name>` |
@@ -646,8 +648,8 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
   (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
-- **Branch.** A branch is updated by name (`Policy.branch`,
-  `pkg/tpm2/policy/types.go:254`). Every branch has one: a create names it in
+- **Branch.** A branch is updated by name (`Policy.branchIndex`,
+  `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
@@ -662,20 +664,39 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   the running image, so either image satisfies the policy; after it,
   `current` is updated the same way (`TestService_UpdateBranchFromReferenceValues`,
   `pkg/tpm2/policy/reference_simulator_test.go:127`).
-- **Prediction.** `predictPCRs` (`reference.go:91`) reads the branch's live
+- **Prediction.** `predictPCRs` (`reference.go:169`) reads the branch's live
   PCRs and calls `attestation.PredictPCRs` (`pkg/attestation/predict.go:48`):
-  a final value in the CoRIM replaces the PCR, a component digest is replayed
-  through the node's boot event log, and a PCR the CoRIM does not mention keeps
-  its live value (see
+  a final value in the CoRIM replaces the PCR and a component digest is
+  replayed through the node's boot event log (see
   [attestation-verifier](../attestation-verifier/architecture.md#reference-value-replay)).
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
+- **Uncovered PCRs.** A PCR of the branch the CoRIM does not cover (no final
+  value, no component; `coveredPCRs`, `reference.go:348`) keeps its
+  previously *approved* value, not its live one: the update never carries
+  live drift of a PCR the CoRIM does not describe into the approval. So a
+  platform whose uncovered PCR has drifted since the approval still fails to
+  unseal after a successful update; a CoRIM that covers that PCR, or a new
+  policy, is the remedy. The stored value is carried forward only while the
+  branch holds an approval the policy authority signed at the scope's epoch
+  and the stored values hash to the PolicyPCR digest it signs
+  (`authenticatedValues`, `reference.go:227`). A revoked branch holds no
+  approval, and a record changed since its approval no longer matches it:
+  either is updated only from a CoRIM that covers every PCR of the branch,
+  else the update is refused with `ErrUncoveredPCRUnauthenticated`
+  (`errors.go:163`). The rule holds for a `sha1` branch too.
+- **Unreferenced banks.** A CoRIM that states no digests in the bank the
+  update reads is refused with `ErrPCRBankNotReferenced` (`errors.go:169`):
+  `refvalue` selects SHA-256, SHA-384 and SHA-512 only, so a `sha1` branch,
+  which needs SHA-1 values the CoRIM states (`sha1BankValues`,
+  `reference.go:279`), is refused with it as well.
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:199`): the CoRIM's id, profile, signer
+  `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented and every policy
-  re-signed at the new epoch, as for a re-capture (`reference.go:71-75`).
-  A live re-capture (`UpdatePolicy`, `service.go:431`) drops every reference
-  (`pkg/tpm2/policy/conditions.go:167`).
+  re-signed at the new epoch, the named branch included (`UpdateBranch`,
+  `reference.go:53`). There is no live re-capture: every update of a pcr
+  branch needs a signed CoRIM, and `UpdatePolicy` (`reference.go:108`) is an
+  alias of `UpdateBranch`.
 - **Verify.** `verify` reports each branch by name with its reference
   (`verifyBranch`, `conditions.go:347`), so a branch that does not match the
   running platform but is approved for a registered image says which branch

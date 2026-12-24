@@ -17,8 +17,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -56,6 +59,10 @@ type SignerConfig struct {
 	// envelope.
 	Timestamper Timestamper
 
+	// Log, when set, receives an image-signed entry for every pushed
+	// signature (docs/SPEC.md, transparency-log). Nil appends nothing.
+	Log tlog.Appender
+
 	// TransparencyLog, when set, receives every signed attestation before
 	// it is pushed; nil means no append. No appender ships yet: it waits
 	// for SPEC row transparency-log (#1601) and go-qrdb's pkg/vlog.
@@ -83,6 +90,8 @@ type Signer struct {
 	chainPEM       []byte
 	registry       RegistryClient
 	timestamper    Timestamper
+	nodeLog        tlog.Appender
+	signerID       string
 	log            TransparencyLog
 	// repository, when set, is the only repository whose images this
 	// signer signs and pushes attestations for (NewRepositorySigner).
@@ -154,6 +163,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 			return nil, &errs.Joined{Lead: ErrEncodingFailed, Cause: err}
 		}
 	}
+	signerSum := sha256.Sum256(cfg.Certificate.Raw)
 	return &Signer{
 		signer:         signer,
 		certificate:    cfg.Certificate,
@@ -161,6 +171,8 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		chainPEM:       chainPEM,
 		registry:       cfg.Registry,
 		timestamper:    cfg.Timestamper,
+		nodeLog:        cfg.Log,
+		signerID:       hex.EncodeToString(signerSum[:]),
 		log:            cfg.TransparencyLog,
 	}, nil
 }
@@ -223,6 +235,18 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 		Certificate:   s.certificatePEM,
 		Chain:         s.chainPEM,
 		Timestamp:     timestamp,
+	}
+	// The completed signature is appended to the image-signing transparency
+	// log before it is published; a failed append fails the call with a
+	// *tlog.AppendError and leaves nothing in the registry, so no published
+	// signature is ever missing its log entry.
+	envelopeSum := sha256.Sum256(envelope)
+	if err := tlog.AppendEntry(ctx, s.nodeLog, tlog.ImageSigned{
+		ImageDigest:    subject.Digest,
+		EnvelopeSHA256: hex.EncodeToString(envelopeSum[:]),
+		Signer:         s.signerID,
+	}); err != nil {
+		return nil, err
 	}
 	if s.log != nil {
 		if err := s.log.Append(ctx, subject.Digest, attestation); err != nil {

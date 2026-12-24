@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -87,10 +88,99 @@ func (tpm *TPM2) CertifyKey(
 	if tpm.transport == nil {
 		return nil, ErrNotInitialized
 	}
-	if tpm.iakAttrs == nil {
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
+	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}
-	return tpm.certifyKeyAs(tpm.iakAttrs, keyAttrs, nonce, backend)
+	return tpm.certifyKeyAs(iak, keyAttrs, nonce, backend)
+}
+
+// resolvedIAK returns the IAK's attributes: the cached ones or, on a cache
+// miss, the ones IAKAttributes rebuilds from the TPM and the configuration.
+// The cache is empty on a provisioned TPM after Open replaced its transport
+// or Clear dropped its hierarchy cache, and the IAK must not look absent
+// until some other caller happens to warm it. It returns nil attributes and
+// no error only when the IAK is confirmed absent: none is configured, the TPM
+// has no transport, or the TPM reports TPM_RC_HANDLE for its handle. Any
+// other failure to read it -- a transport or TPM fault -- is returned, so a
+// caller never reports a provisioned IAK as missing.
+func (tpm *TPM2) resolvedIAK() (*types.KeyAttributes, error) {
+	if tpm.iakAttrs != nil {
+		return tpm.iakAttrs, nil
+	}
+	if tpm.transport == nil || tpm.config == nil || tpm.config.IAK == nil {
+		return nil, nil
+	}
+	iak, err := tpm.IAKAttributes()
+	if err != nil {
+		if isAbsentKey(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return iak, nil
+}
+
+// isAbsentKey reports whether err is the TPM's confirmation that a persistent
+// handle holds no object: TPM_RC_HANDLE. Only that response means a key is
+// not provisioned; any other error is a fault reading a key that may exist.
+//
+// A failure to resolve the parent of a key whose own read succeeded is never
+// absence of that key, even when the parent's handle answered TPM_RC_HANDLE:
+// the key the caller asked for exists.
+func isAbsentKey(err error) bool {
+	var parent *parentKeyError
+	if errors.As(err, &parent) {
+		return false
+	}
+	return errors.Is(err, tpmRCHandle)
+}
+
+// parentKeyError is a failure to resolve the parent of a key read from the
+// TPM (the IAK's EK, the LAK's platform SRK). It keeps the cause for
+// errors.Is and errors.As, and marks it as a fault of the parent for
+// isAbsentKey, which translates TPM_RC_HANDLE into absence only at the read
+// of the requested handle.
+type parentKeyError struct {
+	key string
+	err error
+}
+
+func (e *parentKeyError) Error() string {
+	return "tpm2: resolve the parent of the " + e.key + ": " + e.err.Error()
+}
+
+func (e *parentKeyError) Unwrap() error { return e.err }
+
+// resolvedPublic returns the public key of a cached key's attributes or, on a
+// cache miss, of the attributes resolve rebuilds from the TPM. A reopened or
+// cleared TPM has dropped its cache, and its EK, IAK, IDevID and LAK must not
+// look absent until another caller warms it. notInit is returned only when
+// the key is confirmed absent (not configured, no transport, TPM_RC_HANDLE);
+// any other lookup error is returned as it is.
+func (tpm *TPM2) resolvedPublic(
+	cached *types.KeyAttributes,
+	configured bool,
+	resolve func() (*types.KeyAttributes, error),
+	notInit error) (*types.KeyAttributes, error) {
+
+	if cached != nil {
+		return cached, nil
+	}
+	if !configured || tpm.transport == nil {
+		return nil, notInit
+	}
+	attrs, err := resolve()
+	if err != nil {
+		if isAbsentKey(err) {
+			return nil, &errs.Detail{Err: notInit, Detail: err.Error()}
+		}
+		return nil, err
+	}
+	return attrs, nil
 }
 
 // certifyKeyAs is the TPM2_Certify mechanics shared by CertifyKey (signer is
@@ -537,7 +627,16 @@ func (tpm *TPM2) ActivateCredential(
 
 	tpm.logger.Info("Activating Credential")
 
-	ekAttrs := tpm.iakAttrs.Parent
+	// The IAK is resolved, not read from the cache: a reopened TPM has
+	// dropped it (see resolvedIAK).
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
+	if iak == nil || iak.Parent == nil {
+		return nil, &errs.Message{Msg: "IAK attributes not initialized, TPM may not be properly provisioned"}
+	}
+	ekAttrs := iak.Parent
 
 	var hierarchyAuth []byte
 	if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
@@ -548,7 +647,7 @@ func (tpm *TPM2) ActivateCredential(
 	// the IAK Name (from AttestPub in the CSR), so activation must use the IAK
 	// regardless of the enrollment strategy. The strategy affects how the CSR
 	// is signed, but TPM2_MakeCredential always binds to the IAK.
-	keyAttrs := tpm.iakAttrs
+	keyAttrs := iak
 
 	// Validate that key attributes are properly initialized
 	if keyAttrs == nil || keyAttrs.TPMAttributes == nil {
@@ -670,11 +769,15 @@ func (tpm *TPM2) activateCredential(
 // state is optionally signed and saved to the CA blob store.
 func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 
-	if tpm.iakAttrs == nil {
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return Quote{}, err
+	}
+	if iak == nil {
 		return Quote{}, ErrNotInitialized
 	}
 
-	if tpm.iakAttrs.Parent == nil {
+	if iak.Parent == nil {
 		return Quote{}, ErrInvalidAKAttributes
 	}
 
@@ -682,10 +785,9 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 
 	var quote Quote
 	var akAuth []byte
-	var err error
 
-	if tpm.iakAttrs.Password != nil {
-		akAuth = tpm.iakAttrs.Password.Bytes()
+	if iak.Password != nil {
+		akAuth = iak.Password.Bytes()
 	}
 
 	// Create PCR selection(s)
@@ -693,7 +795,7 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	pcrSelect := tpm2.TPMLPCRSelection{
 		PCRSelections: []tpm2.TPMSPCRSelection{
 			{
-				Hash:      tpm.iakAttrs.TPMAttributes.HashAlg,
+				Hash:      iak.TPMAttributes.HashAlg,
 				PCRSelect: tpm2.PCClientCompatible.PCRs(pcrs...),
 			},
 		},
@@ -708,8 +810,8 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	// Create the quote
 	q, err := tpm2.Quote{
 		SignHandle: tpm2.AuthHandle{
-			Handle: tpm.iakAttrs.TPMAttributes.Handle,
-			Name:   tpm.iakAttrs.TPMAttributes.Name,
+			Handle: iak.TPMAttributes.Handle,
+			Name:   iak.TPMAttributes.Name,
 			Auth:   akSession,
 		},
 		QualifyingData: tpm2.TPM2BData{
@@ -725,9 +827,9 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 	var signature []byte
 
 	var rsaSig *tpm2.TPMSSignatureRSA
-	if tpm.iakAttrs.KeyAlgorithm == x509.RSA { //nolint:staticcheck // QF1003: if-else preferred over switch
+	if iak.KeyAlgorithm == x509.RSA { //nolint:staticcheck // QF1003: if-else preferred over switch
 
-		if store.IsRSAPSS(tpm.iakAttrs.SignatureAlgorithm) {
+		if store.IsRSAPSS(iak.SignatureAlgorithm) {
 			rsaSig, err = q.Signature.Signature.RSAPSS()
 			if err != nil {
 				return quote, err
@@ -741,7 +843,7 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 		}
 		signature = rsaSig.Sig.Buffer
 
-	} else if tpm.iakAttrs.KeyAlgorithm == x509.ECDSA {
+	} else if iak.KeyAlgorithm == x509.ECDSA {
 		sig, err := q.Signature.Signature.ECDSA()
 		if err != nil {
 			return quote, err

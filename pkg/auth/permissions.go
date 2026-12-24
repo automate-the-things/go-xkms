@@ -130,6 +130,12 @@ const (
 	// identity may exercise it.
 	ResourceTrustRoots = "trust_roots"
 
+	// ResourceCryptoPolicy is the operator and tenant crypto policies
+	// (pkg/cryptoagility/policystore): reading one (get) and writing one
+	// (update). A tenant reads the operator policy and reads and writes its
+	// own; only a system-tenant identity writes the operator policy.
+	ResourceCryptoPolicy = "crypto_policy"
+
 	// ResourceAttestationEndorsements is the attestation Verifier's
 	// trust anchors (pkg/attestation/appraisal): storing, listing and
 	// removing the attestation-key roots and reference-value signers of

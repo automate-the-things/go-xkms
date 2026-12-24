@@ -84,7 +84,7 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:332`).
+(`pkg/api/apierrors/tables.go:335`).
 
 ## Endorsements, reference values and quote appraisal
 
@@ -98,7 +98,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:565-572`, handles them in
+routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 
@@ -176,11 +176,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:357-380`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:384`).
+(`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:394`).
+`pkg/api/apierrors/tables.go:420`).
 
 ## Host and container evidence (embedded)
 

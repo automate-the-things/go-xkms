@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -216,10 +217,16 @@ func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationRef
 	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
-func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request. The
+// gRPC request has no field for an IMA measurement list, so a request that
+// carries one, empty or not, is refused (errors.ErrUnsupported) rather than
+// converted without it.
+func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) (*pb.AppraiseAttestationQuoteRequest, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	if r.IMALog != nil {
+		return nil, errIMALogNotCarried
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
@@ -232,7 +239,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		ReferenceValues:  r.ReferenceValues,
 		PcrBank:          r.PCRBank,
 		LaunchLog:        launchLogToProto(r.LaunchLog),
-	}
+	}, nil
 }
 
 // launchLogToProto converts a node measurement log. A nil log is unset on
@@ -338,7 +345,43 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Digest: p.Digest, IssuedAt: timeToProto(p.IssuedAt),
 		})
 	}
+	out.FirmwareStages = stagesToProto(r.FirmwareStages)
+	out.BootStages = stagesToProto(r.BootStages)
 	return out
+}
+
+// stagesToProto converts a stage list; an unset register or position stays
+// unset, apart from position 0.
+func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
+	var out []*pb.AttestationStageClaim
+	for _, c := range stages {
+		out = append(out, &pb.AttestationStageClaim{
+			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report,
+		})
+	}
+	return out
+}
+
+// stagesFromProto converts a proto stage list.
+func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
+	var out appraisal.StageList
+	for _, c := range stages {
+		out = append(out, appraisal.StageClaim{
+			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(),
+		})
+	}
+	return out
+}
+
+// cloneU32 copies an optional value, keeping nil apart from zero.
+func cloneU32(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // AttestationResultFromProto converts a proto attestation result.
@@ -386,6 +429,8 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Digest: p.GetDigest(), IssuedAt: timeFromProto(p.GetIssuedAt()),
 		})
 	}
+	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
+	out.BootStages = stagesFromProto(r.GetBootStages())
 	return out
 }
 
@@ -483,7 +528,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	in, err := AppraiseAttestationQuoteRequestToProto(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, in)
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
@@ -510,6 +559,11 @@ func judgedLaunchLog(resp *pb.AttestationResult) bool {
 	}
 	return false
 }
+
+// errIMALogNotCarried refuses a request carrying an IMA measurement list,
+// empty or not, for the same reason: the gRPC request has no field for it,
+// and the server would judge the quote without the list.
+var errIMALogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry an IMA measurement list; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a
