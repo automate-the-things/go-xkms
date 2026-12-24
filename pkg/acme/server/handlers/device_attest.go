@@ -115,7 +115,7 @@ func (v *deviceAttestVerifier) VerifyAttested(
 		return nil, err
 	}
 
-	deviceIdentity, err := verified.DeviceIdentity()
+	deviceIdentity, err := verified.DeviceIdentity(v.formats)
 	if err != nil {
 		return nil, err
 	}

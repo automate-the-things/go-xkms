@@ -258,7 +258,7 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	registered.Format = testFormat
 	bound := 0
 	entry := testEntry(verifyDICEAttestation)
-	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
 		bound++
 		return diceCSREvidence(v, csr)
 	})
@@ -312,4 +312,63 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 		assert.Contains(t, err.Error(), string(testFormat))
 		assert.False(t, registered.bindsThroughTheCSRIn(plain))
 	})
+}
+
+// shippedFormats is the registry of the formats this package ships.
+func shippedFormats(t *testing.T) *format.Registry {
+	t.Helper()
+	formats, err := NewFormats()
+	require.NoError(t, err)
+	return formats
+}
+
+// TestDeviceIdentity_ByTheRegisteredRule: the identity rule a format was
+// registered with names the device, for a format this package does not ship,
+// and a format without one names none.
+func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
+	const name = "test/custom"
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+		return nil, ErrKeyBindingUnavailable
+	}
+	errRule := errors.New("the rule refuses")
+	named := func(identity string, err error) func(*VerifiedAttestation) (string, error) {
+		return func(*VerifiedAttestation) (string, error) { return identity, err }
+	}
+	registered := func(t *testing.T, verifier format.Verifier) *format.Registry {
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(format.Entry{
+			Name: name, Class: "test", Claims: map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}, Verifier: verifier,
+		}))
+		return formats
+	}
+	verified := &VerifiedAttestation{Format: name}
+
+	identity, err := verified.DeviceIdentity(registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("unit-7", nil), noBinding)))
+	require.NoError(t, err)
+	assert.Equal(t, "unit-7", identity)
+
+	for caseName, tc := range map[string]struct {
+		formats *format.Registry
+		want    error
+	}{
+		"no registry":           {nil, format.ErrUnknownFormat},
+		"format not registered": {shippedFormats(t), format.ErrUnknownFormat},
+		"no verifier":           {registered(t, nil), ErrDeviceIdentityUnavailable},
+		"no identity rule":      {registered(t, FormatVerifier(verifyDICEAttestation)), ErrDeviceIdentityUnavailable},
+		"a nil identity rule":   {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, nil, noBinding)), ErrDeviceIdentityUnavailable},
+		"an empty identity":     {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("", nil), noBinding)), ErrDeviceIdentityUnavailable},
+		"the rule's own error":  {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("", errRule), noBinding)), errRule},
+	} {
+		t.Run(caseName, func(t *testing.T) {
+			identity, err := verified.DeviceIdentity(tc.formats)
+			require.ErrorIs(t, err, tc.want)
+			if !errors.Is(tc.want, errRule) {
+				require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
+			}
+			assert.Empty(t, identity)
+		})
+	}
+
+	_, err = (*VerifiedAttestation)(nil).DeviceIdentity(shippedFormats(t))
+	require.ErrorIs(t, err, ErrNoVerifiedAttestation)
 }

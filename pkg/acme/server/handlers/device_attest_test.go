@@ -16,6 +16,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/require"
@@ -597,6 +599,123 @@ func TestChallengeHandler_DeviceAttest01_IdentityMismatchRefused(t *testing.T) {
 	require.NotNil(t, stored.Error)
 	require.Equal(t, "urn:ietf:params:acme:error:unauthorized", stored.Error.Type)
 	require.Nil(t, stored.DeviceAttestation, "no record may be persisted when the identity does not authorize the order")
+}
+
+// customDeviceFormat is an attestation format this repository does not ship:
+// an alias certificate whose device is named "unit-" and its UEID. identity is
+// the rule it registers, nil for a format that names no device.
+func customDeviceFormat(identity func(*deviceattest01.VerifiedAttestation) (string, error)) format.Entry {
+	return format.Entry{
+		Name: customFormatName, Class: "test",
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier: deviceattest01.CSRBindingFormatVerifier(
+			func(_ context.Context, object *deviceattest01.AttestationObject, _ deviceattest01.AttestationVerifier, _ string) (*deviceattest01.VerifiedAttestation, map[string]claims.Class, error) {
+				der, ok := object.AttStatement.X5c[0].([]byte)
+				if !ok {
+					return nil, nil, deviceattest01.ErrInvalidAttestationObject
+				}
+				leaf, err := x509.ParseCertificate(der)
+				if err != nil {
+					return nil, nil, err
+				}
+				return &deviceattest01.VerifiedAttestation{Leaf: leaf, AttestedSPKI: leaf.RawSubjectPublicKeyInfo},
+					map[string]claims.Class{"key_origin": claims.ClassVerified}, nil
+			},
+			identity,
+			func(v *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+				if !bytes.Equal(v.AttestedSPKI, csr.RawSubjectPublicKeyInfo) {
+					return nil, attestation.ErrKeyNotBound
+				}
+				leaf, err := x509.ParseCertificate(v.LeafDER)
+				if err != nil {
+					return nil, err
+				}
+				return &attestation.Evidence{
+					Format: attestation.FormatDICE, Leaf: leaf, SubjectSPKI: csr.RawSubjectPublicKeyInfo,
+					ExpectedChallenge: deviceattest01.DICENonce(v.KeyAuthorization),
+				}, nil
+			}),
+	}
+}
+
+const customFormatName = "test/custom"
+
+// customUnitIdentity is customDeviceFormat's identity rule.
+func customUnitIdentity(v *deviceattest01.VerifiedAttestation) (string, error) {
+	ueid, err := dice.DeviceUeid(v.Leaf)
+	if err != nil {
+		return "", err
+	}
+	return "unit-" + hex.EncodeToString(ueid), nil
+}
+
+// runCustomFormat answers setup's challenge with a customFormatName object, on
+// a server that registers entries beside the shipped formats.
+func runCustomFormat(t *testing.T, setup *deviceAttestChallengeSetup, entries ...format.Entry) entities.ACMEChallenge {
+	t.Helper()
+	formats := deviceTestFormats(t)
+	for _, entry := range entries {
+		require.NoError(t, formats.Register(entry))
+	}
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(formats, setup.registry)
+
+	keyAuth, err := KeyAuthorization(setup.authz.Challenges[0].Token, setup.accountKey.PublicKey)
+	require.NoError(t, err)
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{
+		Format:       customFormatName,
+		AttStatement: deviceattest01.AttestationStatement{X5c: []interface{}{newDICEAliasCert(t, setup.deviceKey, keyAuth, setup.deviceIdentity)}},
+	})
+	require.NoError(t, err)
+	return setup.run(t, json.RawMessage(payload))
+}
+
+// TestChallengeHandler_DeviceAttest01_CustomFormatNamesItsDevice is
+// go-xkms#3491: a format an operator registers supplies the rule its device
+// identity is read by, so its evidence passes the challenge for the order that
+// names the device and binds its key at finalization.
+func TestChallengeHandler_DeviceAttest01_CustomFormatNamesItsDevice(t *testing.T) {
+	setup := newDeviceAttestChallengeSetup(t, "unit-deadbeef", []byte{0xDE, 0xAD, 0xBE, 0xEF})
+
+	stored := runCustomFormat(t, setup, customDeviceFormat(customUnitIdentity))
+	require.Equal(t, common.StatusValid, stored.Status, "%+v", stored.Error)
+	rec := stored.DeviceAttestation
+	require.NotNil(t, rec)
+	require.Equal(t, customFormatName, rec.Format)
+	require.Equal(t, "unit-deadbeef", rec.DeviceIdentityValue)
+
+	bind := func(key *ecdsa.PrivateKey) *entities.Error {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+		require.NoError(t, err)
+		csr, err := x509.ParseCertificateRequest(der)
+		require.NoError(t, err)
+		return setup.service.bindDeviceAttestationKey(context.Background(), rec, deviceAttestOrder(rec), csr)
+	}
+	require.Nil(t, bind(setup.deviceKey))
+	requireProblem(t, bind(newDICEAliasDeviceKey(t)), common.ErrTypeBadCSR)
+}
+
+// TestChallengeHandler_DeviceAttest01_CustomFormatRefused: a custom format
+// passes the challenge by its registered identity rule alone, never by a
+// shipped format's.
+func TestChallengeHandler_DeviceAttest01_CustomFormatRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		identifier string
+		entries    []format.Entry
+	}{
+		"another device's order":    {"unit-00", []format.Entry{customDeviceFormat(customUnitIdentity)}},
+		"the dice rule's identity":  {"deadbeef", []format.Entry{customDeviceFormat(customUnitIdentity)}},
+		"no identity rule":          {"deadbeef", []format.Entry{customDeviceFormat(nil)}},
+		"the format not registered": {"unit-deadbeef", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup := newDeviceAttestChallengeSetup(t, tc.identifier, []byte{0xDE, 0xAD, 0xBE, 0xEF})
+
+			stored := runCustomFormat(t, setup, tc.entries...)
+			require.Equal(t, common.StatusInvalid, stored.Status)
+			require.NotNil(t, stored.Error)
+			require.Nil(t, stored.DeviceAttestation)
+		})
+	}
 }
 
 // TestChallengeHandler_DeviceAttest01_MatchingIdentityPersistsRecord is the
