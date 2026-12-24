@@ -2265,6 +2265,11 @@ jobs:
       - name: Scoped pull request tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+
+      # CUSTOMIZE (go-xkms, #3841): the nightly selection audit on recorded API answers.
+      - name: Selection audit tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-selection-audit-tests.py
       # The CI Gate name and the trigger list (ci-template v1.81.1).
       - name: CI trigger and gate name tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -7263,10 +7268,10 @@ jobs:
 
   # v1.86.0 (ruling 1926): the proof that affected-package selection is
   # sound. On every schedule run under the merge queue, after the nightly
-  # full suite, ci-affected.py audit reads (1) every merge_group run of the --unit-job "$UNIT_JOB"
-  # last 24 hours whose Devcontainer image job failed: the packages `go test`
-  # failed there, the pull requests of the group (the group's commits) and
-  # the `ci-scope` selection each one's green pull request run recorded; and
+  # full suite, the audit reads (1) every failed merge_group run of the
+  # last 24 hours: the packages `go test` failed in its coverage job, the
+  # pull requests of the group (the group's commits) and the `ci-scope`
+  # selection that each one's green pull request run recorded; and
   # (2) this run's own full suite against the selections of the pull
   # requests merged in those 24 hours. A failed package that no selection
   # named (a full PR run, or one before v1.86.0, names every package) is a
@@ -7274,7 +7279,11 @@ jobs:
   # affected-package selection missed a failing test", labelled ci and
   # main-fix. An audit that cannot read the API fails the job, and the
   # failure-issue job reports it. Not in CI Gate's needs: it judges the day,
-  # not this run. It checks out go.mod and the script only.
+  # not this run. It checks out go.mod and the two scripts only.
+  # CUSTOMIZE (go-xkms, #3841): the full suite and the selection are in two
+  # jobs, and ci-affected.py audit takes one job name for both. So
+  # scripts/ci-selection-audit.py runs that audit with a name for each; a run
+  # that has no job of the name fails the audit.
   affected-audit:
     name: Selection audit [nightly, v1.86.0]
     runs-on: ubuntu-latest   # v1.86.0: hosted, API reads only
@@ -7296,17 +7305,20 @@ jobs:
           sparse-checkout: |
             go.mod
             scripts/ci-affected.py
+            scripts/ci-selection-audit.py
           sparse-checkout-cone-mode: false
 
       - name: Audit the day's selections against the full suite
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          UNIT_JOB: 'Devcontainer coverage ['   # CUSTOMIZE (go-xkms): the name prefix of the job that runs make coverage (its shards)
+          FULL_JOB: 'Devcontainer coverage ['     # CUSTOMIZE (go-xkms): the name prefix of the job that runs every unit test (its shards)
+          SELECTION_JOB: 'Devcontainer build ['   # CUSTOMIZE (go-xkms): the name prefix of the job that records ci-scope
         run: |
           module=$(sed -nE 's/^module[[:space:]]+([^[:space:]]+).*/\1/p' go.mod | head -n 1)
           [ -n "$module" ] || { echo "::error::go.mod names no module"; exit 1; }
           since=$(date -u -d '-24 hours' +%Y-%m-%dT%H:%M:%SZ)
-          python3 -I scripts/ci-affected.py audit --repo "$GITHUB_REPOSITORY" --module "$module" --since "$since" --run-id "$GITHUB_RUN_ID"
+          python3 -I scripts/ci-selection-audit.py --repo "$GITHUB_REPOSITORY" --module "$module" --since "$since" --run-id "$GITHUB_RUN_ID" \
+            --full-job "$FULL_JOB" --selection-job "$SELECTION_JOB"
 
   # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed nightly run is
   # never silent. On every schedule run on github.com this job calls
