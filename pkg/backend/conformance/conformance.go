@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -411,6 +412,10 @@ func checkShape(name string, pub crypto.PublicKey) error {
 	case ed25519.PublicKey:
 		if name != "Ed25519" {
 			return fmt.Errorf("conformance: generated Ed25519, want %s", name)
+		}
+	case *x25519.PublicKeyStorage:
+		if name != "X25519" {
+			return fmt.Errorf("conformance: generated X25519, want %s", name)
 		}
 	default:
 		return fmt.Errorf("conformance: generated a %T public key, want %s", pub, name)
