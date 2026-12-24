@@ -312,6 +312,47 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 		assert.Contains(t, err.Error(), string(testFormat))
 		assert.False(t, registered.bindsThroughTheCSRIn(plain))
 	})
+
+	t.Run("a nil binding rule is refused", func(t *testing.T) {
+		e := testEntry(nil)
+		e.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, nil)
+		noRule := format.NewRegistry()
+		require.NoError(t, noRule.Register(e))
+		err := registered.BindCSRKeyIn(noRule, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		assert.Contains(t, err.Error(), string(testFormat))
+		assert.True(t, registered.bindsThroughTheCSRIn(noRule), "the evidence alone never completes the binding")
+	})
+}
+
+// ownBinder is a format verifier that implements CSRBinder itself.
+type ownBinder struct{ format.Verifier }
+
+func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return nil, ErrKeyBindingUnavailable
+}
+
+// TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
+// implements CSRBinder itself, or wraps one that has an identity rule, names
+// no device, and the refusal names the constructor that takes the rule.
+func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
+	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence)
+	for name, verifier := range map[string]format.Verifier{
+		"an own CSRBinder":  ownBinder{FormatVerifier(verifyDICEAttestation)},
+		"a wrapped shipped": ownBinder{shipped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEntry(nil)
+			e.Verifier = verifier
+			formats := format.NewRegistry()
+			require.NoError(t, formats.Register(e))
+
+			identity, err := (&VerifiedAttestation{Format: testFormat}).DeviceIdentity(formats)
+			require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
+			assert.Contains(t, err.Error(), "CSRBindingFormatVerifier")
+			assert.Empty(t, identity)
+		})
+	}
 }
 
 // shippedFormats is the registry of the formats this package ships.

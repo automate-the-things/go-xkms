@@ -39,6 +39,11 @@ type Evidence struct {
 // BindCSRKeyIn binds a format by its registry entry's verifier, so a
 // registered format brings its own binding rule; a verifier that does not
 // implement it has no binding this carrier can express.
+//
+// It is the key binding alone. The device identity comes only from the
+// identity rule given to CSRBindingFormatVerifier: a verifier that implements
+// CSRBinder itself, or wraps one that does, names no device, so
+// VerifiedAttestation.DeviceIdentity refuses its evidence.
 type CSRBinder interface {
 	// CSREvidence returns the evidence pkg/attestation's binding gate judges
 	// for the verified attestation and the certificate request whose key must
@@ -54,8 +59,12 @@ type bindingVerifier struct {
 	bind     func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// CSREvidence implements CSRBinder.
+// CSREvidence implements CSRBinder. A format registered without a binding
+// rule binds no key.
 func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	if b.bind == nil {
+		return nil, &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(v.Format) + " has no defined key binding rule"}
+	}
 	return b.bind(v, csr)
 }
 
@@ -65,7 +74,9 @@ func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.Certifica
 //
 // identity reads the device identity from evidence verify accepted: the value
 // the order's permanent-identifier must equal. A format without one names no
-// device, so VerifiedAttestation.DeviceIdentity refuses its evidence.
+// device, so VerifiedAttestation.DeviceIdentity refuses its evidence. A format
+// without bind still completes its key binding at finalization, where every
+// certificate request is refused with ErrKeyBindingUnavailable.
 func CSRBindingFormatVerifier(
 	verify evidenceVerifier,
 	identity func(*VerifiedAttestation) (string, error),
