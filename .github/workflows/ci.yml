@@ -1352,8 +1352,11 @@ env:
   # since xkey (#2982) and the web and desktop console (#2989) moved to their
   # own repositories. web/dist, which package web embeds, is not a component:
   # it is Go. sdk/go is Go as well (go.mod replaces it with ./sdk/go).
-  # coverage (its extras part runs the SDK suite), static-analysis and the
-  # full-tier jobs are not scoped.
+  # coverage (its extras part runs the SDK suite, make test-web),
+  # static-analysis and the full-tier jobs are not scoped. A short pull
+  # request run has no coverage job (#3841): its image job runs make test-web
+  # when this component or `all` is touched, and runs for a change to sdk/ts
+  # alone.
   CI_COMPONENTS: |
     sdkts=^sdk/ts/
   # CI_CORE_TAGS: the core profile, a subset of GO_BUILD_TAGS, space
@@ -3099,13 +3102,16 @@ jobs:
     # v1.86.0 (go-xkms component scope): it skips on a PR under the merge
     # queue whose files are all docs or CI_COMPONENTS files (CI Gate class
     # `code`); no component is built here since xkey and the console left.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
-    # CUSTOMIZE (#3841): 300, was 90. A short pull request run also runs the
+    # CUSTOMIZE (#3841): it runs for the sdkts component too, whose tests a
+    # short run has here; with no Go path touched its Go steps skip.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (needs.preflight.outputs.go_paths != 'false' || contains(needs.preflight.outputs.components, ',sdkts,')) && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
+    # CUSTOMIZE (#3841): 320, was 90. A short pull request run also runs the
     # unit tests of the touched packages here, and a full selection is every
     # package in one job: what coverage splits over five parts of at most 150
-    # minutes each. It stays under the hosted runners' limit of 360. The
-    # build step keeps the 90 as its own limit in every run.
-    timeout-minutes: 300
+    # minutes each. The sdk/ts tests of a short run add 20. It stays under the
+    # hosted runners' limit of 360. The build step keeps the 90 as its own
+    # limit in every run.
+    timeout-minutes: 320
     env:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}   # v1.30; m2101
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3325,7 +3331,7 @@ jobs:
       # and the nested module sdk/go. An error in it selects every package.
       - name: Affected packages (v1.86.0)
         id: affected
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.go_paths != 'false' }}
         env:
           EVENT: ${{ github.event_name }}
           CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
@@ -3338,7 +3344,7 @@ jobs:
         id: build
         # >>> CUSTOMIZE (go-xkms)
         # It runs in the CI-only Node image (the step above).
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.go_paths != 'false' }}
         env:
           IN_IMAGE_NETWORK: bridge
         timeout-minutes: 90       # #3841: the job's bound before its unit test step
@@ -3355,8 +3361,8 @@ jobs:
       # no sdk/go package and preflight says `none`. A selection of sdk/go
       # packages alone has nothing for make test-affected.
       - name: Unit tests of the touched packages (short pull request run)
-        timeout-minutes: 210      # the job's 300 less the 90 of the build
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        timeout-minutes: 210      # the job's 320 less the build's 90 and the sdk/ts tests' 20
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.go_paths != 'false' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         env:
           IN_IMAGE_NETWORK: bridge
           UNIT_SCOPE: ${{ steps.affected.outputs.scope }}
@@ -3391,6 +3397,18 @@ jobs:
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "export XKMS_DENY_HARDWARE_TPM=1; make $nested GO_BUILD_TAGS='$GO_BUILD_TAGS'" || rc=$?
           fi
           exit "$rc"
+
+      # CUSTOMIZE (#3841): on a short pull request run alone, the TypeScript
+      # SDK's type check and tests (coverage's extras part has them on every
+      # other run) when the change touches sdk/ts, alone or beside Go, or
+      # when preflight cannot tell. make test-web skips green without npm, so
+      # the step asks for npm first. npm ci reads the registry.
+      - name: sdk/ts tests (short pull request run)
+        timeout-minutes: 20
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') && (contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,')) }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "npm --version && make test-web"
 
       # v1.30 (fix 5) ran `make gosec` here on the PR tier; v1.42 brought it
       # back after make security left the image job, and v1.74 added
@@ -7043,6 +7061,9 @@ jobs:
           # all docs or CI_COMPONENTS files (a `code` job skips on it), and
           # true when integration-image selected no integration shard.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
+          # CUSTOMIZE (#3841): true when sdk/ts is touched. The image job then
+          # runs without a Go path too, so its skip fails.
+          SDKTS_SEL: ${{ contains(needs.preflight.outputs.components, ',sdkts,') }}
           # CUSTOMIZE (go-xkms): no integration-image job and no CI_IT_SHARDS, so
           # no shard selection: Integration is never skipped for an empty one.
           IT_NONE: ${{ false }}
@@ -7118,7 +7139,7 @@ jobs:
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${CODE_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches CODE_PATTERN; the merge queue runs it)"
-                elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${GO_SEL}" != true ]; then
+                elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${GO_SEL}" != true ] && [ "$1:${SDKTS_SEL:-}" != image:true ]; then
                   echo "SKIP $1 (only docs and CI_COMPONENTS files changed; the merge queue runs it)"
                 elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${IT_NONE}" = true ]; then
                   echo "SKIP $1 (no selected package is in a CI_IT_SHARDS shard; the merge queue runs every shard)"
