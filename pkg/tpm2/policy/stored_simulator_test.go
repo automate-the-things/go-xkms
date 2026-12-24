@@ -200,6 +200,34 @@ func TestService_RefusesARecordOfAnotherPolicy(t *testing.T) {
 	require.ErrorIs(t, f.sign("acme", otherKey), ErrPolicyRevoked)
 }
 
+// TestService_RevokeCompletesForAnyRecord proves the rule: a revoke by name
+// moves the scope's counter and re-signs its policies whatever record the name
+// holds.
+func TestService_RevokeCompletesForAnyRecord(t *testing.T) {
+	f := newSimFixture(t)
+	other := f.createComposite("acme", "other", authValueBranch())
+	boot := f.createComposite("acme", "boot", authValueBranch())
+	otherKey := f.createKey("acme", "other-signer", "other", []byte("pin"))
+	key := f.createKey("acme", "signer", "boot", []byte("pin"))
+	require.NoError(t, f.sign("acme", key))
+	before := readScopeCounter(t, f, "acme")
+	saveUnder(t, f, "boot", other)
+
+	revoked, err := f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, "boot", revoked.Name)
+	assert.False(t, revoked.approved())
+	scope, err := f.registry.Scope(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, scope.Epoch)
+	assert.Empty(t, scope.revokePolicy, "the revoke is complete")
+	require.NoError(t, f.sign("acme", otherKey), "the other policy is re-signed")
+
+	saveUnder(t, f, "boot", boot)
+	assert.Equal(t, before+1, readScopeCounter(t, f, "acme"), "the counter moved for the revoke")
+	require.Error(t, f.sign("acme", key), "an approval of an earlier epoch authorizes nothing")
+}
+
 // TestService_ReopenFinishesTheRevokeForAnyRecord proves the rule: an
 // interrupted revoke is finished whatever record the policy's key holds.
 func TestService_ReopenFinishesTheRevokeForAnyRecord(t *testing.T) {
