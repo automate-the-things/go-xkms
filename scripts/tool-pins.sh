@@ -71,6 +71,13 @@ NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833
 NPM_VERSION=11.21.3
 NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
 
+# apksigner, from the Android SDK build-tools, which the Android signing suite
+# runs (test/integration/pkcs11/androidsigning). The SHA-256 is that of
+# build-tools_${ANDROID_BUILD_TOOLS_VERSION}_linux.zip; only the zip's
+# architecture-independent lib/apksigner.jar goes into the image.
+ANDROID_BUILD_TOOLS_VERSION=r36
+ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
+
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0
 LIBFIDO2_SHA256=8c2b6fb279b5b42e9ac92ade71832e485852647b53607c43baaafbbcecea04e4
