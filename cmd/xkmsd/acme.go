@@ -712,6 +712,9 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	// unnoticed until an end-to-end lane fetched a real certificate over
 	// the network (go-xkms#1125).
 	r.HandleFunc(directoryPath+"/cert/{id:[0-9a-fA-F]+}", svc.CertificateHandler).Methods(http.MethodPost)
+	// RFC 9773 renewalInfo: an unauthenticated GET, the {id} is the
+	// base64url "<AKI>.<serial>" certificate identifier (common.CertID).
+	r.HandleFunc(directoryPath+"/renewal-info/{id}", svc.RenewalInfoHandler).Methods(http.MethodGet)
 	r.HandleFunc(directoryPath+"/revoke-cert", svc.RevokeCertHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/key-change", svc.KeyChangeHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)

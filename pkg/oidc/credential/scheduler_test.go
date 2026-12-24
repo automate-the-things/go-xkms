@@ -49,7 +49,7 @@ func awaitEvent(t *testing.T, events <-chan Event, typ EventType) Event {
 // credential inside its refresh margin with no consumer asking for it.
 func TestSchedulerRefreshesBeforeExpiry(t *testing.T) {
 	e := newEnv(t)
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 	events := make(chan Event, 8)
 	defer e.svc.Subscribe(func(ev Event) { events <- ev })()
@@ -89,7 +89,7 @@ func TestSchedulerOnlyLeaderRefreshes(t *testing.T) {
 	waitHeld(t, leases, schedulerLeaseKey)
 	follower.Start(10 * time.Millisecond)
 
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 	awaitEvent(t, leaderEvents, EventRefreshed)
 	select {

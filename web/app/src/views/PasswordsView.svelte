@@ -5,6 +5,9 @@
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
   import VaultFactors from "$components/VaultFactors.svelte";
+  import GatedButton from "$components/GatedButton.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import { MIN_PASSPHRASE_LENGTH, enrollPasskey, hasKeyFactor, hasPasskey, unlockPasskey, unlockWithKeyFactor } from "$lib/vault.ts";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -139,6 +142,7 @@
         entries = resp.passwords;
       } else {
         entries = [];
+        forgetRevealed();
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -175,6 +179,7 @@
 
   async function lock(): Promise<void> {
     busy = true;
+    forgetRevealed();
     try {
       await getSDKClient().passwords.lock();
       showToast("success", "Vault locked.");
@@ -202,13 +207,60 @@
     }
   }
 
-  async function del(id: string): Promise<void> {
+  const canWrite = $derived(can("passwords", "write"));
+  const canDelete = $derived(can("passwords", "delete"));
+
+  // Delete asks for the entry's name before any SDK call.
+  let pendingDelete = $state<PasswordInfo | null>(null);
+  let delErr = $state<string | null>(null);
+
+  async function confirmDelete(): Promise<void> {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    busy = true;
+    delErr = null;
     try {
-      await getSDKClient().passwords.delete(id);
-      showToast("success", "Entry deleted.");
+      await getSDKClient().passwords.delete(target.id);
+      showToast("success", `Entry "${target.name}" deleted.`);
+      if (pendingDelete === target) pendingDelete = null;
       await load();
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      const msg = `Could not delete the entry: ${e instanceof Error ? e.message : String(e)}. Try again, or lock and unlock the vault.`;
+      if (pendingDelete === target) delErr = msg;
+      else showToast("error", msg);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Passwords stay hidden until revealed one entry at a time; they live only
+  // in component state, never in the URL, title or console.
+  let revealed = $state(new Map<string, string>());
+  let revealErr = $state<string | null>(null);
+  // Bumped whenever the vault locks, so a reveal still in flight is dropped.
+  let revealEpoch = 0;
+
+  function forgetRevealed(): void {
+    revealEpoch++;
+    revealed = new Map();
+  }
+
+  async function toggleReveal(e: PasswordInfo): Promise<void> {
+    revealErr = null;
+    if (revealed.has(e.id)) {
+      const next = new Map(revealed);
+      next.delete(e.id);
+      revealed = next;
+      return;
+    }
+    const epoch = revealEpoch;
+    try {
+      const detail = await getSDKClient().passwords.get(e.id);
+      if (epoch !== revealEpoch) return;
+      revealed = new Map(revealed).set(e.id, detail.password);
+    } catch (err) {
+      if (epoch !== revealEpoch) return;
+      revealErr = `Could not show the password: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 
@@ -222,7 +274,7 @@
 <PageHeader title="Passwords" subtitle="Encrypted credential vault">
   {#snippet actions()}
     {#if status && !status.is_locked}
-      <button class="btn btn-primary btn-sm" onclick={() => (showAdd = true)}>+ Add</button>
+      <GatedButton class="btn btn-primary btn-sm" allowed={canWrite} reason="Your role cannot add entries." onclick={() => (showAdd = true)}>Add entry</GatedButton>
       <button class="btn btn-sm" onclick={() => (showFactors = true)}>Vault factors</button>
       <button class="btn btn-sm" onclick={lock} disabled={busy}>Lock</button>
     {/if}
@@ -230,9 +282,12 @@
 </PageHeader>
 
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div class="flex justify-center py-12" role="status" aria-label="Loading entries"><span class="loading loading-spinner loading-lg motion-reduce:animate-none" aria-hidden="true"></span></div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <span>Could not load the vault: {error}</span>
+    <button class="btn btn-sm" onclick={() => void load()}>Try again</button>
+  </Alert>
 {:else if status}
   <div class="flex flex-wrap gap-2 mb-4">
     <StatusBadge label={status.is_locked ? "locked" : "unlocked"} ok={!status.is_locked} />
@@ -288,23 +343,40 @@
         </div>
       </div>
     </div>
+  {:else if entries.length === 0}
+    <div class="card bg-base-200 max-w-md">
+      <div class="card-body">
+        <h2 class="card-title text-base">No entries yet</h2>
+        <p class="text-sm">Add an entry to store its first password.</p>
+      </div>
+    </div>
   {:else}
+    {#if revealErr}<Alert kind="error" class="mb-3"><span>{revealErr}</span></Alert>{/if}
     <div class="overflow-x-auto">
       <table class="table table-sm">
         <caption class="sr-only">Password vault entries</caption>
-        <thead><tr><th scope="col">Name</th><th scope="col">Username</th><th scope="col">URL</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr><th scope="col">Name</th><th scope="col">Username</th><th scope="col">URL</th><th scope="col">Password</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {#each entries as e (e.id)}
             <tr>
               <td>{e.name}</td>
               <td>{e.username ?? "—"}</td>
               <td>{e.url ?? "—"}</td>
-              <td class="text-right"><button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(e.id)}>Delete</button></td>
+              <td>
+                <div class="flex items-center gap-2">
+                  {#if revealed.has(e.id)}
+                    <code class="font-mono text-sm select-all">{revealed.get(e.id)}</code>
+                  {:else}
+                    <span class="font-mono text-base-content/70" aria-hidden="true">••••••••</span>
+                  {/if}
+                  <button class="btn btn-ghost btn-xs" aria-label={`${revealed.has(e.id) ? "Hide" : "Show"} password for ${e.name}`} onclick={() => void toggleReveal(e)}>{revealed.has(e.id) ? "Hide" : "Show"}</button>
+                </div>
+              </td>
+              <td class="text-right">
+                <GatedButton class="btn btn-ghost btn-xs text-wax-text" label={`Delete ${e.name}`} allowed={canDelete} reason="Your role cannot delete entries." onclick={() => { delErr = null; pendingDelete = e; }}>Delete</GatedButton>
+              </td>
             </tr>
           {/each}
-          {#if entries.length === 0}
-            <tr><td colspan="4" class="text-center text-base-content/60 py-6">No entries.</td></tr>
-          {/if}
         </tbody>
       </table>
     </div>
@@ -337,7 +409,20 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showAdd = false)} disabled={busy}>Cancel</button>
-        <button class="btn btn-primary" onclick={add} disabled={busy || aName === "" || aPassword === ""}>Add</button>
+        <button class="btn btn-primary" onclick={add} disabled={busy || aName === "" || aPassword === ""}>Add entry</button>
       </div>
   </Modal>
+{/if}
+
+{#if pendingDelete}
+  <TypedConfirm
+    open={pendingDelete !== null}
+    action="Delete entry"
+    name={pendingDelete.name}
+    description="The entry and its password are removed from your vault. This cannot be undone."
+    {busy}
+    error={delErr}
+    onConfirm={() => void confirmDelete()}
+    onCancel={() => (pendingDelete = null)}
+  />
 {/if}
