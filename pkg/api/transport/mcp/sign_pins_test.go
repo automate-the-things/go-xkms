@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
@@ -29,19 +30,19 @@ import (
 // params under the names the server's SignParams reads, so the service can
 // refuse a version or scheme the caller did not check before it signs.
 func TestSign_CarriesTheCheckedVersionAndScheme(t *testing.T) {
-	var params map[string]any
+	var params *pb.SignRequest
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		switch req.Method {
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok", "version": "1.0.0"})
 			return jsonrpcResponse{Result: d}
-		case "xkms.sign":
-			params = map[string]any{}
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+		case "Sign":
+			var p pb.SignRequest
+			if err := protoParams(req, &p); err != nil {
 				t.Errorf("sign params: %v", err)
 			}
-			d, _ := json.Marshal(map[string]string{"signature": "c2ln"})
-			return jsonrpcResponse{Result: d}
+			params = &p
+			return protoResult(&pb.SignResponse{Signature: []byte("sig")})
 		}
 		d, _ := json.Marshal(map[string]string{})
 		return jsonrpcResponse{Result: d}
@@ -55,6 +56,6 @@ func TestSign_CarriesTheCheckedVersionAndScheme(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, params)
-	assert.Equal(t, float64(2), params["key_version"])
-	assert.Equal(t, "ECDSA-SHA256", params["signature_algorithm"])
+	assert.Equal(t, uint32(2), params.GetKeyVersion())
+	assert.Equal(t, "ECDSA-SHA256", params.GetSignatureAlgorithm())
 }

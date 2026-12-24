@@ -295,7 +295,7 @@ func TestNewAccountHandler_EABRequired_BindingNotFound(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingExpired(t *testing.T) {
@@ -331,7 +331,7 @@ func TestNewAccountHandler_EABRequired_BindingExpired(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingUsed(t *testing.T) {
@@ -367,7 +367,7 @@ func TestNewAccountHandler_EABRequired_BindingUsed(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_BindingRevoked(t *testing.T) {
@@ -403,7 +403,7 @@ func TestNewAccountHandler_EABRequired_BindingRevoked(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_KeyMismatch(t *testing.T) {
@@ -444,7 +444,7 @@ func TestNewAccountHandler_EABRequired_KeyMismatch(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_URLMismatch(t *testing.T) {
@@ -485,7 +485,7 @@ func TestNewAccountHandler_EABRequired_URLMismatch(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_NoncePresent(t *testing.T) {
@@ -526,7 +526,7 @@ func TestNewAccountHandler_EABRequired_NoncePresent(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_VerificationFailed(t *testing.T) {
@@ -567,7 +567,7 @@ func TestNewAccountHandler_EABRequired_VerificationFailed(t *testing.T) {
 
 	// DAO errors that aren't ErrExternalAccountBindingNotFound are wrapped as
 	// StorageFailure by the verifier, which falls to the handler's default case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABRequired_DefaultUnauthorizedError(t *testing.T) {
@@ -608,7 +608,7 @@ func TestNewAccountHandler_EABRequired_DefaultUnauthorizedError(t *testing.T) {
 
 	// Unknown DAO errors get wrapped as StorageFailure by the verifier,
 	// which falls to the handler's default Unauthorized case.
-	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestNewAccountHandler_EABOptional_VerifyAttempt(t *testing.T) {
@@ -646,23 +646,27 @@ func TestNewAccountHandler_EABOptional_VerifyAttempt(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.NewAccountHandler(resp, req)
 
-	// Should succeed anyway since EAB is optional
-	require.Equal(t, http.StatusCreated, resp.Code)
+	// The binding store's Get fails: a binding that was supplied but
+	// cannot be checked is answered as a server error, never dropped
+	// to save the account unbound.
+	require.Equal(t, http.StatusInternalServerError, resp.Code)
 }
 
 func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	service.externalAccountRequired = true
+	// A tenant's binding lives in that tenant's store under a
+	// "<tenant>:<random>" key ID (go-xkms#3070); the account it binds carries
+	// the tenant.
+	f := newTenantScopeFixture(t)
+	service := f.service
 
 	macKey := make([]byte, 32)
 	_, _ = rand.Read(macKey)
 	macKeyB64 := base64.RawURLEncoding.EncodeToString(macKey)
 
 	expiresAt := time.Now().Add(24 * time.Hour)
+	kid := entities.TenantBindingKeyID("tenant-abc", "test-kid-tenant")
 	binding := &entities.ExternalAccountBinding{
-		ID:                "test-kid-tenant",
+		ID:                kid,
 		MACKey:            macKeyB64,
 		MACAlgorithm:      "HS256",
 		ExternalAccountID: "ext-acc-123",
@@ -672,18 +676,11 @@ func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
 		ExpiresAt:         &expiresAt,
 	}
 
-	mockEABDAO := &CoverageMockEABDAO{
-		binding: binding,
-	}
-	mockFactory := &CoverageMockEABStorageFactory{
-		Factory: service.storageFactory,
-		eabDAO:  mockEABDAO,
-	}
-	service.storageFactory = mockFactory
+	require.NoError(t, f.tenantEABDAO(t, "tenant-abc").Save(context.Background(), binding))
 
 	key := generateTestKey(t)
 	jwk := &jose.JSONWebKey{Key: key.PublicKey}
-	eabJWS := createCoverageEABJWS(t, macKey, "test-kid-tenant", service.baseRESTURI+"/acme/new-account", jwk)
+	eabJWS := createCoverageEABJWS(t, macKey, kid, service.baseRESTURI+"/acme/new-account", jwk)
 
 	payload := NewAccountRequest{
 		Contact:                []string{"mailto:tenant-test@example.com"},

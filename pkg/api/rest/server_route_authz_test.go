@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
@@ -82,6 +83,8 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodPost, "/api/v1/ca/issue", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/revoke", "certs", "revoke"},
 	{http.MethodPost, "/api/v1/ca/crl", "certs", "read"},
+	{http.MethodGet, "/api/v1/ca/offline/requests", "certs", "read"},
+	{http.MethodPost, "/api/v1/ca/offline/import", "certs", "issue"},
 	{http.MethodGet, "/api/v1/ca/revoked/01", "certs", "read"},
 	{http.MethodPost, "/api/v1/ca/tcg/ek", "certs", "issue"},
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
@@ -237,6 +240,7 @@ func newGatedRouteServer(t *testing.T, rbac qrdbtransport.RBACClient, authn auth
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": ks},
 		DefaultBackend: "test",
 	}))

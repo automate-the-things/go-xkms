@@ -25,9 +25,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"math/big"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -514,7 +516,10 @@ func generateCA(cn, org, ou, country, province, locality string, validityDays in
 	}
 
 	notBefore := time.Now()
-	notAfter := notBefore.Add(time.Duration(validityDays) * 24 * time.Hour)
+	notAfter, err := certificateNotAfter(notBefore, validityDays)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// A path length of 2 is this command's fixed policy for a locally
 	// generated CA (matches the CLI's historical behavior); the canonical CA
@@ -532,6 +537,21 @@ func generateCA(cn, org, ou, country, province, locality string, validityDays in
 	}
 
 	return cert, privKey, nil
+}
+
+// maxValidityDays is the longest --validity a time.Duration holds.
+const maxValidityDays = int(math.MaxInt64 / int64(24*time.Hour))
+
+// certificateNotAfter dates a certificate validityDays after notBefore. The
+// day count is checked before it becomes a Duration: a negative count, or
+// one past maxValidityDays, which would overflow and wrap to a short or
+// backwards lifetime that a profile's maximum lets through, is refused with
+// ErrInvalidValidityDays.
+func certificateNotAfter(notBefore time.Time, validityDays int) (time.Time, error) {
+	if validityDays < 0 || validityDays > maxValidityDays {
+		return time.Time{}, &WrappedDetailError{Sentinel: ErrInvalidValidityDays, Detail: strconv.Itoa(validityDays)}
+	}
+	return notBefore.Add(time.Duration(validityDays) * 24 * time.Hour), nil
 }
 
 // issueCertificate creates a certificate signed by a CA.
@@ -586,7 +606,10 @@ func issueCertificate(
 	}
 
 	notBefore := time.Now()
-	notAfter := notBefore.Add(time.Duration(validityDays) * 24 * time.Hour)
+	notAfter, err := certificateNotAfter(notBefore, validityDays)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	spec := &client.CertificateSpec{
 		Serial:      serialNumber,

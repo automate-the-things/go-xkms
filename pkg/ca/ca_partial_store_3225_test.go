@@ -58,11 +58,12 @@ const (
 func newPartialStoreCA(t *testing.T, backend xkms.Backend, cs certstore.CertStore) *CA {
 	t.Helper()
 	got, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          clusterTestConfig(),
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		UnloggedIssuance: true,
+		Config:           clusterTestConfig(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	concrete, ok := got.(*CA)

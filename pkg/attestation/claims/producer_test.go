@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,6 +34,12 @@ func decodeAs(typ claims.Type, raw json.RawMessage) (any, error) {
 		v = new(time.Time)
 	case claims.TypeIndexedDigest:
 		v = new(map[uint32][]byte)
+	case claims.TypeObject:
+		v = new(map[string]json.RawMessage)
+	case claims.TypeStringList:
+		v = new([]string)
+	case claims.TypeStageList:
+		v = new([]stageEntry)
 	default:
 		return nil, fmt.Errorf("no consumer shape for type %q", typ)
 	}
@@ -40,6 +47,17 @@ func decodeAs(typ claims.Type, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return v, nil
+}
+
+// stageEntry is the shape a consumer following the stage_list type reads
+// one stage as: a stage with no register is one the hardware root vouches
+// for.
+type stageEntry struct {
+	Stage     string  `json:"stage"`
+	Register  *uint32 `json:"register"`
+	Position  *uint32 `json:"position"`
+	Algorithm string  `json:"algorithm"`
+	Digest    []byte  `json:"digest"`
 }
 
 // producerFields marshals a producer value and returns its JSON members.
@@ -168,6 +186,7 @@ func TestEKCertificateUnderProducerName(t *testing.T) {
 func TestAttestationResultClaimsRegistered(t *testing.T) {
 	// A forged-evidence verdict: not verified, and a cryptographic failure,
 	// which is the distinction between forged and merely missing evidence.
+	register, position := uint32(4), uint32(0)
 	result := appraisal.AttestationResult{
 		Verified:             false,
 		CryptographicFailure: true,
@@ -179,9 +198,26 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		BootState:            "verified",
 		KeyOrigin:            "generated",
 		AppraisedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		RootClass:            claims.RootHardwareRooted,
+		FirmwareStages: appraisal.StageList{
+			{Stage: "boot-rom", Class: appraisal.StageEndorsed, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0xb0}, 32), Report: appraisal.AppraisalCheckAKCertificate},
+			{Class: appraisal.StageUnlisted, Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x0e}, 32)},
+		},
+		BootStages: appraisal.StageList{
+			{Stage: "kernel", Class: appraisal.StageMeasured, Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x04}, 32)},
+		},
+		RootClass: claims.RootHardwareRooted,
+		IMAMeasurements: &appraisal.IMAMeasurements{
+			Class: "measured", Entries: 3, Proven: 3, Matched: 2,
+			Forged: []string{"/usr/bin/bash"}, Violations: 1, ViolationPathsListed: []string{"/var/log/app.log"},
+		},
+		IMAPolicyExceptions: []string{"/var/lib/data/", "/var/log/"},
 	}
 	fields := producerFields(t, result)
+	for _, name := range []string{"ima_measurements", "ima_policy_exceptions"} {
+		if _, ok := fields[name]; !ok {
+			t.Fatalf("the result carries no %s", name)
+		}
+	}
 	for name, raw := range fields {
 		if name == "checks" {
 			continue
@@ -200,11 +236,69 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 			t.Errorf("Check(%s, verified) = %v, want nil", name, err)
 		}
 	}
+	if c, ok := claims.Lookup("ima_policy_exceptions"); ok {
+		v, err := decodeAs(c.Type, fields["ima_policy_exceptions"])
+		if err != nil || !slices.Equal(*v.(*[]string), result.IMAPolicyExceptions) {
+			t.Errorf("ima_policy_exceptions = %v, %v; want %v", v, err, result.IMAPolicyExceptions)
+		}
+	}
+	if c, ok := claims.Lookup("ima_measurements"); ok {
+		v, err := decodeAs(c.Type, fields["ima_measurements"])
+		if err != nil {
+			t.Errorf("ima_measurements: %v", err)
+		} else if m := *v.(*map[string]json.RawMessage); string(m["forged"]) != `["/usr/bin/bash"]` || string(m["class"]) != `"measured"` {
+			t.Errorf("ima_measurements = %s, want its members", m)
+		}
+	}
 	if c, ok := claims.Lookup("cryptographic_failure"); ok {
 		v, err := decodeAs(c.Type, fields["cryptographic_failure"])
 		if err != nil || !*v.(*bool) {
 			t.Errorf("cryptographic_failure = %v, %v; want true", v, err)
 		}
+	}
+}
+
+// TestStageClaimsMeasuredOrEndorsed: a stage table's claims sit in the
+// firmware and boot layers. A stage is measured when the replayed log
+// holds it, or endorsed when only the hardware root's report vouches for
+// it; the Verifier never states a stage as its own verification.
+func TestStageClaimsMeasuredOrEndorsed(t *testing.T) {
+	register, position := uint32(0), uint32(1)
+	result := appraisal.AttestationResult{FirmwareStages: appraisal.StageList{
+		{Stage: "boot-rom", Class: appraisal.StageEndorsed, Algorithm: "sha384", Digest: bytes.Repeat([]byte{0xb0}, 48), Report: appraisal.AppraisalCheckAKCertificate},
+		{Stage: "trusted-firmware", Class: appraisal.StageMeasured, Register: &register, Position: &position, Algorithm: "sha384", Digest: bytes.Repeat([]byte{0x02}, 48)},
+	}}
+	fields := producerFields(t, result)
+	for name, layer := range map[string]claims.Layer{"firmware_stages": claims.LayerFirmware, "boot_stages": claims.LayerBoot} {
+		c, ok := claims.Lookup(name)
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		if c.Type != claims.TypeStageList || c.Layer != layer {
+			t.Fatalf("%s = %s in layer %s, want %s in layer %s", name, c.Type, c.Layer, claims.TypeStageList, layer)
+		}
+		for _, class := range []claims.Class{claims.ClassMeasured, claims.ClassEndorsed} {
+			if err := claims.Check(name, class); err != nil {
+				t.Fatalf("Check(%s, %s) = %v, want nil", name, class, err)
+			}
+		}
+		for _, class := range []claims.Class{claims.ClassVerified, claims.ClassDeclared} {
+			if err := claims.Check(name, class); !errors.Is(err, claims.ErrClassNotAllowed) {
+				t.Fatalf("Check(%s, %s) = %v, want ErrClassNotAllowed", name, class, err)
+			}
+		}
+	}
+	v, err := decodeAs(claims.TypeStageList, fields["firmware_stages"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := *v.(*[]stageEntry)
+	if len(got) != 2 || got[0].Register != nil || got[0].Position != nil || got[1].Register == nil || *got[1].Position != 1 ||
+		got[1].Algorithm != "sha384" || !bytes.Equal(got[1].Digest, bytes.Repeat([]byte{0x02}, 48)) {
+		t.Fatalf("firmware_stages = %+v, want the endorsed stage without a register, then the measured one", got)
+	}
+	if _, emitted := fields["boot_stages"]; emitted {
+		t.Fatal("an empty stage list is emitted")
 	}
 }
 
