@@ -22,10 +22,12 @@ import (
 
 // Returns the Endorsement Public Key
 func (tpm *TPM2) EK() (crypto.PublicKey, error) {
-	if tpm.ekAttrs == nil {
-		return nil, ErrEKNotInitialized
+	ekAttrs, err := tpm.resolvedPublic(tpm.ekAttrs, tpm.config != nil && tpm.config.EK != nil,
+		tpm.EKAttributes, ErrEKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.ekAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(ekAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrEKNotInitialized, Detail: fmt.Sprintf("%v", err)}
 	}
@@ -124,14 +126,15 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		// come from applyIAKConfig, the same function the provisioning path
 		// runs, so a restarted process describes and authorizes the key
 		// exactly as the process that provisioned it did.
-		if err := tpm.applyIAKConfig(iakAttrs); err != nil {
+		iakAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIAK, iakAttrs, tpm.applyIAKConfig)
+		if err != nil {
 			return nil, err
 		}
 
 		// Load parent EK attributes
 		ekAttrs, err := tpm.EKAttributes()
 		if err != nil {
-			return nil, err
+			return nil, &parentKeyError{key: "IAK", err: err}
 		}
 		iakAttrs.Parent = ekAttrs
 
@@ -161,6 +164,9 @@ func (tpm *TPM2) applyIAKConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeAttestation, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -176,6 +182,9 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeIDevID, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -184,6 +193,27 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 // never a plain string on the heap; a password the attributes already hold --
 // the provisioning builders set one -- is cleared before it is replaced, so
 // applying the configuration twice leaves no enclave behind.
+// applyConfigHash sets the digest and the TPM hash algorithm of key
+// attributes rebuilt from the TPM to the key's own configured hash, as the
+// provisioning path (the *AttributesFromConfig functions) sets them.
+// KeyAttributes(handle) fills both from the TPM's top-level hash, which
+// may differ: Quote takes its PCR bank from TPMAttributes.HashAlg, so a key
+// rebuilt after a reopen would otherwise attest another bank than the one it
+// attested when it was provisioned. An empty configured hash leaves the
+// rebuilt values.
+func applyConfigHash(attrs *types.KeyAttributes, configured string) error {
+	if configured == "" {
+		return nil
+	}
+	hashAlg, err := ParseHashAlgFromString(configured)
+	if err != nil {
+		return ErrInvalidHashFunction
+	}
+	attrs.Hash = ParseHash(configured)
+	attrs.TPMAttributes.HashAlg = hashAlg
+	return nil
+}
+
 func applyDevIDConfig(
 	attrs *types.KeyAttributes,
 	keyType types.KeyType,
@@ -219,10 +249,12 @@ func applyDevIDConfig(
 
 // Returns the Initial Attestation Key public key
 func (tpm *TPM2) IAK() (crypto.PublicKey, error) {
-	if tpm.iakAttrs == nil {
-		return nil, ErrIAKNotInitialized
+	iakAttrs, err := tpm.resolvedPublic(tpm.iakAttrs, tpm.config != nil && tpm.config.IAK != nil,
+		tpm.IAKAttributes, ErrIAKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.iakAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(iakAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IAK public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIAKPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -243,7 +275,8 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 		}
 		// See the IAK rebuild above: the configuration-derived fields come
 		// from the one function the provisioning path also runs.
-		if err := tpm.applyIDevIDConfig(idevidAttrs); err != nil {
+		idevidAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIDevID, idevidAttrs, tpm.applyIDevIDConfig)
+		if err != nil {
 			return nil, err
 		}
 		tpm.idevidAttrs = idevidAttrs
@@ -253,11 +286,13 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 
 // Returns the Initial Device IDentifier public key
 func (tpm *TPM2) IDevID() (crypto.PublicKey, error) {
-	if tpm.idevidAttrs == nil {
-		tpm.logger.Error("IDevID not initialized", slog.String("error", ErrIDevIDNotInitialized.Error()))
-		return nil, ErrIDevIDNotInitialized
+	idevidAttrs, err := tpm.resolvedPublic(tpm.idevidAttrs, tpm.config != nil && tpm.config.IDevID != nil,
+		tpm.IDevIDAttributes, ErrIDevIDNotInitialized)
+	if err != nil {
+		tpm.logger.Error("IDevID not available", slog.String("error", err.Error()))
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.idevidAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(idevidAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IDevID public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIDevIDPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -367,6 +402,15 @@ func (tpm *TPM2) EKAttributes() (*types.KeyAttributes, error) {
 			ekAttrs.ECCAttributes = &types.ECCAttributes{
 				Curve: eccCurve,
 			}
+		}
+
+		// The TPM's public area carries no hierarchy authorization. A
+		// persistent EK read back after a reconnect takes the endorsement
+		// authorization the dropped EK held (the SO PIN Provision or
+		// Install set); without it ActivateCredential and every other
+		// endorsement-authorized command would use an empty secret.
+		if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth == nil {
+			ekAttrs.TPMAttributes.HierarchyAuth = tpm.reopenEKAuth
 		}
 		tpm.ekAttrs = ekAttrs
 	}

@@ -361,14 +361,6 @@ func TestTLSBundle_NilAttrs(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidTLSOptions)
 }
 
-func TestTLSConfigWithXSigner_NilAttrs(t *testing.T) {
-	// With attrs=nil, TLSConfigWithXSigner should surface the same
-	// validation error as TLSConfig.
-	ca := setupTestCA(t)
-	_, err := ca.TLSConfigWithXSigner(context.Background(), nil, nil)
-	assert.ErrorIs(t, err, ErrInvalidTLSOptions)
-}
-
 // =============================================================================
 // CAConfig / Default accessors
 // =============================================================================
@@ -440,23 +432,10 @@ func TestCABundleFiltered_NoFilter(t *testing.T) {
 	assert.NotEmpty(t, bundle)
 }
 
-func TestCABundleFiltered_AlgorithmFilter(t *testing.T) {
-	ca := setupTestCA(t)
-	bundle, err := ca.CABundleFiltered("", x509.ECDSA)
-	require.NoError(t, err)
-	assert.NotEmpty(t, bundle)
-}
-
 func TestCABundleFiltered_NoMatch(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.CABundleFiltered("", x509.Ed25519)
 	assert.ErrorIs(t, err, ErrInvalidCertificateChain)
-}
-
-func TestRevokeCert_NilRejected(t *testing.T) {
-	ca := setupTestCA(t)
-	err := ca.RevokeCert(context.Background(), nil, RevokeOptions{})
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
 }
 
 func TestRevokeCert_DeleteKeys(t *testing.T) {

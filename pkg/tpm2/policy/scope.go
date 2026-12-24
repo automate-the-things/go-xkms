@@ -132,6 +132,12 @@ func (st *scopeState) ownerAuth(physical []byte) []byte {
 // scopeName validates tenant and returns its scope name.
 func scopeName(tenant string) (string, error) {
 	name := xscope.TenantName(tenant)
+	// A named instance's ID (vtpm.InstanceID) names its state key to the
+	// Manager; it is never a tenant scope. It carries a ':', which no valid
+	// tenant ID does, so this refuses no tenant ID ValidateTenantID accepts.
+	if isInstanceID(name) {
+		return "", &InvalidTenantError{Tenant: tenant, Err: ErrReservedScope}
+	}
 	if err := storage.ValidateTenantID(name); err != nil {
 		return "", &InvalidTenantError{Tenant: tenant, Err: err}
 	}
@@ -546,11 +552,11 @@ func (s *Service) release(st *scopeState) error {
 }
 
 // reconcile finishes what a crash interrupted when a scope is opened: an
-// authority rotation in progress, and approvals signed at an epoch the
-// counter has moved past. Re-signing every branch at the counter's value is
-// safe: the stored PCR values are the ones already approved. A failure
-// releases the open scope, so its next use reconciles again. The caller holds
-// st.mu.
+// authority rotation in progress, approvals signed at an epoch the counter
+// has moved past, and a revoke stopped before the counter moved.
+// Re-signing every branch at the counter's value is safe: the stored PCR
+// values are the ones already approved. A failure releases the open scope,
+// so its next use reconciles again. The caller holds st.mu.
 func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (err error) {
 	defer func() {
 		if err != nil {
@@ -574,10 +580,57 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			slog.String("scope", st.name),
 			slog.Uint64("epoch", scope.Epoch),
 			slog.Uint64("counter", counter))
-		_, err := s.resignAll(ctx, st, scope, counter, nil)
+		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
 		return err
 	}
-	return nil
+	return s.finishRevoke(ctx, st, scope, counter)
+}
+
+// finishRevoke finishes a revoke a crash stopped after the scope recorded it
+// and before the counter moved: the policy is stored revoked, the counter
+// moves, and every other policy is re-signed at its new value. The scope records the revoke,
+// so a scope with none opens without reading its policies. The caller holds
+// st.mu.
+func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope, counter uint64) error {
+	if scope.revokeEpoch <= counter {
+		return nil
+	}
+	s.logger.Warn("tpmpolicy: finishing an interrupted revoke",
+		slog.String("scope", st.name),
+		slog.Uint64("counter", counter))
+	// A crash may have stopped the revoke before it stored the policy
+	// revoked: it is stored revoked now, so the re-signing below skips it.
+	if scope.revokePolicy != "" {
+		if err := s.storeRevoked(ctx, st, scope); err != nil {
+			return err
+		}
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return err
+	}
+	_, err = s.resignAll(ctx, st, scope, epoch, nil, nil)
+	return err
+}
+
+// storeRevoked stores the policy whose revoke the scope records revoked,
+// when it is still approved. The caller holds st.mu.
+func (s *Service) storeRevoked(ctx context.Context, st *scopeState, scope *Scope) error {
+	p, err := s.registry.Policy(ctx, st.name, scope.revokePolicy)
+	if errors.Is(err, ErrPolicyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !p.approved() && !p.indeterminate {
+		return nil
+	}
+	p.revoke()
+	p.indeterminate = false
+	p.revokeEpoch = scope.revokeEpoch
+	p.UpdatedAt = s.clock()
+	return s.registry.UpdatePolicy(ctx, st.name, p)
 }
 
 // tenantKeys returns the key store of a tenant's objects: Config.TenantKeys
@@ -669,6 +722,11 @@ func (s *Service) authorityAttrs(st *scopeState, cn string) (*types.KeyAttribute
 // scope's key store and returns its identity. A blob left by an interrupted
 // earlier attempt at the same generation is overwritten: no index or
 // approval can name it yet.
+//
+// Every authority is an ECDSA key, and every scope's first is of generation
+// 1: so it has been since the first release of this package, and the
+// re-sign check of approvalSigned relies on both. An approval of another
+// key type or of generation 0 fails that check and is not re-signed.
 func (s *Service) createAuthority(st *scopeState, generation uint64) (*Authority, error) {
 	attrs, err := s.authorityAttrs(st, authorityCN(generation))
 	if err != nil {

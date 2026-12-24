@@ -150,8 +150,9 @@ descriptions".
   replaces one without touching approvals or the counter.
 - **API mapping** (`pkg/xkms/tenant_tpm_policies.go`): `tpmPolicyToTransport`
   reports branches with hex values and each branch's `approved`, the policy's
-  `approved` (every branch approved) and the first approval's epoch and
-  generation; `tpmBranchesFromTransport` refuses supplied `pcr_values` or
+  `approved` (every branch approved) and the epoch and generation of the
+  first approved branch, so a policy approved in part reports
+  `approved: false` with a non-zero epoch, and a revoked one epoch 0; `tpmBranchesFromTransport` refuses supplied `pcr_values` or
   `pcr_digest` before the service sees them. The request shape is branches
   only: there is no bank/PCRs shortcut on the wire.
   `transport.TPMPolicyPCRBranch`, `ParseTPMPolicyBranch` and

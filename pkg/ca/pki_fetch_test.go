@@ -71,7 +71,7 @@ func TestCheckFetchURL(t *testing.T) {
 func TestFetchPKIObject_WithinLimit(t *testing.T) {
 	t.Parallel()
 	srv, _ := countingServer(t, http.StatusOK, []byte("0123456789"))
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	allowLoopbackFetch(ca)
 
 	body, err := ca.fetchPKIObject(context.Background(), srv.URL, 10)
@@ -82,7 +82,7 @@ func TestFetchPKIObject_WithinLimit(t *testing.T) {
 func TestFetchPKIObject_OversizedBodyRefused(t *testing.T) {
 	t.Parallel()
 	srv, _ := countingServer(t, http.StatusOK, []byte("0123456789A"))
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	allowLoopbackFetch(ca)
 
 	_, err := ca.fetchPKIObject(context.Background(), srv.URL, 10)
@@ -93,7 +93,7 @@ func TestFetchPKIObject_LoopbackRefusedByDefault(t *testing.T) {
 	t.Parallel()
 	srv, hits := countingServer(t, http.StatusOK, []byte("x"))
 
-	_, err := (&CA{}).fetchPKIObject(context.Background(), srv.URL, 10)
+	_, err := (&CA{unloggedIssuance: true}).fetchPKIObject(context.Background(), srv.URL, 10)
 	assert.ErrorIs(t, err, ErrPKIFetchRefused)
 	assert.Zero(t, hits.Load(), "a refused destination must never receive a request")
 }
@@ -105,23 +105,23 @@ func TestFetchPKIObject_HostnameResolvingToLoopbackRefused(t *testing.T) {
 	require.NoError(t, err)
 	u.Host = "localhost:" + u.Port()
 
-	_, err = (&CA{}).fetchPKIObject(context.Background(), u.String(), 10)
+	_, err = (&CA{unloggedIssuance: true}).fetchPKIObject(context.Background(), u.String(), 10)
 	assert.ErrorIs(t, err, ErrPKIFetchRefused)
 	assert.Zero(t, hits.Load())
 }
 
 func TestFetchPKIObject_MetadataAddressRefused(t *testing.T) {
 	t.Parallel()
-	_, err := (&CA{}).fetchPKIObject(context.Background(), "http://169.254.169.254/latest/meta-data/", 10)
+	_, err := (&CA{unloggedIssuance: true}).fetchPKIObject(context.Background(), "http://169.254.169.254/latest/meta-data/", 10)
 	assert.ErrorIs(t, err, ErrPKIFetchRefused)
 }
 
 func TestFetchPKIObject_NonHTTPSchemeRefused(t *testing.T) {
 	t.Parallel()
-	_, err := (&CA{}).fetchPKIObject(context.Background(), "file:///etc/passwd", 10)
+	_, err := (&CA{unloggedIssuance: true}).fetchPKIObject(context.Background(), "file:///etc/passwd", 10)
 	assert.ErrorIs(t, err, ErrPKIFetchRefused)
 
-	_, err = (&CA{}).fetchPKIObject(context.Background(), "://bad", 10)
+	_, err = (&CA{unloggedIssuance: true}).fetchPKIObject(context.Background(), "://bad", 10)
 	assert.ErrorIs(t, err, ErrPKIFetchRefused)
 }
 
@@ -133,7 +133,7 @@ func TestFetchPKIObject_RedirectLoopRefused(t *testing.T) {
 		http.Redirect(w, r, r.URL.Path, http.StatusFound)
 	}))
 	t.Cleanup(srv.Close)
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	allowLoopbackFetch(ca)
 
 	_, err := ca.fetchPKIObject(context.Background(), srv.URL+"/loop", 10)
@@ -147,7 +147,7 @@ func TestFetchPKIObject_RedirectToNonHTTPSchemeRefused(t *testing.T) {
 		http.Redirect(w, r, "file:///etc/passwd", http.StatusFound)
 	}))
 	t.Cleanup(srv.Close)
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	allowLoopbackFetch(ca)
 
 	_, err := ca.fetchPKIObject(context.Background(), srv.URL, 10)
@@ -157,7 +157,7 @@ func TestFetchPKIObject_RedirectToNonHTTPSchemeRefused(t *testing.T) {
 func TestFetchPKIObject_Non200IsStorageError(t *testing.T) {
 	t.Parallel()
 	srv, _ := countingServer(t, http.StatusNotFound, nil)
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	allowLoopbackFetch(ca)
 
 	_, err := ca.fetchPKIObject(context.Background(), srv.URL, 10)

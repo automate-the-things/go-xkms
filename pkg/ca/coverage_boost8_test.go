@@ -463,7 +463,7 @@ func TestImportAttestationKeyCertificate_Success_B8(t *testing.T) {
 
 func TestRecordRevocation_NilSerial_B8(t *testing.T) {
 	t.Parallel()
-	ca := &CA{revocations: make(map[string]*RevocationInfo)}
+	ca := &CA{unloggedIssuance: true, revocations: make(map[string]*RevocationInfo)}
 	err := ca.recordRevocation(context.Background(), nil, 0, false)
 	assert.ErrorIs(t, err, ErrInvalidCertificate)
 }
@@ -476,8 +476,9 @@ func TestPutRevocationBlob_RevocationStorePath_B8(t *testing.T) {
 	t.Parallel()
 	backend := storage.NewMemory()
 	ca := &CA{
-		revocationStore: backend,
-		revocations:     make(map[string]*RevocationInfo),
+		revocationStore:  backend,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	stored, err := ca.putRevocationBlobIfAbsent(context.Background(), big.NewInt(55555), []byte(`{"serial":"55555"}`))
 	require.NoError(t, err)
@@ -494,7 +495,7 @@ func TestPutRevocationBlob_RevocationStorePath_B8(t *testing.T) {
 
 func TestSignedBlob_NotInitialized_B8(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.SignedBlob(context.Background(), []byte("data"))
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -696,7 +697,7 @@ func TestSignedBlob_Success_B8(t *testing.T) {
 
 func TestCAKeyAttributes_NoIssuingIdentity_B8(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	_, err := ca.CAKeyAttributes("")
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
@@ -707,7 +708,7 @@ func TestCAKeyAttributes_NoIssuingIdentity_B8(t *testing.T) {
 
 func TestCASigner_NoIssuingIdentity_B8(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	_, err := ca.CASigner(context.Background(), "", x509.UnknownPublicKeyAlgorithm)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
@@ -728,7 +729,7 @@ func TestDefaultSignatureAlgorithm_GetSigAlgoError_B8(t *testing.T) {
 			},
 		},
 	}
-	ca := &CA{config: cfg}
+	ca := &CA{unloggedIssuance: true, config: cfg}
 	algo := ca.DefaultSignatureAlgorithm()
 	assert.Equal(t, x509.UnknownSignatureAlgorithm, algo)
 }

@@ -53,13 +53,14 @@ func TestCreateRootCertificate_WithCRLAndOCSP_B12(t *testing.T) {
 	config.Identity[0].IssuingCertificateURLs = []string{"http://certs.example.com/root.crt"}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	require.NotNil(t, ca.rootCert)
@@ -402,26 +403,28 @@ func TestGetOrGenerateCAKey_CachedKey_B12(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 
 	// Calling Init again returns ErrAlreadyInitialized — but we can test
 	// getOrGenerateCAKey directly via a second CA instance sharing the same backend.
 	ca2 := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	// Init on ca2 re-generates or loads the key — exercises the "key exists" path.
 	err := ca2.Init(context.Background())
@@ -443,6 +446,7 @@ func TestGetSigner_KeyStoreMissing_B12(t *testing.T) {
 	// Here we exercise the keyStore.Signer error path by using an uninitialized
 	// CA whose config lacks key entries.
 	ca := &CA{
+		unloggedIssuance: true,
 		config: &MultiIdentityCAConfig{
 			Identity: []Identity{
 				{

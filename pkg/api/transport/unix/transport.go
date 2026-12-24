@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -35,8 +36,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -392,7 +395,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Algorithm:   req.Algorithm,
 		ImportToken: req.ImportToken,
 		KeyType:     req.KeyType,
-		KeySize:     int32(req.KeySize),
+		KeySize:     int32(importKeySize(req)),
 		Curve:       req.Curve,
 		Hash:        req.Hash,
 		Partition:   req.Partition,
@@ -411,6 +414,17 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		KeyID:   resp.KeyId,
 		Message: resp.Message,
 	}, nil
+}
+
+// importKeySize is the key size the protobuf ImportKeyRequest carries. The
+// message has one key_size field; the CLI's --aes-key-size lands in
+// AESKeySize and leaves KeySize at zero, so an AES import sent KeySize alone
+// reached the service as size 0, which no AES backend accepts.
+func importKeySize(req *transport.ImportKeyRequest) int {
+	if req.KeySize == 0 && req.AESKeySize != 0 {
+		return req.AESKeySize
+	}
+	return req.KeySize
 }
 
 // ExportKey exports a key.
@@ -434,6 +448,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		KeyID:              req.KeyID,
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -559,6 +575,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -584,7 +601,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 	expiresAt := ""
 	if resp.ExpiresAt != nil {
-		expiresAt = resp.ExpiresAt.AsTime().String()
+		// RFC 3339 in UTC: the format every transport writes and the CLI parses.
+		expiresAt = resp.ExpiresAt.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	return &transport.GetImportParametersResponse{
@@ -592,6 +610,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		ImportToken:       resp.ImportToken,
 		Algorithm:         resp.Algorithm,
 		ExpiresAt:         expiresAt,
+		KeySpec:           resp.KeySpec,
 	}, nil
 }
 
@@ -656,6 +675,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		Algorithm:         req.Algorithm,
 		ImportToken:       req.ImportToken,
 		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
 	}
 
 	resp, err := t.client.WrapKey(ctx, pbReq)
@@ -666,6 +686,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -676,10 +698,13 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	}
 
 	pbReq := &pb.UnwrapKeyRequest{
-		Backend:     req.Backend,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
+		Backend:           req.Backend,
+		WrappedKey:        req.WrappedKeyMaterial,
+		Algorithm:         req.Algorithm,
+		ImportToken:       req.ImportToken,
+		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
+		Metadata:          req.Metadata,
 	}
 
 	resp, err := t.client.UnwrapKey(ctx, pbReq)
@@ -714,7 +739,9 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 
 	resp, err := t.client.WrapKeyByID(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A wrapping key refused for its size keeps its type, so the
+		// PKCS#11 module reports CKR_WRAPPING_KEY_SIZE_RANGE.
+		return nil, pbconv.RSAKeySizeFromStatus(err)
 	}
 
 	return &transport.WrapKeyByIDResponse{
@@ -770,24 +797,29 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	}
 
 	pbReq := &pb.SignRequest{
-		KeyId:        req.KeyID,
-		Backend:      req.Backend,
-		Data:         req.Data,
-		Hash:         req.Hash,
-		Padding:      req.Padding,
-		SaltLength:   int32(req.SaltLength),
-		DataIsDigest: req.DataIsDigest,
-		KeyStore:     req.KeyStore,
+		KeyId:              req.KeyID,
+		Backend:            req.Backend,
+		Data:               req.Data,
+		Hash:               req.Hash,
+		Padding:            req.Padding,
+		SaltLength:         int32(req.SaltLength),
+		DataIsDigest:       req.DataIsDigest,
+		KeyStore:           req.KeyStore,
+		KeyVersion:         req.KeyVersion,
+		SignatureAlgorithm: req.SignatureAlgorithm,
 	}
 
 	resp, err := t.client.Sign(ctx, pbReq)
 	if err != nil {
-		return nil, err
+		// A version conflict keeps its sentinel across the wire: the
+		// caller retries a rotation and refuses anything else.
+		return nil, pbconv.VersionConflictFromStatus(err)
 	}
 
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -1229,6 +1261,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 			Name:        s.Name,
 			Description: s.Description,
 			HasCert:     s.HasCert,
+			HasKey:      s.HasKey,
 			Subject:     s.Subject,
 			Algorithm:   s.Algorithm,
 			KeySize:     int(s.KeySize),
@@ -1644,6 +1677,11 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 	if t.client == nil {
 		return nil, ErrNotConnected
 	}
+	// The wire carries the reason as int32: a reason it cannot hold is
+	// refused here, never narrowed into another, possibly assigned, reason.
+	if req.Reason < math.MinInt32 || req.Reason > math.MaxInt32 {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.Reason)
+	}
 
 	resp, err := t.client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
 		SerialNumber: req.SerialNumber,
@@ -1673,6 +1711,49 @@ func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLReq
 	return &transport.GenerateCRLResponse{
 		CRLPEM: resp.GetCrlPem(),
 	}, nil
+}
+
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	out := &transport.OfflineSigningRequestsResponse{
+		Requests: make([]transport.OfflineSigningRequest, 0, len(resp.GetRequests())),
+		Awaiting: resp.GetAwaiting(),
+	}
+	if out.Awaiting == nil {
+		out.Awaiting = []string{}
+	}
+	for _, r := range resp.GetRequests() {
+		out.Requests = append(out.Requests, transport.OfflineSigningRequest{CommonName: r.GetCommonName(), CSRPEM: r.GetCsrPem()})
+	}
+	return out, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed, gated
+// on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	resp, err := t.client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
+	if err != nil {
+		return nil, err
+	}
+	awaiting := resp.GetAwaiting()
+	if awaiting == nil {
+		awaiting = []string{}
+	}
+	return &transport.ImportIssuedCAResponse{CommonName: resp.GetCommonName(), Awaiting: awaiting}, nil
 }
 
 // IsRevoked checks if a certificate is revoked by serial number.
@@ -2595,9 +2676,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)
@@ -2659,6 +2743,119 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 		TenantId: tenantID,
 	})
 	return err
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (KeystoreService.PairDevice over the socket), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	version, err := req.ProtocolVersionInt32()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.client.PairDevice(ctx, &pb.PairDeviceRequest{
+		Id:                         req.ID,
+		Name:                       req.Name,
+		IdentityKey:                req.IdentityKey,
+		AttestationProtocolVersion: version,
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "pair device failed", Err: err}
+	}
+	return &transport.PairDeviceResponse{ID: resp.GetId()}, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (KeystoreService.RevokeDevice over the socket), gated on device:revoke.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.RevokeDevice(ctx, &pb.RevokeDeviceRequest{Id: deviceID}); err != nil {
+		return &errs.Wrapped{Msg: "revoke device failed", Err: err}
+	}
+	return nil
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (KeystoreService.ShareDevice over the
+// socket), gated on device:share.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.ShareDevice(ctx, &pb.ShareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+		return &errs.Wrapped{Msg: "share device failed", Err: err}
+	}
+	return nil
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (KeystoreService.UnshareDevice over the
+// socket), gated on device:share.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if t.client == nil {
+		return ErrNotConnected
+	}
+	if _, err := t.client.UnshareDevice(ctx, &pb.UnshareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+		return &errs.Wrapped{Msg: "unshare device failed", Err: err}
+	}
+	return nil
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (KeystoreService.SyncDevices over the socket), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+	resp, err := t.client.SyncDevices(ctx, &pb.SyncDevicesRequest{})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "sync devices failed", Err: err}
+	}
+	out := &transport.SyncDevicesResponse{Devices: make([]transport.DeviceRecord, 0, len(resp.GetDevices()))}
+	for _, record := range resp.GetDevices() {
+		if record == nil {
+			continue
+		}
+		out.Devices = append(out.Devices, deviceRecordFromPB(record))
+	}
+	return out, nil
+}
+
+// deviceRecordFromPB is a gRPC device record on the transport wire shape;
+// RevokedAt stays nil while the record carries no revocation time.
+func deviceRecordFromPB(record *pb.DeviceRecord) transport.DeviceRecord {
+	device := transport.DeviceRecord{
+		ID:                         record.GetId(),
+		Name:                       record.GetName(),
+		IdentityKey:                record.GetIdentityKey(),
+		AttestationProtocolVersion: int(record.GetAttestationProtocolVersion()),
+		PairedBy:                   record.GetPairedBy(),
+	}
+	if record.GetPairedAt() != nil {
+		device.PairedAt = record.GetPairedAt().AsTime()
+	}
+	if record.GetRevokedAt() != nil {
+		revokedAt := record.GetRevokedAt().AsTime()
+		device.RevokedAt = &revokedAt
+	}
+	for _, share := range record.GetShares() {
+		if share == nil {
+			continue
+		}
+		entry := transport.DeviceShare{Subject: share.GetSubject(), SharedBy: share.GetSharedBy()}
+		if share.GetSharedAt() != nil {
+			entry.SharedAt = share.GetSharedAt().AsTime()
+		}
+		device.Shares = append(device.Shares, entry)
+	}
+	return device
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
@@ -2902,10 +3099,12 @@ func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsRespon
 		return nil, err
 	}
 
-	return &transport.AlgorithmsResponse{
+	out := &transport.AlgorithmsResponse{
 		Signing:          pbAlgorithmInfosToTransport(resp.GetSigning()),
 		KeyEncapsulation: pbAlgorithmInfosToTransport(resp.GetKeyEncapsulation()),
-	}, nil
+	}
+	pbconv.AlgorithmListsFromProto(resp, out)
+	return out, nil
 }
 
 // pbAlgorithmInfosToTransport converts proto algorithm entries to their

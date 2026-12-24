@@ -217,13 +217,14 @@ func createTestInfrastructure(t *testing.T) (ca.TCGCA, acmestorage.Factory, func
 	multiConfig.Identity[1].Keys = multiKeys
 
 	_, intermediate, err := ca.NewCA(context.Background(), &ca.Params{
-		Identity:        multiConfig.Identity,
-		Config:          &ca.CAConfig{DefaultCertValidityDays: multiConfig.GetDefaultValidityDays()},
-		KeyStore:        keyStore,
-		BackendForStore: singleBackendFactory(keyStore),
-		RevocationStore: xkmsstorage.NewMemory(),
-		CertStore:       certStore,
-		ObjectStore:     qrdbstorage.NewMemoryStorage(),
+		Identity:         multiConfig.Identity,
+		Config:           &ca.CAConfig{DefaultCertValidityDays: multiConfig.GetDefaultValidityDays()},
+		KeyStore:         keyStore,
+		BackendForStore:  singleBackendFactory(keyStore),
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
+		ObjectStore:      qrdbstorage.NewMemoryStorage(),
 	})
 	require.NoError(t, err)
 	testCA, ok := intermediate.(ca.TCGCA)
@@ -293,12 +294,13 @@ func createRootOnlyTestCA(t *testing.T) ca.TCGCA {
 	rootConfig.Identity[0].Subject.Organization = "Test Org"
 
 	root, _, err := ca.NewCA(context.Background(), &ca.Params{
-		Identity:        rootConfig.Identity,
-		Config:          &ca.CAConfig{DefaultCertValidityDays: rootConfig.GetDefaultValidityDays()},
-		KeyStore:        keyStore,
-		BackendForStore: singleBackendFactory(keyStore),
-		RevocationStore: xkmsstorage.NewMemory(),
-		CertStore:       certStore,
+		Identity:         rootConfig.Identity,
+		Config:           &ca.CAConfig{DefaultCertValidityDays: rootConfig.GetDefaultValidityDays()},
+		KeyStore:         keyStore,
+		BackendForStore:  singleBackendFactory(keyStore),
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
 	})
 	require.NoError(t, err)
 

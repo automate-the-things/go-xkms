@@ -19,6 +19,17 @@
 # pairs a `//go:build !foo` stub with a `//go:build foo` body.
 set -eu
 
+# go-xkms (#3071): the Kubernetes plugins import k8s.io only in files with
+# the `kubernetes` tag, so the default build (xkmsd, xkmsctl) links no
+# k8s.io package. Checked before the tag set, which may be empty.
+k8s=$(go list -deps ./... | grep '^k8s\.io/' || true)
+if [ -n "$k8s" ]; then
+	echo "::error::the default build links k8s.io packages; import them only from files with the kubernetes build tag:"
+	printf '%s\n' "$k8s"
+	exit 1
+fi
+echo "OK: the default build links no k8s.io package"
+
 [ -n "${GO_BUILD_TAGS:-}" ] || { echo "GO_BUILD_TAGS is empty: nothing to assert"; exit 0; }
 
 # shellcheck disable=SC2016 # a Go template, not a shell expansion

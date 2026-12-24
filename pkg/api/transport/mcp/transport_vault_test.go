@@ -22,6 +22,7 @@ import (
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -44,6 +45,7 @@ func newVaultTransport(t *testing.T) *Transport {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: backend, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))
@@ -56,7 +58,7 @@ func newVaultTransport(t *testing.T) *Transport {
 		Authenticator: auth.NewNoOpAuthenticator(),
 	})
 	require.NoError(t, err)
-	return connectInProcessToModule(t, srv)
+	return connectInProcessToModule(t, srv, nil)
 }
 
 // vaultUser returns a context carrying subject's identity in the fixture's

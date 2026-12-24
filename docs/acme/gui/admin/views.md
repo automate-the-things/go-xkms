@@ -41,8 +41,9 @@ intermediate CAs (`POST /api/v1/tenants/{id}/intermediate-cas`).
 
 ## Tenants
 
-`Tenants.svelte` lists tenants (`GET /api/v1/tenants`) and creates them with
-an ID and a name (`POST /api/v1/tenants`).
+`Tenants.svelte` lists tenants (`GET /api/v1/tenants`), filtered on the
+go-qrdb status (`active`, `suspended`, `disabled`) when one is selected, and
+creates them with an ID and a name (`POST /api/v1/tenants`).
 
 ## Tenant Detail
 

@@ -25,6 +25,16 @@
 // golang-jwt/jwt for JWT: security-critical crypto should rely on established,
 // well-tested libraries that have undergone extensive review.
 //
+// One exception: ECDH-ES and ECDH-ES+A128KW/A192KW/A256KW with A128GCM,
+// A192GCM or A256GCM content encryption (ecdhes.go). go-jose seals AES-GCM
+// with a nonce it draws itself, which GODEBUG=fips140=only refuses, so this
+// package builds those tokens itself: it parses and writes the protected
+// header, runs the ECDH key agreement (crypto/ecdh) and seals and opens the
+// content with crypto/cipher.NewGCMWithRandomNonce. It still delegates the
+// Concat KDF, AES Key Wrap and JWK encoding of the ephemeral key to go-jose.
+// The tokens are the same as the ones go-jose writes and reads. Every other
+// alg/enc combination goes through go-jose.
+//
 // Supported Key Management Algorithms (alg):
 //   - RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
 //   - ECDH-ES (Elliptic Curve Diffie-Hellman Ephemeral Static)
@@ -231,6 +241,10 @@ func (e *Encrypter) Encrypt(plaintext []byte) (string, error) {
 		return "", &errs.Message{Msg: "plaintext cannot be nil"}
 	}
 
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, nil, plaintext)
+	}
+
 	// Encrypt using go-jose
 	jwe, err := e.encrypter.Encrypt(plaintext)
 	if err != nil {
@@ -268,6 +282,19 @@ func (e *Encrypter) EncryptWithHeader(plaintext []byte, header map[string]interf
 	}
 	if len(header) == 0 {
 		return e.Encrypt(plaintext)
+	}
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		// Same header handling as the go-jose path: kid only as a string,
+		// every other member as given. A "zip" member is kept and the
+		// plaintext sealed as given: the caller has compressed it.
+		extra := make(map[string]interface{}, len(header))
+		for k, v := range header {
+			if _, isString := v.(string); k == "kid" && !isString {
+				continue
+			}
+			extra[k] = v
+		}
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, extra, plaintext)
 	}
 
 	// Build extra headers map
@@ -369,7 +396,20 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 		return nil, &errs.Message{Msg: "private key cannot be nil"}
 	}
 
-	// Parse the compact JWE with all supported algorithms
+	if _, members, ok := protectedMembers(jweString); ok {
+		// Header member names are case-sensitive (RFC 7515 §4); go-jose
+		// would also take differently cased alg and enc members.
+		if _, hasAlg := stringMember(members, "alg"); !hasAlg {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no alg member"}
+		}
+		if _, hasEnc := stringMember(members, "enc"); !hasEnc {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no enc member"}
+		}
+	}
+
+	// Parse the compact JWE with all supported algorithms. Parsing validates
+	// the registered protected header members (kid, nonce, jwk, x5c) on
+	// every path, the ECDH-ES AES-GCM one below too.
 	jwe, err := jose.ParseEncryptedCompact(jweString, []jose.KeyAlgorithm{
 		jose.RSA_OAEP,
 		jose.RSA_OAEP_256,
@@ -394,6 +434,19 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 	})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse JWE", Err: err}
+	}
+
+	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
+	if parts, members, ok := protectedMembers(jweString); ok {
+		if header, isECDHES := ecdhesGCMHeader(members); isECDHES {
+			key := privateKey
+			if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
+				key = wrapper.GetPrivateKey()
+			}
+			if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
+				return decryptECDHES(parts, header, priv)
+			}
+		}
 	}
 
 	// Handle ECDSA wrapper (unwrap for go-jose)

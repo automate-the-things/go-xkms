@@ -62,6 +62,7 @@ func TestAppraiseHost_LaunchRegisterTheLogNeverRecordsIsAbsent(t *testing.T) {
 	for i := range elsewhere {
 		elsewhere[i].PCR = 23
 	}
+	elsewhere = chainedLog(t, elsewhere)
 	// The baseline admits the reset register, so only the launch-log
 	// check judges the missing evidence.
 	reset := make([]byte, sha256.Size)
@@ -71,10 +72,43 @@ func TestAppraiseHost_LaunchRegisterTheLogNeverRecordsIsAbsent(t *testing.T) {
 	ev.LaunchPCRs = []uint32{16}
 	ev.LaunchLog = elsewhere
 
-	if failure := appraiseLaunchLog(ev); failure == nil || failure.Outcome != string(AppraisalAbsent) || len(failure.PCRs) != 0 {
+	if failure := appraiseLaunchLog(ev, []int{16}); failure == nil || failure.Outcome != string(AppraisalAbsent) || len(failure.PCRs) != 0 {
 		t.Fatalf("appraiseLaunchLog = %+v, want absent evidence on PCR 16 without a divergence", failure)
 	}
 	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// A log whose entries were moved to another register without re-chaining
+// is forged, even though no entry records the launch register: the chain is
+// judged whatever the register coverage.
+func TestAppraiseHost_UnchainedLogWithoutCoverageIsForged(t *testing.T) {
+	w := newHostWorld(t)
+	log, _, _ := twoIdenticalLaunches(t)
+	moved := make([]MeasurementLogEntry, len(log))
+	copy(moved, log)
+	for i := range moved {
+		moved[i].PCR = 23
+	}
+	if VerifyMeasurementLog(moved) == nil {
+		t.Fatal("fixture: moving entries without re-chaining must break the chain")
+	}
+	reset := make([]byte, sha256.Size)
+	w.putReferenceValues(t, "at-reset", map[uint32][]byte{16: reset})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: reset}, "at-reset")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = moved
+
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if host.Verified || !host.CryptographicFailure {
+		t.Fatalf("verified=%v cryptographic=%v, want a forged log: %+v", host.Verified, host.CryptographicFailure, host.Failures)
+	}
+	if f := failureOf(host, AppraisalCheckLaunchLog); f == nil || f.Outcome != string(AppraisalForged) {
+		t.Fatalf("launch-log failure %+v, want forged", f)
+	}
 }
 
 // assertHostLaunchLogAbsent appraises ev and requires a launch-log absence:
@@ -169,6 +203,7 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	WithLaunchRegisters(16)(w.app)
 	issuer := &fakeResultIssuer{}
 	WithResultIssuer(issuer)(w.app)
 	spanning := append([]MeasurementLogEntry(nil), log...)
@@ -190,6 +225,47 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
 	if got.Outcome != AppraisalPass || got.Reason != want {
 		t.Fatalf("signed launch-log check %+v, want pass with reason %q", got, want)
+	}
+}
+
+// A host quote covering PCRs 16 and 17 with only PCR 16 selected for
+// replay: the signed basis names PCR 17 as quoted but not replayed, never
+// as unquoted.
+func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	spanning := append([]MeasurementLogEntry(nil), log...)
+	for _, e := range log[:2] {
+		e.PCR = 17
+		spanning = append(spanning, e)
+	}
+	spanning = chainedLog(t, spanning)
+	w.putReferenceValues(t, "launch-pair-17", map[uint32][]byte{16: launched, 17: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative, 17: launched}, "launch-pair-17")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = spanning
+
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if !host.Verified {
+		t.Fatalf("appraisal did not verify: %+v", host.Failures)
+	}
+	want := "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17"
+	if got := launchLogScope(ev, []int{16, 17}); got != want {
+		t.Fatalf("launch-log basis %q, want %q", got, want)
+	}
+	// Only a register outside the verified selection is unquoted.
+	want = "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
+	if got := launchLogScope(ev, []int{16}); got != want {
+		t.Fatalf("launch-log basis %q, want %q", got, want)
+	}
+	// A partial replay proves no launches: PCR 17 is logged and quoted but
+	// not replayed, so the result states none.
+	if host.LaunchEntries != nil || host.PolicyExceptions != nil {
+		t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
 	}
 }
 

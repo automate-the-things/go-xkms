@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
@@ -359,6 +360,7 @@ func setupImportOnlyService(t *testing.T) (*XKMSService, *importOnlyKeyProvider)
 	ks := newProviderBackedKeyStore(provider, types.StoreAWSKMS)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"import-only": ks},
 		DefaultBackend: "import-only",
 	}))
@@ -377,6 +379,7 @@ func setupExportOnlyService(t *testing.T) *XKMSService {
 	ks := newProviderBackedKeyStore(newExportOnlyKeyProvider(), types.StoreSoftware)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"export-only": ks},
 		DefaultBackend: "export-only",
 	}))

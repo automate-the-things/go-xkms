@@ -16,6 +16,7 @@ services:
       dockerfile: test/integration/acmeadmin/Dockerfile.xkmsd
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-acmeadmin:${XKMS_IMAGE_TAG:-latest}
     volumes:
       - xkmsd-data:/data
@@ -56,6 +57,7 @@ services:
       dockerfile: test/integration/acmeadmin/Dockerfile.test
       secrets:
         - gomodauth
+        - apt_proxy
     depends_on:
       xkmsd:
         condition: service_healthy
@@ -101,5 +103,9 @@ networks:
     driver: bridge
 
 secrets:
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env

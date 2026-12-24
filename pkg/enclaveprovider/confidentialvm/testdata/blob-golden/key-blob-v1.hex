@@ -1,0 +1,9 @@
+# Golden confidential-VM enclave key blob (version 1) of docs/SPEC.md row
+# public-surface-stability: goldenBlobKey sealed by sealBlob for testRequest
+# under goldenDerivedKey, as hex, 32 bytes a line. Guarded by
+# pkg/enclaveprovider/confidentialvm/blob_golden_test.go. Regenerate with
+# -update-cvm-blob-golden; from the release-candidate freeze new code must
+# still read this blob.
+0100000000000000002900000000000000010000000300000004030000000007
+085b7ac805cd2c7be17a9edce4e87690e23917896a6774fe28cbee2cb5ee4c23
+633e5a532879bce23642964b7a1d70682469bf1a75bb00d5eab4a74f26

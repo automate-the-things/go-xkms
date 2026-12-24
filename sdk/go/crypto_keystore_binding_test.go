@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -97,7 +98,7 @@ func (b relabelledBackend) KeyProvider() types.KeyProvider {
 // signed in software by a signer admitted as a KMS.
 func TestXKMSSigner_RetainedSignerRefusesAReplacedStore(t *testing.T) {
 	defer Reset()
-	client, err := NewEmbeddedClient(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm"})
+	client, err := NewEmbeddedClient(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm", KeyUseAudit: audittest.Discard{}})
 	if err != nil {
 		t.Fatalf("NewEmbeddedClient() error: %v", err)
 	}

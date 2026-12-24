@@ -25,13 +25,15 @@ import (
 
 // reservedPrefixes are the CN prefixes of the objects the service itself
 // keeps in a scope's key store: storage keys, policy authorities, sealed
-// scope secrets and vTPM state keys. They are infrastructure, never a
-// caller's key.
-var reservedPrefixes = []string{storageKeyCN, authorityCNPrefix, secretsCNPrefix, stateKeyCNPrefix}
+// scope secrets, and the vTPM state keys of tenants and of named instances.
+// They are infrastructure, never a caller's key.
+var reservedPrefixes = []string{storageKeyCN, authorityCNPrefix, secretsCNPrefix, stateKeyCNPrefix, instanceStateKeyCNPrefix}
 
 // IsReservedObject reports whether cn names an object the service keeps for
 // itself in a scope's key store. A key listing must not offer such an object
-// to a caller, who could otherwise delete a scope's authority or secrets.
+// to a caller, and the key and sealing entry points must refuse its name, or
+// a caller could delete, overwrite or unseal a scope's authority, secrets or
+// a vTPM's state key.
 func IsReservedObject(cn string) bool {
 	for _, prefix := range reservedPrefixes {
 		if strings.HasPrefix(cn, prefix) {

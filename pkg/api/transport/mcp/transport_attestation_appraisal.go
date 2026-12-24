@@ -29,18 +29,6 @@ import (
 
 var _ transport.AttestationAppraisalService = (*Transport)(nil)
 
-// appraisalCall sends one appraisal request and decodes the result into a R.
-func appraisalCall[R any](t *Transport, ctx context.Context, method string, params any) (*R, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp R
-	if err := t.rpcCall(ctx, method, params, &resp); err != nil {
-		return nil, evidenceRefusal(err)
-	}
-	return &resp, nil
-}
-
 // evidenceRefusal restores a device evidence refusal: the server prefixes
 // the tool error of a refusal with appraisal.EvidenceRefusedCode, and the
 // returned error then matches appraisal.ErrEvidenceRefused. Any other error
@@ -53,57 +41,51 @@ func evidenceRefusal(err error) error {
 	return err
 }
 
-// appraisalDelete sends one appraisal delete request.
-func (t *Transport) appraisalDelete(ctx context.Context, method string, params any) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, method, params, nil)
-}
-
 // PutAttestationEndorsement stores a trust anchor.
 func (t *Transport) PutAttestationEndorsement(ctx context.Context, req *transport.PutAttestationEndorsementRequest) (*transport.AttestationEndorsement, error) {
-	return appraisalCall[transport.AttestationEndorsement](t, ctx, "attestation.endorsement.put", req)
+	return t.keystore().PutAttestationEndorsement(ctx, req)
 }
 
 // ListAttestationEndorsements lists the trust anchors, optionally by kind.
 func (t *Transport) ListAttestationEndorsements(ctx context.Context, req *transport.ListAttestationEndorsementsRequest) (*transport.ListAttestationEndorsementsResponse, error) {
-	return appraisalCall[transport.ListAttestationEndorsementsResponse](t, ctx, "attestation.endorsement.list", req)
+	return t.keystore().ListAttestationEndorsements(ctx, req)
 }
 
 // DeleteAttestationEndorsement removes a trust anchor.
 func (t *Transport) DeleteAttestationEndorsement(ctx context.Context, req *transport.DeleteAttestationEndorsementRequest) error {
-	return t.appraisalDelete(ctx, "attestation.endorsement.delete", req)
+	return t.keystore().DeleteAttestationEndorsement(ctx, req)
 }
 
 // PutAttestationReferenceValues verifies a signed CoRIM and stores its
 // reference values.
 func (t *Transport) PutAttestationReferenceValues(ctx context.Context, req *transport.PutAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
-	return appraisalCall[transport.AttestationReferenceValues](t, ctx, "attestation.reference_values.put", req)
+	return t.keystore().PutAttestationReferenceValues(ctx, req)
 }
 
 // GetAttestationReferenceValues returns stored reference values.
 func (t *Transport) GetAttestationReferenceValues(ctx context.Context, req *transport.GetAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
-	return appraisalCall[transport.AttestationReferenceValues](t, ctx, "attestation.reference_values.get", req)
+	return t.keystore().GetAttestationReferenceValues(ctx, req)
 }
 
 // ListAttestationReferenceValues lists the stored reference values.
 func (t *Transport) ListAttestationReferenceValues(ctx context.Context) (*transport.ListAttestationReferenceValuesResponse, error) {
-	return appraisalCall[transport.ListAttestationReferenceValuesResponse](t, ctx, "attestation.reference_values.list", struct{}{})
+	return t.keystore().ListAttestationReferenceValues(ctx)
 }
 
 // DeleteAttestationReferenceValues removes stored reference values.
 func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *transport.DeleteAttestationReferenceValuesRequest) error {
-	return t.appraisalDelete(ctx, "attestation.reference_values.delete", req)
+	return t.keystore().DeleteAttestationReferenceValues(ctx, req)
 }
 
 // AppraiseAttestationQuote appraises a TPM quote and returns the attestation
 // result.
 func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
-	// A nil request would marshal to JSON null, which the server could
-	// otherwise read as an empty evidence object.
 	if req == nil {
 		return nil, appraisal.ErrNilRequest
 	}
-	return appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise", req)
+	res, err := t.keystore().AppraiseAttestationQuote(ctx, req)
+	if err != nil {
+		return nil, evidenceRefusal(err)
+	}
+	return res, nil
 }

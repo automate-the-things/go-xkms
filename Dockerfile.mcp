@@ -8,7 +8,10 @@ FROM golang:1.27.5-bookworm AS builder
 ENV GOTOOLCHAIN=auto
 
 # Install build dependencies
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     git \
     ca-certificates \
     tzdata \
@@ -24,7 +27,10 @@ RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-re
 # The xkms binary itself needs no SoftHSM to build: PKCS#11 modules are
 # dlopen()ed at run time.
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     autoconf automake libtool libssl-dev && \
     rm -rf /var/lib/apt/lists/* && \
     DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
@@ -77,8 +83,11 @@ LABEL org.opencontainers.image.description="MCP-only xkms server"
 LABEL org.opencontainers.image.vendor="go-xkms"
 
 # Install runtime dependencies
-RUN timeout 300 apt-get update && timeout 300 apt-get upgrade -y && \
-    timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx upgrade -y && \
+    aptx install -y --no-install-recommends \
     ca-certificates \
     tzdata \
     libssl3 \

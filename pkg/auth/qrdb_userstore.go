@@ -15,6 +15,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -89,6 +90,37 @@ func NewQRDBServiceUserStore(users CertUserResolver) *QRDBUserStore {
 			AuthMethods: u.AuthMethods,
 		}, nil
 	}}
+}
+
+// ErrNodeUserServiceNotServing is returned by a certificate lookup of a
+// NewNodeServiceUserStore store made while the node publishes no user
+// service: before it has completed boot, or after a refusal.
+var ErrNodeUserServiceNotServing = errors.New("auth: the qrdb node's user service is not serving")
+
+// NewNodeServiceUserStore is the certificate user store of a node's own user
+// service, the one xkmsd's composition (pkg/server) and a module host's
+// (pkg/api/rest HostConfig.CertUserService) both use. service is read at
+// each lookup, because the node publishes its user service only once it has
+// completed boot; a lookup while it returns nil fails with
+// ErrNodeUserServiceNotServing. A nil service gives a nil store.
+func NewNodeServiceUserStore(service func() CertUserResolver) *QRDBUserStore {
+	if service == nil {
+		return nil
+	}
+	return NewQRDBServiceUserStore(nodeCertUsers(service))
+}
+
+// nodeCertUsers resolves a certificate through the user service its
+// function returns at the lookup.
+type nodeCertUsers func() CertUserResolver
+
+// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
+func (f nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
+	users := f()
+	if users == nil {
+		return nil, ErrNodeUserServiceNotServing
+	}
+	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
 // GetByCertFingerprint resolves the qrdb user bound to the given SPKI

@@ -11,8 +11,6 @@ services:
     build:
       context: ../../..
       dockerfile: Dockerfile
-      args:
-        - VERSION=${VERSION:-0.0.1-alpha}
       secrets:
         - gomodauth
         - apt_proxy
@@ -112,6 +110,7 @@ services:
       dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       xkms-server:

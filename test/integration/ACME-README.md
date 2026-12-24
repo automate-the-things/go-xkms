@@ -125,8 +125,6 @@ Handles:
 
 ## Test Coverage
 
-See [COVERAGE.md](./COVERAGE.md) for detailed coverage matrix.
-
 **Summary:**
 - **66/66 CA interface methods tested (100%)**
 - **150+ individual test cases**
@@ -311,4 +309,3 @@ For issues or questions:
 1. Check test logs in `/var/log/tests/integration.log`
 2. Review Docker container logs
 3. Run with `-v` flag for verbose output
-4. Check [COVERAGE.md](./COVERAGE.md) for test details

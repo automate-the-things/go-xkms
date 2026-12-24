@@ -41,8 +41,145 @@ const (
 // cacheArg finds a build argument that would carry a cache into the history.
 var cacheArg = regexp.MustCompile(`(?m)^ARG (APT_PROXY|APK_MIRROR)\b`)
 
-// aptBuilt are the apt-based Dockerfiles the pool jobs build.
-var aptBuilt = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido"}
+// aptBuiltFloor are the apt-based Dockerfiles the pool jobs build. The suite
+// image is one of the images the integration-images job builds for the queue
+// shards: without the LAN cache and its upstream fallback its apt fetches
+// failed queue runs whenever upstream stalled (#2577). aptDockerfiles must
+// find each of them.
+var aptBuiltFloor = []string{"build/docker/devcontainer/Dockerfile", "Dockerfile", "build/docker/devcontainer/Dockerfile.softfido", "test/integration/Dockerfile.suite"}
+
+// dockerfileRE names a Dockerfile: Dockerfile, Dockerfile.<name>.
+var dockerfileRE = regexp.MustCompile(`^Dockerfile(\.[A-Za-z0-9_-]+)*$`)
+
+// aptDockerfiles are every Dockerfile in the tree with a RUN that calls apt:
+// each takes the pool's apt cache, not only the ones the pool jobs build
+// (go-xkms#2659: Infra measured the other image builds going to the WAN).
+// Fixtures under testdata are not images and are skipped.
+func aptDockerfiles(t *testing.T) []string {
+	t.Helper()
+	files := dockerfilesRunning(t, aptCall)
+	for _, f := range aptBuiltFloor {
+		if !slices.Contains(files, f) {
+			t.Fatalf("the walk did not find %s among the apt Dockerfiles %v: the parse found too little", f, files)
+		}
+	}
+	if len(files) < 20 {
+		t.Fatalf("found %d apt Dockerfiles; want every one in the tree (at least 20): the walk found too little", len(files))
+	}
+	return files
+}
+
+// The npm cache reaches a build the same way (go-xkms#2659): the
+// npm_registry build secret, from the runner's NPM_CONFIG_REGISTRY, which
+// the RUN mounts as NPM_CONFIG_REGISTRY, where npm itself reads it. It is
+// never a build argument (ruling 888).
+const (
+	npmSecret   = "--mount=type=secret,id=npm_registry,env=NPM_CONFIG_REGISTRY"
+	npmMakeFlag = "--secret id=npm_registry,env=NPM_CONFIG_REGISTRY"
+)
+
+var (
+	// npmUse finds a RUN that installs from or fetches off the npm registry.
+	npmUse = regexp.MustCompile(`\bnpm\s+(ci|install)\b|registry\.npmjs\.org`)
+	npmArg = regexp.MustCompile(`(?m)^ARG NPM_CONFIG_REGISTRY\b`)
+)
+
+// npmBuiltFloor are the npm-using Dockerfiles npmDockerfiles must find.
+var npmBuiltFloor = []string{"build/docker/devcontainer/Dockerfile"}
+
+func npmDockerfiles(t *testing.T) []string {
+	t.Helper()
+	files := dockerfilesRunning(t, npmUse)
+	for _, f := range npmBuiltFloor {
+		if !slices.Contains(files, f) {
+			t.Fatalf("the walk did not find %s among the npm Dockerfiles %v: the parse found too little", f, files)
+		}
+	}
+	return files
+}
+
+func npmCacheProblems(name, df string) []string {
+	var problems []string
+	if m := npmArg.FindString(df); m != "" {
+		problems = append(problems, name+" declares "+m+": a build argument's value is recorded in the image history (ruling 888)")
+	}
+	for _, run := range cacheRun.FindAllString(df, -1) {
+		if !npmUse.MatchString(run) {
+			continue
+		}
+		head := strings.SplitN(run, "\n", 2)[0]
+		if !strings.Contains(run, npmSecret) {
+			problems = append(problems, name+": an npm RUN ("+head+") without "+npmSecret+": it would not take the pool's npm cache")
+		}
+		if strings.Contains(run, "registry.npmjs.org") && !strings.Contains(run, "${NPM_CONFIG_REGISTRY") {
+			problems = append(problems, name+": an npm RUN ("+head+") fetches from registry.npmjs.org without trying ${NPM_CONFIG_REGISTRY} first")
+		}
+	}
+	return problems
+}
+
+func TestNpmFetchesTakeTheCache(t *testing.T) {
+	for _, f := range npmDockerfiles(t) {
+		for _, p := range npmCacheProblems(f, readCacheFile(t, f)) {
+			t.Error(p)
+		}
+	}
+	good := "FROM x\nRUN " + npmSecret + " \\\n    curl -o n.tgz \"${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org}/npm/-/n.tgz\" && npm install -g ./n.tgz\n"
+	if p := npmCacheProblems("f", good); len(p) != 0 {
+		t.Fatalf("a correct npm stage fails: %v", p)
+	}
+	for name, bad := range map[string]string{
+		"npm ci without the secret":           "FROM x\nRUN npm ci\n",
+		"a registry fetch with no cache":      "FROM x\nRUN " + npmSecret + " curl -o n.tgz https://registry.npmjs.org/npm/-/n.tgz\n",
+		"the registry as a build arg":         "FROM x\nARG NPM_CONFIG_REGISTRY=\nRUN " + npmSecret + " npm ci\n",
+		"a fetch with neither secret nor env": "FROM x\nRUN curl -o n.tgz https://registry.npmjs.org/npm/-/n.tgz\n",
+	} {
+		if len(npmCacheProblems("f", bad)) == 0 {
+			t.Errorf("%s passed", name)
+		}
+	}
+}
+
+// dockerfilesRunning are the Dockerfiles of the tree with a RUN that use
+// matches.
+func dockerfilesRunning(t *testing.T, use *regexp.Regexp) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(cachesRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", "vendor", "testdata":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !dockerfileRE.MatchString(d.Name()) {
+			return nil
+		}
+		b, err := os.ReadFile(path) // #nosec G304,G122 -- a file of the repository's own tree
+		if err != nil {
+			return err
+		}
+		for _, run := range cacheRun.FindAllString(string(b), -1) {
+			if use.MatchString(run) {
+				rel, err := filepath.Rel(cachesRoot, path)
+				if err != nil {
+					return err
+				}
+				files = append(files, filepath.ToSlash(rel))
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the repository: %v", err)
+	}
+	return files
+}
 
 // apkBuilt are the apk-based ones, each with the build context that carries
 // scripts/ (its compose services name it).
@@ -128,7 +265,7 @@ func readCacheFile(t *testing.T, rel string) string {
 }
 
 func TestPoolBuiltImagesTakeTheLANCaches(t *testing.T) {
-	for _, f := range aptBuilt {
+	for _, f := range aptDockerfiles(t) {
 		df := readCacheFile(t, f)
 		if !aptCall.MatchString(df) {
 			t.Errorf("%s runs no apt-get: the parse found nothing to check", f)
@@ -194,6 +331,7 @@ func TestPoolBuiltImagesComposeArgs(t *testing.T) {
 		Secrets            []string          `yaml:"secrets"`
 		AdditionalContexts map[string]string `yaml:"additional_contexts"`
 	}
+	apt := aptDockerfiles(t)
 	var checked int
 	for _, f := range composeFiles(t) {
 		var doc struct {
@@ -235,7 +373,7 @@ func TestPoolBuiltImagesComposeArgs(t *testing.T) {
 					}
 				}
 			default:
-				for _, a := range aptBuilt {
+				for _, a := range apt {
 					if path == a {
 						secret = "apt_proxy"
 					}
@@ -291,7 +429,7 @@ var (
 // image passes aptMakeFlag. A build without -f builds the root Dockerfile; a
 // comment that names a build is not one.
 // It returns the problems and the number of such builds it checked.
-func makefileCacheProblems(mk string) ([]string, int) {
+func makefileCacheProblems(mk string, apt, npm []string) ([]string, int) {
 	dir := ""
 	if m := makeDir.FindStringSubmatch(mk); m != nil {
 		dir = m[1]
@@ -307,7 +445,7 @@ func makefileCacheProblems(mk string) ([]string, int) {
 		if m := makeFile.FindStringSubmatch(line); m != nil {
 			df = strings.ReplaceAll(m[1], "$(DEVCONTAINER_DIR)", dir)
 		}
-		for _, a := range aptBuilt {
+		for _, a := range apt {
 			if df != a {
 				continue
 			}
@@ -319,6 +457,9 @@ func makefileCacheProblems(mk string) ([]string, int) {
 				problems = append(problems, fmt.Sprintf("Makefile logical line %d passes APT_PROXY as a build argument: its value is recorded in the image history (ruling 888)", i+1))
 			}
 		}
+		if slices.Contains(npm, df) && !strings.Contains(line, npmMakeFlag) {
+			problems = append(problems, fmt.Sprintf("Makefile logical line %d builds %s without %s", i+1, df, npmMakeFlag))
+		}
 	}
 	return problems, checked
 }
@@ -328,7 +469,7 @@ func makefileCacheProblems(mk string) ([]string, int) {
 // `make docker-test` runs, builds the root Dockerfile directly, outside
 // DEVCONTAINER_BUILD.
 func TestPoolBuiltImagesMakefileArgs(t *testing.T) {
-	problems, checked := makefileCacheProblems(readCacheFile(t, "Makefile"))
+	problems, checked := makefileCacheProblems(readCacheFile(t, "Makefile"), aptDockerfiles(t), npmDockerfiles(t))
 	for _, p := range problems {
 		t.Error(p)
 	}
@@ -370,16 +511,17 @@ func TestCacheChecksCatchARegression(t *testing.T) {
 		}
 	}
 	goodMk := "DEVCONTAINER_DIR := build/docker/devcontainer\nx:\n\tdocker buildx build --load \\\n\t\t" + aptMakeFlag + " \\\n\t\t-t i -f Dockerfile .\n"
-	if p, n := makefileCacheProblems("# `docker build -t i` on one job retags that name\n" + goodMk); len(p) != 0 || n != 1 {
+	if p, n := makefileCacheProblems("# `docker build -t i` on one job retags that name\n"+goodMk, aptBuiltFloor, npmBuiltFloor); len(p) != 0 || n != 1 {
 		t.Fatalf("a correct Makefile build fails: %v (checked %d)", p, n)
 	}
 	for name, bad := range map[string]string{
-		"root image without the arg":         "x:\n\tdocker buildx build --load \\\n\t\t-t i -f Dockerfile .\n",
-		"no -f builds the root image":        "x:\n\tdocker build -t i .\n",
-		"devcontainer image without the arg": "DEVCONTAINER_DIR := build/docker/devcontainer\nB = docker buildx build \\\n\t-f $(DEVCONTAINER_DIR)/Dockerfile\n",
-		"the proxy as a build arg":           "x:\n\tdocker buildx build " + aptMakeFlag + ` --build-arg APT_PROXY="$(DEVCACHE_APT_PROXY)" -f Dockerfile .` + "\n",
+		"root image without the arg":                "x:\n\tdocker buildx build --load \\\n\t\t-t i -f Dockerfile .\n",
+		"no -f builds the root image":               "x:\n\tdocker build -t i .\n",
+		"devcontainer image without the arg":        "DEVCONTAINER_DIR := build/docker/devcontainer\nB = docker buildx build \\\n\t-f $(DEVCONTAINER_DIR)/Dockerfile\n",
+		"devcontainer image without the npm secret": "DEVCONTAINER_DIR := build/docker/devcontainer\nB = docker buildx build " + aptMakeFlag + " \\\n\t-f $(DEVCONTAINER_DIR)/Dockerfile\n",
+		"the proxy as a build arg":                  "x:\n\tdocker buildx build " + aptMakeFlag + ` --build-arg APT_PROXY="$(DEVCACHE_APT_PROXY)" -f Dockerfile .` + "\n",
 	} {
-		if p, _ := makefileCacheProblems(bad); len(p) == 0 {
+		if p, _ := makefileCacheProblems(bad, aptBuiltFloor, npmBuiltFloor); len(p) == 0 {
 			t.Errorf("%s passed", name)
 		}
 	}

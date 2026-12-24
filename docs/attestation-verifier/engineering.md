@@ -207,7 +207,7 @@ REST (`pkg/api/rest/handlers_attestation_appraisal.go`), gRPC
 (`pkg/api/mcp/handlers_attestation_appraisal.go`). Each delegates to
 `XKMSService`, which takes the tenant from the caller's identity, and maps
 errors through `apierrors.AttestationAppraisalClassOf`
-(`pkg/api/apierrors/tables.go:384`).
+(`pkg/api/apierrors/tables.go:411`).
 
 Invariants:
 
@@ -265,8 +265,8 @@ Invariants:
 - Every `XKMSService` signing-key verb authorizes
   `attestation_signing_keys:{bind,get,list,sign}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
-  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:161`,
-  `:288` and `:190`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
+  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:154`,
+  `:294` and `:220`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
 
 Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 
@@ -280,7 +280,7 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 - in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
 
 One table, `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:333`), classifies these errors for gRPC, MCP
+(`pkg/api/apierrors/tables.go:335`), classifies these errors for gRPC, MCP
 and REST.
 
 Tests:

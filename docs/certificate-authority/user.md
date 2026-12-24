@@ -1,6 +1,6 @@
 # Certificate Authority — User Guide
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Prerequisites
 
@@ -45,8 +45,9 @@ xkmsctl ca issue --cn gateway.example.com --profile server \
     --algorithm ecdsa-p256 --validity 90 --output gateway.crt
 ```
 
-`--profile` picks the extension set — `server`, `client`, and whatever else this
-CA is configured with. Getting it wrong produces a certificate that validates
+`--profile` picks the extension set — `server`, `client`, `tls-peer` (one
+certificate for a peer that both serves and dials mutual TLS: serverAuth and
+clientAuth, never a CA), and whatever else this CA is configured with. Getting it wrong produces a certificate that validates
 but is rejected for the wrong extended key usage, which is a confusing failure;
 check the profile first.
 

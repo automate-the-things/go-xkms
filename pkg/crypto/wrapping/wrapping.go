@@ -49,6 +49,7 @@ import (
 	"hash"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -68,6 +69,17 @@ func hashFuncForAlgorithm(algorithm backend.WrappingAlgorithm) (hash.Hash, error
 	}
 }
 
+// validateWrappingKeySize refuses an RSA wrapping key whose measured modulus
+// is outside the project's RSA bounds, with types.ValidateRSAKeySize's typed
+// error. A nil or zero modulus measures 0 bits and is refused the same way.
+func validateWrappingKeySize(publicKey *rsa.PublicKey) error {
+	bits := 0
+	if publicKey.N != nil {
+		bits = publicKey.N.BitLen()
+	}
+	return types.ValidateRSAKeySize(bits)
+}
+
 // WrapRSAOAEP wraps key material using RSA-OAEP encryption. Suitable
 // only for small material (up to RSA key size minus OAEP overhead);
 // for larger material use WrapRSAAES.
@@ -85,6 +97,11 @@ func WrapRSAOAEP(keyMaterial []byte, publicKey *rsa.PublicKey, algorithm backend
 	}
 	if publicKey == nil {
 		return nil, &NilInputError{Field: "publicKey"}
+	}
+	// The destination's wrapping key protects the exported material: a
+	// modulus outside the project's RSA bounds is refused (go-xkms#2509).
+	if err := validateWrappingKeySize(publicKey); err != nil {
+		return nil, err
 	}
 	h, err := hashFuncForAlgorithm(algorithm)
 	if err != nil {
@@ -141,6 +158,11 @@ func WrapRSAAES(keyMaterial []byte, publicKey *rsa.PublicKey, algorithm backend.
 	}
 	if publicKey == nil {
 		return nil, &NilInputError{Field: "publicKey"}
+	}
+	// The destination's wrapping key protects the exported material: a
+	// modulus outside the project's RSA bounds is refused (go-xkms#2509).
+	if err := validateWrappingKeySize(publicKey); err != nil {
+		return nil, err
 	}
 	h, err := hashFuncForAlgorithm(algorithm)
 	if err != nil {

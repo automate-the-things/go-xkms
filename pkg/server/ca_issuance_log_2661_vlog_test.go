@@ -1,0 +1,73 @@
+//go:build qrdb_vlog
+
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// TestInitializeCA_WritesIssuanceLogEntries (#2661): a node's CA writes the
+// cert-issued entry of the certificate it hands out to the system tenant's
+// ca-issuance log in go-qrdb's verifiable log, exactly once.
+func TestInitializeCA_WritesIssuanceLogEntries(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	s, err := New(reproCA793Config(t, t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Shutdown() })
+	require.NotNil(t, s.ca)
+	issuanceLog, unlogged, err := s.caIssuanceLog()
+	require.NoError(t, err)
+	require.False(t, unlogged, "a qrdb_vlog build has the verifiable log: no opt-out")
+	require.NotNil(t, issuanceLog)
+	caCert, err := s.ca.CACertificate()
+	require.NoError(t, err)
+
+	client, err := s.qrdbClient.DatabaseScoped(certstore.DatabaseName)
+	require.NoError(t, err)
+	ctx, err := s.qrdbNode.ServiceContext(qrdbsdk.ContextWithTenant(context.Background(), tlog.SystemTenant))
+	require.NoError(t, err)
+	res, err := client.Vlog().VlogGet(ctx, &vlogwire.GetRequest{Log: tlog.IssuanceLogName})
+	require.NoError(t, err, "the CA's issuance log must exist once the CA is up")
+	require.NotEmpty(t, res.Entries, "the CA's issuance log holds no entry")
+
+	want := sha256.Sum256(caCert.Raw)
+	found := 0
+	for _, e := range res.Entries {
+		var got map[string]string
+		require.NoError(t, json.Unmarshal(e.Body, &got))
+		require.Equal(t, string(ca.EntryKindCertIssued), got["kind"])
+		if got["certificate_sha256"] == hex.EncodeToString(want[:]) {
+			require.Equal(t, caCert.SerialNumber.Text(16), got["serial"])
+			found++
+		}
+	}
+	require.Equal(t, 1, found, "the CA certificate must have exactly one cert-issued entry")
+}

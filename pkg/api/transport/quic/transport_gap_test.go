@@ -133,7 +133,7 @@ func gapMockHandler() http.Handler {
 			respond(transport.PasswordGenerateResponse{Password: "gen-pw"})
 		case strings.Contains(path, "/passwords/access-mode"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})

@@ -37,7 +37,7 @@ func TestCATCGCmd_Exists(t *testing.T) {
 }
 
 func TestCATCGCmd_HasSubcommands(t *testing.T) {
-	expected := []string{"issue-ek", "issue-ak", "sign-csr", "enroll"}
+	expected := []string{"issue-ek", "sign-csr", "enroll"}
 	found := make(map[string]bool)
 	for _, cmd := range caTCGCmd.Commands() {
 		found[cmd.Name()] = true
@@ -45,6 +45,36 @@ func TestCATCGCmd_HasSubcommands(t *testing.T) {
 	for _, name := range expected {
 		assert.True(t, found[name], "expected subcommand %q not found", name)
 	}
+	// Owner ruling 2026 (#3013): issue-ak is disabled.
+	assert.False(t, found["issue-ak"], "issue-ak must not be registered")
+}
+
+// runCATCGIssueAK runs "xkmsctl ca tcg issue-ak" with the extra args through
+// the real command tree and returns the error and combined output.
+func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	rootCmd.SetOut(&buf)
+	rootCmd.SetErr(&buf)
+	defer func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs([]string{})
+	}()
+	rootCmd.SetArgs(append([]string{"ca", "tcg", "issue-ak"}, args...))
+	err := rootCmd.Execute()
+	return buf.String(), err
+}
+
+// assertIssueAKUnknown asserts "xkmsctl ca tcg issue-ak" is an unknown
+// command: owner ruling 2026 (#3013) disabled the standalone AK certificate
+// command.
+func assertIssueAKUnknown(t *testing.T, args ...string) {
+	t.Helper()
+	out, err := runCATCGIssueAK(t, args...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ak"`)
+	assert.NotContains(t, out, "AK Certificate Issued")
 }
 
 func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
@@ -53,8 +83,12 @@ func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
 }
 
 func TestCATCGIssueAKCmd_RequiredFlags(t *testing.T) {
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("cn"))
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("pub"))
+	// The --cn and --pub flags went with the command: naming them is now an
+	// unknown flag on "ca tcg", and the bare verb an unknown command.
+	_, err := runCATCGIssueAK(t, "--cn", "Device-001-AK", "--pub", "ak_pub.der")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --cn")
+	assertIssueAKUnknown(t)
 }
 
 func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
@@ -280,38 +314,19 @@ func TestIssueEKCertificate_APIError(t *testing.T) {
 // issueAKCertificate tests
 // =============================================================================
 
+// The tests below kept their scenarios from before owner ruling 2026
+// (#3013); each now asserts "ca tcg issue-ak" is an unknown command and that
+// nothing reaches the client or the output file.
+
 func TestIssueAKCertificate_TextOutput_Success(t *testing.T) {
 	mc := newMockCAClient()
 	mc.issueAKResp = &transport.IssueAKCertificateResponse{
 		CertificatePEM: []byte("ak-cert-pem"),
 		SerialNumber:   "AK01",
 	}
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("ak-key"), 0644))
-
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueAKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	assert.Contains(t, stdoutBuf.String(), "AK01")
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_JSONOutput_Success(t *testing.T) {
@@ -320,23 +335,12 @@ func TestIssueAKCertificate_JSONOutput_Success(t *testing.T) {
 		CertificatePEM: []byte("ak-pem"),
 		SerialNumber:   "AK02",
 	}
-	cfg, _ := setupCATest(t, mc, "json")
+	setupCATest(t, mc, "json")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("json", &buf)
-	issueAKCertificate(cfg, printer)
-
-	assert.Contains(t, buf.String(), "AK02")
+	out, err := runCATCGIssueAK(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ak"`)
+	assert.NotContains(t, out, "AK02")
 }
 
 func TestIssueAKCertificate_WriteToFile(t *testing.T) {
@@ -345,51 +349,22 @@ func TestIssueAKCertificate_WriteToFile(t *testing.T) {
 		CertificatePEM: []byte("ak-cert-data"),
 		SerialNumber:   "AK03",
 	}
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak_pub.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	outFile := filepath.Join(tmpDir, "ak_cert.pem")
+	outFile := filepath.Join(t.TempDir(), "ak_cert.pem")
+	_, err := runCATCGIssueAK(t, "--output", outFile)
+	require.Error(t, err)
 
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = outFile
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueAKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	data, err := os.ReadFile(outFile)
-	require.NoError(t, err)
-	assert.Equal(t, "ak-cert-data", string(data))
+	assertIssueAKUnknown(t)
+	_, statErr := os.Stat(outFile)
+	assert.True(t, os.IsNotExist(statErr), "no certificate file may be written")
 }
 
 func TestIssueAKCertificate_MissingKeyFile(t *testing.T) {
 	mc := newMockCAClient()
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	oldPub := tcgPubFile
-	tcgPubFile = "/nonexistent/key.der"
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_ClientError(t *testing.T) {
@@ -402,61 +377,26 @@ func TestIssueAKCertificate_ClientError(t *testing.T) {
 	globalConfig = cfg
 	defer func() { globalConfig = origConfig }()
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_ConnectError(t *testing.T) {
 	mc := newMockCAClient()
 	mc.connectErr = errors.New("connect fail")
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
 func TestIssueAKCertificate_APIError(t *testing.T) {
 	mc := newMockCAClient()
 	mc.issueAKErr = errors.New("issue ak error")
-	cfg, _ := setupCATest(t, mc, "text")
+	setupCATest(t, mc, "text")
 
-	tmpDir := t.TempDir()
-	pubFile := filepath.Join(tmpDir, "ak.der")
-	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueAKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
+	assertIssueAKUnknown(t)
 }
 
+// =============================================================================
 // =============================================================================
 // signTCGCSR tests
 // =============================================================================

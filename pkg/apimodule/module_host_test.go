@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -54,6 +55,7 @@ func TestModule_WithPIVLogin_EnablesCertificateLoginRoute(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -112,6 +114,7 @@ func TestModule_WithSessionOptions_TightensLoginRateLimit(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -155,6 +158,7 @@ func TestModule_SelfBuiltSurfaceServesRealWebAuthnCeremony(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -204,6 +208,7 @@ func TestModule_SelfBuiltSurfaceAuthenticatesJWT(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -237,6 +242,7 @@ func TestModule_SelfBuiltSurfaceFailsClosedOnDefaultRegistration(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))

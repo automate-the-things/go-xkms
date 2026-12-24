@@ -141,8 +141,18 @@ func (b *Backend) WrapKey(ctx context.Context, keyMaterial []byte, params *backe
 			"%s; Vault Transit BYOK import requires %s", params.Algorithm, backend.WrappingAlgorithmVaultTransitBYOK)}
 	}
 	rsaPub, ok := params.WrappingPublicKey.(*rsa.PublicKey)
-	if !ok {
+	if !ok || rsaPub == nil {
 		return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: "wrapping public key must be an *rsa.PublicKey"}
+	}
+	// The wrapping key protects the ephemeral AES key: its measured modulus
+	// must be inside the project's RSA bounds (go-xkms#2509). A nil modulus
+	// measures 0 bits.
+	wrappingBits := 0
+	if rsaPub.N != nil {
+		wrappingBits = rsaPub.N.BitLen()
+	}
+	if err := types.ValidateRSAKeySize(wrappingBits); err != nil {
+		return nil, err
 	}
 
 	ephemeralKey := make([]byte, vaultBYOKEphemeralKeySize)

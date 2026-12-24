@@ -29,36 +29,36 @@ import (
 )
 
 // appraisalCalls returns one call per attestation appraisal method, keyed by
-// the MCP tool it must reach.
+// the KeystoreService RPC whose derived MCP tool it must reach.
 func appraisalCalls(ctx context.Context, svc transport.AttestationAppraisalService) map[string]func() error {
 	return map[string]func() error{
-		"attestation.endorsement.put": func() error {
+		"PutAttestationEndorsement": func() error {
 			_, err := svc.PutAttestationEndorsement(ctx, &transport.PutAttestationEndorsementRequest{Name: "root"})
 			return err
 		},
-		"attestation.endorsement.list": func() error {
+		"ListAttestationEndorsements": func() error {
 			_, err := svc.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
 			return err
 		},
-		"attestation.endorsement.delete": func() error {
+		"DeleteAttestationEndorsement": func() error {
 			return svc.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{Name: "root"})
 		},
-		"attestation.reference_values.put": func() error {
+		"PutAttestationReferenceValues": func() error {
 			_, err := svc.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{Name: "golden"})
 			return err
 		},
-		"attestation.reference_values.get": func() error {
+		"GetAttestationReferenceValues": func() error {
 			_, err := svc.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{Name: "golden"})
 			return err
 		},
-		"attestation.reference_values.list": func() error {
+		"ListAttestationReferenceValues": func() error {
 			_, err := svc.ListAttestationReferenceValues(ctx)
 			return err
 		},
-		"attestation.reference_values.delete": func() error {
+		"DeleteAttestationReferenceValues": func() error {
 			return svc.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{Name: "golden"})
 		},
-		"attestation.appraise": func() error {
+		"AppraiseAttestationQuote": func() error {
 			_, err := svc.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
 			return err
 		},
@@ -66,7 +66,7 @@ func appraisalCalls(ctx context.Context, svc transport.AttestationAppraisalServi
 }
 
 // TestAttestationAppraisal_CallsTheTool proves every appraisal method reaches
-// its attestation.* tool.
+// the tool go-qrdb derives from its RPC.
 func TestAttestationAppraisal_CallsTheTool(t *testing.T) {
 	var mu sync.Mutex
 	var last string
@@ -128,6 +128,44 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	// An empty evidence object is a request: the server answers it.
 	_, err = tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
 	assert.NoError(t, err)
+	assert.True(t, appraised.Load())
+}
+
+// TestAttestationAppraisal_IMALogRefusedBeforeTheCall: the MCP tool is the
+// one go-qrdb derives from the KeystoreService RPC, whose request has no
+// field for an IMA measurement list, so a request carrying one, empty or
+// not, is refused before it is sent rather than judged without the list
+// (plan 3213: the gRPC request carries it from slice 4).
+func TestAttestationAppraisal_IMALogRefusedBeforeTheCall(t *testing.T) {
+	var appraised atomic.Bool
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		appraised.Store(true)
+		return jsonrpcResponse{Result: []byte(`{"verified":true}`)}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	for name, list := range map[string][]byte{"present": {1}, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", IMALog: list}
+			res, err := tr.AppraiseAttestationQuote(context.Background(), req)
+			assert.ErrorIs(t, err, errors.ErrUnsupported)
+			assert.ErrorContains(t, err, "IMA measurement list")
+			assert.Nil(t, res, "no verdict is returned for a list that was never sent")
+		})
+	}
+	assert.False(t, appraised.Load(), "a request carrying an IMA list never reaches the server")
+
+	// Without the list the same request is sent and answered.
+	res, err := tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
+	assert.NoError(t, err)
+	if assert.NotNil(t, res) {
+		assert.True(t, res.Verified)
+	}
 	assert.True(t, appraised.Load())
 }
 

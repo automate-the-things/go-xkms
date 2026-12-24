@@ -86,7 +86,7 @@ func TestOTAImageKeyMethods_Registered(t *testing.T) {
 	} {
 		entry, ok := rpcMethods[method]
 		require.True(t, ok, "%s must be registered", method)
-		assert.Equal(t, auth.ResourceKeys+":"+action, string(entry.perm), method)
+		assert.Equal(t, "keys"+":"+action, string(entry.perm), method)
 	}
 }
 

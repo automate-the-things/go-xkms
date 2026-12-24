@@ -21,10 +21,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // Typed errors for PIV gRPC operations.
@@ -73,7 +74,7 @@ func (s *Service) ListPIVSlots(ctx context.Context, req *pb.ListPIVSlotsRequest)
 		return nil, status.Error(codes.InvalidArgument, ErrPIVBackendRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionRead, req.GetBackend()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVRead, req.GetBackend()); err != nil {
 		return nil, err
 	}
 
@@ -96,6 +97,7 @@ func (s *Service) ListPIVSlots(ctx context.Context, req *pb.ListPIVSlotsRequest)
 			Name:        slot.Name,
 			Description: slot.Description,
 			HasCert:     slot.HasCert,
+			HasKey:      slot.HasKey,
 			Subject:     slot.Subject,
 			Algorithm:   slot.Algorithm,
 			KeySize:     int32(slot.KeySize), // #nosec G115 - Key size fits in int32
@@ -121,7 +123,7 @@ func (s *Service) GetPIVCertificate(ctx context.Context, req *pb.GetPIVCertifica
 		return nil, status.Error(codes.InvalidArgument, ErrPIVFormatRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionRead, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVRead, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -161,7 +163,7 @@ func (s *Service) StorePIVCertificate(ctx context.Context, req *pb.StorePIVCerti
 		return nil, status.Error(codes.InvalidArgument, ErrPIVCertificateRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionWrite, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVWrite, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -191,7 +193,7 @@ func (s *Service) DeletePIVCertificate(ctx context.Context, req *pb.DeletePIVCer
 		return nil, status.Error(codes.InvalidArgument, ErrPIVSlotRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionDelete, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVDelete, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -219,7 +221,7 @@ func (s *Service) GeneratePIVKey(ctx context.Context, req *pb.GeneratePIVKeyRequ
 		return nil, status.Error(codes.InvalidArgument, ErrPIVSlotRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionWrite, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVWrite, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -260,7 +262,7 @@ func (s *Service) ImportPIVCertificate(ctx context.Context, req *pb.StorePIVCert
 		return nil, status.Error(codes.InvalidArgument, ErrPIVCertificateRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionWrite, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVWrite, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -293,7 +295,7 @@ func (s *Service) ExportPIVCertificate(ctx context.Context, req *pb.GetPIVCertif
 		return nil, status.Error(codes.InvalidArgument, ErrPIVFormatRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionRead, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVRead, req.GetSlot()); err != nil {
 		return nil, err
 	}
 
@@ -327,7 +329,7 @@ func (s *Service) GeneratePIVCSR(ctx context.Context, req *pb.GeneratePIVCSRRequ
 		return nil, status.Error(codes.InvalidArgument, ErrPIVSlotRequired.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourcePIV, auth.ActionUse, req.GetSlot()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPIVUse, req.GetSlot()); err != nil {
 		return nil, err
 	}
 

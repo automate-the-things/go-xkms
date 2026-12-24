@@ -15,56 +15,29 @@ package ssh_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	gossh "golang.org/x/crypto/ssh"
+	googlegrpc "google.golang.org/grpc"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
-	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
+	apigrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/derivedmcp"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
-// mcpTestSignParams / mcpTestSignResult / mcpTestKnownHostVerifyParams
-// mirror the unexported wire structs the SDK's MCP client marshals for
-// ssh.keys.sign / ssh.knownHosts.verify (see mcp.go's mcpSignParams,
-// mcpSignResult, mcpKnownHostVerifyParams) — the JSON tags must match
-// exactly since this file decodes what that client sends.
-type mcpTestSignParams struct {
-	Scope     string `json:"scope"`
-	Owner     string `json:"owner"`
-	Name      string `json:"name"`
-	Digest    []byte `json:"digest"`
-	Algorithm string `json:"algorithm,omitempty"`
-}
-
-type mcpTestSignResult struct {
-	Format string `json:"format"`
-	Blob   []byte `json:"blob"`
-	Rest   []byte `json:"rest,omitempty"`
-}
-
-type mcpTestKnownHostVerifyParams struct {
-	Scope     string `json:"scope"`
-	Owner     string `json:"owner"`
-	Host      string `json:"host"`
-	PublicKey string `json:"public_key"`
-}
-
-// newMCPSSHFixture wires a fakeMCPServer's ssh.keys.* / ssh.knownHosts.*
-// methods to a real embedded sdkssh.Client so Session.Dial exercises
-// genuine cryptographic signing and host-key verification — the same
-// property the REST and gRPC fixtures give by fronting a real production
-// handler. pkg/api/mcp.Server requires a full xkms.XKMSService and
-// Authenticator to construct, far more than the SSH RPCs need, so this
-// wires the same embedded client the production ssh.* dispatch forwards
-// to (see pkg/api/mcp/handlers_ssh.go) directly onto the fake's handler
-// table instead of standing up the whole daemon.
+// newMCPSSHFixture serves the real KeystoreService (pkg/api/grpc) through the
+// MCP tools go-qrdb derives from it, over a real Streamable HTTP server, and
+// returns an SDK MCP client bound to it. No other SSH tool exists on that
+// server, as on xkmsd, so a call by any other name fails. Session.Dial needs
+// the genuine signing and host keys this gives.
 func newMCPSSHFixture(t *testing.T) sdkssh.Client {
 	t.Helper()
 	embedded, err := sdkssh.NewEmbedded(sdkssh.EmbeddedOptions{Stores: newStores(t)})
@@ -72,103 +45,85 @@ func newMCPSSHFixture(t *testing.T) sdkssh.Client {
 		t.Fatalf("NewEmbedded: %v", err)
 	}
 	t.Cleanup(func() { _ = embedded.Close() })
+	svc := apigrpc.NewService(nil, nil, nil)
+	svc.SetSSHClient(embedded)
 
-	srv := newFakeMCPServer(t)
-	ctx := context.Background()
+	srv := mcpserver.NewMCPServer("xkms-ssh-derived-test", "1.0.0")
+	srv.AddTool(mcpgo.Tool{Name: mcptool.ToolName("health")}, func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText(`{"status":"ok"}`), nil
+	})
+	derivedmcp.Register(srv, func(r googlegrpc.ServiceRegistrar) { pb.RegisterKeystoreServiceServer(r, svc) })
+	httpServer := httptest.NewServer(mcpserver.NewStreamableHTTPServer(srv))
+	t.Cleanup(httpServer.Close)
 
-	srv.handle("ssh.keys.generate", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req sdkssh.GenerateRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		key, err := embedded.Keys().Generate(ctx, req)
+	client, err := sdkssh.NewMCP(sdkssh.MCPOptions{Addr: strings.TrimPrefix(httpServer.URL, "http://")})
+	if err != nil {
+		t.Fatalf("NewMCP: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestMCP_DerivedToolsRoundTrip runs every KeystoreService SSH call of the
+// client against the real service: a tool name or message shape the server
+// does not derive fails here.
+func TestMCP_DerivedToolsRoundTrip(t *testing.T) {
+	client := newMCPSSHFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ok := func(what string, err error) {
+		t.Helper()
 		if err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
+			t.Fatalf("%s: %v", what, err)
 		}
-		return key, "", qrdbsdk.MCPCodeOK
-	})
+	}
 
-	srv.handle("ssh.keys.export", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req sdkssh.ExportRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		pub, err := embedded.Keys().ExportPublic(ctx, req)
-		if err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
-		}
-		return pub, "", qrdbsdk.MCPCodeOK
-	})
+	_, err := client.Keys().Generate(ctx, sdkssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "k", Algorithm: "ed25519"})
+	ok("Generate", err)
+	key, err := client.Keys().Get(ctx, sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "k"})
+	ok("Get", err)
+	if key.Name != "k" || key.Fingerprint == "" || key.CreatedAt.IsZero() {
+		t.Errorf("key = %+v", key)
+	}
+	keys, err := client.Keys().List(ctx, sdkssh.ListKeysRequest{Scope: "user", Owner: "alice"})
+	ok("List", err)
+	if len(keys) != 1 {
+		t.Errorf("listed %d keys, want 1", len(keys))
+	}
+	pub, err := client.Keys().ExportPublic(ctx, sdkssh.ExportRequest{Scope: "user", Owner: "alice", Name: "k"})
+	ok("ExportPublic", err)
+	parsed, _, _, _, err := gossh.ParseAuthorizedKey([]byte(pub.Line))
+	ok("ParseAuthorizedKey", err)
 
-	srv.handle("ssh.keys.sign", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req mcpTestSignParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		signer, err := embedded.Keys().Signer(ctx, sdkssh.GetKeyRequest{
-			Scope: req.Scope, Owner: req.Owner, Name: req.Name,
-		})
-		if err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
-		}
-		sig, err := sdkssh.SignWithAlgorithm(signer, rand.Reader, req.Digest, req.Algorithm)
-		if err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
-		}
-		return mcpTestSignResult{Format: sig.Format, Blob: sig.Blob, Rest: sig.Rest}, "", qrdbsdk.MCPCodeOK
-	})
+	pin := sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "git.example.com", PublicKey: pub.Line}
+	ok("KnownHosts.Add", client.KnownHosts().Add(ctx, pin))
+	var dup *sdkssh.DuplicateError
+	if err := client.KnownHosts().Add(ctx, pin); !errors.As(err, &dup) {
+		t.Errorf("second Add: expected *DuplicateError, got %T %v", err, err)
+	}
+	ok("KnownHosts.Verify", client.KnownHosts().Verify(ctx, "user", "alice", "git.example.com", parsed))
+	ok("KnownHosts.Remove", client.KnownHosts().Remove(ctx, sdkssh.RemoveKnownHostRequest{Scope: "user", Owner: "alice", Host: "git.example.com"}))
 
-	srv.handle("ssh.keys.delete", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req sdkssh.DeleteKeyRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		if err := embedded.Keys().Delete(ctx, req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
-		}
-		return struct{}{}, "", qrdbsdk.MCPCodeOK
-	})
+	ok("AuthorizedKeys.Add", client.AuthorizedKeys().Add(ctx, sdkssh.AddAuthorizedKeyRequest{
+		Scope: "user", Owner: "alice", Name: "deploy", Line: pub.Line, Options: []string{"no-pty"},
+	}))
+	entry, err := client.AuthorizedKeys().Verify(ctx, "user", "alice", parsed)
+	ok("AuthorizedKeys.Verify", err)
+	if entry.Name != "deploy" || len(entry.Options) != 1 {
+		t.Errorf("entry = %+v", entry)
+	}
+	ok("AuthorizedKeys.Remove", client.AuthorizedKeys().Remove(ctx, "user", "alice", "deploy"))
 
-	srv.handle("ssh.knownHosts.add", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req sdkssh.AddKnownHostRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		if err := embedded.KnownHosts().Add(ctx, req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInternal
-		}
-		return struct{}{}, "", qrdbsdk.MCPCodeOK
-	})
-
-	srv.handle("ssh.knownHosts.verify", func(params json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
-		var req mcpTestKnownHostVerifyParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		pub, _, _, _, perr := gossh.ParseAuthorizedKey([]byte(req.PublicKey))
-		if perr != nil {
-			return nil, perr.Error(), qrdbsdk.MCPCodeInvalidArgument
-		}
-		if err := embedded.KnownHosts().Verify(ctx, req.Scope, req.Owner, req.Host, pub); err != nil {
-			// Mirror pkg/api/mcp's real mapSSHError classification so this
-			// fixture exercises the same qrdbsdk.MCPCode the production dispatch
-			// sends for each condition: an unpinned host is NotFound, a
-			// pinned-but-different key is FailedPrecondition (Mismatch).
-			var mismatchErr *pkgknownhosts.MismatchError
-			if errors.As(err, &mismatchErr) {
-				return nil, err.Error(), qrdbsdk.MCPCodeFailedPrecondition
-			}
-			return nil, err.Error(), qrdbsdk.MCPCodeNotFound
-		}
-		return struct{}{}, "", qrdbsdk.MCPCodeOK
-	})
-
-	return newMCPFixture(t, srv)
+	ok("Delete", client.Keys().Delete(ctx, sdkssh.DeleteKeyRequest{Scope: "user", Owner: "alice", Name: "k"}))
+	var notFound *sdkssh.NotFoundError
+	if _, err := client.Keys().Get(ctx, sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "k"}); !errors.As(err, &notFound) {
+		t.Errorf("Get after Delete: expected *NotFoundError, got %T %v", err, err)
+	}
 }
 
 // TestMCPSessionDial_Success dials the MCP client's Session sub-client
 // against a real in-process SSH server, authenticating through the
-// forward-signing proxy served over JSON-RPC. Session.Dial needs no
+// forward-signing proxy served by the derived tools. Session.Dial needs no
 // bidirectional stream from MCP itself: it uses MCP only for the sign and
 // verify RPCs, then dials the target directly from this process.
 func TestMCPSessionDial_Success(t *testing.T) {
@@ -213,11 +168,7 @@ func TestMCPSessionDial_Success(t *testing.T) {
 }
 
 // TestMCPSessionDial_UnknownHostRefused asserts host-key verification
-// fails closed for an unpinned host. The MCP client's KnownHostsClient.Verify
-// maps every server-side verify failure to a *ProtocolError (see mcp.go's
-// call()), so — unlike REST/gRPC — this cannot distinguish "unknown host"
-// from "mismatched host" by type; it is still always a typed error, never
-// a silent accept.
+// fails closed for an unpinned host.
 func TestMCPSessionDial_UnknownHostRefused(t *testing.T) {
 	client := newMCPSSHFixture(t)
 	target := newTargetSSHServer(t)
@@ -242,9 +193,9 @@ func TestMCPSessionDial_UnknownHostRefused(t *testing.T) {
 	if handshakeBlockedByFIPS(t, err) {
 		return
 	}
-	var protoErr *sdkssh.ProtocolError
-	if !errors.As(err, &protoErr) {
-		t.Fatalf("expected *ProtocolError in the chain, got %T: %v", err, err)
+	var notFound *sdkssh.NotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("expected *NotFoundError in the chain, got %T: %v", err, err)
 	}
 }
 
@@ -280,9 +231,9 @@ func TestMCPSessionDial_HostKeyMismatchRefused(t *testing.T) {
 	if handshakeBlockedByFIPS(t, err) {
 		return
 	}
-	var protoErr *sdkssh.ProtocolError
-	if !errors.As(err, &protoErr) {
-		t.Fatalf("expected *ProtocolError in the chain, got %T: %v", err, err)
+	var mismatch *sdkssh.MismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("expected *MismatchError in the chain, got %T: %v", err, err)
 	}
 }
 

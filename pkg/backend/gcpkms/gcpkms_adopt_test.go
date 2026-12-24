@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build gcpkms
+
+package gcpkms
+
+import (
+	"context"
+	"crypto"
+	"crypto/x509"
+	"errors"
+	"testing"
+
+	"cloud.google.com/go/kms/apiv1/kmspb"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Row ca-continuity (#3061), slice 2: a Cloud KMS key outlives the metadata
+// record that names it. After the record is lost, AdoptKey finds the key by
+// its fixed name (the key ring and the CN), checks it is the key asked for,
+// and writes the record back without creating a key.
+
+var _ types.KeyAdopter = (*Backend)(nil)
+
+// newAdoptKMS returns a mock that, like Cloud KMS, reports NotFound for a
+// key it does not hold.
+func newAdoptKMS() *MockKMSClient {
+	m := &MockKMSClient{}
+	m.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+		if key, ok := m.keys[req.Name]; ok {
+			return key, nil
+		}
+		return nil, status.Error(codes.NotFound, req.Name+" not found")
+	}
+	return m
+}
+
+// newAdoptBackend returns a backend over client with an empty metadata
+// store, as a node starts after its data directory is wiped.
+func newAdoptBackend(t *testing.T, client *MockKMSClient) *Backend {
+	t.Helper()
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, client)
+	require.NoError(t, err)
+	return b
+}
+
+func adoptRSAAttrs(cn string) *types.KeyAttributes {
+	return &types.KeyAttributes{CN: cn, KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.RSA}
+}
+
+func TestAdoptKey_AfterMetadataLoss(t *testing.T) {
+	ctx := context.Background()
+	client := newAdoptKMS()
+	attrs := adoptRSAAttrs("continuity-root")
+
+	before := newAdoptBackend(t, client)
+	signer, err := before.GenerateRSA(ctx, attrs)
+	require.NoError(t, err)
+
+	after := newAdoptBackend(t, client)
+	_, err = after.GetKey(ctx, attrs)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound, "the wiped store has no record")
+
+	require.NoError(t, after.AdoptKey(ctx, attrs))
+	_, err = after.GetKey(ctx, attrs)
+	require.NoError(t, err, "AdoptKey writes the record back")
+	adopted, err := after.Signer(ctx, attrs)
+	require.NoError(t, err)
+	require.True(t, signer.Public().(interface{ Equal(x crypto.PublicKey) bool }).Equal(adopted.Public()), "the adopted key is the original key")
+	require.Len(t, client.keys, 1, "adoption creates no KMS key")
+
+	require.NoError(t, after.AdoptKey(ctx, attrs), "a key with a record needs no adoption")
+}
+
+func TestAdoptKey_WrongAlgorithmRefused(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		attrs  *types.KeyAttributes
+		mutate func(*kmspb.CryptoKey)
+	}{
+		{"other algorithm", &types.KeyAttributes{CN: "continuity-root", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.ECDSA}, nil},
+		{"other key size", &types.KeyAttributes{CN: "continuity-root", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_GCPKMS, KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 3072}}, nil},
+		{"other purpose", adoptRSAAttrs("continuity-root"), func(k *kmspb.CryptoKey) { k.Purpose = kmspb.CryptoKey_ASYMMETRIC_DECRYPT }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newAdoptKMS()
+			_, err := newAdoptBackend(t, client).GenerateRSA(ctx, adoptRSAAttrs("continuity-root"))
+			require.NoError(t, err)
+			if tc.mutate != nil {
+				for _, k := range client.keys {
+					tc.mutate(k)
+				}
+			}
+
+			after := newAdoptBackend(t, client)
+			err = after.AdoptKey(ctx, tc.attrs)
+			require.ErrorIs(t, err, ErrAdoptedKeyMismatch)
+			_, err = after.GetKey(ctx, tc.attrs)
+			require.ErrorIs(t, err, backend.ErrKeyNotFound, "a refused adoption writes no record")
+		})
+	}
+}
+
+func TestAdoptKey_NoRemoteKey(t *testing.T) {
+	b := newAdoptBackend(t, newAdoptKMS())
+	err := b.AdoptKey(context.Background(), adoptRSAAttrs("never-created"))
+	require.True(t, errors.Is(err, backend.ErrKeyNotFound), "AdoptKey error = %v, want ErrKeyNotFound", err)
+}

@@ -1,6 +1,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
@@ -46,8 +47,15 @@ func (tpm *TPM2) Clear(lockoutAuth []byte) error {
 // Platform SRK attributes and the EK public keys. TPM2_Clear (TCG TPM 2.0
 // Part 3, section 24.6) flushes those hierarchies' objects and resets their
 // authorizations, so each accessor re-derives its value on the next call.
+//
+// The IAK, IDevID and LAK attributes the accessors rebuilt from the
+// configuration own an enclave-backed password, and signers built from
+// them may still use it: the cache keeps them (cacheOwnedIAK,
+// cacheOwnedIDevID, cacheOwnedLAK) and the next rebuild reuses or
+// releases them (see rebuildCacheOwned).
 func (tpm *TPM2) dropHierarchyCache() {
 	tpm.ekAttrs = nil
+	tpm.reopenEKAuth = nil
 	tpm.ekECCPubKey = nil
 	tpm.ekRSAPubKey = nil
 	tpm.iakAttrs = nil
@@ -55,6 +63,42 @@ func (tpm *TPM2) dropHierarchyCache() {
 	tpm.lakAttrs = nil
 	tpm.platformSRKAttrs = nil
 	tpm.ssrkAttrs = nil
+}
+
+// rebuildCacheOwned returns the attributes the cache holds for the key
+// fresh describes (read from the TPM at its configured handle). *owned is
+// the key's attributes the cache rebuilt before: signers built from them
+// (the cluster CA's IDevID TLS signer) keep them and their password for
+// their lifetime, so when fresh names the same key they are returned as
+// they are, password and all, and no new password is allocated. When the
+// handle now holds another key the old password is wiped (it authorizes a
+// key the TPM no longer holds, and a retained signer fails rather than
+// offer it to the new one) and fresh, completed by apply, takes its place.
+// Each key thus holds at most one cache-allocated password, however often
+// the TPM is reopened.
+func rebuildCacheOwned(owned **types.KeyAttributes, fresh *types.KeyAttributes, apply func(*types.KeyAttributes) error) (*types.KeyAttributes, error) {
+	if old := *owned; old != nil {
+		if sameKeyName(old, fresh) {
+			return old, nil
+		}
+		if old.Password != nil {
+			old.Password.Clear()
+		}
+		*owned = nil
+	}
+	if err := apply(fresh); err != nil {
+		return nil, err
+	}
+	*owned = fresh
+	return fresh, nil
+}
+
+// sameKeyName reports whether a and b name the same TPM object.
+func sameKeyName(a, b *types.KeyAttributes) bool {
+	if a.TPMAttributes == nil || b.TPMAttributes == nil || len(a.TPMAttributes.Name.Buffer) == 0 {
+		return false
+	}
+	return bytes.Equal(a.TPMAttributes.Name.Buffer, b.TPMAttributes.Name.Buffer)
 }
 
 // ppiRequestWriter is the seam through which ForceClear performs its single

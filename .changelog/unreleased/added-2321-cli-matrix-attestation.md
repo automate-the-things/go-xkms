@@ -1,0 +1,1 @@
+- **The CLI protocol matrix covers attestation.** `attestation endorsement list` (with and without `--kind`) and `attestation reference-values list` run on all six transports, so the matrix inventory test again finds a definition for every registered top-level command (row cli-protocol-matrix).

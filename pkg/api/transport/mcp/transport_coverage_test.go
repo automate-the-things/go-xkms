@@ -7,10 +7,11 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,146 +21,103 @@ import (
 // result for every method. The health method returns {"status":"ok"}.
 func newCatchAllMCPServer(t *testing.T) (string, func()) {
 	t.Helper()
+	admin := &pb.UserInfo{Id: 1, Username: "admin", DisplayName: "Admin", Roles: []string{"admin"}, Enabled: true}
 	return startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		switch req.Method {
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok", "version": "1.0.0"})
 			return jsonrpcResponse{Result: d}
-		case "xkms.listBackends":
-			d, _ := json.Marshal(map[string]interface{}{
-				"backends": []map[string]interface{}{{"id": "software", "type": "software"}},
+		case "ListBackends":
+			return jsonrpcResponse{Result: json.RawMessage(`{"backends":[{"name":"software","type":"software"}]}`)}
+		case "GetBackendInfo":
+			return jsonrpcResponse{Result: json.RawMessage(`{"backend":{"name":"software","type":"software"}}`)}
+		case "GenerateKey":
+			return protoResult(&pb.GenerateKeyResponse{KeyId: "gen-key", KeyType: "ECDSA"})
+		case "GetKey":
+			var in pb.GetKeyRequest
+			if err := protoParams(req, &in); err != nil {
+				return jsonrpcResponse{ErrorText: err.Error()}
+			}
+			return protoResult(&pb.GetKeyResponse{Key: &pb.KeyInfo{KeyId: in.GetKeyId(), KeyType: "ECDSA"}})
+		case "Sign":
+			return protoResult(&pb.SignResponse{Signature: []byte("sig")})
+		case "Verify":
+			return protoResult(&pb.VerifyResponse{Valid: true})
+		case "CertExists":
+			return protoResult(&pb.CertExistsResponse{Exists: true})
+		case "CanSeal":
+			return protoResult(&pb.CanSealResponse{CanSeal: true})
+		case "GetTLSCertificate":
+			return protoResult(&pb.GetTLSCertificateResponse{CertPem: "cert-pem", CertChainPem: []string{"chain1"}})
+		case "PasswordGet":
+			var in pb.PasswordGetRequest
+			if err := protoParams(req, &in); err != nil {
+				return jsonrpcResponse{ErrorText: err.Error()}
+			}
+			return protoResult(&pb.PasswordGetResponse{Entry: &pb.PasswordEntry{Id: in.GetId(), Name: "db"}})
+		case "ListUsers":
+			return protoResult(&pb.ListUsersResponse{Users: []*pb.UserInfo{admin}})
+		case "GetUser":
+			return protoResult(&pb.UserResponse{User: admin})
+		case "SealStorePut", "SealStoreDelete", "SealStoreReseal":
+			return protoResult(&pb.SealStorePutResponse{Name: "db-password"})
+		case "SealStoreGet":
+			return protoResult(&pb.SealStoreGetResponse{Name: "db-password", Secret: []byte("s3cret")})
+		case "SealStoreList":
+			return protoResult(&pb.SealStoreListResponse{Names: []string{"db-password"}})
+		case "SealStoreStatus":
+			return protoResult(&pb.SealStoreStatusResponse{Available: true, SealerId: "tpm2", SecretCount: 1, SecretNames: []string{"db-password"}})
+		case "ListKeyVersions":
+			var in pb.ListKeyVersionsRequest
+			if err := protoParams(req, &in); err != nil {
+				return jsonrpcResponse{ErrorText: err.Error()}
+			}
+			return protoResult(&pb.ListKeyVersionsResponse{
+				KeyId: in.GetKeyId(), Backend: in.GetBackend(), CurrentVersion: 2, Total: 2,
+				Versions: []*pb.KeyVersionInfo{{Version: 1, Status: "disabled"}, {Version: 2, Status: "enabled", Current: true}},
 			})
-			return jsonrpcResponse{Result: d}
-		case "xkms.getBackend":
-			d, _ := json.Marshal(map[string]string{"id": "software", "type": "software"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.generateKey":
-			d, _ := json.Marshal(map[string]string{"key_id": "gen-key", "key_type": "ECDSA"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.getKey":
-			d, _ := json.Marshal(map[string]string{"key_id": "k1", "key_type": "ECDSA"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.sign":
-			d, _ := json.Marshal(map[string]string{"signature": "c2ln"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.verify":
-			d, _ := json.Marshal(map[string]bool{"valid": true})
-			return jsonrpcResponse{Result: d}
-		case "xkms.encrypt":
-			d, _ := json.Marshal(map[string]string{"ciphertext": "ZW5j"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.decrypt":
-			d, _ := json.Marshal(map[string]string{"plaintext": "cGxhaW4="})
-			return jsonrpcResponse{Result: d}
-		case "xkms.asymmetricEncrypt":
-			d, _ := json.Marshal(map[string]string{"ciphertext": "YXN5bQ=="})
-			return jsonrpcResponse{Result: d}
-		case "xkms.seal":
-			d, _ := json.Marshal(map[string]string{"ciphertext": "c2VhbGVk"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.unseal":
-			d, _ := json.Marshal(map[string]string{"plaintext": "dW5zZWFsZWQ="})
-			return jsonrpcResponse{Result: d}
-		case "xkms.canSeal":
-			d, _ := json.Marshal(map[string]bool{"can_seal": true})
-			return jsonrpcResponse{Result: d}
-		case "user.list":
-			d, _ := json.Marshal(map[string]interface{}{
-				"users": []map[string]interface{}{
-					{"id": "1", "username": "admin", "display_name": "Admin", "role": "admin", "enabled": true},
-				},
+		case "RetireKeyVersion":
+			var in pb.RetireKeyVersionRequest
+			if err := protoParams(req, &in); err != nil {
+				return jsonrpcResponse{ErrorText: err.Error()}
+			}
+			return protoResult(&pb.RetireKeyVersionResponse{KeyId: in.GetKeyId(), Version: in.GetVersion(), Status: "retired", Changed: true})
+		case "RotateScopeKeys":
+			return protoResult(&pb.RotateScopeKeysResponse{
+				TenantId: "acme", Rotated: 1,
+				Results: []*pb.KeyRotationResult{{Backend: "software", KeyId: "signer", KeyVersion: 3}},
 			})
-			return jsonrpcResponse{Result: d}
-		case "user.get":
-			d, _ := json.Marshal(map[string]interface{}{
-				"user": map[string]interface{}{
-					"id": "1", "username": "admin", "display_name": "Admin", "role": "admin", "enabled": true,
-				},
-			})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.put":
-			d, _ := json.Marshal(map[string]string{"name": "db-password"})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.get":
-			d, _ := json.Marshal(map[string]string{"name": "db-password", "secret": base64.StdEncoding.EncodeToString([]byte("s3cret"))})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.delete":
-			d, _ := json.Marshal(map[string]string{"name": "db-password"})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.list":
-			d, _ := json.Marshal(map[string]interface{}{"names": []string{"db-password"}})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.reseal":
-			d, _ := json.Marshal(map[string]string{"name": "db-password"})
-			return jsonrpcResponse{Result: d}
-		case "sealStore.status":
-			d, _ := json.Marshal(map[string]interface{}{"available": true, "sealer_id": "tpm2", "secret_count": 1, "secret_names": []string{"db-password"}})
-			return jsonrpcResponse{Result: d}
-		case "xkms.listKeyVersions":
-			var params transport.ListKeyVersionsRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+		case "TPMPolicyGet":
+			var in pb.TPMPolicyRequest
+			if err := protoParams(req, &in); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			d, _ := json.Marshal(transport.ListKeyVersionsResponse{
-				KeyID: params.KeyID, Backend: params.Backend, CurrentVersion: 2,
-				Versions: []transport.KeyVersionInfo{{Version: 1, State: "disabled"}, {Version: 2, State: "enabled", Current: true}},
-			})
-			return jsonrpcResponse{Result: d}
-		case "xkms.retireKeyVersion":
-			var params transport.KeyVersionRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+			return protoResult(pbconv.TPMPolicyToProto(&transport.TPMPolicy{
+				Name: in.GetName(), TenantID: in.GetTenantId(), Approved: true,
+				Branches: []transport.TPMPolicyBranch{transport.TPMPolicyPCRBranch("sha256", []uint{7})},
+			}))
+		case "TenantVTPMStatus":
+			var in pb.TenantVTPMRequest
+			if err := protoParams(req, &in); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			d, _ := json.Marshal(transport.KeyVersionStateResponse{KeyID: params.KeyID, Version: params.Version, State: "retired", Changed: true})
-			return jsonrpcResponse{Result: d}
-		case "xkms.rotateScopeKeys":
-			var params transport.RotateScopeKeysRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+			return protoResult(&pb.TenantVTPMStatusResponse{TenantId: in.GetTenantId(), Running: true})
+		case "BootstrapListenerKeys":
+			return protoResult(&pb.BootstrapListenerKeysResponse{NoisePublicKey: "aa"})
+		case "OIDCCredentialGet":
+			var ref pb.OIDCCredentialRef
+			if err := protoParams(req, &ref); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			d, _ := json.Marshal(transport.RotateScopeKeysResponse{
-				TenantID: "acme", Rotated: 1,
-				Results: []transport.KeyRotationResult{{Backend: "software", KeyID: "signer", KeyVersion: 3}},
-			})
-			return jsonrpcResponse{Result: d}
-		case "tpm.policy.get":
-			var params transport.TPMPolicyRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+			return protoResult(&pb.OIDCCredential{Ref: &ref, Status: string(transport.OIDCCredentialStatusActive)})
+		case "OIDCCredentialGetAccessToken":
+			var ref pb.OIDCCredentialRef
+			if err := protoParams(req, &ref); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			d, _ := json.Marshal(transport.TPMPolicy{Name: params.Name, TenantID: params.TenantID, Branches: []transport.TPMPolicyBranch{transport.TPMPolicyPCRBranch("sha256", []uint{7})}, Approved: true})
-			return jsonrpcResponse{Result: d}
-		case "xkms.tenantVTPMStatus":
-			var params map[string]string
-			if err := json.Unmarshal(req.Params, &params); err != nil {
-				return jsonrpcResponse{ErrorText: err.Error()}
-			}
-			d, _ := json.Marshal(transport.TenantVTPMStatusResponse{TenantID: params["tenant_id"], Running: true})
-			return jsonrpcResponse{Result: d}
-		case "bootstrap.showKeys":
-			d, _ := json.Marshal(map[string]string{"noise_public_key": "aa"})
-			return jsonrpcResponse{Result: d}
-		case "xkms.getTLSCertificate":
-			d, _ := json.Marshal(map[string]interface{}{
-				"key_id": "k1", "certificate_pem": "cert-pem", "chain_pem": []string{"chain1"},
-			})
-			return jsonrpcResponse{Result: d}
-		case "oidc.credential.get", "oidc.credential.token":
-			var ref transport.OIDCCredentialRef
-			if err := json.Unmarshal(req.Params, &ref); err != nil {
-				return jsonrpcResponse{ErrorText: err.Error()}
-			}
-			var result any = transport.OIDCCredential{OIDCCredentialRef: ref, Status: transport.OIDCCredentialStatusActive}
-			if req.Method == "oidc.credential.token" {
-				result = transport.OIDCAccessToken{AccessToken: "at-" + ref.Owner, TokenType: "Bearer"}
-			}
-			d, err := json.Marshal(result)
-			if err != nil {
-				return jsonrpcResponse{ErrorText: err.Error()}
-			}
-			return jsonrpcResponse{Result: d}
+			return protoResult(&pb.OIDCAccessToken{AccessToken: "at-" + ref.GetOwner(), TokenType: "Bearer"})
 		default:
-			// Return empty valid result for all other methods
+			// Every other tool answers its empty reply.
 			return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 		}
 	})
@@ -382,8 +340,7 @@ func TestCertificateExists_Connected(t *testing.T) {
 
 	exists, err := tr.CertificateExists(context.Background(), "software", "k1")
 	require.NoError(t, err)
-	// Empty response from catch-all means false/no error
-	assert.False(t, exists)
+	assert.True(t, exists)
 }
 
 func TestImportKey_Connected(t *testing.T) {
@@ -1221,15 +1178,19 @@ func TestListUserCredentials_NotConnected(t *testing.T) {
 
 // --- Credentials ---
 
+// TestSubmitCredential_Connected proves a connected session is refused
+// credential submission: KeystoreService has no RPC for it, so xkmsd serves
+// no tool for it over MCP, and the verb calls none (the catch-all server
+// would have answered any tool with success).
 func TestSubmitCredential_Connected(t *testing.T) {
 	addr, cleanup := newCatchAllMCPServer(t)
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
 	defer tr.Close()
 
-	resp, err := tr.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	resp, err := tr.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{Name: "pin", Value: "c2VjcmV0"})
+	require.ErrorIs(t, err, ErrNotSupported)
+	assert.Nil(t, resp)
 }
 
 func TestGetCredentialStrategy_Connected(t *testing.T) {

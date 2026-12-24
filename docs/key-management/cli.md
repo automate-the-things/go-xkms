@@ -1,10 +1,11 @@
 # Key Management — CLI
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-18
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 Binary: `xkmsctl`. Command groups covered here: `key`, `backends`,
 `algorithms`. Source: `cmd/xkmsctl/key.go`, `cmd/xkmsctl/root.go`,
-`cmd/xkmsctl/algorithms.go`.
+`cmd/xkmsctl/algorithms.go`, `cmd/xkmsctl/backends.go`,
+`cmd/xkmsctl/key_version.go`, `cmd/xkmsctl/key_ota_image.go`.
 
 ## Global flags
 
@@ -17,7 +18,7 @@ Registered on the root command (`cmd/xkmsctl/root.go`), available to every verb.
 | `--key-dir` | string | `xkms-data/keys` | Key directory for file-based backends |
 | `--output`, `-o` | string | `text` | Output format (`text`, `json`) |
 | `--verbose`, `-v` | bool | `false` | Verbose logging |
-| `--transport` | string | build default | `embedded`, `rest`, `grpc`, `quic`, `unix`, `mcp` |
+| `--transport` | string | `unix` | `rest`, `grpc`, `quic`, `mcp`, `unix`, `embedded` |
 | `--server`, `-s` | string | — | Server address |
 | `--tls-cert` / `--tls-key` / `--tls-ca` | string | — | Client mTLS material |
 | `--token` | string | — | JWT bearer token |
@@ -35,7 +36,7 @@ verb below works embedded.
 | Verb | Args | Purpose |
 |---|---|---|
 | `backends list` | — | List configured backends |
-| `backends get <id>` | backend id | Backend detail and capabilities |
+| `backends info <backend>` | backend id | Backend detail and capabilities |
 | `algorithms` | — | Algorithm vocabulary the server accepts |
 
 ```
@@ -54,7 +55,8 @@ xkmsctl --transport rest --server https://kms.example.com:8443 backends list -o 
 | `--key-size` | int | `2048` | no — 128/192/256 for AES, 2048+ for RSA |
 | `--curve` | string | `P-256` | no — `P-256`, `P-384`, `P-521` |
 | `--exportable` | bool | `false` | no — allow export |
-| `--sensitive` | bool | `false` | no — never allow export (terminal) |
+| `--sensitive` | bool | `false` | no — never release the plaintext (PKCS#11 `CKA_SENSITIVE`); the key may still be wrapped out if `--exportable` |
+| `--tpm-policy` | string | `""` | no — TPM policy a `tpm2` key is bound to (default: the built-in platform policy); see [`../tpm-policies/cli.md`](../tpm-policies/cli.md) |
 
 ```
 xkmsctl key generate web-tls --key-algorithm ecdsa --curve P-384 --backend tpm2
@@ -73,6 +75,8 @@ xkmsctl key delete web-tls --key-type tls
 ### `key sign <key-id> <data>` / `key verify <key-id> <data> <signature>`
 
 Both take `--hash` (default `sha256`; `sha256`, `sha384`, `sha512`).
+`verify` also takes `--key-version` (default `0`: every enabled version,
+newest first).
 
 ```
 xkmsctl key sign web-tls "$(cat payload.b64)" --hash sha384
@@ -82,7 +86,12 @@ xkmsctl key verify web-tls "$(cat payload.b64)" "$SIG" --hash sha384
 ### `key encrypt <key-id> <plaintext>` / `key decrypt <key-id> <ciphertext>`
 
 Symmetric AEAD. `encrypt` takes `--aad`; `decrypt` takes `--aad`, `--nonce`
-(base64, required for symmetric), `--tag` (base64, required for symmetric).
+(base64, required for symmetric), `--tag` (base64, required for symmetric),
+and `--key-version` (default `0`: chosen by the server; required for AES-CBC
+and RSA PKCS#1 v1.5 once a key has several enabled versions). For an RSA key,
+`decrypt` also takes `--padding` (`oaep`, the default, or `pkcs1v15`, which
+needs `crypto.allow_legacy_key_wrap` on the server) and `--hash` (default
+`sha256`, matching `encrypt-asym`).
 
 ```
 xkmsctl key encrypt vault-dek "s3cret" --aad tenant=acme
@@ -102,8 +111,16 @@ xkmsctl key encrypt-asym rsa-transport "hello" --hash sha256
 `--key-type` (default `tls`). Creates the key's next version, with the same
 algorithm and attributes, under the same ID and makes it current; earlier
 versions stay enabled. `key versions`, `key version enable|disable|retire`
-and `key rotate-all` manage versions: see
-[`../tpm-policies/cli.md`](../tpm-policies/cli.md), "Key versions".
+and `key rotate-all` manage versions (`cmd/xkmsctl/key_version.go`): see
+[`../tpm-policies/cli.md`](../tpm-policies/cli.md), "Key versions", and
+[api.md](api.md#key-versioning).
+
+| Verb | Arguments |
+|---|---|
+| `key versions` | `<key-id>` |
+| `key version enable` / `disable` / `retire` | `<key-id> <version>` |
+| `key version enable-all` / `disable-all` | `<key-id>` |
+| `key rotate-all` | none: rotates every key of the tenant |
 
 ```
 xkmsctl key rotate web-tls --key-type tls
@@ -149,9 +166,10 @@ The copy takes its algorithm, size, curve, hash and partition from the source
 key, on every transport (go-xkms#1218). `--key-type`, `--key-algorithm`,
 `--key-size` and `--curve` used to be accepted here too and silently ignored;
 they were removed from the flags, the request and the TypeScript SDK mirror
-rather than left as dead input (go-xkms#1223). The destination must support
-both halves of import/export; an import-only backend such as `awskms` is refused
-with `501` / `Unimplemented` (`key import not supported`). A source key whose
+rather than left as dead input (go-xkms#1223). The source backend must support
+export and the destination backend import; a missing half is refused with
+`501` / `Unimplemented` naming it (`key import not supported` for the
+destination). A source key whose
 RSA modulus is smaller than 2048 bits is refused with `400` /
 `InvalidArgument` before any material is exported (go-xkms#1223). See
 [engineering.md](engineering.md) §"Key lifecycle RPCs resolve inside the
@@ -252,10 +270,10 @@ The flags are defined at `key_ota_image.go:184-188`.
   prints the `key_id`, `board_id`, `version`, `raw` and `cose_key` fields
   (`key_ota_image.go:73-91`, `:160-169`). A board without a key exits 1
   with `failed to export the OTA image public key` and the server's
-  not-found reason (`errors.go:846`).
+  not-found reason (`errors.go:874`).
 - `sign` signs the file with the current version and prints the base64
   ES256 signature and the version. The signature is the RFC 9053 §2.1
-  fixed-width `r || s`, 64 bytes (ruling 136); `key sign` and every other
+  fixed-width `r || s`, 64 bytes; `key sign` and every other
   verb still print ASN.1 DER. With `--digest`, the file holds the
   image's SHA-256 digest, not the image (`key_ota_image.go:92-119`).
 
@@ -269,9 +287,9 @@ xkmsctl key ota-image sign cm4 firmware.bin --backend software
 xkmsd validates the board id and the algorithm. When it refuses a request,
 the verb exits 1 and prints the typed error: `failed to create the OTA
 image key`, `failed to rotate the OTA image key` or `failed to sign the OTA
-image`, followed by the server's reason (`cmd/xkmsctl/errors.go:838`,
-`:842`, `:850`). When `sign` cannot read the image file, it exits 1 with
-`failed to read data file` and sends nothing (`errors.go:759`,
+image`, followed by the server's reason (`cmd/xkmsctl/errors.go:862`,
+`:866`, `:878`). When `sign` cannot read the image file, it exits 1 with
+`failed to read data file` and sends nothing (`errors.go:783`,
 `key_ota_image.go:110-114`).
 
 ## Exit codes
@@ -285,7 +303,7 @@ image`, followed by the server's reason (`cmd/xkmsctl/errors.go:838`,
 Definitions exist today in `test/integration/api/commands/commands.go` for
 `key-generate-rsa`, `key-generate-ecdsa`, `key-generate-ed25519`,
 `key-generate-symmetric-exportable`, `key-generate-symmetric-sensitive`,
-`key-list`, `key-info`, `key-delete`, `key-sign`, `key-verify`,
+`key-list`, `key-get`, `key-delete`, `key-sign`, `key-verify`,
 `backends-list`, `version`.
 
 **Defect (parity suite is behind):** `key encrypt`, `key decrypt`,
@@ -293,6 +311,7 @@ Definitions exist today in `test/integration/api/commands/commands.go` for
 `key export-material`, `key copy`, `key get-import-params`, `key wrap`,
 `key unwrap`, `key wrap-by-id`, `key unwrap-by-id`, `key attest`,
 `key derive-ecdh`, `key ota-image create`, `key ota-image rotate`,
-`key ota-image export`, `key ota-image sign`, `backends get` and `algorithms` have no
+`key ota-image export`, `key ota-image sign`, `key versions`, `key version`,
+`key rotate-all`, `backends info` and `algorithms` have no
 `CommandDefinition`. Adding them is mechanical — extend the table and the
 runner picks them up on all protocols.

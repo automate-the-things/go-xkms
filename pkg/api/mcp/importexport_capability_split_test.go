@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -124,6 +125,8 @@ var (
 type mcpExportOnlyProvider struct {
 	mu   sync.Mutex
 	keys map[string]*types.KeyAttributes
+	// exportErr, when set, is what ExportKey returns.
+	exportErr error
 }
 
 func newMCPExportOnlyProvider() *mcpExportOnlyProvider {
@@ -164,6 +167,9 @@ func (p *mcpExportOnlyProvider) RotateKey(context.Context, *types.KeyAttributes)
 func (p *mcpExportOnlyProvider) Close() error { return nil }
 
 func (p *mcpExportOnlyProvider) ExportKey(_ context.Context, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) (*backend.WrappedKeyMaterial, error) {
+	if p.exportErr != nil {
+		return nil, p.exportErr
+	}
 	return &backend.WrappedKeyMaterial{WrappedKey: []byte("exported:" + attrs.CN), Algorithm: algorithm}, nil
 }
 func (p *mcpExportOnlyProvider) ExportKeyTo(_ context.Context, attrs *types.KeyAttributes, dstParams *backend.ImportParameters) (*backend.WrappedKeyMaterial, error) {
@@ -191,6 +197,7 @@ func setupCapabilitySplitServer(t *testing.T, backendName string, provider types
 	require.NoError(t, err)
 
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{backendName: ks},
 		DefaultBackend: backendName,
 	}))

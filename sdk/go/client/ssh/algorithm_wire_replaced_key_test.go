@@ -20,14 +20,14 @@ func TestMCPSigner_RefusalOfReplacedKeyIsTyped(t *testing.T) {
 		Algorithm: remoteRefusalAlgorithm, KeyType: gossh.KeyAlgoED25519,
 	}
 	srv := newFakeMCPServer(t)
-	srv.handle("ssh.keys.export", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
+	srv.handle("SSHExportPublic", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
 		return map[string]any{
 			"algorithm":   "rsa",
 			"line":        line,
 			"fingerprint": gossh.FingerprintSHA256(pub),
 		}, "", qrdbsdk.MCPCodeOK
 	})
-	srv.handle("ssh.keys.sign", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
+	srv.handle("SSHSign", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
 		// The coded tool result the server's mapSSHError produces.
 		return nil, refusal.Error(), qrdbsdk.MCPCodeInvalidArgument
 	})

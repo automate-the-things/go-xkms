@@ -72,6 +72,16 @@ func measurementsClaim(t *testing.T, coswid any) []byte {
 	return coreCBOR(t, []any{[]any{258, coreCBOR(t, coswid)}})
 }
 
+// integers is data as an array of integers, one per byte: the same bytes
+// decoded into a byte slice, in another encoding than a byte string.
+func integers(data []byte) []any {
+	out := make([]any, len(data))
+	for i, b := range data {
+		out[i] = b
+	}
+	return out
+}
+
 func TestApplicationEvidenceReadsTheTrustedFirmwareVector(t *testing.T) {
 	vector := hexBytes(t, tfwMeasurements)
 	require.Equal(t, vector, measurementsClaim(t, tfwCoswid(t)), "the helpers must encode the vector's shape")
@@ -124,6 +134,7 @@ func TestApplicationEvidenceRefusesEveryShapeViolation(t *testing.T) {
 		"a payload that is not CBOR":     coreCBOR(t, []any{[]any{258, []byte{0xff}}}),
 		"trailing bytes in the payload":  coreCBOR(t, []any{[]any{258, append(coswid, 0x00)}}),
 		"a tagged CoSWID":                measurementsClaim(t, cbor.Tag{Number: 1398229316, Content: tfwCoswid(t)}),
+		"a payload as integers":          coreCBOR(t, []any{[]any{258, integers(coswid)}}),
 		"a non-preferred content-type":   append([]byte{0x81, 0x82, 0x1a, 0x00, 0x00, 0x01, 0x02, 0x58, byte(len(coswid))}, coswid...),
 		"a payload CoSWID": withCoswid(func(coswid map[int64]any) {
 			coswid[6] = coswid[3]

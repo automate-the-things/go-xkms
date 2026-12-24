@@ -1,0 +1,266 @@
+# REST route surface of xkms (pkg/api/rest Routes()), version api/v1.
+# One line per route: METHOD PATH auth=<kind> [perm=resource:action]
+# [reach=<reach> cross=<permission>]. Guarded by route_surface_golden_test.go
+# (docs/SPEC.md row public-surface-stability). Regenerate with
+# -update-rest-routes; from the version 1 release-candidate freeze a removed
+# or changed line is an incompatible change and is refused.
+DELETE /api/v1/attestation/endorsements auth=permission perm=attestation_endorsements:delete
+DELETE /api/v1/attestation/reference-values/entry auth=permission perm=attestation_reference_values:delete
+DELETE /api/v1/attestation/signing-keys/binding auth=permission perm=attestation_signing_keys:bind
+DELETE /api/v1/certs/{id} auth=permission perm=certs:revoke
+DELETE /api/v1/frost/keys/{id} auth=permission perm=keys:delete
+DELETE /api/v1/keys/{id} auth=permission perm=keys:delete
+DELETE /api/v1/keys/{id}/deletion auth=permission perm=keys:delete
+DELETE /api/v1/keys/{id}/policy auth=permission perm=keys:delete
+DELETE /api/v1/keys/{id}/rotation-policy auth=permission perm=keys:delete
+DELETE /api/v1/keys/{id}/safety auth=permission perm=keys:rotate
+DELETE /api/v1/oidc/credentials/{scope}/{name} auth=permission perm=oidc_credentials:delete
+DELETE /api/v1/password-vault/factors/{id} auth=permission perm=passwords:unlock
+DELETE /api/v1/passwords/{id} auth=permission perm=passwords:delete
+DELETE /api/v1/piv/slots/{slot}/certificate auth=permission perm=piv:delete
+DELETE /api/v1/platform/secrets/{name} auth=permission perm=keys:delete
+DELETE /api/v1/tenants/{tenantID} auth=tenant perm=tenants:delete reach=target cross=tenants:delete:cross
+DELETE /api/v1/tpm/policies/{name} auth=permission perm=tpm_policy:delete
+DELETE /api/v1/trust-roots/{fingerprint} auth=permission perm=trust_roots:delete
+DELETE /api/v1/users/{username} auth=permission perm=users:delete
+DELETE /xkms/v1/ssh/authorized-keys/{scope}/{owner}/{name} auth=permission perm=ssh:delete
+DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} auth=permission perm=ssh:delete
+DELETE /xkms/v1/ssh/known-hosts/{host} auth=permission perm=ssh:delete
+GET /api/v1/algorithms auth=public
+GET /api/v1/attestation/endorsements auth=permission perm=attestation_endorsements:list
+GET /api/v1/attestation/reference-values auth=permission perm=attestation_reference_values:list
+GET /api/v1/attestation/reference-values/entry auth=permission perm=attestation_reference_values:get
+GET /api/v1/attestation/signing-keys auth=permission perm=attestation_signing_keys:list
+GET /api/v1/attestation/signing-keys/binding auth=permission perm=attestation_signing_keys:get
+GET /api/v1/attestation/signing-keys/resolve auth=permission perm=attestation_signing_keys:get
+GET /api/v1/auth/me auth=session
+GET /api/v1/auth/validate auth=session
+GET /api/v1/backend/algorithms auth=permission perm=keys:list
+GET /api/v1/backend/status auth=permission perm=backends:read
+GET /api/v1/backends auth=permission perm=backends:list
+GET /api/v1/backends/{id} auth=permission perm=backends:read
+GET /api/v1/bootstrap/keys auth=permission perm=bootstrap:read
+GET /api/v1/ca/bundle auth=permission perm=certs:read
+GET /api/v1/ca/certificate auth=permission perm=certs:read
+GET /api/v1/ca/crl auth=session
+GET /api/v1/ca/offline/requests auth=permission perm=certs:read
+GET /api/v1/ca/revoked/{serial} auth=permission perm=certs:read
+GET /api/v1/capabilities auth=public
+GET /api/v1/certs auth=permission perm=certs:list
+GET /api/v1/certs/{id} auth=permission perm=certs:read
+GET /api/v1/certs/{id}/chain auth=permission perm=certs:read
+GET /api/v1/credentials auth=permission perm=credentials:strategy
+GET /api/v1/credentials/strategy auth=permission perm=credentials:strategy
+GET /api/v1/crypto-policy auth=permission perm=crypto_policy:get
+GET /api/v1/devices auth=permission perm=device:sync
+GET /api/v1/frost/keys auth=permission perm=keys:list
+GET /api/v1/frost/keys/{id} auth=permission perm=keys:get
+GET /api/v1/invites/{tenant_id}/{token} auth=public
+GET /api/v1/keys auth=permission perm=keys:list
+GET /api/v1/keys/{id} auth=permission perm=keys:get
+GET /api/v1/keys/{id}/metadata auth=permission perm=keys:get
+GET /api/v1/keys/{id}/policy auth=permission perm=keys:get
+GET /api/v1/keys/{id}/public-key auth=permission perm=keys:get
+GET /api/v1/keys/{id}/rotation-policy auth=permission perm=keys:get
+GET /api/v1/keys/{id}/tpm-policy auth=permission perm=tpm_policy:get
+GET /api/v1/keys/{id}/versions auth=permission perm=keys:list
+GET /api/v1/oidc/credentials auth=permission perm=oidc_credentials:list
+GET /api/v1/oidc/credentials/{scope}/{name} auth=permission perm=oidc_credentials:get
+GET /api/v1/ota-image-keys/{board}/public-key auth=permission perm=keys:get
+GET /api/v1/password-vault auth=permission perm=passwords:read
+GET /api/v1/password-vault/session auth=permission perm=passwords:read
+GET /api/v1/passwords/ auth=permission perm=passwords:read
+GET /api/v1/passwords/{id} auth=permission perm=passwords:read
+GET /api/v1/pin/lockout auth=permission perm=pin:read
+GET /api/v1/piv/slots auth=permission perm=piv:read
+GET /api/v1/piv/slots/{slot}/certificate auth=permission perm=piv:read
+GET /api/v1/piv/slots/{slot}/export auth=permission perm=piv:read
+GET /api/v1/platform/secrets auth=permission perm=keys:list
+GET /api/v1/platform/secrets/{name} auth=permission perm=keys:get
+GET /api/v1/platform/status auth=permission perm=keys:get
+GET /api/v1/safety/check auth=permission perm=keys:get
+GET /api/v1/safety/report auth=permission perm=keys:get
+GET /api/v1/seal/capability auth=permission perm=keys:get
+GET /api/v1/tenants/ auth=tenant perm=tenants:list reach=list cross=tenants:list:cross
+GET /api/v1/tenants/{tenantID} auth=tenant perm=tenants:read reach=target cross=tenants:read:cross
+GET /api/v1/tenants/{tenantID}/tpm auth=permission perm=tenants:read
+GET /api/v1/tenants/{tenantID}/tpm/vtpm auth=permission perm=tenants:read
+GET /api/v1/tls/{id} auth=permission perm=certs:read
+GET /api/v1/tpm/policies auth=permission perm=tpm_policy:list
+GET /api/v1/tpm/policies/{name} auth=permission perm=tpm_policy:get
+GET /api/v1/tpm/policies/{name}/objects auth=permission perm=tpm_policy:get
+GET /api/v1/trust-roots auth=permission perm=trust_roots:list
+GET /api/v1/trust-roots/{fingerprint} auth=permission perm=trust_roots:get
+GET /api/v1/users/ auth=permission perm=users:list
+GET /api/v1/users/{username} auth=permission perm=users:read
+GET /api/v1/users/{username}/credentials auth=permission perm=users:read
+GET /health auth=public
+GET /health/live auth=public
+GET /health/ready auth=public
+GET /health/startup auth=public
+GET /v1/ca/bootstrap auth=public
+GET /xkms/v1/ssh/authorized-keys auth=permission perm=ssh:read
+GET /xkms/v1/ssh/authorized-keys/{scope}/{owner}/{name} auth=permission perm=ssh:read
+GET /xkms/v1/ssh/caller/keys/{scope}/{name} auth=permission perm=ssh:read
+GET /xkms/v1/ssh/caller/keys/{scope}/{name}/public auth=permission perm=ssh:read
+GET /xkms/v1/ssh/keys auth=permission perm=ssh:read
+GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} auth=permission perm=ssh:read
+GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public auth=permission perm=ssh:read
+GET /xkms/v1/ssh/known-hosts auth=permission perm=ssh:read
+HEAD /api/v1/certs/{id} auth=permission perm=certs:read
+HEAD /health auth=public
+POST /api/v1/attest auth=permission perm=keys:get
+POST /api/v1/attestation/appraise auth=permission perm=attestation_verifier:verify
+POST /api/v1/attestation/signing-keys/sign auth=permission perm=attestation_signing_keys:sign
+POST /api/v1/auth/login/piv auth=public
+POST /api/v1/auth/logout auth=session
+POST /api/v1/auth/refresh auth=public
+POST /api/v1/backend/test auth=permission perm=backends:read
+POST /api/v1/ca/crl auth=permission perm=certs:read
+POST /api/v1/ca/issue auth=permission perm=certs:issue
+POST /api/v1/ca/offline/import auth=permission perm=certs:issue
+POST /api/v1/ca/revoke auth=permission perm=certs:revoke
+POST /api/v1/ca/sign-csr auth=permission perm=certs:issue
+POST /api/v1/ca/tcg/ek auth=permission perm=certs:issue
+POST /api/v1/ca/tcg/enroll auth=permission perm=certs:issue
+POST /api/v1/ca/tcg/enroll/complete auth=permission perm=certs:issue
+POST /api/v1/ca/tcg/lak auth=permission perm=certs:issue
+POST /api/v1/ca/tcg/sign-csr auth=permission perm=certs:issue
+POST /api/v1/certs auth=permission perm=certs:enroll
+POST /api/v1/certs/{id}/chain auth=permission perm=certs:enroll
+POST /api/v1/credentials/submit auth=permission perm=credentials:submit
+POST /api/v1/devices auth=permission perm=device:pair
+POST /api/v1/devices/{id}/revoke auth=permission perm=device:revoke
+POST /api/v1/devices/{id}/share auth=permission perm=device:share
+POST /api/v1/devices/{id}/unshare auth=permission perm=device:share
+POST /api/v1/frost/aggregate auth=permission perm=keys:sign
+POST /api/v1/frost/keys auth=permission perm=keys:create
+POST /api/v1/frost/keys/import auth=permission perm=keys:import
+POST /api/v1/frost/keys/{id}/nonces auth=permission perm=keys:sign
+POST /api/v1/frost/keys/{id}/sign auth=permission perm=keys:sign
+POST /api/v1/frost/verify auth=permission perm=keys:verify
+POST /api/v1/hash auth=permission perm=keys:verify
+POST /api/v1/invites/{tenant_id}/{token}/fido2/begin auth=public
+POST /api/v1/invites/{tenant_id}/{token}/fido2/finish auth=public
+POST /api/v1/invites/{tenant_id}/{token}/piv/activate auth=public
+POST /api/v1/keys auth=permission perm=keys:create
+POST /api/v1/keys/copy auth=permission perm=keys:create
+POST /api/v1/keys/derive-ecdh auth=permission perm=keys:derive
+POST /api/v1/keys/import auth=permission perm=keys:import
+POST /api/v1/keys/import-params auth=permission perm=keys:import
+POST /api/v1/keys/rewrap auth=permission perm=keys:decrypt
+POST /api/v1/keys/rotate-all auth=permission perm=keys:rotate
+POST /api/v1/keys/unwrap auth=permission perm=keys:unwrap
+POST /api/v1/keys/unwrap-by-id auth=permission perm=keys:unwrap
+POST /api/v1/keys/wrap auth=permission perm=keys:wrap
+POST /api/v1/keys/wrap-by-id auth=permission perm=keys:wrap
+POST /api/v1/keys/{id}/data-key auth=permission perm=keys:encrypt
+POST /api/v1/keys/{id}/decrypt auth=permission perm=keys:decrypt
+POST /api/v1/keys/{id}/decrypt-batch auth=permission perm=keys:decrypt
+POST /api/v1/keys/{id}/deletion auth=permission perm=keys:delete
+POST /api/v1/keys/{id}/encrypt auth=permission perm=keys:encrypt
+POST /api/v1/keys/{id}/encrypt-asym auth=permission perm=keys:encrypt
+POST /api/v1/keys/{id}/encrypt-batch auth=permission perm=keys:encrypt
+POST /api/v1/keys/{id}/export auth=permission perm=keys:export
+POST /api/v1/keys/{id}/export-material auth=permission perm=keys:export
+POST /api/v1/keys/{id}/hmac auth=permission perm=keys:sign
+POST /api/v1/keys/{id}/hmac/verify auth=permission perm=keys:verify
+POST /api/v1/keys/{id}/revoke auth=permission perm=keys:delete
+POST /api/v1/keys/{id}/rotate auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/sign auth=permission perm=keys:sign
+POST /api/v1/keys/{id}/status auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/verify auth=permission perm=keys:verify
+POST /api/v1/keys/{id}/versions/disable-all auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/versions/enable-all auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/versions/{version}/disable auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/versions/{version}/enable auth=permission perm=keys:rotate
+POST /api/v1/keys/{id}/versions/{version}/retire auth=permission perm=keys:delete
+POST /api/v1/keys/{id}/wrapped-data-key auth=permission perm=keys:encrypt
+POST /api/v1/oidc/credentials auth=permission perm=oidc_credentials:create
+POST /api/v1/oidc/credentials/{scope}/{name}/device auth=permission perm=oidc_credentials:update
+POST /api/v1/oidc/credentials/{scope}/{name}/device/poll auth=permission perm=oidc_credentials:update
+POST /api/v1/oidc/credentials/{scope}/{name}/import auth=permission perm=oidc_credentials:update
+POST /api/v1/oidc/credentials/{scope}/{name}/refresh auth=permission perm=oidc_credentials:update
+POST /api/v1/oidc/credentials/{scope}/{name}/token auth=permission perm=oidc_credentials:token
+POST /api/v1/ota-image-keys/{board} auth=permission perm=keys:create
+POST /api/v1/ota-image-keys/{board}/rotate auth=permission perm=keys:rotate
+POST /api/v1/ota-image-keys/{board}/sign auth=permission perm=keys:sign
+POST /api/v1/password-vault/factors auth=permission perm=passwords:unlock
+POST /api/v1/password-vault/lock auth=permission perm=passwords:lock
+POST /api/v1/password-vault/recover auth=permission perm=passwords:unlock
+POST /api/v1/password-vault/unlock auth=permission perm=passwords:unlock
+POST /api/v1/passwords/ auth=permission perm=passwords:write
+POST /api/v1/passwords/access-mode auth=permission perm=passwords:write
+POST /api/v1/passwords/generate auth=permission perm=passwords:generate
+POST /api/v1/peer-attestation/challenge auth=permission perm=peer_attestation:challenge
+POST /api/v1/peer-attestation/evidence auth=permission perm=peer_attestation:submit
+POST /api/v1/pin/lockout/reset auth=permission perm=pin:write
+POST /api/v1/pin/so/change auth=permission perm=pin:write
+POST /api/v1/pin/so/set auth=permission perm=pin:write
+POST /api/v1/pin/so/verify auth=permission perm=pin:read
+POST /api/v1/pin/user/change auth=permission perm=pin:write
+POST /api/v1/pin/user/set auth=permission perm=pin:write
+POST /api/v1/pin/user/verify auth=permission perm=pin:read
+POST /api/v1/piv/slots/{slot}/certificate auth=permission perm=piv:write
+POST /api/v1/piv/slots/{slot}/csr auth=permission perm=piv:use
+POST /api/v1/piv/slots/{slot}/generate auth=permission perm=piv:write
+POST /api/v1/piv/slots/{slot}/import auth=permission perm=piv:write
+POST /api/v1/pkcs11state/compare-and-delete auth=permission perm=keys:delete
+POST /api/v1/pkcs11state/compare-and-swap auth=permission perm=keys:update
+POST /api/v1/pkcs11state/delete auth=permission perm=keys:delete
+POST /api/v1/pkcs11state/get auth=permission perm=keys:get
+POST /api/v1/pkcs11state/list auth=permission perm=keys:list
+POST /api/v1/pkcs11state/put auth=permission perm=keys:create
+POST /api/v1/pkcs11state/put-if-absent auth=permission perm=keys:create
+POST /api/v1/platform/secrets/{name}/reseal auth=permission perm=keys:update
+POST /api/v1/random auth=permission perm=keys:verify
+POST /api/v1/seal auth=permission perm=keys:encrypt
+POST /api/v1/tenants/ auth=tenant perm=tenants:create reach=cross cross=tenants:create:cross
+POST /api/v1/tenants/{tenantID}/tpm/vtpm/start auth=permission perm=tenants:set_tpm_mode
+POST /api/v1/tenants/{tenantID}/tpm/vtpm/stop auth=permission perm=tenants:set_tpm_mode
+POST /api/v1/tpm/authority/rotate auth=permission perm=tpm_policy:rotate
+POST /api/v1/tpm/policies auth=permission perm=tpm_policy:create
+POST /api/v1/tpm/policies/{name}/auto-unseal auth=permission perm=tpm_policy:update
+POST /api/v1/tpm/policies/{name}/description auth=permission perm=tpm_policy:update
+POST /api/v1/tpm/policies/{name}/revoke auth=permission perm=tpm_policy:revoke
+POST /api/v1/tpm/policies/{name}/update auth=permission perm=tpm_policy:update
+POST /api/v1/tpm/policies/{name}/verify auth=permission perm=tpm_policy:verify
+POST /api/v1/trust-roots auth=permission perm=trust_roots:import
+POST /api/v1/trust-roots/{fingerprint}/quarantine auth=permission perm=trust_roots:update
+POST /api/v1/unseal auth=permission perm=keys:decrypt
+POST /api/v1/users/ auth=permission perm=users:create
+POST /api/v1/users/{username}/cert-bindings auth=permission perm=users:update
+POST /api/v1/users/{username}/disable auth=permission perm=users:disable
+POST /api/v1/users/{username}/enable auth=permission perm=users:enable
+POST /api/v1/webauthn/credentials/begin auth=session
+POST /api/v1/webauthn/login/begin auth=public
+POST /api/v1/webauthn/login/finish auth=public
+POST /api/v1/webauthn/registration/begin auth=public
+POST /api/v1/webauthn/registration/finish auth=public
+POST /api/v1/webauthn/sdk/authentication/begin auth=public
+POST /api/v1/webauthn/sdk/authentication/finish auth=public
+POST /api/v1/webauthn/sdk/registration/begin auth=public
+POST /api/v1/webauthn/sdk/registration/finish auth=public
+POST /xkms/v1/ssh/authorized-keys auth=permission perm=ssh:write
+POST /xkms/v1/ssh/authorized-keys/emit auth=permission perm=ssh:read
+POST /xkms/v1/ssh/authorized-keys/verify auth=permission perm=ssh:read
+POST /xkms/v1/ssh/caller/keys/{scope}/{name}/sign auth=permission perm=ssh:write
+POST /xkms/v1/ssh/keys auth=permission perm=ssh:write
+POST /xkms/v1/ssh/keys/import auth=permission perm=ssh:write
+POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign auth=permission perm=ssh:write
+POST /xkms/v1/ssh/known-hosts auth=permission perm=ssh:write
+POST /xkms/v1/ssh/known-hosts/{host}/verify auth=permission perm=ssh:read
+PUT /api/v1/attestation/endorsements auth=permission perm=attestation_endorsements:create
+PUT /api/v1/attestation/reference-values auth=permission perm=attestation_reference_values:create
+PUT /api/v1/attestation/signing-keys auth=permission perm=attestation_signing_keys:bind
+PUT /api/v1/crypto-policy auth=permission perm=crypto_policy:update
+PUT /api/v1/keys/{id}/metadata auth=permission perm=keys:rotate
+PUT /api/v1/keys/{id}/policy auth=permission perm=keys:rotate
+PUT /api/v1/keys/{id}/rotation-policy auth=permission perm=keys:rotate
+PUT /api/v1/keys/{id}/safety auth=permission perm=keys:rotate
+PUT /api/v1/password-vault/factors/{id} auth=permission perm=passwords:unlock
+PUT /api/v1/passwords/{id} auth=permission perm=passwords:write
+PUT /api/v1/platform/secrets/{name} auth=permission perm=keys:create
+PUT /api/v1/tenants/{tenantID}/entitlements auth=permission perm=tenants:set_entitlements
+PUT /api/v1/tenants/{tenantID}/quotas auth=permission perm=tenants:set_quotas
+PUT /api/v1/tenants/{tenantID}/tpm auth=permission perm=tenants:set_tpm_mode

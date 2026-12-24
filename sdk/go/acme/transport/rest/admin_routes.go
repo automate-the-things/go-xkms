@@ -16,6 +16,7 @@ package rest
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
@@ -79,7 +80,9 @@ func adminPathWithField(pathTemplate, fieldName string) PathBuilder {
 		if id == "" {
 			return ""
 		}
-		path := strings.Replace(pathTemplate, "{"+fieldName+"}", id, 1)
+		// The value is one path segment: a "/", "?" or "#" in it cannot
+		// change the route the request reaches.
+		path := strings.Replace(pathTemplate, "{"+fieldName+"}", url.PathEscape(id), 1)
 		return baseURL + path
 	}
 }
@@ -112,7 +115,7 @@ func adminPathWithFields(pathTemplate string, fieldNames ...string) PathBuilder 
 			if id == "" {
 				return ""
 			}
-			path = strings.Replace(path, "{"+field+"}", id, 1)
+			path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
 		}
 		return baseURL + path
 	}

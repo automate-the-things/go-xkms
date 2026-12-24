@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // The device node's administrator is the system tenant's. go-qrdb holds
@@ -35,7 +36,8 @@ func TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant(t *testing.T) {
 	})
 
 	status, body, err := node.call(&node.peer, http.MethodPost, "/api/v1/tenants/",
-		map[string]any{"id": "tenant-b", "name": "Tenant B"})
+		map[string]any{"id": "tenant-b", "name": "Tenant B",
+			"admin_username": testutil.FirstBootTenantAdmin, "admin_key_fingerprint": testutil.FirstAdminKeyFingerprint()})
 	require.NoError(t, err)
 	require.Equalf(t, http.StatusCreated, status, "create the second tenant: %s", body)
 

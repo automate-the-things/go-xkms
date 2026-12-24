@@ -1,7 +1,6 @@
-import { ITheme } from '@xterm/xterm';
-
+import type { ITheme } from '@xterm/xterm';
 /** Connection details for SSHConsoleClient.open. */
-interface ConsoleConnection {
+export interface ConsoleConnection {
     /** Full WebSocket URL including any one-time token query, e.g.
      * `ws://127.0.0.1:54321/console?token=abc`. */
     url: string;
@@ -17,13 +16,13 @@ interface ConsoleConnection {
     protocols?: string[];
 }
 /** Construction options. */
-interface SSHConsoleOptions {
+export interface SSHConsoleOptions {
     fontSize?: number;
     fontFamily?: string;
     theme?: ITheme;
 }
 /** A server-reported host key awaiting client confirmation or notification. */
-interface HostKeyPrompt {
+export interface HostKeyPrompt {
     host: string;
     key_type: string;
     fingerprint: string;
@@ -35,7 +34,7 @@ interface HostKeyPrompt {
  * xterm.js terminal into a DOM element and bridges it to a go-xkms SSH console
  * over a WebSocket. xkey (Svelte) and other web UIs (React, etc.) wrap it.
  */
-declare class SSHConsoleClient {
+export declare class SSHConsoleClient {
     private readonly opts;
     private term;
     private fitAddon;
@@ -70,5 +69,3 @@ declare class SSHConsoleClient {
     private sendResizeRC;
     private safeFit;
 }
-
-export { type ConsoleConnection, type HostKeyPrompt, SSHConsoleClient, type SSHConsoleOptions };

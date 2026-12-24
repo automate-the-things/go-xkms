@@ -15,9 +15,13 @@ package xkms
 
 import (
 	"cmp"
+	"crypto/fips140"
+	"errors"
 	"slices"
 	"sort"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -44,6 +48,12 @@ func BuildAlgorithmsResponse(
 	// signingMap and kemMap accumulate per-algorithm backend lists.
 	signingMap := make(map[string]*types.AlgorithmInfo)
 	kemMap := make(map[string]*types.AlgorithmInfo)
+	signatures := make(map[types.SignatureAlgorithmName]struct{})
+	addSignatures := func(names ...types.SignatureAlgorithmName) {
+		for _, n := range names {
+			signatures[n] = struct{}{}
+		}
+	}
 
 	for _, bt := range backends {
 		name := string(bt)
@@ -59,23 +69,29 @@ func BuildAlgorithmsResponse(
 				Algorithm: types.AlgorithmECDSA.String(),
 				Curves:    declared.ECDSACurves,
 			}, name)
+			addSignatures(types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512)
 		}
 		if len(declared.RSAKeySizes) > 0 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmRSA.String(),
 				KeySizes:  declared.RSAKeySizes,
 			}, name)
+			addSignatures(types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS, types.SigSHA512WithRSAPSS,
+				types.SigSHA256WithRSA, types.SigSHA384WithRSA, types.SigSHA512WithRSA)
 		}
 		if declared.Ed25519 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmEd25519.String(),
 			}, name)
+			addSignatures(types.SigEd25519)
 		}
 		for _, parameterSet := range declared.MLDSA {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm:   string(parameterSet),
 				PostQuantum: true,
 			}, name)
+			// A post-quantum signature is named by its key algorithm.
+			addSignatures(types.SignatureAlgorithmName(parameterSet))
 		}
 		for _, parameterSet := range declared.MLKEM {
 			mergeAlgorithm(kemMap, types.AlgorithmInfo{
@@ -85,10 +101,599 @@ func BuildAlgorithmsResponse(
 		}
 	}
 
+	sigNames := make([]string, 0, len(signatures))
+	for n := range signatures {
+		sigNames = append(sigNames, string(n))
+	}
+	slices.Sort(sigNames)
+
 	return &types.AlgorithmsResponse{
 		Signing:          sortedAlgorithms(signingMap),
 		KeyEncapsulation: sortedAlgorithms(kemMap),
+		Signatures:       sigNames,
+		Hashes:           buildNames(cryptoagility.KindHash),
+		AEADs:            buildNames(cryptoagility.KindAEAD),
+		KeyWraps:         buildNames(cryptoagility.KindKeyWrap),
+		Suites:           implementedSuites(),
+		LUKS2Ciphers:     formatNames(cryptoagility.KindLUKS2Cipher),
+		LUKS2KeySizes:    formatNames(cryptoagility.KindLUKS2KeySize),
+		LUKS2KDFs:        formatNames(cryptoagility.KindLUKS2KDF),
+		LUKS2Integrity:   formatNames(cryptoagility.KindLUKS2Integrity),
+		OCICryptCiphers:  implementedOCICryptCiphers(),
 	}
+}
+
+// buildNames returns the sorted names of a kind the build supports: every
+// name of the identifier registry, less one implemented outside the Go
+// Cryptographic Module when FIPS mode is on (contract §4). go-xkms keeps
+// no approved list of its own.
+func buildNames(kind cryptoagility.Kind) []string {
+	var out []string
+	for _, id := range cryptoagility.Identifiers() {
+		if id.Kind != kind || (id.OutsideFIPSModule && fips140.Enabled()) {
+			continue
+		}
+		out = append(out, string(id.Name))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// formatNames lists the format values of one kind the build supports
+// (cryptoagility.FormatIdentifiers), sorted, without one implemented
+// outside the Go Cryptographic Module in FIPS mode.
+func formatNames(kind cryptoagility.Kind) []string {
+	var out []string
+	for _, id := range cryptoagility.FormatIdentifiers() {
+		if id.Kind != kind || (id.OutsideFIPSModule && fips140.Enabled()) {
+			continue
+		}
+		out = append(out, string(id.Name))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// implementedOCICryptCiphers lists the ocicrypt layer ciphers go-xkms can
+// encrypt an image layer with: none, as the build has no image-layer
+// encryption path. The identifier table keeps the ocicrypt cipher names
+// (cryptoagility.FormatIdentifiers) so a policy naming one still parses,
+// but discovery publishes none as supported, nor a default for the
+// image-layer use, until an implementation provides it (docs/SPEC.md
+// crypto-agility row).
+func implementedOCICryptCiphers() []string {
+	return nil
+}
+
+// implementedSuites returns the key-encapsulation suites go-xkms
+// implements: the key release wrap's. Post-quantum and hybrid suites arrive
+// with the rows that add them (contract §2).
+func implementedSuites() []string {
+	return []string{string(keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM)}
+}
+
+// supportedSet returns every name a discovery response lists, and the
+// format values go-xkms implements, the LUKS2 header values of pkg/luks
+// and the ocicrypt layer cipher (cryptoagility.FormatIdentifiers, less a
+// KDF outside the Go Cryptographic Module in FIPS mode, which go-luks2
+// refuses): the supported set of contract §4.
+func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
+	set := make(cryptoagility.Set)
+	add := func(names ...string) {
+		for _, n := range names {
+			set[cryptoagility.Name(n)] = struct{}{}
+		}
+	}
+	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
+		for _, info := range infos {
+			add(info.Algorithm)
+			add(info.Curves...)
+		}
+	}
+	add(resp.Signatures...)
+	add(resp.Hashes...)
+	add(resp.AEADs...)
+	add(resp.KeyWraps...)
+	add(resp.Suites...)
+	add(resp.LUKS2Ciphers...)
+	add(resp.LUKS2KeySizes...)
+	add(resp.LUKS2KDFs...)
+	add(resp.LUKS2Integrity...)
+	add(resp.OCICryptCiphers...)
+	return set
+}
+
+// allowedAlgorithms returns, per use, the supported names of resp that the
+// operator and tenant policies allow under a key the backends of resp
+// declare (withinDeclaredKeys; for a key-derived use, the names its own
+// signer makes under such a key: declaredSignerSignatures), and the
+// default each use would really
+// select: the format's own value of a use whose default it is, when the
+// policies permit it (cryptoagility.ErrFormatDefault), and for a use whose
+// default is the signing key's algorithm the name chosen under that key:
+// issuer, the key of the CA that signs the tenant's certificates, for the
+// certificate-issuer use, and logSigner, the key that signs
+// transparency-log heads, for the log use. With no such key the use
+// reports no default. A nil policy limits nothing.
+func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+	return allowedAlgorithmsUnder(resp, declaredKeys(resp), tenant, operator, tenantPolicy, issuer, logSigner)
+}
+
+// allowedAlgorithmsUnder is allowedAlgorithms with the keys the backends
+// declare given: those of resp (declaredKeys) and the symmetric keys the
+// backends declare, which resp does not carry (declaredSymmetricKeys).
+func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagility.Key, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+	supported := supportedSet(resp)
+	out := &types.AllowedAlgorithms{Tenant: tenant}
+	for _, use := range cryptoagility.Uses() {
+		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case use.DefaultSource() != cryptoagility.DefaultFromKey:
+			allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys)
+		default:
+			allowed, err = declaredSignerSignatures(use, allowed, operator, tenantPolicy, keys)
+		}
+		if err == nil && use == cryptoagility.UseCertificateIssuerSignature && issuer != nil {
+			// The issuer may be a tenant CA in a KMS outside the
+			// backends of resp: the signatures its own key makes, as
+			// both policies allow them, are this use's too.
+			allowed, err = withIssuerSignatures(allowed, operator, tenantPolicy, issuer)
+		}
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(allowed))
+		for n := range allowed {
+			names = append(names, string(n))
+		}
+		slices.Sort(names)
+		au := types.AllowedUse{Use: string(use), Allowed: names}
+		signer := logSigner
+		if use == cryptoagility.UseCertificateIssuerSignature {
+			signer = issuer
+		}
+		au.Default = useDefault(use, allowed, operator, tenantPolicy, signer)
+		out.Uses = append(out.Uses, au)
+	}
+	compatibleLUKS2Defaults(out, operator, tenantPolicy)
+	compatibleCertificateDefaults(out, operator, tenantPolicy)
+	return out, nil
+}
+
+// declaredKeys returns the keys the backends of resp declare they hold:
+// an RSA key per declared key size, a key per declared curve, and one key
+// of any other algorithm. A declaration that cannot be rated (an ECDSA
+// key with no curve, an algorithm the identifier table does not rate) is
+// left out.
+func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
+	var keys []*cryptoagility.Key
+	add := func(k *cryptoagility.Key) {
+		if _, err := k.Strength(); err == nil {
+			keys = append(keys, k)
+		}
+	}
+	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
+		for _, info := range infos {
+			alg := cryptoagility.Name(info.Algorithm)
+			switch {
+			case len(info.KeySizes) > 0:
+				for _, bits := range info.KeySizes {
+					add(&cryptoagility.Key{Algorithm: alg, Bits: bits})
+				}
+			case len(info.Curves) > 0:
+				for _, c := range info.Curves {
+					add(&cryptoagility.Key{Algorithm: alg, Curve: cryptoagility.Name(c)})
+				}
+			default:
+				add(&cryptoagility.Key{Algorithm: alg})
+			}
+		}
+	}
+	return keys
+}
+
+// withinDeclaredKeys narrows the keyless allowed set of a use to what the
+// declared keys can reach (contract §4: the supported set is what the
+// backends report). A keyless call rates a name that leaves a key
+// parameter open at the strongest parameter go-xkms supports (an RSA
+// name at a 4096-bit modulus, ECDSA at P-521); a key algorithm, curve,
+// signature, key wrap or suite name that some declared key can be used
+// with is kept only when one such key admits it under the policies. A
+// service-account token signature or key-service wrap no declared key can
+// be used with is dropped (declaredKeyOnly); any other name no
+// declared key can be used with, and a name of any other kind, keeps its
+// keyless rating.
+func withinDeclaredKeys(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
+	out := make(cryptoagility.Set)
+	for name := range allowed {
+		kind, err := use.KindOf(name)
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case cryptoagility.KindKeyAlgorithm, cryptoagility.KindCurve, cryptoagility.KindSignature,
+			cryptoagility.KindKeyWrap, cryptoagility.KindSuite:
+		default:
+			out[name] = struct{}{}
+			continue
+		}
+		one := cryptoagility.NewSet(name)
+		usable, admitted := false, false
+		for _, key := range keys {
+			can, err := cryptoagility.Allowed(use, one, nil, nil, key)
+			if err != nil {
+				return nil, err
+			}
+			if !can.Contains(name) {
+				continue
+			}
+			usable = true
+			ok, err := cryptoagility.Allowed(use, one, operator, tenantPolicy, key)
+			if err != nil {
+				return nil, err
+			}
+			if ok.Contains(name) {
+				admitted = true
+				break
+			}
+		}
+		// A service-account token is signed by a declared key, and a
+		// key-service wrap wraps one service key under another, and an image
+		// layer key is wrapped under a held tenant image key: a token
+		// signature, service wrap or image wrap none of them can make is
+		// never offered.
+		if admitted || (!usable && !declaredKeyOnly(use, kind)) {
+			out[name] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// declaredKeyOnly reports whether a name of the kind runs for the use only
+// under a key a backend declares, so discovery drops it when no declared
+// key can be used with it: a service-account token signature (the token
+// signer signs with a service key), a key-service wrap (both keys are
+// the key service's) and an image layer key wrap or suite (the layer key
+// is wrapped under a named tenant image key go-xkms holds, image-key-wrap).
+func declaredKeyOnly(use cryptoagility.Use, kind cryptoagility.Kind) bool {
+	switch {
+	case use == cryptoagility.UseServiceAccountToken && kind == cryptoagility.KindSignature:
+		return true
+	case use == cryptoagility.UseKeyServiceWrap && kind == cryptoagility.KindKeyWrap:
+		return true
+	case use == cryptoagility.UseImageLayerKeyWrap && (kind == cryptoagility.KindKeyWrap || kind == cryptoagility.KindSuite):
+		return true
+	}
+	return false
+}
+
+// declaredSignerSignatures narrows the allowed names of a key-derived use
+// (the certificate issuer's, the transparency-log head's) to those the
+// use's own signer makes under a key shape a backend declares, each
+// admitted by both policies under that key (cryptoagility.Allowed applies
+// the signer's capabilities). pkg/ca generates and holds the CA key, which
+// signs certificates and log heads, on a configured backend, so only a
+// declared shape can be that key: a backend declaring only P-384 ECDSA
+// gives the log, which signs with Ed25519 or ECDSA P-256, no name.
+func declaredSignerSignatures(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, keys []*cryptoagility.Key) (cryptoagility.Set, error) {
+	out := make(cryptoagility.Set)
+	for _, key := range keys {
+		ok, err := cryptoagility.Allowed(use, allowed, operator, tenantPolicy, key)
+		if err != nil {
+			return nil, err
+		}
+		for n := range ok {
+			out[n] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// withIssuerSignatures adds to allowed the issuer signatures
+// (issuerSignatures) that issuer, the key of the CA that signs the
+// tenant's certificates, makes and the operator and tenant policies allow
+// under it: the CA signs with its own key, wherever that key is held, so
+// a backend inventory without its key shape removes none of them.
+func withIssuerSignatures(allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, issuer *cryptoagility.Key) (cryptoagility.Set, error) {
+	own, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenantPolicy, issuer)
+	if err != nil {
+		return nil, err
+	}
+	out := make(cryptoagility.Set, len(allowed)+len(own))
+	for n := range allowed {
+		out[n] = struct{}{}
+	}
+	for n := range own {
+		out[n] = struct{}{}
+	}
+	return out, nil
+}
+
+// luks2CipherKeySizes are the volume key sizes go-luks2 formats each
+// LUKS2 cipher with (cryptoagility.LUKS2Identifiers): AES-XTS with a 256-
+// or 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key.
+var luks2CipherKeySizes = map[string][]string{
+	"aes-xts-plain64":      {"256", "512"},
+	"aes-cbc-essiv:sha256": {"256"},
+}
+
+// luks2PairStrength rates a LUKS2 cipher formatted with a volume key
+// size: AES-XTS splits the key into two halves, so it is the weaker of the
+// cipher's rating and the key size's (an XTS reading: a 512-bit key gives
+// 256 bits, a 256-bit key 128); a cipher that takes a single key size is
+// rated by its own entry.
+func luks2PairStrength(cipher, size string) int {
+	c, err := cryptoagility.Strength(cryptoagility.KindLUKS2Cipher, cryptoagility.Name(cipher))
+	if err != nil || len(luks2CipherKeySizes[cipher]) < 2 {
+		return c
+	}
+	k, err := cryptoagility.Strength(cryptoagility.KindLUKS2KeySize, cryptoagility.Name(size))
+	if err != nil {
+		return 0
+	}
+	return min(c, k)
+}
+
+// luks2CipherMinimum is the larger LUKS2 cipher minimum strength of the
+// two policies, zero when neither sets one.
+func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
+	minimum := 0
+	for _, p := range policies {
+		if p == nil {
+			continue
+		}
+		for _, up := range p.Uses {
+			if up.Use == cryptoagility.UseLUKS2Cipher {
+				minimum = max(minimum, up.MinStrength)
+			}
+		}
+	}
+	return minimum
+}
+
+// compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
+// of out together, from the allowed cipher and key size pairs that can be
+// formatted and meet the cipher's minimum strength as configured
+// (luks2PairStrength): a cipher default no allowed key size fits is
+// replaced by the choice among the allowed ciphers some allowed key size
+// fits, a key size default that does not fit the cipher is replaced by the
+// choice among the allowed key sizes that do, and with no such pair (none
+// when either parameter has no permitted value) neither default is
+// reported. Both lists keep only the values of some such pair, so a caller
+// choosing from the advertised lists can format a volume.
+func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
+	var cipher, size *types.AllowedUse
+	for i := range out.Uses {
+		switch cryptoagility.Use(out.Uses[i].Use) {
+		case cryptoagility.UseLUKS2Cipher:
+			cipher = &out.Uses[i]
+		case cryptoagility.UseLUKS2KeySize:
+			size = &out.Uses[i]
+		}
+	}
+	if cipher == nil || size == nil {
+		return
+	}
+	minimum := luks2CipherMinimum(operator, tenantPolicy)
+	fits := func(c, n string) bool {
+		return slices.Contains(luks2CipherKeySizes[c], n) && luks2PairStrength(c, n) >= minimum
+	}
+	// Only a value of some compatible pair is a choice a caller can format
+	// a volume with: both lists keep only those.
+	pairedCiphers := []string{}
+	for _, c := range cipher.Allowed {
+		if slices.ContainsFunc(size.Allowed, func(n string) bool { return fits(c, n) }) {
+			pairedCiphers = append(pairedCiphers, c)
+		}
+	}
+	pairedSizes := []string{}
+	for _, n := range size.Allowed {
+		if slices.ContainsFunc(cipher.Allowed, func(c string) bool { return fits(c, n) }) {
+			pairedSizes = append(pairedSizes, n)
+		}
+	}
+	cipher.Allowed, size.Allowed = pairedCiphers, pairedSizes
+	if cipher.Default == "" || size.Default == "" || len(pairedCiphers) == 0 {
+		// One parameter has no permitted value, or no pair can be
+		// formatted: the other's default cannot format a volume on its own.
+		cipher.Default, size.Default = "", ""
+		return
+	}
+	if fits(cipher.Default, size.Default) {
+		return
+	}
+	sizesFor := func(c string) cryptoagility.Set {
+		set := make(cryptoagility.Set)
+		for _, n := range size.Allowed {
+			if fits(c, n) {
+				set[cryptoagility.Name(n)] = struct{}{}
+			}
+		}
+		return set
+	}
+	// choose is the default a use takes among the names of set, "" with
+	// none (Choose, the format's own value when it defers to it).
+	choose := func(use cryptoagility.Use, set cryptoagility.Set) string {
+		chosen, err := cryptoagility.Choose(use, set, operator, tenantPolicy, nil)
+		switch {
+		case errors.Is(err, cryptoagility.ErrFormatDefault) && set.Contains(cryptoagility.Name(use.FormatDefault())):
+			return use.FormatDefault()
+		case err == nil:
+			return string(chosen)
+		}
+		return ""
+	}
+	c := cipher.Default
+	if len(sizesFor(c)) == 0 {
+		ciphers := make(cryptoagility.Set)
+		for _, a := range cipher.Allowed {
+			ciphers[cryptoagility.Name(a)] = struct{}{}
+		}
+		c = choose(cryptoagility.UseLUKS2Cipher, ciphers)
+	}
+	n := size.Default
+	if c != "" && !fits(c, n) {
+		n = choose(cryptoagility.UseLUKS2KeySize, sizesFor(c))
+	}
+	if c == "" || n == "" {
+		cipher.Default, size.Default = "", ""
+		return
+	}
+	cipher.Default, size.Default = c, n
+}
+
+// compatibleCertificateDefaults resolves the unit certificate key and
+// curve defaults of out together, so the advertised pair is a key both
+// uses admit under both policies (cryptoagility.Allowed under that key): a
+// key algorithm on a curve (ECDSA, Ed25519 on its own) is rated on it, so
+// with P-256 and P-384 declared and a 192-bit minimum on the key, ECDSA
+// is allowed on P-384 alone. A curve default the key default cannot be on
+// is replaced by the choice among the allowed curves it can; a key default
+// no allowed curve fits by the choice among the allowed key algorithms
+// that take no curve or have one that fits; with no such pair neither
+// default is reported. A key default that takes no curve (RSA), as given
+// or as chosen, reports no curve default, so RSA is never paired with an
+// ECDSA curve, and with no key default no curve default is reported. Only
+// a key the certificate profile certifies (certificateSubjectKeys) is a
+// key default: an ML-KEM key cannot sign its CSR, so it is never chosen,
+// and with no such key neither default is reported.
+// certificateSubjectKeys are the subject key algorithms the unit
+// certificate profile certifies (pkg/ca NewX509SVIDProfile: ECDSA, RSA and
+// Ed25519); every one of them signs the CSR that requests it.
+var certificateSubjectKeys = map[string]bool{
+	string(types.AlgorithmECDSA):   true,
+	string(types.AlgorithmRSA):     true,
+	string(types.AlgorithmEd25519): true,
+}
+
+func compatibleCertificateDefaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
+	var keyUse, curveUse *types.AllowedUse
+	for i := range out.Uses {
+		switch cryptoagility.Use(out.Uses[i].Use) {
+		case cryptoagility.UseUnitCertificateKey:
+			keyUse = &out.Uses[i]
+		case cryptoagility.UseUnitCertificateCurve:
+			curveUse = &out.Uses[i]
+		}
+	}
+	if keyUse == nil || curveUse == nil {
+		return
+	}
+	onCurve := func(alg string) bool {
+		return alg == string(types.AlgorithmECDSA) || alg == string(types.AlgorithmEd25519)
+	}
+	admitted := func(use cryptoagility.Use, name string, key *cryptoagility.Key) bool {
+		set, err := cryptoagility.Allowed(use, cryptoagility.NewSet(cryptoagility.Name(name)), operator, tenantPolicy, key)
+		return err == nil && set.Contains(cryptoagility.Name(name))
+	}
+	fits := func(alg, curve string) bool {
+		key := &cryptoagility.Key{Algorithm: cryptoagility.Name(alg)}
+		if alg == string(types.AlgorithmECDSA) {
+			key.Curve = cryptoagility.Name(curve)
+		}
+		return admitted(cryptoagility.UseUnitCertificateKey, alg, key) &&
+			admitted(cryptoagility.UseUnitCertificateCurve, curve, key)
+	}
+	curvesFor := func(alg string) cryptoagility.Set {
+		set := make(cryptoagility.Set)
+		for _, c := range curveUse.Allowed {
+			if fits(alg, c) {
+				set[cryptoagility.Name(c)] = struct{}{}
+			}
+		}
+		return set
+	}
+	choose := func(use cryptoagility.Use, set cryptoagility.Set) string {
+		chosen, err := cryptoagility.Choose(use, set, operator, tenantPolicy, nil)
+		if err != nil {
+			return ""
+		}
+		return string(chosen)
+	}
+	// The profile's limits bound what is published, not only the default:
+	// a key the CSR cannot carry, or an on-curve key with no admitted
+	// curve, leaves the key list, and a curve no remaining key fits leaves
+	// the curve list.
+	keys := make([]string, 0, len(keyUse.Allowed))
+	for _, a := range keyUse.Allowed {
+		if certificateSubjectKeys[a] && (!onCurve(a) || len(curvesFor(a)) > 0) {
+			keys = append(keys, a)
+		}
+	}
+	curves := make([]string, 0, len(curveUse.Allowed))
+	for _, c := range curveUse.Allowed {
+		for _, a := range keys {
+			if onCurve(a) && fits(a, c) {
+				curves = append(curves, c)
+				break
+			}
+		}
+	}
+	keyUse.Allowed, curveUse.Allowed = keys, curves
+	alg, curve := keyUse.Default, curveUse.Default
+	if alg == "" {
+		curveUse.Default = ""
+		return
+	}
+	subject := certificateSubjectKeys[alg]
+	if subject && !onCurve(alg) {
+		curveUse.Default = ""
+		return
+	}
+	if subject && curve != "" && fits(alg, curve) {
+		return
+	}
+	if !subject || len(curvesFor(alg)) == 0 {
+		algs := make(cryptoagility.Set)
+		for _, a := range keyUse.Allowed {
+			if certificateSubjectKeys[a] && (!onCurve(a) || len(curvesFor(a)) > 0) {
+				algs[cryptoagility.Name(a)] = struct{}{}
+			}
+		}
+		alg = choose(cryptoagility.UseUnitCertificateKey, algs)
+	}
+	switch {
+	case !onCurve(alg):
+		curve = ""
+	case !fits(alg, curve):
+		curve = choose(cryptoagility.UseUnitCertificateCurve, curvesFor(alg))
+	}
+	if alg == "" || (onCurve(alg) && curve == "") {
+		keyUse.Default, curveUse.Default = "", ""
+		return
+	}
+	keyUse.Default, curveUse.Default = alg, curve
+}
+
+// useDefault is the default a call of the use would select among allowed,
+// the use's advertised allowed set, "" when it would select none: the
+// format's own value when Choose defers to it, and for a key-derived use
+// the choice under signer among the allowed names the use's own signer
+// can produce (cryptoagility.Allowed; no default without a signer), so a default
+// is never outside the Allowed list of the same response.
+func useDefault(use cryptoagility.Use, allowed cryptoagility.Set, operator, tenantPolicy *cryptoagility.Policy, signer *cryptoagility.Key) string {
+	var key *cryptoagility.Key
+	if use.DefaultSource() == cryptoagility.DefaultFromKey {
+		if signer == nil {
+			return ""
+		}
+		keyed, err := cryptoagility.Allowed(use, allowed, operator, tenantPolicy, signer)
+		if err != nil {
+			return ""
+		}
+		allowed, key = keyed, signer
+	}
+	chosen, err := cryptoagility.Choose(use, allowed, operator, tenantPolicy, key)
+	switch {
+	case errors.Is(err, cryptoagility.ErrFormatDefault):
+		return use.FormatDefault()
+	case err != nil:
+		return ""
+	}
+	return string(chosen)
 }
 
 // mergeAlgorithm adds the backend name, curves and key sizes to an existing

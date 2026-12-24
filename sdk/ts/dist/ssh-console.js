@@ -3,11 +3,22 @@ import {
   encodeHostKeyResponse,
   encodeResize,
   parseControl
-} from "./chunk-JUMKVBAM.js";
+} from "./chunk-LPWA3QSF.js";
 
 // src/ssh-console.ts
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import * as xtermModule from "@xterm/xterm";
+import * as fitModule from "@xterm/addon-fit";
+function named(mod, name, from) {
+  const direct = mod[name];
+  if (direct !== void 0) return direct;
+  const viaDefault = mod.default?.[name];
+  if (viaDefault === void 0) {
+    throw new Error(`ssh-console: ${from} exports no ${String(name)}, as a named export or on its default export`);
+  }
+  return viaDefault;
+}
+var Terminal = named(xtermModule, "Terminal", "@xterm/xterm");
+var FitAddon = named(fitModule, "FitAddon", "@xterm/addon-fit");
 var SSHConsoleClient = class {
   constructor(opts = {}) {
     __publicField(this, "opts", opts);
@@ -147,4 +158,3 @@ var SSHConsoleClient = class {
 export {
   SSHConsoleClient
 };
-//# sourceMappingURL=ssh-console.js.map

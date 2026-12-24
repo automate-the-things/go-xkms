@@ -374,6 +374,44 @@ one.
    (`vault.go:117`). A code minted on a server and one minted on the phone
    have the same format.
 
+### JSON-RPC error code ranges
+
+Every application error code the pairing protocol carries, USB vault
+traffic included, is in one registry in `pkg/pairingproto`, so no method
+family can claim a number another already means. Each range below is
+contiguous, and `TestErrorCodes_NoDuplicateNumbers`
+(`pkg/pairingproto/phone_errors_test.go`) fails when two `ErrorCode`
+constants share a number. The JSON-RPC 2.0 codes (-32700, -32600 to -32603)
+are outside these ranges, in `protocol.go`.
+
+The Owner column names the peer that raises the codes: `phone` (go-xkey
+answering a desktop request), `desktop` (go-xkms answering a phone, or its
+USB vault), or `shared` (either peer raises them for its own methods). A
+range splits where its owner changes.
+
+| Start | End | Owner | Family | Defining file |
+|---|---|---|---|---|
+| -32000 | -32019 | shared | Keys, biometrics, attestation, key agreement, pairing, sharing | `pkg/pairingproto/protocol.go` |
+| -32020 | -32022 | shared | Backup and restore | `pkg/pairingproto/protocol.go` |
+| -32023 | -32025 | shared | OATH | `pkg/pairingproto/protocol.go` |
+| -32026 | -32029 | shared | PIV | `pkg/pairingproto/protocol.go` |
+| -32030 | -32034 | shared | Sync | `pkg/pairingproto/protocol.go` |
+| -32035 | -32036 | shared | Feature unavailable, not applicable | `pkg/pairingproto/protocol.go` |
+| -32037 | -32037 | phone | Attestation protocol downgrade (the prover's refusal; go-xkms only receives it) | `pkg/pairingproto/protocol.go` |
+| -32038 | -32039 | desktop | Sync approval (the bridge's approval mechanism) | `pkg/pairingproto/protocol.go` |
+| -32040 | -32040 | shared | Message too large (transport) | `pkg/pairingproto/protocol.go` |
+| -32041 | -32043 | phone | `local.verifyUser` refusals; the phone also answers BiometricNotEnrolled, BiometricLockout and PairingRequired with them | `pkg/pairingproto/verify_user.go` |
+| -32044 | -32045 | shared | Password vault: not initialized, credential rejected (desktop vault; the phone reuses them) | `pkg/pairingproto/protocol.go` |
+| -32046 | -32053 | shared | Password vault: credential, factor, passkey and relying-party refusals (the desktop vault and the phone's embedded vault) | `pkg/pairingproto/protocol.go` |
+| -32054 | -32054 | shared | Password vault locked (desktop vault; the phone reuses it for PasswordStoreLocked) | `pkg/pairingproto/protocol.go` |
+| -32055 | -32065 | phone | Phone-only (#2406): key store, session, rate limit, export, device attestation, PIN | `pkg/pairingproto/protocol.go` |
+
+A phone code with a desktop equivalent takes the equivalent's number:
+BiometricNotEnrolled is -32041, BiometricLockout -32042, PairingRequired
+-32043, VaultNotInitialized -32044, VaultCredentialRejected -32045 and
+PasswordStoreLocked -32054. The next new family starts at -32066. go-xkey
+lists the same numbers for the phone in its `docs/phone/protocol.md`.
+
 ## Component boundaries
 
 | Piece | Where | Owner |

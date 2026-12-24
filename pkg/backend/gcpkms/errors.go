@@ -42,6 +42,11 @@ var (
 	// to decide whether generating a replacement key is safe.
 	ErrKeyRetrievalFailed = errors.New("gcpkms: key retrieval failed")
 
+	// ErrAdoptedKeyMismatch is returned by AdoptKey when the Cloud KMS key
+	// of that name is not the key asked for: another purpose or another
+	// algorithm. No record is written for it.
+	ErrAdoptedKeyMismatch = errors.New("gcpkms: the Cloud KMS key of that name is not the key asked for")
+
 	// ErrUnsupportedKeyType is returned when an unsupported key type is requested.
 	ErrUnsupportedKeyType = errors.New("gcpkms: unsupported key type")
 

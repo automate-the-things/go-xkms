@@ -39,6 +39,7 @@ package apimodule
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +50,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
@@ -159,6 +161,22 @@ func WithCeremonyUserService(users func() auth.CeremonyUserService) Option {
 	}
 }
 
+// WithCertUserService wires the embedded node's own user service (an
+// embedded node's Node.UserService) into the self-built REST surface
+// (rest.HostConfig.CertUserService): the certificate user lookup of PIV
+// login (POST /api/v1/auth/login/piv) then resolves the certificate's user
+// on it, through the store constructor xkmsd uses, instead of on the host's
+// qrdb client, which has no caller on that public route and which a node
+// that requires authorization refuses (go-xkms#3591). Only that lookup uses
+// it; no other route reads the node's user service through it. The service
+// is fixed at composition: a request cannot select it. Without it the
+// lookup is unchanged.
+func WithCertUserService(users func() auth.CertUserResolver) Option {
+	return func(m *Module) {
+		m.certUserService = users
+	}
+}
+
 // openDatastore opens a datastore on the host's qrdb client, bound to the
 // host's service context (WithServiceContext).
 func (m *Module) openDatastore(client *qrdbsdk.Client) (*datastore.Datastore, error) {
@@ -259,9 +277,12 @@ func WithCORS(opts *rest.CORSOptions) Option {
 type BarrierRegistryResolver func() *qrdbsdk.BarrierRegistry
 
 // WithBarrierRegistry wires the host's tenant barrier registry into the
-// module's host composition (pkg/compose). It enables the "barrier"
-// credential strategy and the barrier-backed features. Only consulted when
-// the module self-builds (no WithRESTServer).
+// module. The KeystoreService methods, over gRPC and as derived MCP tools,
+// refuse a caller whose tenant the registry does not hold or holds sealed
+// (RegisterGRPC); resolve runs on every call. When the module self-builds
+// (no WithRESTServer) the registry also feeds its host composition
+// (pkg/compose), enabling the "barrier" credential strategy and the
+// barrier-backed features.
 func WithBarrierRegistry(resolve BarrierRegistryResolver) Option {
 	return func(m *Module) {
 		m.resolveBarrierRegistry = resolve
@@ -326,6 +347,17 @@ func WithCA(cfg *ca.MultiIdentityCAConfig) Option {
 	}
 }
 
+// WithCAIssuanceLog gives the Certificate Authority enabled by WithCA its
+// transparency log: every certificate it issues has its cert-issued entry
+// written to log before it is stored or returned, and a failed append
+// refuses the issuance. Without it, the CA issues with no log entry and
+// compose.BuildCA logs a warning saying so on the default logger.
+func WithCAIssuanceLog(log ca.IssuanceLog) Option {
+	return func(m *Module) {
+		m.caIssuanceLog = log
+	}
+}
+
 // WithVTPM makes vtpm mode available to the TPM policy service a self-built
 // module composes when its XKMSService has a TPM2 backend: each vtpm-mode
 // tenant's objects live in a virtual TPM (swtpm) the module's process
@@ -372,6 +404,10 @@ type Module struct {
 	// ceremonyUserService is WithCeremonyUserService's node user service.
 	ceremonyUserService func() auth.CeremonyUserService
 
+	// certUserService is WithCertUserService's node user service, read by
+	// PIV login's certificate user lookup only.
+	certUserService func() auth.CertUserResolver
+
 	// Host composition inputs (module_host.go): the dependencies the module
 	// builds its store-backed features from when it self-builds.
 	resolveBarrierRegistry BarrierRegistryResolver
@@ -380,6 +416,7 @@ type Module struct {
 	platformSealer         *compose.PlatformSealer
 	credentialStrategy     string
 	caConfig               *ca.MultiIdentityCAConfig
+	caIssuanceLog          ca.IssuanceLog
 	vtpm                   *vtpm.Config
 
 	uiPrefix       string
@@ -502,33 +539,26 @@ func (m *Module) Name() string { return ModuleName }
 // though it runs before xkmsd has composed the XKMSService. Until the
 // resolver yields a service, every RPC answers codes.Unavailable — fail-safe,
 // never a nil dereference.
+//
+// Every method runs the xkms tenant gate against the WithBarrierRegistry
+// registry (tenantGatedServiceDesc), on gRPC and on the MCP tools go-qrdb
+// derives from these methods alike.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(lazyServiceDesc(&pb.KeystoreService_ServiceDesc, m.keystore), nil)
+	reg.RegisterService(tenantGatedServiceDesc(
+		lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore),
+		m.resolveBarrierRegistry, slog.Default()), nil)
 }
 
-// PublicGRPCMethods declares the KeystoreService RPCs that must be reachable
-// without authentication, admitting them into qrdb's unified-server gRPC
-// interceptor the same way HTTPRegistrar.HandlePublic admits the mirrored
-// REST routes (GET /health, GET /api/v1/algorithms — see routes.go). Health
-// and Algorithms are unannotated in xkms.proto (no (qrdb.v1.permission)
-// option), so without this declaration qrdb's reflection interceptor
-// DEFAULT-DENYs them before the handler ever runs (see the interceptor's
-// doc comment in go-qrdb/sdk/go/proto/qrdb/v1/permission.proto) — the
-// Unix-socket transport never hit this because it grants local callers
-// WithLocalTrust() instead of going through the reflection interceptor.
-//
-// BeginAuthentication and FinishAuthentication are the passkey login
-// ceremony, mirroring the public POST /api/v1/webauthn/login/{begin,finish}
-// routes: they are how a caller without a token obtains one, so they are
-// unannotated too and must be admitted here or login is unreachable on the
-// unified listener.
+// PublicGRPCMethods declares the KeystoreService RPCs reachable without
+// authentication: none. Every KeystoreService RPC carries a
+// (qrdb.v1.permission) option, which qrdb's unified-server gRPC interceptor
+// enforces and from which it derives the REST route it mirrors the RPC on;
+// go-qrdb refuses to start a module that leaves an RPC unannotated and
+// unlisted. The public REST routes (GET /health, GET /api/v1/algorithms, the
+// WebAuthn login ceremony, invitation redemption — see routes.go) are served
+// by the module's own HTTP surface, not by these RPCs.
 func (m *Module) PublicGRPCMethods() []string {
-	return []string{
-		"/xkms.v1.KeystoreService/Health",
-		"/xkms.v1.KeystoreService/Algorithms",
-		"/xkms.v1.KeystoreService/BeginAuthentication",
-		"/xkms.v1.KeystoreService/FinishAuthentication",
-	}
+	return nil
 }
 
 // keystore returns the memoized keystore Service, constructing it on first

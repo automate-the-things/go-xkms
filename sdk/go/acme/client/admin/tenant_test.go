@@ -299,14 +299,36 @@ func TestTenantClient_List(t *testing.T) {
 		}
 	})
 
-	t.Run("status filter refused without a request", func(t *testing.T) {
-		c := newTenantClient(refusingTransport(t))
-
-		result, err := c.List(context.Background(), &ListTenantsRequest{Status: "active"})
-		if result != nil {
-			t.Errorf("expected nil result, got %+v", result)
+	t.Run("status filter reaches the transport", func(t *testing.T) {
+		var gotService, gotMethod, gotStatus string
+		mt := &mockTransport{
+			requestFunc: func(_ context.Context, service, method string, req interface{}) (interface{}, error) {
+				gotService, gotMethod = service, method
+				if listReq, ok := req.(*ListTenantsRequest); ok {
+					gotStatus = listReq.Status
+				}
+				return map[string]interface{}{
+					"tenants": []interface{}{
+						map[string]interface{}{"id": "tenant-1", "name": "Suspended Tenant"},
+					},
+				}, nil
+			},
 		}
-		assertTenantStatusRefused(t, err)
+		c := newTenantClient(mt)
+
+		result, err := c.List(context.Background(), &ListTenantsRequest{Status: "suspended"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotService != "admin.tenant" || gotMethod != "list" {
+			t.Errorf("request went to %s.%s, want admin.tenant.list", gotService, gotMethod)
+		}
+		if gotStatus != "suspended" {
+			t.Errorf("request status = %q, want suspended", gotStatus)
+		}
+		if len(result.Tenants) != 1 || result.Tenants[0].ID != "tenant-1" {
+			t.Errorf("expected the one filtered tenant, got %+v", result.Tenants)
+		}
 	})
 
 	t.Run("nil request defaults", func(t *testing.T) {

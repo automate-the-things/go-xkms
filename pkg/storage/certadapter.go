@@ -143,6 +143,13 @@ func (ca *CertAdapter) ListCerts(ctx context.Context) ([]string, error) {
 	return ListCerts(ctx, ca.backend)
 }
 
+// ListCertChains returns the IDs of the stored certificate chains, which
+// ListCerts excludes: a key may have a chain saved with no certificate of
+// its own.
+func (ca *CertAdapter) ListCertChains(ctx context.Context) ([]string, error) {
+	return ListCertChains(ctx, ca.backend)
+}
+
 // CertExists checks if a certificate exists in the backend.
 func (ca *CertAdapter) CertExists(ctx context.Context, id string) (bool, error) {
 	if id == "" {

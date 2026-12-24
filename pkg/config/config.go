@@ -1750,6 +1750,13 @@ func (c *Config) Validate() error {
 		return &errs.Message{Msg: "tls.server_cn is required when tls.enabled is true without cert_file/key_file: the CA-issued server certificate needs a Common Name (set it to the external host name)"}
 	}
 
+	// A mistyped root pin fails here, before any store is opened.
+	if c.CA != nil {
+		if err := ca.ValidateExpectedRootSPKI(c.CA.ExpectedRootSPKI); err != nil {
+			return err
+		}
+	}
+
 	// Validate RNG mode
 	if c.RNG.Mode != "" {
 		validModes := map[string]bool{

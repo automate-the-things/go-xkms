@@ -14,6 +14,7 @@
 package admin
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
@@ -256,4 +257,32 @@ func TestMapListResponse(t *testing.T) {
 			t.Error("expected nil pagination for nil value")
 		}
 	})
+}
+
+// xkmsd's HTTP list routes answer {items, total, page, per_page} with no
+// nested pagination object; the SDK must still report the page.
+func TestOrderList_FlatHTTPPagination(t *testing.T) {
+	mt := &mockTransport{
+		requestFunc: func(context.Context, string, string, interface{}) (interface{}, error) {
+			return map[string]interface{}{"Data": map[string]interface{}{
+				"items":    []interface{}{map[string]interface{}{"id": 7, "account_id": 42}},
+				"total":    41,
+				"page":     3,
+				"per_page": 20,
+			}}, nil
+		},
+	}
+	resp, err := newOrderClient(mt).List(context.Background(), &ListOrdersRequest{Page: 3})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(resp.Orders) != 1 {
+		t.Fatalf("listed %d orders, want 1", len(resp.Orders))
+	}
+	if resp.Pagination == nil {
+		t.Fatal("pagination dropped from a flat HTTP list response")
+	}
+	if p := *resp.Pagination; p.Total != 41 || p.Page != 3 || p.PerPage != 20 {
+		t.Fatalf("pagination = %+v, want total 41 page 3 per_page 20", p)
+	}
 }

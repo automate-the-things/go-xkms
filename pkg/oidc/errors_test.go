@@ -29,6 +29,7 @@ import (
 func TestErrors_AreSentinelErrors(t *testing.T) {
 	// Verify that all errors are sentinel errors that can be compared with errors.Is
 	sentinelErrors := []error{
+		ErrDPoPKeyNotExportable,
 		ErrDiscoveryFailed,
 		ErrInvalidIssuer,
 		ErrInvalidClientID,

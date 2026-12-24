@@ -440,17 +440,27 @@ func unwrapKeyMaterial(ctx context.Context, b Backend, unwrappingAttrs *types.Ke
 // body, so it is plain to the reader -- and to the securecopy analyzer -- that
 // the caller now owns it and must wipe it.
 func unwrapFirstSuccess(ctx context.Context, b Backend, versions []keyVersion, algorithm string, params wrapParams, wrapped []byte) ([]byte, error) {
+	plaintext, _, err := unwrapFirstSuccessVersion(ctx, b, versions, algorithm, params, wrapped)
+	return plaintext, err
+}
+
+// unwrapFirstSuccessVersion is unwrapFirstSuccess that also returns the
+// number of the version that unwrapped the blob. Like unwrapFirstSuccess it
+// spells firstSuccess out rather than handing it a closure, so the recovered
+// plaintext is returned from this function's own body and the securecopy
+// analyzer sees the caller take ownership of it.
+func unwrapFirstSuccessVersion(ctx context.Context, b Backend, versions []keyVersion, algorithm string, params wrapParams, wrapped []byte) ([]byte, uint32, error) {
 	var firstErr error
 	for _, v := range versions {
 		plaintext, err := unwrapKeyMaterial(ctx, b, v.attrs, algorithm, params, wrapped)
 		if err == nil {
-			return plaintext, nil
+			return plaintext, v.number, nil
 		}
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
-	return nil, firstErr
+	return nil, 0, firstErr
 }
 
 // rawSymmetricWrappingKey returns the raw bytes of the symmetric key
@@ -796,8 +806,31 @@ func rsaWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttrib
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyType, Detail: "wrapping key does not implement crypto.Signer"}
 	}
 	rsaPub, ok := signer.Public().(*rsa.PublicKey)
-	if !ok {
+	if !ok || rsaPub == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyType, Detail: "wrapping key is not RSA"}
+	}
+	return rsaPub, nil
+}
+
+// rsaOAEPWrappingPublicKey is rsaWrappingPublicKey for an RSA-OAEP wrap: the
+// wrapping key protects the material it wraps, so its measured modulus must
+// be inside the project's RSA bounds, the same rule the export wrapping
+// helpers apply (go-xkms#2509). A nil modulus measures 0 bits. The legacy
+// PKCS#1 v1.5 wrap keeps rsaWrappingPublicKey's behaviour.
+func rsaOAEPWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) (*rsa.PublicKey, error) {
+	rsaPub, err := rsaWrappingPublicKey(ctx, b, attrs)
+	if err != nil {
+		return nil, err
+	}
+	bits := 0
+	if rsaPub.N != nil {
+		bits = rsaPub.N.BitLen()
+	}
+	if err := types.ValidateRSAKeySize(bits); err != nil {
+		return nil, &rsaKeySizeRefusal{
+			validation: &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "wrapping key: " + err.Error()},
+			size:       err,
+		}
 	}
 	return rsaPub, nil
 }
@@ -815,7 +848,7 @@ func rsaWrappingPublicKey(ctx context.Context, b Backend, attrs *types.KeyAttrib
 // CK_RSA_PKCS_OAEP_PARAMS) still needs an explicit OAEP-hash field on
 // WrapKeyByIDRequest/UnwrapKeyByIDRequest.
 func wrapRSAOAEP(ctx context.Context, b Backend, attrs *types.KeyAttributes, digest crypto.Hash, label, keyMaterial []byte) ([]byte, error) {
-	rsaPub, err := rsaWrappingPublicKey(ctx, b, attrs)
+	rsaPub, err := rsaOAEPWrappingPublicKey(ctx, b, attrs)
 	if err != nil {
 		return nil, err
 	}

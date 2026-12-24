@@ -29,6 +29,9 @@ type mockSealer struct {
 	canSeal   bool
 	sealErr   error
 	unsealErr error
+	// unsealIntoErr fails UnsealInto alone, as an envelope that fails its
+	// authentication does.
+	unsealIntoErr error
 }
 
 func (m *mockSealer) Seal(_ context.Context, data []byte, _ *types.SealOptions) (*types.SealedData, error) {

@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 )
 
 // deviceEnrollConfigOut is the path `device enroll --config-out` writes the
@@ -45,8 +47,10 @@ leaves TPM unset) and issuing the device's IAK and IDevID certificates.
 When the spec names the device's MAC (mac:), the server is asked before
 finalize for the configuration the device's tenant pre-defined for it,
 matched by the device's EK and that MAC. A device with none is issued
-nothing and goes to endorse-01; a device with one is enrolled and
-downloads it, and --config-out writes it to a file (mode 0600).
+nothing and goes to endorse-01: the command prints the device's
+endorsement request (its EK, MAC and a nonce) for an admin to approve,
+and fails. A device with one is enrolled and downloads it, and
+--config-out writes it to a file (mode 0600).
 
 Examples:
   trusted-acme-client device enroll edge-gateway-01
@@ -67,6 +71,18 @@ Examples:
 		}
 		result, err := svc.Devices().Enroll(cmd.Context(), name)
 		if err != nil {
+			var noConfig *client.NoDeviceConfigurationError
+			if errors.As(err, &noConfig) && noConfig.EndorsementRequest != "" {
+				// Handed to endorse-01: the request is what the device shows
+				// an admin to approve. It goes to stdout (cmd.Printf writes
+				// stderr), so an operator capturing stdout captures it.
+				stdout := cmd.OutOrStdout()
+				if _, werr := fmt.Fprintf(stdout,
+					"Device %q has no device configuration and goes to endorse-01\n  Endorsement request: %s\n",
+					name, noConfig.EndorsementRequest); werr != nil {
+					err = errors.Join(err, fmt.Errorf("write endorsement request of device %q: %w", name, werr))
+				}
+			}
 			if result != nil {
 				// Issued, but its configuration was not downloaded.
 				cmd.Printf("Device %q enrolled without its device configuration\n", name)

@@ -90,6 +90,10 @@ func NewFirstBootNode(t testing.TB, opts ...qrdbserver.ServerOption) (*FirstBoot
 	return &FirstBootNode{node: node, logger: logger}, nil
 }
 
+// FirstBootTenantAdmin is the username of the first admin ProvisionTenant
+// names for every tenant it provisions.
+const FirstBootTenantAdmin = "tenant-admin"
+
 // ProvisionTenant runs qrdb's canonical control-plane tenant provisioning
 // (qrdbsdk.ProvisionTenant) for tenantID: the tenant record, its own
 // built-in roles, and its admin user, with prefix isolation. The admin's
@@ -111,7 +115,9 @@ func (n *FirstBootNode) ProvisionTenant(tenantID string) error {
 		TenantID: tenantID,
 		// The node runs with the seal disabled, so the tenant shares the
 		// system store under a key prefix rather than owning a barrier.
-		Isolation:       qrdbsdk.TenantIsolationPrefix,
+		Isolation: qrdbsdk.TenantIsolationPrefix,
+		// go-qrdb v0.59 creates a tenant only with its first admin named.
+		AdminUsername:   FirstBootTenantAdmin,
 		AdminEnrollment: qrdbsdk.BootstrapAdminEnrollDeferred,
 	}, qrdbsdk.BootstrapDependencies{
 		Tenants:      svcs.Tenant,

@@ -50,10 +50,14 @@ var tenantCreateCmd = &cobra.Command{
 The tenant ID must be unique and is used to scope all operations
 (keys, certificates, barrier) to this tenant.
 
+The tenant's first admin is required: --admin-username names the user
+created in the tenant with the Admin role, and --admin-cert the PEM X.509
+certificate whose key is bound to it until the certificate's NotAfter.
+
 Examples:
-  xkmsctl tenant create --id acme --name "Acme Corporation"
-  xkmsctl tenant create --id acme --name "Acme" --isolation barrier
-  xkmsctl tenant create --id acme --name "Acme" --isolation volume --barrier-auto-unseal`,
+  xkmsctl tenant create --id acme --name "Acme Corporation" --admin-username alice --admin-cert alice.pem
+  xkmsctl tenant create --id acme --name "Acme" --isolation barrier --admin-username alice --admin-cert alice.pem
+  xkmsctl tenant create --id acme --name "Acme" --isolation volume --barrier-auto-unseal --admin-username alice --admin-cert alice.pem`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := getConfig()
 		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
@@ -63,6 +67,8 @@ Examples:
 		name := fr.String("name")
 		isolation := fr.String("isolation")
 		autoUnseal := fr.Bool("barrier-auto-unseal")
+		adminUsername := fr.String("admin-username")
+		adminCertPath := fr.String("admin-cert")
 		if err := fr.Err(); err != nil {
 			handleError(err)
 			return
@@ -77,7 +83,24 @@ Examples:
 			return
 		}
 
-		tenantCreate(cfg, printer, id, name, isolation, autoUnseal)
+		var adminCertPEM string
+		if adminCertPath != "" {
+			data, err := os.ReadFile(adminCertPath) // #nosec G304 -- operator-supplied certificate path
+			if err != nil {
+				handleError(&WrappedError{Sentinel: ErrReadAdminCertFailed, Err: err})
+				return
+			}
+			adminCertPEM = string(data)
+		}
+
+		tenantCreate(cfg, printer, &transport.CreateTenantRequest{
+			ID:                id,
+			Name:              name,
+			IsolationType:     transport.TenantIsolationType(isolation),
+			BarrierAutoUnseal: autoUnseal,
+			AdminUsername:     adminUsername,
+			AdminCertPEM:      adminCertPEM,
+		})
 	},
 }
 
@@ -173,7 +196,7 @@ func createTenantClient(cfg *Config) (client.Client, func(), error) {
 }
 
 // tenantCreate creates a new tenant.
-func tenantCreate(cfg *Config, printer *Printer, id, name, isolation string, autoUnseal bool) {
+func tenantCreate(cfg *Config, printer *Printer, req *transport.CreateTenantRequest) {
 	cl, cleanup, err := createTenantClient(cfg)
 	if err != nil {
 		handleError(err)
@@ -181,14 +204,8 @@ func tenantCreate(cfg *Config, printer *Printer, id, name, isolation string, aut
 	}
 	defer cleanup()
 
-	printVerbose("Creating tenant %q (%s) isolation=%q auto-unseal=%t", name, id, isolation, autoUnseal)
-
-	req := &transport.CreateTenantRequest{
-		ID:                id,
-		Name:              name,
-		IsolationType:     transport.TenantIsolationType(isolation),
-		BarrierAutoUnseal: autoUnseal,
-	}
+	printVerbose("Creating tenant %q (%s) isolation=%q auto-unseal=%t admin=%q",
+		req.Name, req.ID, req.IsolationType, req.BarrierAutoUnseal, req.AdminUsername)
 
 	resp, err := cl.CreateTenant(context.Background(), req)
 	if err != nil {
@@ -445,6 +462,8 @@ func init() {
 	tenantCreateCmd.Flags().String("name", "", "tenant display name (required)")
 	tenantCreateCmd.Flags().String("isolation", "", "isolation mode: prefix (default) | barrier | volume | raft")
 	tenantCreateCmd.Flags().Bool("barrier-auto-unseal", false, "system-managed auto-unseal for a dedicated-isolation tenant (entitlement-gated)")
+	tenantCreateCmd.Flags().String("admin-username", "", "username of the tenant's first admin (required)")
+	tenantCreateCmd.Flags().String("admin-cert", "", "path to the first admin's PEM X.509 certificate (required)")
 
 	// tenant show flags
 	tenantShowCmd.Flags().String("id", "", "tenant ID (required)")

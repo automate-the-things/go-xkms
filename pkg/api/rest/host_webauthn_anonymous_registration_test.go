@@ -69,9 +69,13 @@ func buildXKMSDWebAuthnService(t *testing.T, node *qrdbnode.Node) (*webauthn.Ser
 		Backend:     xkmsmocks.NewMockKeyStore(),
 		BackendName: "test",
 		QRDBClient:  ds.Client(),
-		CallContext: func(ctx context.Context) (context.Context, error) {
+		StoreCallContext: func(ctx context.Context) (context.Context, error) {
 			binds.Add(1)
 			return node.ServiceContext(ctx)
+		},
+		UserCallContext: func(ctx context.Context, tenantID string) (context.Context, error) {
+			binds.Add(1)
+			return node.ServiceContext(qrdbsdk.ContextWithTenant(ctx, tenantID))
 		},
 	})
 	require.NoError(t, err)

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/symmetric"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -54,7 +55,7 @@ func serviceWith(t *testing.T, stores ...*mockKeyStore) *XKMSService {
 	for _, store := range stores {
 		backends[store.name] = store
 	}
-	require.NoError(t, Initialize(&ServiceConfig{Backends: backends, DefaultBackend: stores[0].name}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: backends, DefaultBackend: stores[0].name}))
 
 	svc, err := Get()
 	require.NoError(t, err)

@@ -45,6 +45,8 @@ type mockAdminServiceClient struct {
 	deleteTenantFunc func(ctx context.Context, in *pb.DeleteTenantRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	listTenantsFunc  func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error)
 
+	updateTenantStatusFunc func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+
 	// EAB operation mocks
 	createEABFunc func(ctx context.Context, in *pb.CreateEABRequest, opts ...grpc.CallOption) (*pb.CreateEABResponse, error)
 	getEABFunc    func(ctx context.Context, in *pb.GetEABRequest, opts ...grpc.CallOption) (*pb.EABInfo, error)
@@ -118,6 +120,13 @@ func (m *mockAdminServiceClient) ListTenants(ctx context.Context, in *pb.ListTen
 		return m.listTenantsFunc(ctx, in, opts...)
 	}
 	return &pb.ListTenantsResponse{}, nil
+}
+
+func (m *mockAdminServiceClient) UpdateTenantStatus(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	if m.updateTenantStatusFunc != nil {
+		return m.updateTenantStatusFunc(ctx, in, opts...)
+	}
+	return &emptypb.Empty{}, nil
 }
 
 // EAB operations
@@ -283,7 +292,7 @@ func (m *mockAdminServiceClient) GetStats(ctx context.Context, in *emptypb.Empty
 // Verify mockAdminServiceClient implements the interface
 var _ pb.AdminServiceClient = (*mockAdminServiceClient)(nil)
 
-// Helper to create adapter with mock client
+// Order operations
 func (m *mockAdminServiceClient) ListOrders(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
 	if m.listOrdersFunc != nil {
 		return m.listOrdersFunc(ctx, in, opts...)
@@ -395,6 +404,27 @@ func TestCreateTenant_Error(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create tenant")
+}
+
+// TestCreateTenant_SendsFirstAdmin proves the admin gRPC adapter sends the
+// first admin the request names; without it every create is refused.
+func TestCreateTenant_SendsFirstAdmin(t *testing.T) {
+	var got *pb.CreateTenantRequest
+	mockClient := &mockAdminServiceClient{
+		createTenantFunc: func(_ context.Context, in *pb.CreateTenantRequest, _ ...grpc.CallOption) (*pb.TenantInfo, error) {
+			got = in
+			return &pb.TenantInfo{Id: in.GetId()}, nil
+		},
+	}
+	adapter := newTestAdapter(mockClient, "")
+
+	_, err := adapter.CreateTenant(context.Background(), &admin.CreateTenantRequest{
+		ID: "tenant-1", Name: "Test Tenant", AdminUsername: "alice", AdminKeyFingerprint: "ab12",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "alice", got.GetAdminUsername())
+	assert.Equal(t, "ab12", got.GetAdminKeyFingerprint())
 }
 
 func TestCreateTenant_NilSettings(t *testing.T) {
@@ -571,33 +601,102 @@ func TestListTenants_Success(t *testing.T) {
 	assert.Equal(t, 2, pagination.Total)
 }
 
-func TestListTenants_StatusFilterRefused(t *testing.T) {
+func TestListTenants_StatusFilterSent(t *testing.T) {
+	var got *pb.ListTenantsRequest
 	mockClient := &mockAdminServiceClient{
 		listTenantsFunc: func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error) {
-			t.Fatal("ListTenants RPC must not be sent for a status filter")
-			return nil, nil
+			got = in
+			return &pb.ListTenantsResponse{Tenants: []*pb.TenantInfo{{Id: "tenant-1"}}}, nil
 		},
 	}
 
 	adapter := newTestAdapter(mockClient, "")
-	tenants, pagination, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "active"})
+	tenants, _, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "suspended"})
 
-	assert.Nil(t, tenants)
-	assert.Nil(t, pagination)
-	require.ErrorIs(t, err, admin.ErrTenantStatusUnsupported)
-	var ufe *admin.UnsupportedFieldError
-	require.ErrorAs(t, err, &ufe)
-	assert.Equal(t, "status", ufe.Field)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "suspended", got.Status)
+	require.Len(t, tenants, 1)
+	assert.Equal(t, "tenant-1", tenants[0].ID)
 }
 
-func TestUpdateTenantStatus_Refused(t *testing.T) {
-	adapter := newTestAdapter(&mockAdminServiceClient{}, "")
-	err := adapter.UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+func TestListTenants_InvalidStatusTyped(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		listTenantsFunc: func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error) {
+			return nil, status.Error(codes.InvalidArgument, (&admin.InvalidTenantStatusError{Value: in.Status}).Error())
+		},
+	}
 
-	require.ErrorIs(t, err, admin.ErrTenantStatusUnsupported)
-	var ufe *admin.UnsupportedFieldError
-	require.ErrorAs(t, err, &ufe)
-	assert.Equal(t, "status", ufe.Field)
+	adapter := newTestAdapter(mockClient, "")
+	_, _, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "deleted"})
+
+	require.ErrorIs(t, err, admin.ErrTenantStatusInvalid)
+	var ise *admin.InvalidTenantStatusError
+	require.ErrorAs(t, err, &ise)
+	assert.Equal(t, "deleted", ise.Value)
+}
+
+func TestUpdateTenantStatus_Sent(t *testing.T) {
+	var got *pb.UpdateTenantStatusRequest
+	mockClient := &mockAdminServiceClient{
+		updateTenantStatusFunc: func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+			got = in
+			return &emptypb.Empty{}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	require.NoError(t, adapter.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"))
+	require.NotNil(t, got)
+	assert.Equal(t, "tenant-1", got.TenantId)
+	assert.Equal(t, "suspended", got.Status)
+}
+
+func TestUpdateTenantStatus_RefusalsTyped(t *testing.T) {
+	transition := &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+	tests := []struct {
+		name   string
+		rpcErr error
+		check  func(t *testing.T, err error)
+	}{
+		{
+			name:   "invalid status",
+			rpcErr: status.Error(codes.InvalidArgument, (&admin.InvalidTenantStatusError{Value: "deleted"}).Error()),
+			check: func(t *testing.T, err error) {
+				var ise *admin.InvalidTenantStatusError
+				require.ErrorAs(t, err, &ise)
+				assert.Equal(t, "deleted", ise.Value)
+			},
+		},
+		{
+			name:   "refused transition",
+			rpcErr: status.Error(codes.Aborted, transition.Error()),
+			check: func(t *testing.T, err error) {
+				var tte *admin.TenantStatusTransitionError
+				require.ErrorAs(t, err, &tte)
+				assert.Equal(t, *transition, *tte)
+			},
+		},
+		{
+			name:   "other error unchanged",
+			rpcErr: status.Error(codes.NotFound, "tenant not found"),
+			check: func(t *testing.T, err error) {
+				assert.Equal(t, codes.NotFound, status.Code(err))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockClient := &mockAdminServiceClient{
+				updateTenantStatusFunc: func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+					return nil, tt.rpcErr
+				},
+			}
+			err := newTestAdapter(mockClient, "").UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+			require.Error(t, err)
+			tt.check(t, err)
+		})
+	}
 }
 
 func TestListTenants_Error(t *testing.T) {

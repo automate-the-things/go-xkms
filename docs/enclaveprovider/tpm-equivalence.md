@@ -1,5 +1,7 @@
 # TPM equivalence: go-xkms enclave provider vs go-enclave `backends/tpm`
 
+> **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-11-24
+
 This proof is PARTIAL: 7 rows are GAP. go-enclave PR #504 deletes go-enclave's
 `backends/tpm` module. Owner ruling 1234 (Tenant order DS-10492) allows that
 deletion only once go-xkms gives written proof that its provider has

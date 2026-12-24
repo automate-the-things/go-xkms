@@ -43,6 +43,10 @@ var IsInitialized = pkgxkms.IsInitialized
 // AutoInitialize initializes the XKMS service from an AutoConfig.
 var AutoInitialize = pkgxkms.AutoInitialize
 
+// ErrKeyUseAuditNotConfigured is returned by every key use of a service that
+// has no key-use audit sink.
+var ErrKeyUseAuditNotConfigured = pkgxkms.ErrKeyUseAuditNotConfigured
+
 // Backends lists the registered full-service backend names.
 var Backends = pkgxkms.Backends
 

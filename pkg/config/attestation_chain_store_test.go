@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 // issuedChain returns a CA root and a leaf it signed.
@@ -88,7 +88,7 @@ func TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore(t *testing.T
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: configRoot.Raw}), 0o600); err != nil {
 		t.Fatalf("write root: %v", err)
 	}
-	store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	if err != nil {
 		t.Fatalf("BuildTrustRootStore: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestAttestationConfigVerifiers_StoreAuthoritativeOverConfigRoots(t *testing
 	ctx := context.Background()
 	newStore := func(t *testing.T) *truststore.DAOStore {
 		t.Helper()
-		store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+		store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 		if err != nil {
 			t.Fatalf("BuildTrustRootStore: %v", err)
 		}
@@ -225,7 +225,7 @@ func TestAttestationConfigVerifiers_RemovedConfigRootStaysRemoved(t *testing.T) 
 	ctx := context.Background()
 	setup := func(t *testing.T, cn string) (*truststore.DAOStore, *config.AttestationConfig, *x509.Certificate, *attestation.AttestationStatement) {
 		t.Helper()
-		store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+		store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 		if err != nil {
 			t.Fatalf("BuildTrustRootStore: %v", err)
 		}
@@ -312,7 +312,7 @@ func TestAttestationConfigVerifiers_OperatorRootAlsoInConfigStaysRemoved(t *test
 			name = "quarantine, remove"
 		}
 		t.Run(name, func(t *testing.T) {
-			store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+			store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 			if err != nil {
 				t.Fatalf("BuildTrustRootStore: %v", err)
 			}
@@ -365,7 +365,7 @@ func TestAttestationConfigVerifiers_FormatsWithoutAStorePurposeKeepConfigAnchors
 	ctx := context.Background()
 	for _, format := range []string{"yubikey-piv", "apple-appattest"} {
 		t.Run(format, func(t *testing.T) {
-			store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+			store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 			if err != nil {
 				t.Fatalf("BuildTrustRootStore: %v", err)
 			}

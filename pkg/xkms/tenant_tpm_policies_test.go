@@ -97,6 +97,28 @@ func TestTenantTPMPolicies_BranchUpdate(t *testing.T) {
 	require.ErrorIs(t, err, tpmpolicy.ErrNoReferenceSigner, "the branch update is the service's, which trusts no signer here")
 }
 
+// TestTPMPolicyToTransport_PartialApproval proves a policy restored in part
+// is not reported approved, since the flag means every branch, but carries
+// each branch's own flag and the epoch and authority generation of its
+// approved branch, so a client can tell it from a revoked one.
+func TestTPMPolicyToTransport_PartialApproval(t *testing.T) {
+	p := &tpmpolicy.Policy{
+		Name:      "boot",
+		Branches:  []tpmpolicy.Branch{{Name: "branch-1"}, {Name: "branch-2"}},
+		Approvals: []*tpmpolicy.Approval{nil, {Epoch: 7, AuthorityGeneration: 2}},
+	}
+	got := tpmPolicyToTransport("acme", p)
+	assert.False(t, got.Approved, "approved means every branch")
+	assert.False(t, got.Branches[0].Approved)
+	assert.True(t, got.Branches[1].Approved)
+	assert.EqualValues(t, 7, got.Epoch)
+	assert.EqualValues(t, 2, got.AuthorityGeneration)
+
+	p.Approvals[1] = nil
+	got = tpmPolicyToTransport("acme", p)
+	assert.Zero(t, got.Epoch, "a revoked policy has no epoch")
+}
+
 // TestParseTPMObjectKind proves the API's object kinds map to the policy
 // service's, "" meaning a key, and any other kind is a typed error.
 func TestParseTPMObjectKind(t *testing.T) {

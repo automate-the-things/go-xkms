@@ -151,6 +151,9 @@ func (a *Adapter) call(ctx context.Context, method string, params interface{}, r
 	}
 
 	if rpcResp.Error != nil {
+		if typed := tenantStatusRPCError(rpcResp.Error); typed != nil {
+			return typed
+		}
 		return caerrors.InternalServerError("RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 
@@ -161,6 +164,21 @@ func (a *Adapter) call(ctx context.Context, method string, params interface{}, r
 	}
 
 	return nil
+}
+
+// tenantStatusRPCError maps the server's tenant status refusals back to the
+// typed admin errors: -32602 carries an invalid status, -32004 a refused
+// transition, each with the service's error text as data. Any other error
+// gives nil.
+func tenantStatusRPCError(rpcErr *JSONRPCError) error {
+	if rpcErr.Code != -32602 && rpcErr.Code != -32004 {
+		return nil
+	}
+	msg, ok := rpcErr.Data.(string)
+	if !ok {
+		return nil
+	}
+	return admin.TenantStatusErrorFromMessage(msg)
 }
 
 // Tenant Operations
@@ -206,9 +224,6 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 
 // ListTenants lists all tenants.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req != nil && req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	var result struct {
 		Tenants    []*admin.TenantInfo `json:"tenants"`
 		Pagination *admin.Pagination   `json:"pagination"`
@@ -464,8 +479,9 @@ func (a *Adapter) GetOrder(_ context.Context, _ uint64, _ uint64) (*admin.OrderI
 // Tenant CA Operations
 
 // UpdateTenantStatus updates a tenant's status.
-func (a *Adapter) UpdateTenantStatus(_ context.Context, _ string, _ string) error {
-	return admin.TenantStatusUnsupported()
+func (a *Adapter) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
+	params := map[string]string{"tenantId": tenantID, "status": status}
+	return a.call(ctx, "admin.updateTenantStatus", params, nil)
 }
 
 // CreateTenantRootCA creates a root CA for a tenant.

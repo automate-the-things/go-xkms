@@ -3,6 +3,7 @@
   "layers": ["hardware", "firmware", "boot", "os", "node", "vm", "unit", "application", "properties", "declarations"],
   "claims": [
     {"name": "ek_certificate", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "ek_certificate_pem", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "ak_certificate_pem", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": true},
     {"name": "key_origin", "type": "string", "layer": "hardware", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "quote", "type": "bytes", "layer": "firmware", "classes": ["measured", "verified"], "default": "customer", "floor": "member", "mandatory": true},
@@ -10,6 +11,10 @@
     {"name": "event_log", "type": "bytes", "layer": "boot", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
     {"name": "boot_state", "type": "string", "layer": "boot", "classes": ["measured", "verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "security_events", "type": "bytes", "layer": "firmware", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "ima_measurements", "type": "object", "layer": "os", "classes": ["measured", "declared"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "ima_policy_exceptions", "type": "string_list", "layer": "os", "classes": ["endorsed"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "firmware_stages", "type": "stage_list", "layer": "firmware", "classes": ["measured", "endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "boot_stages", "type": "stage_list", "layer": "boot", "classes": ["measured", "endorsed"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "nonce", "type": "bytes", "layer": "node", "classes": ["verified"], "default": "customer", "floor": "member", "mandatory": true},
     {"name": "verified", "type": "bool", "layer": "node", "classes": ["verified"], "default": "public", "floor": "public", "mandatory": true},
     {"name": "cryptographic_failure", "type": "bool", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": true},
@@ -21,6 +26,12 @@
     {"name": "profile", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "not_before", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "not_after", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
+    {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "root_class", "type": "string", "layer": "hardware", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "root.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "vtpm.boundary", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "vtpm.generation", "type": "int", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "host.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
   ]
 }

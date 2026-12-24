@@ -222,7 +222,7 @@ a code change.
   omitted tenant is the caller's own, and any caller, the system tenant
   included, naming another tenant is refused with `*TenantBindingError`. PIV
   slot keys are the system tenant's (`isSystemTenantKey`,
-  `pkg/xkms/piv_keygen_backend.go:193`). See [docs/plans/2233.md](../plans/2233.md).
+  `pkg/xkms/piv_keygen_backend.go:193`).
 
 ## Error semantics
 

@@ -98,7 +98,7 @@ func runTCGFinalizeWithCommitHook(t *testing.T, store commitHookStore, extra ...
 	csrDER := packTCGCSR(t, prodModel, prodSerial, selfSignedDER(t, "ek-"+prodSerial, big.NewInt(43), 365*24*time.Hour))
 	req := httptest.NewRequest("POST", fmt.Sprintf("%s/acme/order/%d/finalize", service.baseRESTURI, order.ID), nil)
 
-	serialNumber, pemBytes, hookCtx, err := service.finalizeTCGCSR("198.51.100.22:4444", csrDER, req, account, order, nil)
+	serialNumber, expiresAt, pemBytes, hookCtx, err := service.finalizeTCGCSR("198.51.100.22:4444", csrDER, req, account, order, nil)
 	require.NoError(t, err)
 	require.NotNil(t, hookCtx, "finalizeTCGCSR returns the hook context it built")
 	require.Equal(t, 1, recordedState, "the finalize hook runs before persistence")
@@ -124,7 +124,12 @@ func runTCGFinalizeWithCommitHook(t *testing.T, store commitHookStore, extra ...
 	}
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, pemBytes, hookCtx, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, expiresAt, pemBytes, hookCtx, w)
+	// The record's expiry is the IDevID's, the certificate whose serial it
+	// stores, not the IAK's that leads the response.
+	idevid, err := x509.ParseCertificate(idevidDER)
+	require.NoError(t, err)
+	require.True(t, expiresAt.Equal(idevid.NotAfter), "expiry %s, IDevID NotAfter %s", expiresAt, idevid.NotAfter)
 	return w, rec, recordedState, idevidDER
 }
 
@@ -360,7 +365,7 @@ func TestFinalizeTCGCSR_CommitHookUndoesStagingOnVeto(t *testing.T) {
 	csrDER := packTCGCSR(t, prodModel, prodSerial, selfSignedDER(t, "ek-"+prodSerial, big.NewInt(53), 365*24*time.Hour))
 	req := httptest.NewRequest("POST", fmt.Sprintf("%s/acme/order/%d/finalize", service.baseRESTURI, order.ID), nil)
 
-	_, _, hookCtx, err := service.finalizeTCGCSR("198.51.100.23:4444", csrDER, req, account, order, nil)
+	_, _, _, hookCtx, err := service.finalizeTCGCSR("198.51.100.23:4444", csrDER, req, account, order, nil)
 	require.Error(t, err, "the vetoing hook aborts issuance")
 	assert.Nil(t, hookCtx)
 	assert.Equal(t, 1, staged, "the staging hook ran before the veto")

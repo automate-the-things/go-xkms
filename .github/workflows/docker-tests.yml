@@ -82,8 +82,11 @@ jobs:
       - name: Build Docker image
         run: make docker-build
 
+      # integration-test is the Makefile's whole integration run (its suites
+      # start their own containers); docker-integration-test never existed
+      # (#2962).
       - name: Run integration tests
-        run: make docker-integration-test
+        run: make integration-test
 
       - name: Upload test results
         if: always()

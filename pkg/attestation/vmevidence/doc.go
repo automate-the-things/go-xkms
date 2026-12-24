@@ -15,31 +15,35 @@
 //
 // A verified signature is not an appraisal: a report from a debug guest, at
 // an old TCB or with an unexpected measurement verifies here, and so does a
-// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. No AMD or
-// Intel CRL is read, so a revoked VCEK, VLEK or PCK verifies too.
+// quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. Only a
+// Verifier built WithCollateral reads the tenant's collateral cache (never
+// the network): AMD's and Intel's revocation lists, and for a quote Intel's
+// TCB info and TD QE identity, where a Revoked level is refused. Without
+// it a revoked VCEK, VLEK or PCK verifies too, and Result.CollateralChecked
+// is false.
 //
 // AppraiseSNP appraises an SEV-SNP report after verifying it, from the
-// tenant's cached collateral and with no network call: the AMD CRL for the
-// chain's product must be signed by its ARK, current and list no chain
-// member; the REPORT_DATA must bind the verifier's challenge, the protocol
-// and the recipient key (SNPBinding); the guest policy must not allow
-// debugging; the report must come from the reference VMPL; its
-// REPORTED_TCB must be at or above, in every SPL, the floor for the
-// product whose ARK anchors the chain; its launch measurement must be one
-// the tenant's stored CoRIM names, verified at appraisal time against the
-// tenant's current reference signers; and its HOST_DATA must be the
-// reference's when that is named.
+// tenant's cached collateral and with no network call: every chain member
+// below the ARK, the signing VCEK or VLEK included, must be covered by a
+// current CRL its issuer signed that does not list it; the REPORT_DATA must
+// be the key-release contract's binding digest of the verifier's nonce, the
+// algorithm parameters and the recipient key (SNPBinding); the guest policy
+// must not allow debugging; the report must come from the reference VMPL;
+// its HOST_DATA must be the reference's when that is named; and one triple
+// of the tenant's stored CoRIM, verified at appraisal time against the
+// tenant's current reference signers, must accept it whole: its launch
+// measurement under the named register snp-measurement, then in that same
+// triple its instance, its HOST_DATA and its TCB floor (the triple's signed
+// minimum, tightened by the floor for the product whose ARK anchors the
+// chain).
 //
-// AppraiseTDX appraises a TDX quote after verifying it, the same way: for
-// each certificate of the PCK chain below Intel's root, its issuer's CRL
-// must be cached, signed by that issuer, current and not list it; the
-// REPORTDATA must bind the challenge, protocol and recipient key under the
-// TDX domain label (TDXBinding); the TD must not be in debug mode; its
+// AppraiseTDX appraises a TDX quote the same way, against the same binding
+// digest and signed reference values: the TD must not be under debug, its
 // TEE_TCB_SVN must be at or above the floor in every component and the
-// Quoting Enclave's ISVSVN at or above its floor; its MRTD must be one the
-// tenant's stored CoRIM names (register 0 of the Intel TDX environment);
-// and each RTMR the CoRIM names (register n+1 for RTMR[n]) must match one
-// of its values. Intel's signed TCB info and QE identity collateral, CCEL
-// replay of the RTMRs and SVSM vTPM service attestation are the rest of
-// the confidential-vm-appraisal row's work (#2892).
+// Quoting Enclave's ISVSVN at or above its own, and one triple must accept
+// the MRTD (register tdx-mrtd) together with every RTMR it names (tdx-rtmr0
+// to tdx-rtmr3). It does not replay the CCEL event log, so it proves the
+// registers' values and not the events behind them. CCEL replay and SVSM
+// vTPM service attestation are the rest of the confidential-vm-appraisal
+// row's work (#2892).
 package vmevidence

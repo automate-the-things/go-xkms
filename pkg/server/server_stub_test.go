@@ -112,9 +112,9 @@ func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 	cfg.BackendPIN.Strategy = "manual"
 
 	_, err := newServerWithCleanup(t, cfg)
-	require.ErrorIs(t, err, ErrPKCS11NotCompiledIn)
+	requirePKCS11NotCompiledIn(t, "New()", err)
 	require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
-	assert.Contains(t, err.Error(), "PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
+	assert.Contains(t, err.Error(), "backend not compiled in: PKCS#11 (use -tags pkcs11)")
 }
 
 // An RNG explicitly in pkcs11 mode is refused the same way, in any spelling
@@ -132,7 +132,30 @@ func TestServer_New_RNGPKCS11ModeRefusedAsNotCompiledIn(t *testing.T) {
 			require.NoError(t, cfg.Validate())
 
 			_, err := newServerWithCleanup(t, cfg)
-			require.ErrorIs(t, err, ErrPKCS11NotCompiledIn)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+		})
+	}
+}
+
+// An RNG with an explicit pkcs11 fallback and a PIN credential reference is
+// refused the same way, in any spelling Config.Validate accepts, before the
+// backend-PIN step could wait on that PIN.
+func TestServer_New_RNGPKCS11FallbackRefusedAsNotCompiledIn(t *testing.T) {
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		t.Run(mode, func(t *testing.T) {
+			xkms.Reset()
+			defer xkms.Reset()
+
+			cfg := createMinimalConfig(t)
+			cfg.RNG.Mode = "software"
+			cfg.RNG.FallbackMode = mode
+			cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: &types.SecretValue{Raw: "credential://rng-pin"}}
+			cfg.BackendPIN.Strategy = "manual"
+			require.NoError(t, cfg.Validate())
+
+			_, err := newServerWithCleanup(t, cfg)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+			require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
 		})
 	}
 }

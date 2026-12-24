@@ -52,6 +52,13 @@ var (
 	// ErrInvalidAlgorithm is returned when an invalid or unsupported algorithm is specified.
 	ErrInvalidAlgorithm = errors.New("backend: invalid algorithm")
 
+	// ErrSignatureInvalid marks a backend verifier's completed check that
+	// found the signature does not verify, as distinct from a fault that
+	// kept the check from completing (a device, session or network error).
+	// A verifier returns it through RejectSignature, so its own error stays
+	// what callers match.
+	ErrSignatureInvalid = errors.New("backend: signature invalid")
+
 	// ErrNonceReused is the backend-package name for aead.ErrNonceReuse, the
 	// error every backend's Encrypt path returns (through ClaimAEADNonce) when
 	// a (key, nonce) pair repeats. It is an alias rather than a distinct
@@ -116,3 +123,23 @@ var (
 	// silently producing material the destination can never unwrap.
 	ErrExportToUnsupported = errors.New("backend: cannot wrap key material for a destination-supplied set of import parameters")
 )
+
+// signatureRejection is a verifier's own error for a signature that does
+// not verify, marked with ErrSignatureInvalid: errors.Is and errors.As find
+// both, and its message is the verifier's.
+type signatureRejection struct{ err error }
+
+func (r *signatureRejection) Error() string   { return r.err.Error() }
+func (r *signatureRejection) Unwrap() []error { return []error{r.err, ErrSignatureInvalid} }
+
+// RejectSignature marks err, a verifier's error for a completed check that
+// found the signature invalid, with ErrSignatureInvalid. A caller tells a
+// rejected signature (errors.Is(err, ErrSignatureInvalid)) from a fault
+// that kept the check from completing, which it must not report as an
+// invalid signature.
+func RejectSignature(err error) error {
+	if err == nil {
+		err = ErrSignatureInvalid
+	}
+	return &signatureRejection{err: err}
+}

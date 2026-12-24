@@ -3,7 +3,7 @@ import {
   encodeHostKeyResponse,
   encodeResize,
   parseControl
-} from "./chunk-JUMKVBAM.js";
+} from "./chunk-LPWA3QSF.js";
 
 // src/errors.ts
 var XkmsApiError = class extends Error {
@@ -167,7 +167,9 @@ function isWailsRuntime() {
 // src/clients/attestationAppraisal.ts
 var ENDORSEMENTS = "/api/v1/attestation/endorsements";
 var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var REFERENCE_VALUES_ENTRY = "/api/v1/attestation/reference-values/entry";
 var APPRAISE = "/api/v1/attestation/appraise";
+var LAUNCH_LOG_BANKS = /* @__PURE__ */ new Set(["sha256", "sha384", "sha512"]);
 var AttestationAppraisalClient = class {
   constructor(http) {
     __publicField(this, "http", http);
@@ -180,28 +182,45 @@ var AttestationAppraisalClient = class {
   listEndorsements(kind) {
     return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
   }
-  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  /** DELETE /api/v1/attestation/endorsements?name= (204). */
   async deleteEndorsement(name) {
-    await this.http.request("DELETE", `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+    await this.http.request("DELETE", ENDORSEMENTS, { query: { name } });
   }
   /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
   putReferenceValues(req) {
     return this.http.request("PUT", REFERENCE_VALUES, { body: req });
   }
-  /** GET /api/v1/attestation/reference-values/{name}. */
+  /** GET /api/v1/attestation/reference-values/entry?name=. */
   getReferenceValues(name) {
-    return this.http.request("GET", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    return this.http.request("GET", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
   /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
   listReferenceValues() {
     return this.http.request("GET", REFERENCE_VALUES);
   }
-  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
   async deleteReferenceValues(name) {
-    await this.http.request("DELETE", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+    await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
   }
-  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one. A bank the
+   * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+   * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+   * the same way.
+   */
   appraiseQuote(req) {
+    if (req.launch_log !== void 0 && !req.pcr_bank) {
+      return Promise.reject(new TypeError("appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in"));
+    }
+    if (req.launch_log !== void 0 && !LAUNCH_LOG_BANKS.has(req.pcr_bank)) {
+      return Promise.reject(
+        new TypeError(`appraiseQuote: pcr_bank ${JSON.stringify(req.pcr_bank)} is not a bank a launch_log replays in (sha256, sha384, sha512)`)
+      );
+    }
     return this.http.request("POST", APPRAISE, { body: req });
   }
 };
@@ -1172,11 +1191,13 @@ var SshClient = class {
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope, owner, name, req) {
+    const { digest, algorithm } = req;
+    const sent = algorithm === void 0 ? { digest } : { digest, algorithm };
     const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
-      body: req
+      body: sent
     });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    if (algorithm && res.format !== algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(algorithm, res.format);
     }
     return res;
   }
@@ -1343,7 +1364,10 @@ var TpmPolicyClient = class {
    */
   update(name, tenantId, branchUpdate) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name, ...branchUpdate }
+      // Only the update's own fields are copied: a branchUpdate object with
+      // extra properties (TypeScript admits them) must never replace the
+      // explicit tenantId or name.
+      body: branchUpdate ? { tenant_id: tenantId, name, branch: branchUpdate.branch, reference_values: branchUpdate.reference_values } : { tenant_id: tenantId, name }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1882,4 +1906,3 @@ export {
   unlockVaultPasskey,
   unlockWithXkey
 };
-//# sourceMappingURL=index.js.map

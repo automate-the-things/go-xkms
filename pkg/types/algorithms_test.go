@@ -365,6 +365,7 @@ func TestSignatureAlgorithmName_ToX509(t *testing.T) {
 		{"ECDSAWithSHA384", SigECDSAWithSHA384, x509.ECDSAWithSHA384},
 		{"ECDSAWithSHA512", SigECDSAWithSHA512, x509.ECDSAWithSHA512},
 		{"Ed25519", SigEd25519, x509.PureEd25519},
+		{"Unsupported", SigUnsupported, UnsupportedSignatureAlgorithm},
 		{"Unknown", SignatureAlgorithmName("unknown"), x509.UnknownSignatureAlgorithm},
 	}
 

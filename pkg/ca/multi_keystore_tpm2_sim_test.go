@@ -99,11 +99,12 @@ func TestCA_TPM2Key_InitAndSign(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        swBackend,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         swBackend,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)
@@ -160,11 +161,12 @@ func TestCA_TPM2PrimaryKey_InitAndSign(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        swBackend,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         swBackend,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)

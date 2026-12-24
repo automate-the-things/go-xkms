@@ -58,6 +58,9 @@ type Device struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	// PairedBy is the principal that paired the device.
 	PairedBy string `json:"paired_by,omitempty"`
+	// Shares are the identities the tenant granted use of the device
+	// (device:share), ordered by Subject, at most one per Subject.
+	Shares []Share `json:"shares,omitempty"`
 }
 
 // Active reports whether the device is not revoked.
@@ -104,17 +107,21 @@ func (e *entity) EntityID() uint64 { return e.ID }
 // SetEntityID implements the qrdb entity interface.
 func (e *entity) SetEntityID(id uint64) { e.ID = id }
 
-// maxRevokeAttempts bounds Revoke's compare-and-swap retries; go-qrdb's own
-// compare-and-swap loop uses the same bound.
+// maxRevokeAttempts bounds the compare-and-swap retries of Revoke, Share and
+// Unshare; go-qrdb's own compare-and-swap loop uses the same bound.
 const maxRevokeAttempts = 8
 
 // Registry is the tenant-scoped paired-device registry. It is safe for
 // concurrent use, also across processes on one store: Pair creates a record
 // with the store's atomic conditional put, so of two concurrent pairs of one
-// ID exactly one wins. Revoke writes with the store's compare-and-swap, so of
-// two concurrent revokes of one device exactly one writes.
+// ID exactly one wins. Revoke, Share and Unshare write with the store's
+// compare-and-swap, so of two concurrent writes of one device none is lost.
 type Registry struct {
 	records qrdbsdk.GenericDAO[*entity]
+	// policies holds each tenant's signed device-share policy.
+	policies qrdbsdk.GenericDAO[*policyEntity]
+	// policyKeys holds each tenant's policy key provisioning record.
+	policyKeys qrdbsdk.GenericDAO[*policyKeyEntity]
 }
 
 // NewRegistry opens the registry on daos.
@@ -127,17 +134,28 @@ func NewRegistry(daos *qrdbsdk.DAOFactory) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot open the %s DAO: %v", ErrInvalidConfig, entityType, err)
 	}
-	return &Registry{records: records}, nil
+	policies, err := dao.New(daos, DatabaseName, policyEntityType, func() *policyEntity { return &policyEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Key")))
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot open the %s DAO: %v", ErrInvalidConfig, policyEntityType, err)
+	}
+	policyKeys, err := dao.New(daos, DatabaseName, policyKeyEntityType, func() *policyKeyEntity { return &policyKeyEntity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Key")))
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot open the %s DAO: %v", ErrInvalidConfig, policyKeyEntityType, err)
+	}
+	return &Registry{records: records, policies: policies, policyKeys: policyKeys}, nil
 }
 
 // Pair records device in tenant. It refuses a nil device, a device with no
-// identity key or already revoked, and an ID the tenant already holds
+// identity key, already revoked or carrying shares (a share is granted only
+// through Share), and an ID the tenant already holds
 // (ErrDeviceExists), active or revoked. The create is atomic in the store
 // (SaveIfAbsent); a store without atomic writes is refused with a
 // StoreError matching qrdbsdk.ErrKVAtomicWriteUnsupported.
 func (r *Registry) Pair(ctx context.Context, tenant string, device *Device) error {
-	if device == nil || len(device.IdentityKey) == 0 || device.RevokedAt != nil {
-		return fmt.Errorf("%w: a pair needs an unrevoked device with an identity key", ErrInvalidDevice)
+	if device == nil || len(device.IdentityKey) == 0 || device.RevokedAt != nil || len(device.Shares) != 0 {
+		return fmt.Errorf("%w: a pair needs an unrevoked, unshared device with an identity key", ErrInvalidDevice)
 	}
 	prefix, err := tenantPrefix(tenant)
 	if err != nil {
@@ -200,29 +218,13 @@ func (r *Registry) Revoke(ctx context.Context, tenant, id string, at time.Time) 
 	if at.IsZero() {
 		return fmt.Errorf("%w: a revoke needs a time", ErrInvalidDevice)
 	}
-	key, err := recordKey(tenant, id)
-	if err != nil {
-		return err
-	}
-	for range maxRevokeAttempts {
-		stored, err := r.load(ctx, "revoke", key, id)
-		if err != nil {
-			return err
+	return r.update(ctx, "revoke", tenant, id, ErrRevokeConflict, func(device *Device) (bool, error) {
+		if !device.Active() {
+			return false, nil
 		}
-		if !stored.Device.Active() {
-			return nil
-		}
-		next := *stored
-		next.Device.RevokedAt = &at
-		swapped, err := r.records.CompareAndSwap(ctx, stored, &next)
-		if err != nil {
-			return &StoreError{Op: "revoke", ID: id, Err: err}
-		}
-		if swapped {
-			return nil
-		}
-	}
-	return &StoreError{Op: "revoke", ID: id, Err: ErrRevokeConflict}
+		device.RevokedAt = &at
+		return true, nil
+	})
 }
 
 // IsActive reports whether tenant's device id is paired and not revoked. An
@@ -269,4 +271,36 @@ func recordKey(tenant, id string) (string, error) {
 		return "", err
 	}
 	return prefix + id, nil
+}
+
+// update applies change to tenant's device id and writes the result with a
+// compare-and-swap against the record read, retried on a lost swap up to
+// maxRevokeAttempts times, then a StoreError for op matching conflict. change
+// edits the record it is given and reports whether it changed it; an
+// unchanged record is not written, and an error from change is returned
+// unwritten.
+func (r *Registry) update(ctx context.Context, op, tenant, id string, conflict error, change func(*Device) (bool, error)) error {
+	key, err := recordKey(tenant, id)
+	if err != nil {
+		return err
+	}
+	for range maxRevokeAttempts {
+		stored, err := r.load(ctx, op, key, id)
+		if err != nil {
+			return err
+		}
+		next := *stored
+		changed, err := change(&next.Device)
+		if err != nil || !changed {
+			return err
+		}
+		swapped, err := r.records.CompareAndSwap(ctx, stored, &next)
+		if err != nil {
+			return &StoreError{Op: op, ID: id, Err: err}
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return &StoreError{Op: op, ID: id, Err: conflict}
 }

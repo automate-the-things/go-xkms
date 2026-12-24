@@ -1,18 +1,22 @@
 # go-xkms
 
-[![Go Version](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://golang.org)
-[![AGPL-3.0 License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![Commercial License](https://img.shields.io/badge/license-Commercial-green.svg)](LICENSE-COMMERCIAL.md)
+[![Go Version][go-badge]][go-site]
+[![AGPL-3.0 License][agpl-badge]](LICENSE)
+[![Commercial License][commercial-badge]](LICENSE-COMMERCIAL.md)
 
 A secure cryptographic key and certificate management solution for on-prem, hybrid, and/or cloud.
 
 ## Features at a Glance
 
 - **Pluggable Backends**: Software, PKCS#11, TPM2, AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, Phone
-- **Complete Key Management**: Generate, store, retrieve, rotate, and delete keys (RSA, ECDSA, Ed25519, AES)
-- **Symmetric Encryption**: AES-GCM (128/192/256-bit) with AEAD safety support across all backends
-- **Certificate Operations**: Full X.509 certificate lifecycle including chains and CRL support
+- **Complete Key Management**: Generate, store, retrieve, rotate, and delete keys (RSA, ECDSA, Ed25519, AES), with key versions, key state and cross-backend copy
+- **Symmetric Encryption**: AES-GCM (128/192/256-bit) and ChaCha20-Poly1305, with the AEAD safety tracker on every backend
+- **Certificate Authority**: X.509 certificate lifecycle including chains, CRLs and ACME
 - **Crypto Operations**: Sign, verify, encrypt, decrypt with standard Go interfaces
+- **Post-Quantum**: ML-KEM key encapsulation and ML-DSA signatures
+- **Threshold Signing**: RFC 9591 FROST (`-tags frost`)
+- **Attestation**: RFC 9334 evidence, TPM2 quotes, DICE device identity, attested peers
+- **Multi-Tenancy**: per-tenant isolation and tenant-scoped keys
 - **Thread-Safe**: Safe for concurrent operations with proper synchronization
 - **Well-Tested**: unit and integration suites, with a CI coverage gate
 - **Pluggable Architecture**: Easy to add custom backends and storage implementations
@@ -43,11 +47,14 @@ A secure cryptographic key and certificate management solution for on-prem, hybr
 ### Key Management
 
 - **Asymmetric Keys**: RSA (2048/3072/4096), ECDSA (P-256/P-384/P-521), Ed25519
-- **Symmetric Keys**: AES-GCM (128/192/256-bit) with authenticated encryption
+- **Symmetric Keys**: AES-GCM (128/192/256-bit) and ChaCha20-Poly1305 with authenticated encryption
 - **Storage**: Secure storage with optional password encryption
 - **Operations**: Sign, verify, encrypt, decrypt (both asymmetric and symmetric)
-- **Rotation**: Safe key rotation with old key deletion
-- **Multiple Backends**: PKCS#8, AES, PKCS#11 (HSM), TPM2, AWS/GCP/Azure KMS, Vault
+- **Rotation**: Rotation adds a new current key version and keeps every older version enabled, so existing signatures and ciphertext still verify and decrypt; an older version is disabled or retired (its key deleted) only on request
+- **Key State**: Keys are enabled, disabled, revoked or pending deletion, with deletion protection and a per-tenant key quota
+- **Multiple Backends**: Software (PKCS#8 + AES/ChaCha20), PKCS#11 (HSM), TPM2, AWS/GCP/Azure KMS, Vault
+
+See [docs/key-management/](docs/key-management/) and [docs/symmetric-aead/](docs/symmetric-aead/).
 
 ### Certificate Management
 
@@ -59,11 +66,13 @@ A secure cryptographic key and certificate management solution for on-prem, hybr
 - **Hardware Storage**: Native PKCS#11 HSM and TPM2 NV RAM certificate storage
 - **Hybrid Mode**: Automatic failover between hardware and external storage
 
+See [docs/certificate-authority/](docs/certificate-authority/).
+
 ### Cryptographic Operations
 
-- **Signing**: All asymmetric key types with multiple hash algorithms
+- **Signing**: All asymmetric key types with multiple hash algorithms. RSA keys sign with PKCS#1 v1.5 by default, or with RSA-PSS on request. RSA-PSS uses the signing hash for both the digest and MGF1. The salt length defaults to the largest salt that fits the key (`rsa.PSSSaltLengthAuto`).
 - **Verification**: Multi-algorithm signature verification
-- **Asymmetric Encryption**: RSA encryption with PKCS1v15, PSS and OAEP padding
+- **Asymmetric Encryption**: RSA encryption with PKCS#1 v1.5 or OAEP padding
 - **Symmetric Encryption**: AES-GCM authenticated encryption with additional data (AEAD)
 - **TLS Integration**: Easy TLS certificate configuration
 - **Standard Interfaces**: Implements `crypto.Signer` and `crypto.Decrypter`
@@ -71,6 +80,9 @@ A secure cryptographic key and certificate management solution for on-prem, hybr
 ### Backend Support
 
 True backends support **all three** operation types: asymmetric, symmetric, and sealing.
+Each backend except Software and TPM2 compiles in only under its build tag
+(`pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`); see
+[Build toggles](docs/crypto-backends/engineering.md#build-toggles).
 
 | Backend | Asymmetric | Symmetric | Sealing | Description |
 |---------|:----------:|:---------:|:-------:|-------------|
@@ -82,33 +94,49 @@ True backends support **all three** operation types: asymmetric, symmetric, and 
 | **Azure Key Vault** | ✓ | ✓ | ✓ | Azure Key Vault |
 | **HashiCorp Vault** | ✓ | ✓ | ✓ | Vault Transit Engine |
 
-### Convenience Libraries
+### Key Providers
 
-Building blocks and specialized cryptographic libraries:
+Partial key providers (`pkg/keyprovider`) that the backends are composed from:
 
 | Package | Purpose | Operations |
 |---------|---------|------------|
-| **PKCS#8** | Asymmetric key operations | RSA, ECDSA, Ed25519, X25519 |
-| **AES** | Symmetric encryption | AES-GCM (128/192/256-bit) |
-| **Quantum** | Post-quantum cryptography | ML-KEM key encapsulation, ML-DSA signatures |
-| **Threshold** | Secret sharing | Shamir's Secret Sharing, threshold signatures |
-| **DKEK** | Device Key Encryption Key | Backend-agnostic key wrapping with Shamir's Secret Sharing |
+| **`pkcs8`** | Asymmetric key storage | RSA, ECDSA, Ed25519 |
+| **`symmetric`** | Symmetric encryption | AES-GCM (128/192/256-bit), ChaCha20-Poly1305 |
+| **`quantum`** | Post-quantum cryptography | ML-KEM key encapsulation, ML-DSA signatures |
+| **`frost`** | Threshold signatures | RFC 9591 FROST (`-tags frost`) |
+| **`dispersal`** | Object key wrapping | Block-key wrapping under a hardware manifest key, crypto-shredding |
+
+### More Shipped Features
+
+Each links to its documentation:
+
+- [Init ceremony](docs/init-ceremony/) and [daemon configuration](docs/xkmsd-configuration/)
+- [Sealing and barrier](docs/sealing-and-barrier/), [TPM policies](docs/tpm-policies/), [backend credentials](docs/backend-credentials/)
+- [Datastore](docs/datastore/), [clustering](docs/clustering/) (`-tags raft`), [multi-tenancy](docs/multi-tenancy/), [RBAC](docs/rbac/)
+- [TPM2](docs/tpm2/), [attestation evidence](docs/attestation-evidence/), [attested peers](docs/attested-peer/), [DICE device identity](docs/dice-device-identity/), [device registry](docs/device-registry/)
+- [PKCS#11 client backend](docs/pkcs11-backend/) and the [PKCS#11 provider module](docs/pkcs11-provider-module/) (`cmd/pkcs11-module`)
+- [PIV smartcards](docs/piv-smartcard/), [FIDO2 CTAP2](docs/fido2-ctap2/), [WebAuthn](docs/webauthn/), [auth factors](docs/auth-factors/), [user onboarding](docs/user-onboarding/)
+- [SSH keys](docs/ssh-keys/), [SSH sessions](docs/ssh-sessions/), [SSH agent sessions](docs/ssh-agent-sessions/)
+- [Signing](docs/signing/), [sign server](docs/sign-server/), [escrow](docs/escrow/), [LUKS](docs/luks/), [LUKS key release](docs/luks-key-release/)
+- [Password vault](docs/password-vault/), [PIN management](docs/pin-management/), [platform secrets](docs/platform-secrets/), [OIDC credentials](docs/oidc-credentials/)
+- [Trust bootstrap](docs/trust-bootstrap/), [audit log](docs/audit-log/), [observability](docs/observability/), [web console](docs/web-console/), [host embedding](docs/host-embedding/)
 
 ---
 
 ## Client Interfaces
 
-go-xkms provides **5 client interfaces** for accessing key and certificate operations:
+go-xkms serves the same operations over **six client interfaces**:
 
-| Interface | Protocol | Coverage | Status | Use Case |
-|-----------|----------|----------|--------|----------|
-| **REST** | HTTP/HTTPS | 100% (17/17) | Complete | Web services, language-agnostic |
-| **gRPC** | gRPC/Protobuf | 100% (17/17) | Complete | High-performance RPC |
-| **QUIC** | HTTP/3 over QUIC | 100% (17/17) | Complete | Low-latency, UDP-based |
-| **CLI** | Command-line | 100% (17/17) | Complete | Interactive, scripts |
-| **MCP** | JSON-RPC | 100% (17/17) | Complete | Model Context Protocol |
+| Interface | Protocol | Default port | Use Case |
+|-----------|----------|--------------|----------|
+| **Unix socket** | TLS over a unix socket | `xkms-data/xkms.sock` | Local administration; `xkmsctl`'s default |
+| **REST** | HTTPS | 8443/tcp | Web services, language-agnostic |
+| **gRPC** | gRPC/Protobuf over TLS | 9443/tcp | High-performance RPC |
+| **QUIC** | HTTP/3 over QUIC | 8444/udp | Low-latency, UDP-based |
+| **MCP** | JSON-RPC | 9444/tcp | Model Context Protocol |
+| **CLI** | `xkmsctl` | — | Interactive, scripts |
 
-All interfaces expose the complete KeyStore API for keys and certificates — each transport is served from the same `Servicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api-specifications.md](docs/architecture/api-specifications.md) for per-protocol method coverage.
+Every transport is served from the same `Servicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api-specifications.md](docs/architecture/api-specifications.md) for per-protocol method coverage.
 
 ### Interface Examples
 
@@ -177,16 +205,27 @@ curl -k https://localhost:8443/health
 ```
 
 **gRPC:**
-```go
-import pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 
-conn, _ := grpc.Dial("localhost:9443", grpc.WithInsecure())
-client := pb.NewXKMSServiceClient(conn)
+The gRPC port is TLS and authenticated like REST.
+
+```go
+import (
+    "crypto/tls"
+
+    "google.golang.org/grpc"
+    "google.golang.org/grpc/credentials"
+
+    pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+)
+
+creds := credentials.NewTLS(&tls.Config{RootCAs: caPool})
+conn, _ := grpc.NewClient("localhost:9443", grpc.WithTransportCredentials(creds))
+client := pb.NewKeystoreServiceClient(conn)
 
 // Generate key
 resp, _ := client.GenerateKey(ctx, &pb.GenerateKeyRequest{
     KeyId:   "my-key",
-    KeyType: pb.KeyType_KEY_TYPE_RSA,
+    KeyType: "rsa",
     KeySize: 2048,
 })
 
@@ -234,12 +273,13 @@ make build-cli
 make build-server
 
 # Copy binaries to system path
-sudo cp bin/xkmsd bin/xkmsctl /usr/bin/
+sudo cp build/bin/xkmsd build/bin/xkmsctl /usr/bin/
 ```
 
 `make build-server` builds inside a container because the daemon links CGO
-dependencies. `make build-local` builds everything on the host instead, if you
-have the development packages installed.
+dependencies. With the native development packages installed on the host,
+`XKMS_NATIVE_BUILD=1 make build-server` builds in place instead.
+`make build-local` builds the CLI and the `libxkms` shared library.
 
 See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installation.
 
@@ -249,15 +289,16 @@ See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installa
 
 **xkmsd refuses to start with an insecure configuration.** Before serving, it
 checks `config.ComplianceGaps()` and exits if encryption-at-rest, TLS,
-authentication or a CA is missing — there is no override flag. The config below
-satisfies all four. Nothing needs provisioning up front: the embedded CA mints
-the daemon's own TLS certificate on first start.
+authentication or a CA is missing, or if CORS allows every origin — there is
+no override flag. The config below satisfies all of them. Nothing needs
+provisioning up front: the embedded CA mints the daemon's own TLS certificate
+on first start.
 
 ### 1. Write a Configuration File
 
-Save this as `xkmsd.yaml`. It is the shipped development configuration
-([configs/xkmsd-dev.yaml](configs/xkmsd-dev.yaml)) with REST enabled, and it
-starts as-is:
+Save this as `xkmsd.yaml`. It is a trimmed copy of the shipped development
+configuration ([configs/xkmsd-dev.yaml](configs/xkmsd-dev.yaml)) with REST
+enabled and `info` logging, and it starts as-is:
 
 ```yaml
 server:
@@ -265,7 +306,7 @@ server:
   rest_port: 8443
   grpc_port: 9443
   quic_port: 8444
-  mcp_port: 8445
+  mcp_port: 9444
 
 protocols:
   unix: true      # xkmsctl's default transport
@@ -277,22 +318,24 @@ protocols:
 unix:                       # the node's TLS listener, behind its auth chain
   socket_path: "xkms-data/xkms.sock"
 
-# --- the four settings the compliance gate requires ---
+# --- the settings the compliance gate requires ---
 
 tls:
   enabled: true
+  client_auth: verify
+  server_cn: localhost
 
 auth:
   enabled: true
-  type: "adaptive"          # must not be "", "none" or "noop"
+  type: "composite"         # must not be "", "none" or "noop"
 
 barrier:
   enabled: true
   strategy: "passphrase"   # never auto-unseals from configuration; see below
 
 # Embedded certificate authority. On first start xkmsd creates this root,
-# issues its own TLS server certificate from it, and persists both under
-# storage.path. A development root -- do not trust it anywhere.
+# issues its own TLS server certificate from it, and persists both in the
+# datastore. A development root -- do not trust it anywhere.
 ca:
   identity:
     - subject:
@@ -304,16 +347,16 @@ ca:
           ecc:
             curve: "P-256"
           hash: "SHA-256"
-          key_type: "CA"
+          key-type: "CA"
       keystore-type: "software"
       is-root: true
   selected-ca: 0
   default-validity-days: 365
 
-# --- storage and backends ---
+# --- datastore and backends ---
 
-storage:
-  backend: "file"
+datastore:
+  engine: "file"
   path: "xkms-data/storage"
 
 default_backend: "software"
@@ -338,26 +381,27 @@ configure a hardware seal strategy instead (`barrier.strategy: "tpm2"` or
 
 ### 2. Provision the Deployment
 
-`xkmsd init` performs the whole bootstrap ceremony in one call — barrier,
-credentials, and the administrator identity. Both PINs are required:
+`xkmsd init` bootstraps the administrator in one call — the CA's public
+artifacts, the node's first boot, and the administrator's login factors. The
+Security Officer PIN is required:
 
 ```bash
 xkmsd init --config xkmsd.yaml \
   --so-pin "$SO_PIN" \
-  --user-pin "$USER_PIN" \
   --hostname localhost
 ```
 
 It reports the SPKI pin of the server certificate, which is what clients use to
 pin their first connection. The default `--barrier-strategy` is `passphrase`;
-`shamir` (with `--shares` and `--threshold`), `tpm2`, `pkcs11` and the cloud KMS
-strategies are also available. The default login factor for the administrator is
-`mtls` — pass `--admin-factor` to enroll something else, such as a FIDO2
-security key.
+`pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
+available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
+against the node. The default login factor for the administrator is `mtls` —
+pass `--admin-factor` to enroll something else, such as a FIDO2 security key
+(`--passkey-device` and `--passkey-pin-stdin` select and unlock it).
 
-The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`, `XKMS_USER_PIN`,
-`XKMS_BARRIER_STRATEGY`, …) are equivalent to the flags. Run
-`xkmsd init --help` for the full list.
+The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
+`XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
+flags. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server
 
@@ -369,7 +413,8 @@ xkmsd --config xkmsd.yaml
 sudo systemctl start xkmsd
 ```
 
-`--config` defaults to `/etc/xkms/xkmsd.yaml` when not given. If the daemon
+`--config` defaults to `/etc/xkms/xkmsd.yaml` when not given; `XKMS_CONFIG`,
+when set, overrides it. If the daemon
 exits immediately, read the `gaps` field in the error — each entry names the
 exact configuration key to turn on.
 
@@ -399,28 +444,35 @@ go-xkms provides two API patterns depending on your use case:
 
 | API | Function | Use Case |
 |-----|----------|----------|
-| **`xkms.New()`** | Creates a single KeyStore instance | Libraries, embedded use, explicit resource management |
+| **`xkms.New()`** | Creates a single `xkms.Backend` instance | Libraries, embedded use, explicit resource management |
 | **`xkms.Initialize()`** | Sets up global service with multiple backends | Server applications, multi-backend scenarios |
 
-### Pattern 1: Direct KeyStore (Recommended for Libraries)
+Every operation takes a `context.Context`.
 
-Use `xkms.New()` when you need a single keystore instance with explicit lifecycle management:
+### Pattern 1: Direct Backend (Recommended for Libraries)
+
+Use `xkms.New()` when you need a single instance with explicit lifecycle management:
 
 ```go
 package main
 
 import (
+    "context"
     "crypto"
     "crypto/rand"
+    "crypto/sha256"
+    "crypto/x509"
     "log"
 
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
-    "github.com/jeremyhahn/go-xkms/pkg/xkms"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
+    "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 func main() {
+    ctx := context.Background()
+
     // 1. Create storage backends
     keyStorage, err := file.New("./keys")
     if err != nil {
@@ -438,41 +490,40 @@ func main() {
     if err != nil {
         log.Fatal(err)
     }
-    defer backend.Close()
 
-    // 3. Create the KeyStore
-    ks, err := xkms.New(&xkms.Config{
+    // 3. Compose it with certificate storage
+    ks, err := xkms.New(&xkms.BackendConfig{
         Backend:     backend,
         CertStorage: certStorage,
     })
     if err != nil {
         log.Fatal(err)
     }
-    defer ks.Close()
+    defer ks.Close() // closes the backend and the certificate storage
 
     // 4. Generate a key
     attrs := &types.KeyAttributes{
-        CN:        "my-signing-key",
-        KeyType:   types.KeyTypeSigning,
-        StoreType: types.StoreSoftware,
+        CN:           "my-signing-key",
+        KeyType:      types.KeyTypeSigning,
+        StoreType:    types.StoreSoftware,
+        KeyAlgorithm: x509.RSA,
         RSAAttributes: &types.RSAAttributes{
             KeySize: 2048,
         },
     }
 
-    key, err := ks.GenerateRSA(attrs)
-    if err != nil {
+    if _, err := ks.GenerateRSA(ctx, attrs); err != nil {
         log.Fatal(err)
     }
 
     // 5. Use the key for signing
-    signer, err := ks.Signer(attrs)
+    signer, err := ks.Signer(ctx, attrs)
     if err != nil {
         log.Fatal(err)
     }
 
-    data := []byte("Hello, World!")
-    signature, err := signer.Sign(rand.Reader, data, crypto.SHA256)
+    digest := sha256.Sum256([]byte("Hello, World!"))
+    signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
     if err != nil {
         log.Fatal(err)
     }
@@ -489,30 +540,34 @@ Use `xkms.Initialize()` for server applications that need multiple backends with
 package main
 
 import (
+    "context"
     "crypto"
+    "crypto/x509"
     "log"
 
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
-    "github.com/jeremyhahn/go-xkms/pkg/xkms"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
+    "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 func main() {
+    ctx := context.Background()
+
     // 1. Create storage and backend
     keyStorage, _ := file.New("./keys")
     certStorage, _ := file.New("./certs")
 
     // Software backend supports asymmetric keys, symmetric encryption, and sealing
     softwareBackend, _ := software.NewBackend(&software.Config{KeyStorage: keyStorage})
-    softwareKS, _ := xkms.New(&xkms.Config{
+    softwareKS, _ := xkms.New(&xkms.BackendConfig{
         Backend:     softwareBackend,
         CertStorage: certStorage,
     })
 
     // 2. Initialize the global service
     err := xkms.Initialize(&xkms.ServiceConfig{
-        Backends: map[string]xkms.KeyStore{
+        Backends: map[string]xkms.Backend{
             "software": softwareKS,
         },
         DefaultBackend: "software",
@@ -522,21 +577,21 @@ func main() {
     }
     defer xkms.Close()
 
-    // 3. Use global functions - keys are referenced as "backend:keyid" or just "keyid" for default
+    // 3. Use global functions - keys are referenced as "backend:::keyid" or just "keyid" for default
     attrs := &types.KeyAttributes{
-        CN:        "server-key",
-        KeyType:   types.KeyTypeSigning,
-        StoreType: types.StoreSoftware,
+        CN:            "server-key",
+        KeyType:       types.KeyTypeSigning,
+        StoreType:     types.StoreSoftware,
+        KeyAlgorithm:  x509.RSA,
         RSAAttributes: &types.RSAAttributes{KeySize: 2048},
     }
 
-    _, err = xkms.GenerateKey(attrs)
-    if err != nil {
+    if _, err := xkms.GenerateKey(ctx, attrs); err != nil {
         log.Fatal(err)
     }
 
     // Sign using the global service
-    signature, err := xkms.Sign("server-key", []byte("data"), &xkms.SignOptions{
+    signature, err := xkms.Sign(ctx, "server-key", []byte("data"), &xkms.SignOptions{
         Hash: crypto.SHA256,
     })
     if err != nil {
@@ -546,37 +601,33 @@ func main() {
     log.Printf("Signature: %x...", signature[:16])
 
     // List available backends
-    backends := xkms.Backends()
-    log.Printf("Available backends: %v", backends)
+    log.Printf("Available backends: %v", xkms.Backends())
 }
 ```
 
 ### Symmetric Encryption Example
 
+Symmetric keys live on the key provider: the software backend is a
+`types.SymmetricKeyProvider`.
+
 ```go
 package main
 
 import (
+    "context"
     "log"
 
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
-    "github.com/jeremyhahn/go-xkms/pkg/xkms"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 func main() {
-    // Setup - software backend supports both asymmetric and symmetric operations
+    ctx := context.Background()
+
     keyStorage, _ := file.New("./keys")
-    certStorage, _ := file.New("./certs")
     backend, _ := software.NewBackend(&software.Config{KeyStorage: keyStorage})
     defer backend.Close()
-
-    ks, _ := xkms.New(&xkms.Config{
-        Backend:     backend,
-        CertStorage: certStorage,
-    })
-    defer ks.Close()
 
     // Generate AES-256-GCM key
     attrs := &types.KeyAttributes{
@@ -586,19 +637,17 @@ func main() {
         SymmetricAlgorithm: types.SymmetricAES256GCM,
     }
 
-    _, err := ks.GenerateSymmetricKey(attrs)
-    if err != nil {
+    if _, err := backend.GenerateSymmetricKey(ctx, attrs); err != nil {
         log.Fatal(err)
     }
 
     // Encrypt data
-    encrypter, err := ks.SymmetricEncrypter(attrs)
+    encrypter, err := backend.SymmetricEncrypter(ctx, attrs)
     if err != nil {
         log.Fatal(err)
     }
 
-    plaintext := []byte("sensitive data")
-    ciphertext, err := encrypter.Encrypt(plaintext, nil)
+    ciphertext, err := encrypter.Encrypt([]byte("sensitive data"), nil)
     if err != nil {
         log.Fatal(err)
     }
@@ -613,13 +662,13 @@ func main() {
 }
 ```
 
-For more examples, see the [examples/](examples/) directory and [go-xkey/docs/usage/getting-started.md](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md).
+For more examples, see the [examples/](examples/) directory.
 
 ---
 
 ## xKMS Service API
 
-The `xkms` package provides a simplified service API that abstracts backend complexity. After initialization, you can use simple function calls without managing KeyStore instances directly.
+The `xkms` package provides a simplified service API that abstracts backend complexity. After initialization, you can use simple function calls without managing backend instances directly.
 
 ### Service Functions Overview
 
@@ -633,63 +682,64 @@ xkms.Close()                // Close all backends
 xkms.Reset()                // Reset for testing
 
 // Backend Access
-xkms.GetBackend("pkcs8")    // Get specific backend
+xkms.GetBackend("software") // Get specific backend
 xkms.DefaultBackend()       // Get default backend
 xkms.Backends()             // List all backend names
 
-// Key Operations (use key references like "my-key" or "backend:my-key")
-xkms.GenerateKey(attrs)              // Generate key on default backend
-xkms.GenerateKeyWithBackend("tpm2", attrs)  // Generate on specific backend
-xkms.KeyByID("my-key")               // Get key by ID
-xkms.DeleteKey("my-key")             // Delete key
-xkms.RotateKey("my-key")             // Rotate key
-xkms.ListKeys()                      // List all keys
-xkms.ListKeys("pkcs8")               // List keys from specific backend
+// Key Operations (key references like "my-key" or "backend:::my-key")
+xkms.GenerateKey(ctx, attrs)                        // Generate key on default backend
+xkms.GenerateKeyWithBackend(ctx, "tpm2", attrs)     // Generate on specific backend
+xkms.KeyByID(ctx, "my-key")                         // Get key by ID
+xkms.DeleteKey(ctx, attrs)                          // Delete key
+xkms.RotateKey(ctx, "my-key")                       // Rotate key
+xkms.ListKeys(ctx)                                  // List all keys
+xkms.ListKeys(ctx, "software")                      // List keys from specific backend
 
 // Crypto Operations
-xkms.Signer("my-key")                // Get crypto.Signer
-xkms.Decrypter("my-key")             // Get crypto.Decrypter
-xkms.Sign("my-key", data, opts)      // Sign data
-xkms.Verify("my-key", data, sig, opts)  // Verify signature
+xkms.Signer(ctx, attrs)                             // Get crypto.Signer
+xkms.Decrypter(ctx, attrs)                          // Get crypto.Decrypter
+xkms.Sign(ctx, "my-key", data, opts)                // Sign data
+xkms.Verify(ctx, "my-key", data, sig, opts)         // Verify signature
 
 // Symmetric Encryption
-xkms.GenerateSymmetricKey("aes", attrs)  // Generate symmetric key
-xkms.GetSymmetricKey("my-aes-key")       // Get symmetric key
-xkms.Encrypt("my-aes-key", data, opts)   // Encrypt data
-xkms.Decrypt("my-aes-key", encrypted, opts)  // Decrypt data
+xkms.GenerateSymmetricKey(ctx, "software", attrs)   // Generate symmetric key
+xkms.GetSymmetricKey(ctx, "my-aes-key")             // Get symmetric key
+xkms.Encrypt(ctx, "my-aes-key", data, opts)         // Encrypt data
+xkms.Decrypt(ctx, "my-aes-key", encrypted, opts)    // Decrypt data
 
-// Certificate Operations
-xkms.SaveCertificate("my-key", cert)
-xkms.Certificate("my-key")
-xkms.DeleteCertificate("my-key")
-xkms.ListCertificates()
-xkms.SaveCertificateChain("my-key", chain)
-xkms.CertificateChain("my-key")
-xkms.CertificateExists("my-key")
+// Certificate Operations (addressed by the key's attributes)
+xkms.SaveCertificate(ctx, attrs, cert)
+xkms.Certificate(ctx, attrs)
+xkms.DeleteCertificate(ctx, attrs)
+xkms.ListCertificates(ctx)
+xkms.SaveCertificateChain(ctx, attrs, chain)
+xkms.CertificateChain(ctx, attrs)
+xkms.CertificateExists(ctx, attrs)
 
 // TLS Operations
-xkms.GetTLSCertificate("my-key")     // Get tls.Certificate
+xkms.TLSCertificate(ctx, attrs)                     // Get tls.Certificate
+xkms.TLSCertificateByID(ctx, "my-key")
 
 // Sealing Operations (hardware-backed encryption)
-xkms.Seal(ctx, data, opts)           // Seal with default backend
+xkms.Seal(ctx, data, opts)                          // Seal with default backend
 xkms.SealWithBackend(ctx, "tpm2", data, opts)
-xkms.Unseal(ctx, sealed, opts)       // Unseal data
-xkms.CanSeal()                       // Check if sealing supported
+xkms.Unseal(ctx, sealed, opts)                      // Unseal data
+xkms.CanSeal()                                      // Check if sealing supported
 
 // Import/Export Operations
-xkms.GetImportParameters(backend, attrs, algorithm)
-xkms.WrapKey(backend, keyMaterial, params)
-xkms.UnwrapKey(backend, wrapped, params)
-xkms.ImportKey(backend, attrs, wrapped)
-xkms.ExportKey("my-key", algorithm)
-xkms.CopyKey("source:my-key", "dest-backend", attrs)
+xkms.GetImportParameters(ctx, backendName, attrs, algorithm)
+xkms.WrapKey(ctx, backendName, keyMaterial, params)
+xkms.UnwrapKey(ctx, backendName, wrapped, params)
+xkms.ImportKey(ctx, backendName, attrs, wrapped)
+xkms.ExportKey(ctx, "my-key", algorithm)
+xkms.CopyKey(ctx, "software:::my-key", "dest-backend", attrs)
 ```
 
 ### Key Reference Format
 
 Keys can be referenced in two formats:
 - `"my-key"` - Uses the default backend
-- `"backend:my-key"` - Uses a specific backend (e.g., `"tpm2:signing-key"`)
+- `"backend:type:algo:my-key"` - Uses a specific backend. The ID has exactly four parts. Type and algo may be empty (e.g., `"tpm2:::signing-key"`). The backend part is a backend type such as `software`, `pkcs11` or `tpm2`, so the backend must be registered under that name.
 
 ### Complete Example: Key Generation and Signing
 
@@ -697,30 +747,33 @@ Keys can be referenced in two formats:
 package main
 
 import (
+    "context"
     "crypto"
     "crypto/x509"
     "log"
 
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
-    "github.com/jeremyhahn/go-xkms/pkg/xkms"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
+    "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 func main() {
+    ctx := context.Background()
+
     // 1. Setup storage and backend
     keyStorage, _ := file.New("./keys")
     certStorage, _ := file.New("./certs")
     backend, _ := software.NewBackend(&software.Config{KeyStorage: keyStorage})
 
-    ks, _ := xkms.New(&xkms.Config{
+    ks, _ := xkms.New(&xkms.BackendConfig{
         Backend:     backend,
         CertStorage: certStorage,
     })
 
     // 2. Initialize global service (for server applications)
     err := xkms.Initialize(&xkms.ServiceConfig{
-        Backends:       map[string]xkms.KeyStore{"software": ks},
+        Backends:       map[string]xkms.Backend{"software": ks},
         DefaultBackend: "software",
     })
     if err != nil {
@@ -739,7 +792,7 @@ func main() {
         },
     }
 
-    key, err := xkms.GenerateKey(attrs)
+    key, err := xkms.GenerateKey(ctx, attrs)
     if err != nil {
         log.Fatal(err)
     }
@@ -747,7 +800,7 @@ func main() {
 
     // 4. Sign some data
     data := []byte("Hello, World!")
-    signature, err := xkms.Sign("my-signing-key", data, &xkms.SignOptions{
+    signature, err := xkms.Sign(ctx, "my-signing-key", data, &xkms.SignOptions{
         Hash: crypto.SHA256,
     })
     if err != nil {
@@ -756,7 +809,7 @@ func main() {
     log.Printf("Signature: %x", signature[:16])
 
     // 5. Verify the signature
-    err = xkms.Verify("my-signing-key", data, signature, &types.VerifyOpts{
+    err = xkms.Verify(ctx, "my-signing-key", data, signature, &types.VerifyOpts{
         Hash: crypto.SHA256,
     })
     if err != nil {
@@ -771,19 +824,19 @@ func main() {
 ```go
 // Store a certificate
 cert := &x509.Certificate{...}
-if err := ks.SaveCert("example.com", cert); err != nil {
+if err := ks.SaveCert(ctx, "example.com", cert); err != nil {
     log.Fatal(err)
 }
 
 // Retrieve a certificate
-cert, err := ks.GetCert("example.com")
+cert, err := ks.GetCert(ctx, "example.com")
 if err != nil {
     log.Fatal(err)
 }
 
 // Store a certificate chain
 chain := []*x509.Certificate{leafCert, intermediateCert, rootCert}
-if err := ks.SaveCertChain("example.com", chain); err != nil {
+if err := ks.SaveCertChain(ctx, "example.com", chain); err != nil {
     log.Fatal(err)
 }
 ```
@@ -794,32 +847,46 @@ if err := ks.SaveCertChain("example.com", chain); err != nil {
 
 ### Package Structure
 
+Main packages (not every package is listed):
+
 ```
 go-xkms/
+├── cmd/
+│   ├── xkmsd/             # Server daemon (and `xkmsd init`)
+│   ├── xkmsctl/           # CLI
+│   ├── pkcs11-module/     # Cryptoki provider presenting xkms as a token
+│   ├── acme-client/       # ACME client
+│   └── xkms-kubernetes-kms/ # Kubernetes KMS plugin
+│
 ├── pkg/
-│   ├── storage/           # Storage interfaces
+│   ├── storage/           # Storage interfaces, in-memory storage
 │   │   ├── file/          # File-based storage
-│   │   └── memory/        # In-memory storage
+│   │   └── hardware/      # PKCS#11 / TPM2 certificate storage, hybrid mode
 │   │
 │   ├── backend/           # Backend interface & types
-│   │   ├── pkcs8/         # PKCS#8 file backend
+│   │   ├── software/      # Software backend (PKCS#8 + AES/ChaCha20)
 │   │   ├── pkcs11/        # HSM backend
+│   │   ├── tpm2/          # TPM2 backend
 │   │   ├── awskms/        # AWS KMS backend
 │   │   ├── gcpkms/        # GCP KMS backend
 │   │   ├── azurekv/       # Azure Key Vault backend
-│   │   └── vault/         # HashiCorp Vault backend
+│   │   ├── vault/         # HashiCorp Vault backend
+│   │   └── phone/         # Phone FIDO2 key backend
 │   │
+│   ├── keyprovider/       # pkcs8, symmetric, quantum, frost, dispersal
 │   ├── tpm2/              # TPM2 implementation
+│   ├── ca/                # Certificate authority
+│   ├── acme/              # ACME
+│   ├── api/               # REST, gRPC, QUIC, MCP transports
 │   │
 │   ├── encoding/          # PKCS#8 & PEM encoding
-│   ├── verification/      # Signature verification
 │   ├── signing/           # Enhanced signer
 │   ├── opaque/            # OpaqueKey wrapper
-│   ├── dkek/              # Device Key Encryption Key
 │   │
-│   ├── xkms/              # Composite KeyStore
+│   ├── xkms/              # Composite backend and global service
 │   └── certstore/         # Certificate Store
 │
+├── sdk/go/                # Go SDK
 ├── examples/              # Usage examples
 └── test/
     └── integration/       # Integration test suite
@@ -828,21 +895,21 @@ go-xkms/
 ### Design Pattern
 
 ```
-┌─────────────┐
-│  KeyStore   │  Composite:
-│             │  - Backend (keys)
-│             │  - CertStorage (certificates)
-└──────┬──────┘
+┌──────────────┐
+│ xkms.Backend │  Composite:
+│              │  - KeyProvider (keys)
+│              │  - CertStorage (certificates)
+└──────┬───────┘
        │
-       ├──────> Backend Interface
-       │        ├── PKCS#8 (file-based)
+       ├──────> KeyProvider Interface
+       │        ├── Software (PKCS#8, file-based)
        │        ├── PKCS#11 (HSM)
        │        ├── TPM2
        │        ├── Cloud KMS (AWS/GCP/Azure)
        |        ├── HashiCorp Vault
        │        └── Custom implementation
        │
-       └──────> CertificateStorage Interface
+       └──────> storage.Backend (certificates)
                 ├── File storage
                 ├── Memory Storage
                 └── Custom adapters (interface compatible with go-objstore)
@@ -859,7 +926,12 @@ The `examples/` directory contains comprehensive usage examples:
 - **signing/** - Signing and verification
 - **certificates/** - CA creation, certificate issuance, chain management
 - **tls/** - TLS server and client setup
+- **symmetric-encryption/** - AES and cloud KMS encryption
+- **quantum/** - Post-quantum key usage and encryption
+- **attestation/** - Basic attestation
+- **webauthn/** - WebAuthn server
 - **advanced/** - Key rotation, concurrent operations
+- **config/** - Server configuration files per transport
 
 See [examples/README.md](examples/README.md) for details.
 
@@ -869,26 +941,30 @@ See [examples/README.md](examples/README.md) for details.
 
 ### Password Protection
 
-PKCS#8 backend supports password-protected key storage:
+The software backend supports password-protected key storage:
 
 ```go
-attrs.Password = []byte("secure-password")
-key, err := ks.GenerateRSA(attrs)
+password, err := types.NewPasswordFromString("secure-password")
+if err != nil {
+    log.Fatal(err)
+}
+attrs.Password = password
+key, err := ks.GenerateRSA(ctx, attrs)
 ```
 
 ### Hardware-Backed Keys
 
-For production environments, use HSM or TPM backends:
+For production environments, use HSM or TPM backends (PKCS#11 needs `-tags pkcs11`):
 
 ```go
 // PKCS#11 (HSM)
-backend, err := pkcs11.New(&pkcs11.Config{
+backend, err := pkcs11.NewBackend(&pkcs11.Config{
     Library: "/usr/lib/softhsm/libsofthsm2.so",
     // ...
 })
 
 // TPM2
-backend, err := tpm2.New(&tpm2.Config{
+backend, err := tpm2.NewBackend(&tpm2.Config{
     Device: "/dev/tpmrm0",
     // ...
 })
@@ -896,29 +972,29 @@ backend, err := tpm2.New(&tpm2.Config{
 
 ### Cloud KMS
 
-For cloud deployments:
+For cloud deployments (each under its build tag: `awskms`, `gcpkms`, `azurekv`, `vault`):
 
 ```go
 // AWS KMS
-backend, err := awskms.New(&awskms.Config{
+backend, err := awskms.NewBackend(&awskms.Config{
     Region: "us-east-1",
     // ...
 })
 
 // GCP KMS
-backend, err := gcpkms.New(&gcpkms.Config{
+backend, err := gcpkms.NewBackend(ctx, &gcpkms.Config{
     ProjectID: "my-project",
     // ...
 })
 
 // Azure Key Vault
-backend, err := azurekv.New(&azurekv.Config{
+backend, err := azurekv.NewBackend(&azurekv.Config{
     VaultURL: "https://my-vault.vault.azure.net/",
     // ...
 })
 
 // HashiCorp Vault
-backend, err := vault.New(&vault.Config{
+backend, err := vault.NewBackend(&vault.Config{
     Address: "https://vault.example.com:8200",
     // ...
 })
@@ -940,9 +1016,9 @@ go doc github.com/jeremyhahn/go-xkms/pkg/certstore
 
 ### Detailed Guides
 
-Comprehensive documentation is available in the [docs/](docs/) directory:
+Comprehensive documentation is available in the [docs/](docs/) directory, one directory per feature of [docs/SPEC.md](docs/SPEC.md):
 
-- [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md) - Step-by-step guide to using go-xkms
+- [Architecture](docs/architecture/overview.md) - Overview of the system and its API surfaces
 - [Certificate Authority](docs/certificate-authority/architecture.md) - CA module, certificate lifecycle, and ACME
 - [Hardware Certificate Storage](docs/certificate-authority/engineering.md#hardware-certificate-storage--pkgstoragehardware) - Storing certificates in PKCS#11 and TPM2 modules
 - [Backend Guide](docs/crypto-backends/) - Backend-specific configuration and usage
@@ -952,41 +1028,44 @@ Comprehensive documentation is available in the [docs/](docs/) directory:
 
 ### Core Interfaces
 
-**KeyStore** - Main interface for key and certificate operations:
-```go
-type KeyStore interface {
-    // Key operations
-    GenerateRSA(attrs *backend.KeyAttributes) (crypto.PrivateKey, error)
-    GenerateECDSA(attrs *backend.KeyAttributes) (crypto.PrivateKey, error)
-    GenerateEd25519(attrs *backend.KeyAttributes) (crypto.PrivateKey, error)
-    GetKey(attrs *backend.KeyAttributes) (crypto.PrivateKey, error)
-    DeleteKey(attrs *backend.KeyAttributes) error
-    RotateKey(attrs *backend.KeyAttributes) (crypto.PrivateKey, error)
-
-    // Certificate operations
-    SaveCert(cn string, cert *x509.Certificate) error
-    GetCert(cn string) (*x509.Certificate, error)
-    DeleteCert(cn string) error
-
-    // Crypto operations
-    Signer(attrs *backend.KeyAttributes) (crypto.Signer, error)
-    Decrypter(attrs *backend.KeyAttributes) (crypto.Decrypter, error)
-}
-```
-
-**Backend** - Interface for key storage backends:
+**`xkms.Backend`** - Main interface for key and certificate operations (abridged):
 ```go
 type Backend interface {
-    Type() StoreType
-    Capabilities() Capabilities
-    GenerateKey(attrs *KeyAttributes) (crypto.PrivateKey, error)
-    GetKey(attrs *KeyAttributes) (crypto.PrivateKey, error)
-    DeleteKey(attrs *KeyAttributes) error
-    Signer(attrs *KeyAttributes) (crypto.Signer, error)
-    Decrypter(attrs *KeyAttributes) (crypto.Decrypter, error)
+    // Key operations
+    GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+    GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+    GenerateEd25519(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+    GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+    DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error
+    ListKeys(ctx context.Context) ([]*types.KeyAttributes, error)
+    RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+
+    // Crypto operations
+    Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error)
+    Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error)
+
+    // Certificate operations
+    SaveCert(ctx context.Context, keyID string, cert *x509.Certificate) error
+    GetCert(ctx context.Context, keyID string) (*x509.Certificate, error)
+    DeleteCert(ctx context.Context, keyID string) error
+    SaveCertChain(ctx context.Context, keyID string, chain []*x509.Certificate) error
+    GetCertChain(ctx context.Context, keyID string) ([]*x509.Certificate, error)
+
+    // TLS, unified key IDs, sealing
+    GetTLSCertificate(ctx context.Context, keyID string, attrs *types.KeyAttributes) (tls.Certificate, error)
+    GetSignerByID(ctx context.Context, keyID string) (crypto.Signer, error)
+    Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error)
+    Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error)
+
+    Type() types.StoreType
+    KeyProvider() types.KeyProvider
     Close() error
 }
 ```
+
+**`types.KeyProvider`** - the interface each backend implements (`pkg/types`);
+`software.NewBackend` returns a `types.SymmetricKeyProvider`, which adds
+`GenerateSymmetricKey`, `GetSymmetricKey` and `SymmetricEncrypter`.
 
 ---
 
@@ -1005,17 +1084,20 @@ cd go-xkms
 go mod download
 
 # Run unit tests
-go test ./pkg/... -cover
+make test
 
-# Run integration tests
-go test -tags=integration ./test/integration/... -v
+# Run one feature's integration tests (Docker), e.g. the software backend
+make integration-test-software
+
+# Run every integration suite
+make integration-test
 ```
 
 ---
 
 ## License
 
-[![AGPL-3.0](https://www.gnu.org/graphics/agplv3-155x51.png)](https://www.gnu.org/licenses/agpl-3.0.html)
+[![AGPL-3.0][agpl-logo]][agpl-text]
 
 go-xkms is available under a **dual-license model**:
 
@@ -1081,3 +1163,10 @@ I'm also available for international consulting opportunities. Please let me kno
 https://github.com/sponsors/jeremyhahn
 
 https://www.linkedin.com/in/jeremyhahn
+
+[go-badge]: https://img.shields.io/badge/Go-1.27.5-blue.svg
+[go-site]: https://golang.org
+[agpl-badge]: https://img.shields.io/badge/license-AGPL--3.0-blue.svg
+[commercial-badge]: https://img.shields.io/badge/license-Commercial-green.svg
+[agpl-logo]: https://www.gnu.org/graphics/agplv3-155x51.png
+[agpl-text]: https://www.gnu.org/licenses/agpl-3.0.html

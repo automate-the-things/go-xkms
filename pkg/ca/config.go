@@ -16,7 +16,9 @@ package ca
 import (
 	"context"
 	"crypto/elliptic"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -107,6 +109,42 @@ type Identity struct {
 	// whether Keystores is set; a nil (or nil sub-field) entry here just
 	// means that backend uses its zero-value settings. Optional.
 	Keystores *CAKeystoresConfig `yaml:"keystores,omitempty" json:"keystores,omitempty" mapstructure:"keystores"`
+
+	// Purpose restricts what this identity issues. Empty is a general
+	// issuing CA. IdentityPurposeTPMEndorsement makes it the TPM endorsement
+	// intermediate: a direct child of the root (an empty ParentCA means the
+	// root here, never the previous identity), pathLen 0, carrying the
+	// tcg-kp-EKCertificate extended key usage (TCG EK Credential Profile
+	// v2.6 §3.2.16), and issuing EK certificates only. It is the default
+	// issuer of every platform EK certificate and is never the selected
+	// issuing CA.
+	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
+
+	// CertificateFile makes the root an offline root (go-xkms#3061): the
+	// path of the root's PEM certificate, whose key never reaches this node.
+	// Only the root identity may set it, and then with no keys. Init stores
+	// the certificate, makes a signing request for each child of the root
+	// and waits until ImportIssuedCA brings the certificates the offline
+	// root signed.
+	CertificateFile string `yaml:"certificate-file,omitempty" json:"certificate_file,omitempty" mapstructure:"certificate-file"`
+}
+
+// IsOfflineRoot reports whether this identity is a root held as a
+// certificate only (CertificateFile set), with its key off this node.
+func (id *Identity) IsOfflineRoot() bool {
+	return id != nil && id.IsRoot && id.CertificateFile != ""
+}
+
+// IdentityPurposeTPMEndorsement is the Identity.Purpose of the TPM
+// endorsement intermediate, the CA that issues EK certificates and nothing
+// else. The value matches the tenant intermediate purpose of the same role
+// (entities.CAPurposeTPMEndorsement).
+const IdentityPurposeTPMEndorsement = "tpm-endorsement"
+
+// IsEndorsementIssuer reports whether this identity is the TPM endorsement
+// intermediate.
+func (i *Identity) IsEndorsementIssuer() bool {
+	return i != nil && i.Purpose == IdentityPurposeTPMEndorsement
 }
 
 // =============================================================================
@@ -175,6 +213,15 @@ func (id *Identity) Validate() error {
 	}
 	if id.Valid <= 0 {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "validity period must be positive"}
+	}
+	if id.CertificateFile != "" {
+		if !id.IsRoot {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "only the root identity may set certificate-file"}
+		}
+		if len(id.Keys) != 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root (certificate-file) has no keys on this node"}
+		}
+		return nil
 	}
 	if len(id.Keys) == 0 {
 		return &errs.Joined{Lead: ErrInvalidConfig, Cause: ErrNoKeysConfigured}
@@ -266,6 +313,26 @@ type MultiIdentityCAConfig struct {
 	// per-identity. Optional for a CA that never issues TCG credentials;
 	// required (and enforced with no fallback) for one that does.
 	TCGConfig *TCGConfig `yaml:"tcg-config,omitempty" json:"tcg_config,omitempty" mapstructure:"tcg-config"`
+
+	// ExpectedRootSPKI pins the root CA key: the hex SHA-256 of the root's
+	// DER SubjectPublicKeyInfo (see RootSPKIPin). When set, Init never
+	// generates a root key and Load and Init refuse any root key or root
+	// certificate whose public key does not match, with a RootMismatchError,
+	// before anything is written. This tells a first start apart from a
+	// re-created deployment whose root key went missing. Empty: no pin.
+	ExpectedRootSPKI string `yaml:"expected-root-spki,omitempty" json:"expected_root_spki,omitempty" mapstructure:"expected-root-spki"`
+}
+
+// ValidateExpectedRootSPKI checks the form of a ca.expected-root-spki pin:
+// empty, or 64 hexadecimal characters (a SHA-256 digest).
+func ValidateExpectedRootSPKI(pin string) error {
+	if pin == "" {
+		return nil
+	}
+	if raw, err := hex.DecodeString(pin); err != nil || len(raw) != sha256.Size {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "expected-root-spki must be the hex SHA-256 of the root's SubjectPublicKeyInfo (64 hex characters)"}
+	}
+	return nil
 }
 
 // Validate checks that the configuration is valid.
@@ -312,11 +379,86 @@ func (c *MultiIdentityCAConfig) Validate() error {
 		}
 	}
 
+	if err := ValidateExpectedRootSPKI(c.ExpectedRootSPKI); err != nil {
+		return err
+	}
+
+	// An offline root never signs on this node, so it needs an intermediate
+	// to issue and cannot be the selected issuing CA.
+	if c.Identity[0].IsOfflineRoot() && (len(c.Identity) < 2 || c.SelectedCA == 0) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root needs an intermediate and cannot be the selected issuing CA"}
+	}
+
 	// SelectedCA must be valid
 	if c.SelectedCA < 0 || c.SelectedCA >= len(c.Identity) {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("selected CA index %d is out of range", c.SelectedCA)}
 	}
 
+	return c.validateEndorsementIdentity()
+}
+
+// validateEndorsementIdentity checks the TPM endorsement intermediate's
+// place in the hierarchy: at most one, never the root, never the selected
+// issuing CA, pathLen 0, signed by the root, and parent to no other identity.
+func (c *MultiIdentityCAConfig) validateEndorsementIdentity() error {
+	endorsementCN, found := "", false
+	for i := range c.Identity {
+		id := &c.Identity[i]
+		switch id.Purpose {
+		case "":
+			continue
+		case IdentityPurposeTPMEndorsement:
+		default:
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("identity[%d] has unknown purpose %q", i, id.Purpose)}
+		}
+		if id.IsRoot || i == 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the root identity cannot be the tpm endorsement intermediate"}
+		}
+		if found {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "at most one tpm endorsement intermediate is allowed"}
+		}
+		if i == c.SelectedCA {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate issues EK certificates only and cannot be the selected issuing CA"}
+		}
+		if id.MaxPathLength != 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate must have path length 0"}
+		}
+		if id.ParentCA != "" && id.ParentCA != c.Identity[0].Subject.CommonName {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "the tpm endorsement intermediate must be signed by the root"}
+		}
+		endorsementCN, found = id.Subject.CommonName, true
+	}
+	if !found {
+		return nil
+	}
+	// Keys, certificates and parents are all looked up by common name: an
+	// identity sharing the endorsement intermediate's would share its key
+	// and overwrite its certificate.
+	seen := 0
+	for i := range c.Identity {
+		if c.Identity[i].Subject.CommonName == endorsementCN {
+			seen++
+		}
+	}
+	if endorsementCN == "" || seen > 1 {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the tpm endorsement intermediate's common name %q must be unique among the identities", endorsementCN)}
+	}
+	for i := range c.Identity {
+		if c.Identity[i].ParentCA == endorsementCN {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("identity[%d] cannot be signed by the tpm endorsement intermediate", i)}
+		}
+	}
+	return nil
+}
+
+// EndorsementIdentity returns the TPM endorsement intermediate identity, or
+// nil when the hierarchy has none.
+func (c *MultiIdentityCAConfig) EndorsementIdentity() *Identity {
+	for i := range c.Identity {
+		if c.Identity[i].IsEndorsementIssuer() {
+			return &c.Identity[i]
+		}
+	}
 	return nil
 }
 
@@ -389,7 +531,8 @@ func DefaultMultiIdentityCAConfig() *MultiIdentityCAConfig {
 }
 
 // DefaultMultiIdentityCAConfigWithIntermediate returns a default configuration
-// with a root CA and one intermediate CA. RequireKeyPassword defaults to false.
+// with a root CA, one issuing intermediate CA and the TPM endorsement
+// intermediate beside it. RequireKeyPassword defaults to false.
 func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 	return &MultiIdentityCAConfig{
 		Identity: []Identity{
@@ -419,6 +562,22 @@ func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 				// here would go stale the moment a caller renames the root's
 				// CommonName. Multi-intermediate (sibling) hierarchies set
 				// ParentCA explicitly per identity.
+				MaxPathLengthZero: true,
+			},
+			{
+				// The TPM endorsement intermediate, a sibling of the
+				// issuing intermediate under the root (Purpose makes an
+				// empty ParentCA mean the root). It issues EK
+				// certificates only (TCG EK Credential Profile v2.6
+				// §2.2, §3.2.16).
+				Subject: Subject{
+					CommonName:   "TPM Endorsement CA",
+					Organization: "Organization",
+					Country:      "US",
+				},
+				Valid:             DefaultIntermediateValidityYears,
+				Keys:              DefaultKeyConfig(),
+				Purpose:           IdentityPurposeTPMEndorsement,
 				MaxPathLengthZero: true,
 			},
 		},

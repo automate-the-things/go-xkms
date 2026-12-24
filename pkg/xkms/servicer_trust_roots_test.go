@@ -15,22 +15,31 @@ package xkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // newTrustRootService returns a service over an in-memory trust-root store.
 func newTrustRootService(t *testing.T) *XKMSService {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	svc := &XKMSService{}
 	svc.SetTrustRootStore(store)
@@ -208,6 +217,66 @@ func TestTrustRoot_NotConfigured(t *testing.T) {
 	for name, call := range trustRootServiceCalls(systemCtx(), svc, ref) {
 		assert.ErrorIs(t, call(), ErrNotConfigured, name)
 	}
+}
+
+// TestTrustRoot_SignedListManagesItsPurpose proves the trust-root verbs
+// serve the effective root set once a signed list replaced a purpose: the
+// list's roots are listed and read back, the roots it superseded are not,
+// and a removal or quarantine of a listed root is refused (#3105).
+func TestTrustRoot_SignedListManagesItsPurpose(t *testing.T) {
+	svc := newTrustRootService(t)
+	ctx := systemCtx()
+	superseded := importTrustRoot(t, svc)
+
+	authKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "list authority"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &authKey.PublicKey, authKey)
+	require.NoError(t, err)
+	authCert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(trustRootPEM(t)))
+	require.NotNil(t, block)
+	listed, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	payload, err := json.Marshal(truststore.RootList{Purpose: truststore.PurposeUserCA, Sequence: 1, Roots: [][]byte{listed.Raw}})
+	require.NoError(t, err)
+	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	sig, err := ecdsa.SignASN1(rand.Reader, authKey, digest[:])
+	require.NoError(t, err)
+	signed, err := json.Marshal(truststore.RootListEnvelope{
+		PayloadType: truststore.RootListPayloadType, Payload: payload,
+		Signatures: []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(authCert), Sig: sig}},
+	})
+	require.NoError(t, err)
+	_, err = svc.TrustRootStore().ApplyRootList(ctx, truststore.RootListAuthority{Purpose: truststore.PurposeUserCA, Certificate: authCert}, signed)
+	require.NoError(t, err)
+
+	list, err := svc.TrustRootList(ctx, &transport.TrustRootListRequest{Purpose: string(truststore.PurposeUserCA)})
+	require.NoError(t, err)
+	require.Len(t, list.Roots, 1)
+	assert.Equal(t, truststore.Fingerprint(listed), list.Roots[0].Fingerprint)
+	assert.Equal(t, "root-list", list.Roots[0].Source)
+
+	root, err := svc.TrustRootGet(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
+	require.NoError(t, err)
+	assert.Equal(t, string(truststore.PurposeUserCA), root.Purpose)
+	_, err = svc.TrustRootGet(ctx, &transport.TrustRootRequest{Fingerprint: superseded})
+	require.ErrorIs(t, err, truststore.ErrCertificateNotFound)
+
+	err = svc.TrustRootRemove(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
+	require.ErrorContains(t, err, "managed by a signed trust-root list")
+	anchors, err := svc.TrustRootStore().Anchors(ctx, truststore.PurposeUserCA)
+	require.NoError(t, err)
+	require.Len(t, anchors, 1)
+	assert.Equal(t, truststore.Fingerprint(listed), truststore.Fingerprint(anchors[0]))
+
+	// A quarantine is never refused: the listed root stops anchoring.
+	_, err = svc.TrustRootQuarantine(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(listed)})
+	require.NoError(t, err)
+	anchors, err = svc.TrustRootStore().Anchors(ctx, truststore.PurposeUserCA)
+	require.NoError(t, err)
+	assert.Empty(t, anchors, "a quarantined listed root still anchors")
 }
 
 // trustRootServiceCalls returns one call per trust-root method of svc. A nil

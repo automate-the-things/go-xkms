@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -457,7 +458,7 @@ func TestIdentityAuthMethod(t *testing.T) {
 // TestAuthMe_PermissionsReflectRBACGrant proves /auth/me reports exactly the
 // permissions qrdb's RBAC lists for the identity (go-xkms#846, #1557).
 func TestAuthMe_PermissionsReflectRBACGrant(t *testing.T) {
-	rbac := &recordingRBACClient{allowResource: auth.ResourceUsers, allowAction: auth.ActionList}
+	rbac := &recordingRBACClient{allowResource: "users", allowAction: auth.ActionList}
 
 	server, err := NewServer(&Config{
 		Authenticator:  auth.NewNoOpAuthenticator(),
@@ -594,6 +595,7 @@ func newCapabilityTestServer(t *testing.T, cluster xkms.ClusterClient) *Server {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "mem",
 	}))

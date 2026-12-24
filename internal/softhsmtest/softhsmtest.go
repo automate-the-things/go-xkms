@@ -131,6 +131,17 @@ func Provision(t *testing.T, label string) Token {
 	}
 }
 
+// AddToken initializes a second token, labelled label, in the token store
+// Provision created for tok, with the same PINs. Call it before anything in
+// the process initializes the SoftHSM library: SoftHSM reads its token store
+// at C_Initialize.
+func AddToken(t *testing.T, tok Token, label string) Token {
+	t.Helper()
+	initializeToken(t, tok.Library, label)
+	tok.Label = label
+	return tok
+}
+
 // Slot resolves the slot the token currently occupies in the given context.
 //
 // SoftHSM2 assigns a fresh, randomized slot ID to an initialized token, and

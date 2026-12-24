@@ -105,6 +105,9 @@ var platformScopeMethods = map[string]string{
 	"xkms.tenantVTPMStatus": `{"tenant_id":"tenant-b"}`,
 	"xkms.tenantVTPMStart":  `{"tenant_id":"tenant-b"}`,
 	"xkms.tenantVTPMStop":   `{"tenant_id":"tenant-b"}`,
+
+	"xkms.ca.offline-requests": `{}`,
+	"xkms.ca.offline-import":   `{"certificate_pem":"eA=="}`,
 }
 
 func platformScopeMCPCtx(tenantID string) context.Context {

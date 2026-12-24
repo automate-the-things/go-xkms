@@ -38,7 +38,9 @@ func aptTimeoutProblems(name, df string) ([]string, int) {
 	for _, loc := range cacheRun.FindAllStringIndex(df, -1) {
 		run := df[loc[0]:loc[1]]
 		line := strings.Count(df[:loc[0]], "\n") + 1
-		apt := false
+		// An aptx RUN is an apt RUN: aptx bounds its own fetches (pinned by
+		// TestAptFallbackDef), and its calls name no literal subcommand.
+		apt := strings.Contains(run, aptFallbackDef)
 		for _, m := range aptTimeoutCall.FindAllStringIndex(run, -1) {
 			apt = true
 			if !aptTimeoutBefore.MatchString(run[:m[0]]) {

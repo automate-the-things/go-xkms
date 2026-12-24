@@ -40,11 +40,9 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -174,19 +172,12 @@ func TestOpenSSL_TLSHandshake_ECDSAServerKeyInModule(t *testing.T) {
 	)
 	require.NoErrorf(t, err, "issuing the ECDSA server certificate failed: %s", stderr)
 
-	const port = "44331"
-	server := exec.Command(opensslBinary(), "s_server",
+	// The helper binds a kernel-assigned loopback port, never a fixed one: a
+	// fixed port in the ephemeral range can be held by any connection on the
+	// runner (#2994).
+	out := opensslTLSHandshake(t, opensslBinary(), cfgPath, "xkms-pkcs11-ec-tls",
 		"-key", keyURI, "-cert", certFile,
-		"-accept", port, "-naccept", "1", "-www",
 	)
-	server.Env = append(os.Environ(), "OPENSSL_CONF="+cfgPath)
-	require.NoError(t, server.Start(), "starting s_server with the ECDSA token key failed")
-	defer func() {
-		_ = server.Process.Kill()
-		_ = server.Wait()
-	}()
-
-	out := tlsHandshakeTranscript(t, "127.0.0.1:"+port, "xkms-pkcs11-ec-tls")
 
 	assert.Contains(t, out, "Protocol version",
 		"s_client must report a completed handshake; output: %s", out)
@@ -366,50 +357,4 @@ func subjectPublicKeyBits(t *testing.T, spki []byte) []byte {
 	require.Empty(t, rest, "the SubjectPublicKeyInfo has trailing data")
 
 	return parsed.PublicKey.RightAlign()
-}
-
-// tlsHandshakeTranscript dials addr with s_client and returns the transcript.
-//
-// The handshake itself is retried rather than the port being probed first: with
-// -naccept 1 the server serves exactly one connection, and a probe would consume
-// it, leaving the real client with a refused connection. The client runs with
-// only the default provider active so it cannot reach the module, which is what
-// makes it an independent peer rather than a second view of the same token.
-func tlsHandshakeTranscript(t *testing.T, addr, serverName string) string {
-	t.Helper()
-	return tlsHandshakeTranscriptDiag(t, addr, serverName, func() string { return "" })
-}
-
-// tlsHandshakeTranscriptDiag is tlsHandshakeTranscript with a hook that supplies
-// the server's own output for the failure message.
-//
-// A TLS server holding its key in a PKCS#11 module can fail in two ways that
-// look identical from the client: it never bound the port because it could not
-// load the key, or it bound and then failed to sign. Only the server's output
-// distinguishes them, and "connection refused" on its own sends the reader
-// looking in the wrong place.
-func tlsHandshakeTranscriptDiag(t *testing.T, addr, serverName string, serverOutput func() string) string {
-	t.Helper()
-
-	var out []byte
-	var err error
-
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		client := exec.Command(opensslBinary(), "s_client",
-			"-connect", addr, "-servername", serverName, "-brief",
-		)
-		client.Stdin = strings.NewReader("")
-		client.Env = append(os.Environ(), "OPENSSL_CONF="+defaultOnlyConfig(t))
-
-		out, err = client.CombinedOutput()
-		if err == nil {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	require.NoErrorf(t, err,
-		"the TLS handshake failed: %s\nthe server said:\n%s", string(out), serverOutput())
-
-	return string(out)
 }

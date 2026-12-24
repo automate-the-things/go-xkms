@@ -126,6 +126,56 @@ func TestLocalGenerateKeyParams_JSONRoundTrip(t *testing.T) {
 	assert.Equal(t, original.UserVerificationRequired, decoded.UserVerificationRequired)
 }
 
+// TestLocalGenerateKeyParams_KeyTypeOmittedWhenEmpty proves a request without
+// keyType is byte-identical to the message an older phone has always seen.
+// The expected bytes are literals, not json.Marshal output.
+func TestLocalGenerateKeyParams_KeyTypeOmittedWhenEmpty(t *testing.T) {
+	cases := []struct {
+		name   string
+		params LocalGenerateKeyParams
+		want   string
+	}{
+		{
+			name:   "required fields only",
+			params: LocalGenerateKeyParams{KeyID: "k1", Algorithm: "ES256"},
+			want:   `{"keyId":"k1","algorithm":"ES256"}`,
+		},
+		{
+			name: "every pre-existing field",
+			params: LocalGenerateKeyParams{
+				KeyID:                    "k1",
+				Algorithm:                "AES256",
+				KeySizeBits:              256,
+				StrongBoxBacked:          true,
+				BiometricRequired:        true,
+				AuthDurationSeconds:      30,
+				UserVerificationRequired: true,
+				Exportable:               true,
+			},
+			want: `{"keyId":"k1","algorithm":"AES256","keySizeBits":256,"strongBoxBacked":true,"biometricRequired":true,"authDurationSeconds":30,"userVerificationRequired":true,"exportable":true}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(&tc.params)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}
+
+func TestLocalGenerateKeyParams_KeyTypeRoundTrip(t *testing.T) {
+	params := LocalGenerateKeyParams{KeyID: "k1", Algorithm: "ES256", KeyType: "dpop"}
+	data, err := json.Marshal(&params)
+	require.NoError(t, err)
+	assert.Equal(t, `{"keyId":"k1","algorithm":"ES256","keyType":"dpop"}`, string(data))
+
+	var decoded LocalGenerateKeyParams
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, "dpop", decoded.KeyType)
+	assert.Equal(t, params, decoded)
+}
+
 func TestLocalGenerateKeyResult_JSONRoundTrip(t *testing.T) {
 	original := &LocalGenerateKeyResult{
 		KeyID:         "test-key-1",

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -320,6 +321,7 @@ func TestDiscoverAlgorithms_WithConfiguredBackend(t *testing.T) {
 	// -> BuildAlgorithmsResponse).
 	software := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": software},
 		DefaultBackend: "software",
 	})

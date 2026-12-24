@@ -122,6 +122,7 @@ type NativeVirtualDevice struct {
 	path          string
 	authenticator *authenticator.Authenticator
 	hidHandler    *authenticator.CTAPHIDHandler
+	dispatcher    *authenticator.HIDDispatcher
 	manufacturer  string
 	product       string
 	serialNumber  string
@@ -238,6 +239,7 @@ func NewNativeVirtualDevice(config *NativeVirtualDeviceConfig) (*NativeVirtualDe
 	device.hidHandler.SetResponseHandler(func(response []byte) {
 		device.handleResponse(response)
 	})
+	device.dispatcher = authenticator.NewHIDDispatcher(device.hidHandler, nativeDeviceRespChanSize)
 
 	return device, nil
 }
@@ -278,8 +280,8 @@ func (d *NativeVirtualDevice) Write(data []byte) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Process the HID packet through the handler
-	d.hidHandler.HandleMessage(data)
+	// The dispatcher runs the command off this goroutine, so a later CANCEL can be written.
+	d.dispatcher.Dispatch(data)
 
 	return len(data), nil
 }
@@ -315,6 +317,7 @@ func (d *NativeVirtualDevice) Close() error {
 	// Wake up anything blocked in Read. respChan is deliberately never
 	// closed; see the done field comment.
 	close(d.done)
+	d.dispatcher.Close()
 
 	d.mu.Lock()
 	defer d.mu.Unlock()

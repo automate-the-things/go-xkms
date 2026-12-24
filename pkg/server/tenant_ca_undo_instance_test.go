@@ -10,6 +10,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // clearFailingTenantCAKeys fails every login CA provision and, while armed,
@@ -57,7 +59,7 @@ func TestProvisionTenantCAKeys_StaleUndoRecordSparesReusedTenantID(t *testing.T)
 	// The undo of each create succeeds; removing its record fails.
 	keys.failClear = true
 	for _, id := range []string{"tenant-u", "tenant-v"} {
-		_, err := p.CreateTenant(ctx, id, "U", "")
+		_, err := p.CreateTenant(ctx, id, "U", "", testutil.NoFirstAdmin())
 		require.ErrorAs(t, err, &provErr)
 		_, err = native.GetTenant(ctx, id)
 		require.Error(t, err, "the undo of %s must have finished", id)
@@ -68,9 +70,9 @@ func TestProvisionTenantCAKeys_StaleUndoRecordSparesReusedTenantID(t *testing.T)
 	keys.failClear = false
 
 	// go-qrdb reuses both IDs for new tenants created natively.
-	_, err := native.CreateTenant(ctx, "tenant-u", "U2", qrdbsdk.TenantIsolationType(""))
+	_, err := native.CreateTenant(ctx, "tenant-u", "U2", qrdbsdk.TenantIsolationType(""), testutil.NoFirstAdmin())
 	require.NoError(t, err)
-	_, err = native.CreateTenant(ctx, "tenant-v", "V2", qrdbsdk.TenantIsolationType(""))
+	_, err = native.CreateTenant(ctx, "tenant-v", "V2", qrdbsdk.TenantIsolationType(""), testutil.NoFirstAdmin())
 	require.NoError(t, err)
 
 	// Native onboarding of tenant-v asks for its login CA before a restart.
@@ -79,7 +81,7 @@ func TestProvisionTenantCAKeys_StaleUndoRecordSparesReusedTenantID(t *testing.T)
 
 	// A genuine pending rollback of another tenant: its CA cleanup fails.
 	base.fail.Store(true)
-	_, err = newProvisioningTenantService(native, failingEnsureTenantCAKeys{f}).CreateTenant(ctx, "tenant-r", "R", "")
+	_, err = newProvisioningTenantService(native, failingEnsureTenantCAKeys{f}).CreateTenant(ctx, "tenant-r", "R", "", testutil.NoFirstAdmin())
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-r")
 	require.NoError(t, err)

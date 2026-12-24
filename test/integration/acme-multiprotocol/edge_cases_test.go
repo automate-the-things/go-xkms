@@ -65,7 +65,7 @@ func testConcurrentTenantCreation(t *testing.T, adapter api.AdminAdapter, protoc
 	for i := 0; i < numTenants; i++ {
 		go func(idx int) {
 			name := fmt.Sprintf("%sconcurrent-%s-%d-%d", testTenantPrefix, protocol, time.Now().UnixNano(), idx)
-			req := &admin.CreateTenantRequest{Name: name}
+			req := withFirstAdmin(&admin.CreateTenantRequest{Name: name})
 
 			tenant, err := adapter.CreateTenant(ctx, req)
 			if err != nil {
@@ -96,7 +96,7 @@ func testConcurrentEABCreation(t *testing.T, adapter api.AdminAdapter, protocol 
 	defer cancel()
 
 	tenantName := fmt.Sprintf("%sconcurrent-eab-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-	tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+	tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 	require.NoError(t, err)
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -176,7 +176,7 @@ func testTenantWithSpecialChars(t *testing.T, adapter api.AdminAdapter, protocol
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &admin.CreateTenantRequest{Name: tc.tenantName}
+			req := withFirstAdmin(&admin.CreateTenantRequest{Name: tc.tenantName})
 
 			tenant, err := adapter.CreateTenant(ctx, req)
 
@@ -199,7 +199,7 @@ func testRoleWithSpecialChars(t *testing.T, adapter api.AdminAdapter, protocol a
 	defer cancel()
 
 	tenantName := fmt.Sprintf("%srole-special-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-	tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+	tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 	require.NoError(t, err)
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -285,9 +285,9 @@ func testMinimalTenant(t *testing.T, adapter api.AdminAdapter, protocol api.Prot
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
-	req := &admin.CreateTenantRequest{
+	req := withFirstAdmin(&admin.CreateTenantRequest{
 		Name: fmt.Sprintf("%sminimal-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano()),
-	}
+	})
 
 	tenant, err := adapter.CreateTenant(ctx, req)
 	require.NoError(t, err, "CreateTenant with minimal data should succeed via %s", protocol)
@@ -320,7 +320,7 @@ func TestIdempotencyMultiProtocol(t *testing.T) {
 			defer cancel()
 
 			tenantName := fmt.Sprintf("%sidempotent-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-			tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+			tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 			require.NoError(t, err)
 			defer func() {
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -355,9 +355,9 @@ func TestProtocolConsistencyMultiProtocol(t *testing.T) {
 	defer cancel()
 
 	tenantName := fmt.Sprintf("%sconsistency-%d", testTenantPrefix, time.Now().UnixNano())
-	createdTenant, err := restAdapter.CreateTenant(testCtx, &admin.CreateTenantRequest{
+	createdTenant, err := restAdapter.CreateTenant(testCtx, withFirstAdmin(&admin.CreateTenantRequest{
 		Name: tenantName,
-	})
+	}))
 	require.NoError(t, err)
 
 	defer func() {
@@ -402,7 +402,7 @@ func testRoleWithMultiplePermissions(t *testing.T, adapter api.AdminAdapter, pro
 	defer cancel()
 
 	tenantName := fmt.Sprintf("%srole-perms-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-	tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+	tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 	require.NoError(t, err)
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -438,7 +438,7 @@ func testRoleWithNestedResourcePermissions(t *testing.T, adapter api.AdminAdapte
 	defer cancel()
 
 	tenantName := fmt.Sprintf("%srole-nested-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-	tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+	tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 	require.NoError(t, err)
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -482,7 +482,7 @@ func TestEABPurposeTypesMultiProtocol(t *testing.T) {
 		defer cancel()
 
 		tenantName := fmt.Sprintf("%seab-purpose-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-		tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+		tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 		require.NoError(t, err)
 		defer func() {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -525,7 +525,7 @@ func TestTenantStatusTransitionsMultiProtocol(t *testing.T) {
 		defer cancel()
 
 		tenantName := fmt.Sprintf("%sstatus-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-		tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+		tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 		require.NoError(t, err)
 		defer func() {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -630,7 +630,7 @@ func TestErrorMessagesMultiProtocol(t *testing.T) {
 			defer cancel()
 
 			tenantName := fmt.Sprintf("%serror-test-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-			tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{Name: tenantName})
+			tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName}))
 			require.NoError(t, err)
 			defer func() {
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -655,7 +655,7 @@ func TestErrorMessagesMultiProtocol(t *testing.T) {
 			defer cancel()
 
 			tenantName := fmt.Sprintf("%sdup-%s-%d", testTenantPrefix, protocol, time.Now().UnixNano())
-			req := &admin.CreateTenantRequest{Name: tenantName}
+			req := withFirstAdmin(&admin.CreateTenantRequest{Name: tenantName})
 
 			tenant, err := adapter.CreateTenant(ctx, req)
 			require.NoError(t, err, "first CreateTenant should succeed via %s", protocol)
@@ -665,7 +665,7 @@ func TestErrorMessagesMultiProtocol(t *testing.T) {
 				_ = adapter.DeleteTenant(cleanupCtx, tenant.ID)
 			}()
 
-			reqDup := &admin.CreateTenantRequest{ID: tenant.ID, Name: tenantName + "-dup"}
+			reqDup := withFirstAdmin(&admin.CreateTenantRequest{ID: tenant.ID, Name: tenantName + "-dup"})
 			_, err = adapter.CreateTenant(ctx, reqDup)
 			assert.Error(t, err, "CreateTenant with duplicate ID should fail via %s", protocol)
 		})

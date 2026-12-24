@@ -742,12 +742,17 @@ func TestDeleteCertificate_ServerError(t *testing.T) {
 	err := tr.DeleteCertificate(context.Background(), "software", "k1")
 	require.Error(t, err)
 }
+
+// TestCertificateExists_ServerError proves a server failure is reported, not
+// read as "no certificate".
 func TestCertificateExists_ServerError(t *testing.T) {
 	tr, cleanup := newErrorBufconnTransport(t)
 	defer cleanup()
 
 	exists, err := tr.CertificateExists(context.Background(), "software", "k1")
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "certificate exists failed", "the transport names the failed call")
+	assert.Contains(t, err.Error(), "cert exists failed", "the server's error is kept, not read as \"no certificate\"")
 	assert.False(t, exists)
 }
 

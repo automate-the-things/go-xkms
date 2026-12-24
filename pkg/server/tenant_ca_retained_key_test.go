@@ -16,6 +16,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // retainingKeyProvider is a key provider that behaves like Cloud KMS:
@@ -169,12 +171,12 @@ func TestTenantLoginCA_RetryAfterRollbackWithRetainedKey(t *testing.T) {
 	_, f, native := newRetainingKeyServer(t)
 
 	var provErr *tenantProvisionError
-	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-g", "G", "")
+	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-g", "G", "", testutil.NoFirstAdmin())
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-g")
 	require.Error(t, err, "the failed create must be rolled back")
 
-	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-g", "G", "")
+	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-g", "G", "", testutil.NoFirstAdmin())
 	require.NoError(t, err, "a retry of the tenant ID must provision a fresh key")
 	requireUsableLoginCA(t, f, "tenant-g")
 
@@ -189,7 +191,7 @@ func TestTenantLoginCA_ReclaimWithRetainedKeyDoesNotBlockBoot(t *testing.T) {
 	ctx := context.Background()
 	_, f, native := newRetainingKeyServer(t)
 
-	_, err := newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-w", "W", "")
+	_, err := newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-w", "W", "", testutil.NoFirstAdmin())
 	require.NoError(t, err)
 	requireUsableLoginCA(t, f, "tenant-w")
 	require.NoError(t, native.DeleteTenant(ctx, "tenant-w"))
@@ -201,7 +203,7 @@ func TestTenantLoginCA_ReclaimWithRetainedKeyDoesNotBlockBoot(t *testing.T) {
 	require.NoError(t, f.ReclaimWithdrawnTenants(ctx))
 
 	// The ID can be used again.
-	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-w", "W2", "")
+	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-w", "W2", "", testutil.NoFirstAdmin())
 	require.NoError(t, err)
 	requireUsableLoginCA(t, f, "tenant-w")
 }
@@ -227,7 +229,7 @@ func TestTenantLoginCA_RestartBetweenDestroyAndRetiredMarker(t *testing.T) {
 	retaining.mu.Lock()
 	retaining.failListAfterDelete = true
 	retaining.mu.Unlock()
-	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-r", "R", "")
+	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-r", "R", "", testutil.NoFirstAdmin())
 	require.Error(t, err)
 	retaining.mu.Lock()
 	retaining.failListAfterDelete = false
@@ -250,7 +252,7 @@ func TestTenantLoginCA_RestartBetweenDestroyAndRetiredMarker(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrNotFound, "a finished deletion clears its record")
 	require.NoError(t, provisionTenantCAKeysWith(ctx, native, f))
 
-	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-r", "R2", "")
+	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-r", "R2", "", testutil.NoFirstAdmin())
 	require.NoError(t, err)
 	requireUsableLoginCA(t, f, "tenant-r")
 }
@@ -327,7 +329,7 @@ func TestTenantLoginCA_SignerOutageKeepsLiveKey(t *testing.T) {
 	useTenantCAClaimStorage(s)
 	require.NoError(t, s.provisionTenantCAKeys(ctx))
 
-	_, err := newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-s", "S", "")
+	_, err := newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-s", "S", "", testutil.NoFirstAdmin())
 	require.NoError(t, err)
 	requireUsableLoginCA(t, f, "tenant-s")
 	prov, err := f.ProviderForTenant("tenant-s")

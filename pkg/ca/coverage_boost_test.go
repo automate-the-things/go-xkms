@@ -77,14 +77,15 @@ func setupTestCAWithRealIntermediate(t *testing.T) *CA {
 	// Directly construct CA with the full multi-identity config
 	// so that createIntermediateCertificates is exercised during Init.
 	ca := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 
 	err = ca.Init(context.Background())
@@ -203,13 +204,14 @@ func TestCA_IntermediateCA_WithSANSAndExtensions(t *testing.T) {
 	config.Identity[1].IssuingCertificateURLs = []string{"http://ca.example.com/intermediate.cer"}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 
@@ -229,14 +231,15 @@ func TestCA_Load_WithIntermediate(t *testing.T) {
 	ca1 := setupTestCAWithRealIntermediate(t)
 
 	ca2 := &CA{
-		keyStore:        ca1.keyStore,
-		keystoreMap:     ca1.keystoreMap,
-		certStore:       ca1.certStore,
-		config:          ca1.config,
-		revocationStore: ca1.revocationStore,
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		keyStore:         ca1.keyStore,
+		keystoreMap:      ca1.keystoreMap,
+		certStore:        ca1.certStore,
+		config:           ca1.config,
+		revocationStore:  ca1.revocationStore,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 
 	err := ca2.Load(context.Background())
@@ -248,8 +251,9 @@ func TestCA_Load_WithIntermediate(t *testing.T) {
 
 func TestCA_Load_NilRootIdentity(t *testing.T) {
 	ca := &CA{
-		config:      &MultiIdentityCAConfig{Identity: []Identity{}},
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		config:           &MultiIdentityCAConfig{Identity: []Identity{}},
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	err := ca.Load(context.Background())
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -271,10 +275,11 @@ func TestCA_Load_RootCertNotFound(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	ca := &CA{
-		keyStore:    backend,
-		certStore:   cs,
-		config:      config,
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		keyStore:         backend,
+		certStore:        cs,
+		config:           config,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 
 	err = ca.Load(context.Background())
@@ -286,7 +291,7 @@ func TestCA_Load_RootCertNotFound(t *testing.T) {
 // =============================================================================
 
 func TestCA_VerifySignature_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.VerifySignature(&x509.Certificate{})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -359,7 +364,7 @@ func TestCA_VerifySignature_WithIntermediate(t *testing.T) {
 // =============================================================================
 
 func TestCA_Verify_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Verify(&x509.Certificate{})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -525,11 +530,12 @@ func TestParams_Validate_NilCertStore(t *testing.T) {
 	require.NoError(t, err)
 
 	p := &Params{
-		Config:          &CAConfig{Identity: "test", Subject: &Subject{CommonName: "test"}},
-		KeyAttributes:   &types.KeyAttributes{},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		Config:           &CAConfig{Identity: "test", Subject: &Subject{CommonName: "test"}},
+		KeyAttributes:    &types.KeyAttributes{},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 	err = p.Validate()
 	assert.ErrorIs(t, err, ErrCertStoreRequired)
@@ -550,7 +556,7 @@ func TestNewFromMultiIdentityConfig_NilParams(t *testing.T) {
 }
 
 func TestNewFromMultiIdentityConfig_NilConfig(t *testing.T) {
-	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{})
+	_, err := NewFromMultiIdentityConfig(&MultiIdentityParams{UnloggedIssuance: true})
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
 
@@ -587,6 +593,28 @@ func TestCaConfigToMultiIdentity_WithRSAKeyAttrs(t *testing.T) {
 
 	multi := caConfigToMultiIdentity(cfg, attrs)
 	assert.Len(t, multi.Identity[0].Keys, 1)
+}
+
+// TestCaConfigToMultiIdentity_CarriesKeyCustodyAndHandle: the flat config's
+// key keeps its custody and its persistent TPM handle, without which a wipe
+// would lose a root key the TPM or a cloud key store still holds.
+func TestCaConfigToMultiIdentity_CarriesKeyCustodyAndHandle(t *testing.T) {
+	cfg := &CAConfig{Identity: "tpm-ca", Subject: &Subject{CommonName: "TPM CA"}, StoreType: types.StoreTPM2, IsRootCA: true}
+	attrs := &types.KeyAttributes{
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		Custody:       types.KeyCustodyModeExternal,
+		TPMAttributes: &types.TPMAttributes{PersistentHandle: 0x81000100},
+	}
+
+	key := caConfigToMultiIdentity(cfg, attrs).Identity[0].Keys[0]
+	assert.Equal(t, types.KeyCustodyModeExternal, key.Custody)
+	assert.Equal(t, uint32(0x81000100), key.TPMPersistentHandle)
+
+	back, err := types.KeyAttributesFromConfig(t.Context(), key)
+	require.NoError(t, err)
+	require.NotNil(t, back.TPMAttributes)
+	assert.Equal(t, attrs.TPMAttributes.PersistentHandle, back.TPMAttributes.PersistentHandle)
 }
 
 func TestCaConfigToMultiIdentity_NilKeyAttrs(t *testing.T) {
@@ -696,7 +724,7 @@ func TestCA_GetCAKeyAttributes_SetsKeyTypeCA(t *testing.T) {
 // =============================================================================
 
 func TestCA_GetSigner_NilIssuingIdentity(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{Identity: []Identity{}}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{Identity: []Identity{}}}
 	_, err := ca.getSigner(context.Background())
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
@@ -796,7 +824,7 @@ func TestCA_SignCSR_InvalidCSR(t *testing.T) {
 }
 
 func TestCA_SignCSR_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.SignCSR(context.Background(), []byte("unused"), &SignOptions{TenantID: testTenant})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -806,7 +834,7 @@ func TestCA_SignCSR_NotInitialized(t *testing.T) {
 // =============================================================================
 
 func TestCA_IsRevoked_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.IsRevoked(big.NewInt(1))
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -869,13 +897,14 @@ func TestCA_Init_RootWithSANSAndExtensions(t *testing.T) {
 	config.Identity[0].IssuingCertificateURLs = []string{"http://ca.example.com/root.cer"}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 
@@ -941,10 +970,11 @@ func TestNew_Success(t *testing.T) {
 			CN: "Flat CA", KeyAlgorithm: x509.ECDSA, KeyType: types.KeyTypeCA,
 			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	}
 
 	caIface, err := New(params)
@@ -977,12 +1007,13 @@ func TestNew_WithCustomSerialGenAndProfiles(t *testing.T) {
 			CN: "Custom CA", KeyAlgorithm: x509.ECDSA, KeyType: types.KeyTypeCA,
 			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       customSerialGen,
-		Profiles:        customProfiles,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        customSerialGen,
+		Profiles:         customProfiles,
 	}
 
 	caIface, err := New(params)
@@ -1010,7 +1041,7 @@ func TestCA_GetIssuingCertificate_FallsBackToRoot(t *testing.T) {
 }
 
 func TestCA_GetIssuingCertificate_NilBoth(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	assert.Nil(t, ca.getIssuingCertificate())
 }
 
@@ -1025,7 +1056,7 @@ func TestCA_BuildCAPool_WithIntermediate(t *testing.T) {
 }
 
 func TestCA_BuildCAPool_NilCerts(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	pool := ca.buildCAPool()
 	require.NotNil(t, pool)
 }

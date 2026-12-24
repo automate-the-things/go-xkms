@@ -177,5 +177,6 @@ func (h *HandlerContext) SignOTAImageHandler(w http.ResponseWriter, r *http.Requ
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, http.StatusOK)
 }

@@ -50,6 +50,13 @@ type mockKeyBackend struct {
 }
 
 func (m *mockKeyBackend) Get(attrs *types.KeyAttributes, fsext types.FSExtension) ([]byte, error) {
+	// A key has a persistent handle record only once one is saved.
+	if fsext == store.FSEXT_PERSISTENT_HANDLE {
+		if data, ok := m.savedData[attrs.CN+string(fsext)]; ok {
+			return data, nil
+		}
+		return nil, store.ErrBlobNotFound
+	}
 	if m.getError != nil {
 		return nil, m.getError
 	}

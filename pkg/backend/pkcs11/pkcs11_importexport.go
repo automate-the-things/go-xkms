@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
@@ -894,6 +895,23 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 
 	if wrappingKeyHandle == 0 {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: "wrapping key not found in HSM"}
+	}
+
+	// The token wraps under whatever public key carries the label, so its
+	// modulus is read and measured here: a wrapping key outside the
+	// project's RSA bounds is refused before C_WrapKey (go-xkms#2509).
+	modulusAttr, err := b.p11ctx.GetAttributeValue(session, wrappingKeyHandle, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_MODULUS, nil),
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to read wrapping key modulus", Err: err}
+	}
+	wrappingBits := 0
+	if len(modulusAttr) > 0 {
+		wrappingBits = new(big.Int).SetBytes(modulusAttr[0].Value).BitLen()
+	}
+	if err := types.ValidateRSAKeySize(wrappingBits); err != nil {
+		return nil, err
 	}
 
 	// Determine the wrapping mechanism. The hashes offered here mirror the

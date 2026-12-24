@@ -205,6 +205,15 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 		return nil, err
 	}
 
+	// CTAP 2.1 §6.1.2 step 1: a zero-length pinUvAuthParam is the CTAP 2.0
+	// selection idiom. It waits for user presence and only then answers
+	// PIN_INVALID or PIN_NOT_SET, never success and never a PIN error
+	// before the touch (#2345). The pinUvAuthProtocol field and PIN support
+	// play no part in recognising it.
+	if req.PINUVAuthParam != nil && len(req.PINUVAuthParam) == 0 {
+		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
+	}
+
 	// The excludeList is deliberately NOT consulted here. CTAP 2.1 §6.1.2
 	// requires the answer to come after the user presence gate below, so a
 	// match cannot be used as a silent probe for which credentials this

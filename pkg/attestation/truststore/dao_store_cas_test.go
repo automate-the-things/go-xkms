@@ -3,95 +3,12 @@ package truststore
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// seedErr drops seedConfigRoot's created record, keeping its error.
-func seedErr(_ *TrustCertEntity, err error) error { return err }
-
-// racingStore returns a second DAOStore over store's records whose first
-// Get runs race right after its read: the other writer wins in between.
-func racingStore(store *DAOStore, race func()) *DAOStore {
-	return &DAOStore{
-		dao:   &withdrawAfterGetDAO{GenericDAO: store.dao, withdraw: race},
-		idGen: store.idGen,
-	}
-}
-
-// A restore that read a tombstone loses to a restore + quarantine written
-// since: the quarantine stands and the loser reports the root as present.
-func TestDAOStore_Add_ConcurrentRestoreKeepsQuarantine(t *testing.T) {
-	store := newTestDAOTrustStore(t)
-	ctx := context.Background()
-	cert := generateTestCert(t, "Removed CA")
-	fp := Fingerprint(cert)
-	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
-	require.NoError(t, store.Delete(ctx, fp))
-
-	loser := racingStore(store, func() {
-		require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
-		_, err := store.SetPurpose(ctx, fp, PurposeSynced)
-		require.NoError(t, err)
-	})
-	err := loser.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer))
-	require.ErrorIs(t, err, ErrCertificateExists)
-
-	_, meta, err := store.Get(ctx, fp)
-	require.NoError(t, err)
-	assert.Equal(t, PurposeSynced, meta.Purpose, "the winner's quarantine stands")
-	anchors, err := store.Anchors(ctx, PurposeIDevIDIssuer)
-	require.NoError(t, err)
-	assert.Empty(t, anchors)
-}
-
-// A new import that read no record loses to one created since.
-func TestDAOStore_Add_ConcurrentCreateKeepsWinner(t *testing.T) {
-	store := newTestDAOTrustStore(t)
-	ctx := context.Background()
-	cert := generateTestCert(t, "New CA")
-	fp := Fingerprint(cert)
-
-	loser := racingStore(store, func() {
-		require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
-		_, err := store.SetPurpose(ctx, fp, PurposeSynced)
-		require.NoError(t, err)
-	})
-	err := loser.Add(ctx, cert, purposeOpts(PurposeUserCA))
-	require.ErrorIs(t, err, ErrCertificateExists)
-
-	_, meta, err := store.Get(ctx, fp)
-	require.NoError(t, err)
-	assert.Equal(t, PurposeSynced, meta.Purpose)
-}
-
-// A quarantine whose read passed loses to a removal written since: the
-// root stays removed and an operator's import restores it.
-func TestDAOStore_SetPurpose_ConcurrentDeleteWins(t *testing.T) {
-	store := newTestDAOTrustStore(t)
-	ctx := context.Background()
-	cert := generateTestCert(t, "Deleted CA")
-	fp := Fingerprint(cert)
-	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
-
-	stale := racingStore(store, func() {
-		require.NoError(t, store.Delete(ctx, fp))
-	})
-	_, err := stale.SetPurpose(ctx, fp, PurposeSynced)
-	require.ErrorIs(t, err, ErrCertificateNotFound)
-
-	_, _, err = store.Get(ctx, fp)
-	require.ErrorIs(t, err, ErrCertificateNotFound, "the removal is not resurrected")
-	_, metas, err := store.List(ctx)
-	require.NoError(t, err)
-	assert.Empty(t, metas)
-
-	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)), "a later import is not skipped")
-}
 
 // The request's Source is provenance only: an operator re-importing a
 // removed config root under the label "config" restores it.
@@ -132,46 +49,170 @@ func TestDAOStore_SeedConfig_ValidatesBeforeWriting(t *testing.T) {
 	assert.Empty(t, metas, "a rejected seed writes nothing")
 }
 
-// failNthSaveDAO fails the nth SaveIfAbsent.
-type failNthSaveDAO struct {
-	qrdbsdk.GenericDAO[*TrustCertEntity]
-	n, calls int
+// raceBatch runs race once, right before the first guarded batch commits:
+// the record a writer judged changes between its read and its write.
+type raceBatch struct {
+	qrdbsdk.MultiGuardedBatchKVStore
+	race func()
 }
 
-var errInjectedSave = errors.New("injected save failure")
-
-func (f *failNthSaveDAO) SaveIfAbsent(ctx context.Context, e *TrustCertEntity) (bool, error) {
-	f.calls++
-	if f.calls == f.n {
-		return false, errInjectedSave
+func (r *raceBatch) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	if race := r.race; race != nil {
+		r.race = nil
+		race()
 	}
-	return f.GenericDAO.SaveIfAbsent(ctx, e)
+	return r.MultiGuardedBatchKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
-// A seed whose write fails rolls back the roots it created, so a rejected
-// startup publishes nothing new; a root that was already stored stays.
-func TestDAOStore_SeedConfig_FailureRollsBack(t *testing.T) {
+// racingStore returns store's records seen by a writer whose first guarded
+// batch loses to race: race writes the records directly, as a writer
+// outside the guard would, so these tests cover the record guards that
+// stand behind the write guard.
+func racingStore(store *DAOStore, race func()) *DAOStore {
+	return &DAOStore{
+		dao:        store.dao,
+		idGen:      store.idGen,
+		lists:      store.lists,
+		listIDGen:  store.listIDGen,
+		guard:      store.guard,
+		guardIDGen: store.guardIDGen,
+		batch:      &raceBatch{MultiGuardedBatchKVStore: store.batch, race: race},
+		guardKey:   store.guardKey,
+		revisionID: store.revisionID,
+	}
+}
+
+// writeRecord stores cert's record as change leaves it, outside the guard.
+func writeRecord(t *testing.T, store *DAOStore, cert *x509.Certificate, change func(*TrustCertEntity)) {
+	t.Helper()
+	ctx := context.Background()
+	entity := newTrustCertEntity(cert, PurposeIDevIDIssuer, "")
+	entity.SetEntityID(store.computeID(entity.Fingerprint))
+	change(entity)
+	require.NoError(t, store.dao.Save(ctx, entity))
+}
+
+// A restore that read a tombstone loses to a restore + quarantine written
+// since: the quarantine stands and the loser reports the root as present.
+func TestDAOStore_Add_ConcurrentRestoreKeepsQuarantine(t *testing.T) {
 	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	cert := generateTestCert(t, "Removed CA")
+	fp := Fingerprint(cert)
+	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
+	require.NoError(t, store.Delete(ctx, fp))
+
+	loser := racingStore(store, func() {
+		writeRecord(t, store, cert, func(e *TrustCertEntity) {
+			e.Removed = false
+			e.Purpose = string(PurposeSynced)
+		})
+	})
+	err := loser.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer))
+	require.ErrorIs(t, err, ErrCertificateExists)
+
+	_, meta, err := store.Get(ctx, fp)
+	require.NoError(t, err)
+	assert.Equal(t, PurposeSynced, meta.Purpose, "the winner's quarantine stands")
+	anchors, err := store.Anchors(ctx, PurposeIDevIDIssuer)
+	require.NoError(t, err)
+	assert.Empty(t, anchors)
+}
+
+// A new import that read no record loses to one created since.
+func TestDAOStore_Add_ConcurrentCreateKeepsWinner(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	cert := generateTestCert(t, "New CA")
+	fp := Fingerprint(cert)
+
+	loser := racingStore(store, func() {
+		writeRecord(t, store, cert, func(e *TrustCertEntity) { e.Purpose = string(PurposeSynced) })
+	})
+	err := loser.Add(ctx, cert, purposeOpts(PurposeUserCA))
+	require.ErrorIs(t, err, ErrCertificateExists)
+
+	_, meta, err := store.Get(ctx, fp)
+	require.NoError(t, err)
+	assert.Equal(t, PurposeSynced, meta.Purpose)
+}
+
+// A quarantine whose read passed loses to a removal written since: the
+// root stays removed and an operator's import restores it.
+func TestDAOStore_SetPurpose_ConcurrentDeleteWins(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	cert := generateTestCert(t, "Deleted CA")
+	fp := Fingerprint(cert)
+	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
+
+	stale := racingStore(store, func() {
+		writeRecord(t, store, cert, func(e *TrustCertEntity) { e.Removed = true })
+	})
+	_, err := stale.SetPurpose(ctx, fp, PurposeSynced)
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+
+	_, _, err = store.Get(ctx, fp)
+	require.ErrorIs(t, err, ErrCertificateNotFound, "the removal is not resurrected")
+	_, metas, err := store.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, metas)
+
+	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)), "a later import is not skipped")
+}
+
+// A config seed that read a live root loses to a quarantine written since:
+// the seed is judged again and the quarantine survives.
+func TestDAOStore_SeedConfig_ConcurrentWithdrawalSurvives(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	cert := generateTestCert(t, "Operator CA")
+	fp := Fingerprint(cert)
+	require.NoError(t, store.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
+
+	seeder := racingStore(store, func() {
+		writeRecord(t, store, cert, func(e *TrustCertEntity) { e.Purpose = string(PurposeSynced) })
+	})
+	require.NoError(t, seeder.SeedConfig(ctx, []ConfigRoot{{Cert: cert, Purpose: PurposeIDevIDIssuer}}))
+
+	_, meta, err := store.Get(ctx, fp)
+	require.NoError(t, err)
+	assert.Equal(t, PurposeSynced, meta.Purpose, "the seed replaced the quarantine")
+	anchors, err := store.Anchors(ctx, PurposeIDevIDIssuer)
+	require.NoError(t, err)
+	assert.Empty(t, anchors)
+}
+
+// A seed that fails after it has staged its first roots publishes nothing:
+// a second store reads no root the seed staged, and the stored root is not
+// marked as a config root.
+func TestDAOStore_SeedConfig_FailurePublishesNothing(t *testing.T) {
+	store, other := newSharedTrustStores(t)
 	ctx := context.Background()
 	stored := generateTestCert(t, "Stored CA")
 	first := generateTestCert(t, "First CA")
 	second := generateTestCert(t, "Second CA")
 	require.NoError(t, store.Add(ctx, stored, purposeOpts(PurposeIDevIDIssuer)))
 
-	seeder := &DAOStore{dao: &failNthSaveDAO{GenericDAO: store.dao, n: 2}, idGen: store.idGen}
-	err := seeder.SeedConfig(ctx, []ConfigRoot{
+	// The seed stages the stored root's mark and the first root, then
+	// fails reading the second root's record.
+	unreadable := newTrustCertEntity(second, PurposeIDevIDIssuer, SourceConfig)
+	unreadable.SetEntityID(store.computeID(unreadable.Fingerprint))
+	key, err := entityKey(store.dao, unreadable)
+	require.NoError(t, err)
+	require.NoError(t, store.batch.Put(ctx, key, []byte("not a record")))
+	err = store.SeedConfig(ctx, []ConfigRoot{
 		{Cert: stored, Purpose: PurposeIDevIDIssuer},
 		{Cert: first, Purpose: PurposeIDevIDIssuer},
 		{Cert: second, Purpose: PurposeIDevIDIssuer},
 	})
-	require.ErrorIs(t, err, errInjectedSave)
+	require.ErrorIs(t, err, ErrStorageRead)
 
-	for _, cert := range []*x509.Certificate{first, second} {
-		_, _, err := store.Get(ctx, Fingerprint(cert))
-		require.ErrorIs(t, err, ErrCertificateNotFound)
-	}
-	_, _, err = store.Get(ctx, Fingerprint(stored))
+	_, _, err = other.Get(ctx, Fingerprint(first))
+	require.ErrorIs(t, err, ErrCertificateNotFound, "the failed seed published a root")
+	record, err := other.dao.Get(ctx, other.computeID(Fingerprint(stored)))
 	require.NoError(t, err)
+	require.False(t, record.ConfigSeeded, "the failed seed marked a stored root")
 }
 
 // Page paginates the live roots: pages full of tombstones neither hide a

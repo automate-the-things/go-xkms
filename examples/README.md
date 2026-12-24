@@ -825,7 +825,7 @@ tlsConfig := &tls.Config{
 
 ## Additional Resources
 
-- [Getting Started Guide](../docs/getting-started.md)
+- [Docker Quick Start Guide](../docs/deployment/docker-quickstart.md)
 - [Backend Documentation](../docs/crypto-backends/)
 - [Testing Guide](../docs/testing/)
 

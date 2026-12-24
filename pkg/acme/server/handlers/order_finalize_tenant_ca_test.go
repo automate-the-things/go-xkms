@@ -25,6 +25,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -293,4 +294,150 @@ func TestOrderFinalizeHandler_SignerIssuerMismatch_Refused(t *testing.T) {
 	assert.Equal(t, common.StatusInvalid, order.Status)
 	require.NotNil(t, order.Error)
 	assert.Equal(t, "urn:ietf:params:acme:error:"+common.ErrTypeServerInternal, order.Error.Type)
+}
+
+// TestTenantIssuerCertificate_LegacySlotMustHoldSelectedIntermediate: a
+// KMS service without TenantCAKeys keeps one tenant-intermediate slot. An
+// order resolved to the tenant's code-signing intermediate is signed from
+// that slot only when it holds that intermediate, never the general one
+// that happens to be there (review finding 4).
+func TestTenantIssuerCertificate_LegacySlotMustHoldSelectedIntermediate(t *testing.T) {
+	generalKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	codeKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	generalDER := selfSignedCertDER(t, generalKey)
+	codeDER := selfSignedCertDER(t, codeKey)
+	pemOf := func(der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+
+	cases := []struct {
+		name     string
+		selected *entities.TenantIntermediateCA
+		slotKey  *ecdsa.PrivateKey
+		slotDER  []byte
+		wantErr  bool
+	}{
+		{
+			name:     "slot holds the general intermediate, code-signing selected by certificate",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning, CertificatePEM: pemOf(codeDER)},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "slot holds the selected code-signing intermediate",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning, CertificatePEM: pemOf(codeDER)},
+			slotKey:  codeKey, slotDER: codeDER, wantErr: false,
+		},
+		{
+			name:     "code-signing selected by another serial",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning, SerialNumber: "2"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "code-signing selected with nothing to compare",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			// selfSignedCertDER gives every certificate serial 1, so the
+			// serial matches the slot while the certificate is another one.
+			name:     "code-signing selected by the slot certificate's serial alone",
+			selected: &entities.TenantIntermediateCA{ID: "code", Purpose: entities.CAPurposeCodeSigning, SerialNumber: "1"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "general intermediate with nothing to compare",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "general intermediate selected by the slot certificate's serial alone",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, SerialNumber: "1"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "general intermediate selected by an undecodable certificate",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, CertificatePEM: "not a pem"},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: true,
+		},
+		{
+			name:     "slot holds the selected general intermediate",
+			selected: &entities.TenantIntermediateCA{ID: "general", Purpose: entities.CAPurposeGeneral, CertificatePEM: pemOf(generalDER)},
+			slotKey:  generalKey, slotDER: generalDER, wantErr: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service, _, cleanup := setupTenantCAService(t, &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{}})
+			defer cleanup()
+			purposeKey := "tenant-1-" + string(kms.KeyPurposeTenantIntermediateCA)
+			service.kmsService = &mockKMSService90{
+				signers:      map[string]crypto.Signer{purposeKey: tc.slotKey},
+				certificates: map[string][]byte{purposeKey: tc.slotDER},
+			}
+			service.tenantCAKeys = nil
+
+			info := &entities.SigningCAInfo{
+				Type:           entities.SigningCATypeIntermediate,
+				IntermediateCA: tc.selected,
+				TenantID:       "tenant-1",
+			}
+			signer, err := service.getTenantCASigner(context.Background(), info)
+			require.NoError(t, err)
+			issuer, err := service.tenantIssuerCertificate(context.Background(), info)
+			if tc.wantErr {
+				assert.ErrorIs(t, err, ErrTenantSignerIssuerMismatch)
+				assert.Nil(t, issuer)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, signerMatchesIssuer(signer, issuer))
+			assert.Equal(t, tc.slotDER, issuer.Raw)
+		})
+	}
+}
+
+// TestOrderFinalizeHandler_LegacySlotHoldsOtherIntermediate_Refused: a
+// tenant finalize whose selected intermediate is not the one in the KMS
+// slot fails closed instead of issuing under the slot's CA (review
+// finding 4).
+func TestOrderFinalizeHandler_LegacySlotHoldsOtherIntermediate_Refused(t *testing.T) {
+	selectedKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	slotKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	selectedPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSignedCertDER(t, selectedKey)}))
+
+	tenantDAO := &mockTenantDAOSimple{tenants: map[string]*entities.Tenant{
+		"tenant-1": {
+			ID:     "tenant-1",
+			Status: entities.TenantStatusActive,
+			IntermediateCAs: []*entities.TenantIntermediateCA{
+				{ID: "ca1", Status: entities.CAStatusActive, CertificatePEM: selectedPEM},
+			},
+		},
+	}}
+	service, _, cleanup := setupTenantCAService(t, tenantDAO)
+	defer cleanup()
+
+	purposeKey := "tenant-1-" + string(kms.KeyPurposeTenantIntermediateCA)
+	service.kmsService = &mockKMSService90{
+		signers:      map[string]crypto.Signer{purposeKey: slotKey},
+		certificates: map[string][]byte{purposeKey: selfSignedCertDER(t, slotKey)},
+	}
+	service.tenantCAKeys = nil
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+	account.TenantID = "tenant-1"
+	accountDAO, err := service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, accountDAO.Save(context.Background(), account))
+
+	resp, order := finalizeTenantOrder(t, service, key, account)
+
+	require.Equal(t, http.StatusInternalServerError, resp.Code)
+	assert.Equal(t, common.StatusInvalid, order.Status)
+	assert.Empty(t, order.Certificate)
 }

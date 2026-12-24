@@ -40,9 +40,10 @@ This directory contains example configuration files for different go-xkms server
    cp examples/config/config-grpc.yaml configs/config-grpc.yaml
    ```
 
-2. Start services:
+2. Start services from the repository root (the Makefile has no target for
+   the production compose file):
    ```bash
-   make compose-prod-up
+   docker compose -f docker-compose.production.yml up -d
    ```
 
 ## Configuration Sections
@@ -234,5 +235,5 @@ ls -la configs/*.crt configs/*.key
 
 - [Main Documentation](../../README.md)
 - [Docker Guide](../../docs/deployment/docker.md)
-- [TLS Configuration](../../docs/tls.md)
-- [Backend Configuration](../../docs/backends.md)
+- [Server Configuration (TLS)](../../docs/xkmsd-configuration/user.md)
+- [Backend Configuration](../../docs/crypto-backends/user.md)

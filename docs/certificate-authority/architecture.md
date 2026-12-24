@@ -1,6 +1,6 @@
 # Certificate Authority — Architecture
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -95,7 +95,7 @@ Issuance:
 
 ```
 CSR (PEM)
-  → POST /api/v1/ca/sign-csr        (session-authenticated, hasCA-gated)
+  → POST /api/v1/ca/sign-csr        (`certs:issue`, hasCA-gated)
     → TrustedCA.SignCSR(ctx, csrPEM, opts)
       → policy + extension construction (pkg/ca/ca_extensions.go, certpolicy)
         → CASigningIdentity.Signer(ctx)      — a crypto.Signer from the keystore
@@ -161,20 +161,20 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:856`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1558`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:2152`) — and so `Verify`
-  (`pkg/ca/ca.go:2030`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:502`,
-  `:538`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:231`) all call it. Before #1116 only OCSP read through;
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3691`) — and so `Verify`
+  (`pkg/ca/ca.go:3554`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
+  `:544`) — and the OCSP responder's `checkCertificateStatus`
+  (`pkg/ca/ocsp.go:242`) all call it. Before #1116 only OCSP read through;
   `IsRevoked` answered from the map alone, which is filled at `Load` and by
   this instance's own revocations, so a certificate revoked on node A still
   passed `Verify` on node B.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:888`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:914`), and
+  (`pkg/ca/ca_extensions.go:1590`) scans every record in `revocationStore`
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1399`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:179`). Before #1116 CRL generation built from
+  (`pkg/ca/crl_persistence.go:285`). Before #1116 CRL generation built from
   the map alone, so node B's regenerated CRL overwrote the shared
   `crl/<ski>` artifact without node A's revocations.
 
@@ -286,6 +286,56 @@ it, and an issuing caller scopes a subordinate's paths with
 `WorkloadID.HasPathPrefix`, because the X.509 URI constraint binds only the
 trust domain. The package is a leaf with no go-xkms imports.
 
+## Issuer hierarchy and TCG roles
+
+`DefaultMultiIdentityCAConfigWithIntermediate` (`pkg/ca/config.go`) builds
+two siblings under the root. The TLS intermediate is the issuing CA
+(`selected-ca: 1`). The TPM endorsement intermediate signs endorsement key
+(EK) certificates and nothing else. TPM 2.0 Keys for Device Identity and
+Attestation v1.10 §5.7 (Figure 7) separates these roles: the authority that
+endorses a TPM is not the authority that issues the device's operational
+identities.
+
+```
+Root CA  (self-signed)
+├── Intermediate CA        selected-ca: 1; TLS, AK, IAK, IDevID, code signing
+└── TPM Endorsement CA     purpose: tpm-endorsement; pathLen 0;
+                           EKU tcg-kp-EKCertificate (2.23.133.8.1); EK only
+```
+
+| Issuer role | Signs | TCG reference |
+|---|---|---|
+| Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
+| Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+
+The endorsement intermediate is the identity whose `purpose` is
+`tpm-endorsement`. `Validate` refuses a configuration that selects it as the
+issuing CA, gives it a parent other than the root, a path length above zero, a
+child identity, or a second endorsement identity. A configuration with an
+endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
+`NewHierarchicalCA`), so the intermediate exists beside the issuing CA.
+
+- **EK issuance never uses the TLS issuer.** `resolveTCGSigner` takes the
+  credential purpose. For an EK, `IssueEKCertificate` signs with the
+  endorsement intermediate, or with the tenant's `tpm-endorsement`
+  intermediate for a tenant-bound request. `Tenant.GetSigningCA` never falls
+  back from `tpm-endorsement` to the tenant's general or root CA; it returns
+  the global default. A CA with no endorsement intermediate refuses every EK
+  (`ErrEndorsementIssuerNotConfigured`).
+- **The endorsement intermediate refuses every other profile.** `Issuer.Sign`
+  refuses any template under a CA certificate that carries
+  tcg-kp-EKCertificate unless the template carries that EKU too. TLS server
+  and client, code signing, AK, IAK, IDevID and CA templates fail with
+  `ErrEndorsementIssuerEKOnly`, whichever issuance path built them.
+- **Trust anchors are the manufacturer roots plus the endorsement
+  intermediate, never the root.** `CA.EndorsementIssuerCertificate` returns
+  the intermediate's certificate. A consumer sets `TCGConfig.TrustAnchors` to
+  the TPM manufacturer roots plus that certificate. An IAK/IDevID CSR whose EK
+  chains to the endorsement intermediate then verifies, and an EK signed
+  directly by the root is refused (`ErrTCGEKCertUntrusted`). Trusting the
+  root would also admit any EK-shaped certificate the TLS issuer could sign.
+
 ## Trust boundaries
 
 - **The CA signing key is a keystore key.** Its protection is the backend's
@@ -314,7 +364,7 @@ trust domain. The package is a leaf with no go-xkms imports.
   `ImportDistributionCRLs` fetch through one bounded path, `fetchPKIObject`
   (`pkg/ca/pki_fetch.go:112`). It fetches only http and https URLs
   (`checkFetchURL`, `pki_fetch.go:86`). Its client is built by
-  `pkg/netguard.GuardedTransport` (`pki_fetch.go:63-81`), the same guarded
+  `pkg/netguard.GuardedTransport` (`newPKIFetchClient`, `pki_fetch.go:63`), the same guarded
   dialer the ACME challenge-validation client uses (see
   [`../acme-issuance/architecture.md`](../acme-issuance/architecture.md)):
   the dialer's `Control` hook refuses every `netguard.ReservedAddr` address
@@ -324,11 +374,11 @@ trust domain. The package is a leaf with no go-xkms imports.
   capped at 64 KiB for a certificate and 32 MiB for a CRL
   (`netguard.ReadLimited`, `pki_fetch.go:137`). The AIA walk also verifies
   that each fetched certificate signed the certificate that named it
-  (`trust_chain_extensions.go:314`), ends on a repeated certificate
-  (`:310`), and refuses a walk more than five issuers deep (`:295`), so an
+  (`trust_chain_extensions.go:340`), ends on a repeated certificate
+  (`:335`), and refuses a walk more than five issuers deep (`:320`), so an
   AIA URL can neither plant an unrelated certificate in the store nor loop
   forever.
-- **Multi-keystore CAs** (`pkg/ca/multi_keystore*.go`) let one CA identity hold
+- **Multi-keystore CAs** (`pkg/ca`, tested by `pkg/ca/multi_keystore*_test.go`) let one CA identity hold
   parallel keys of different algorithms in different backends. Each is a
   distinct trust root even though they share a name — `CABundleFiltered(storeType, keyAlgorithm)`
   exists so a relying party gets the chain it can actually verify.

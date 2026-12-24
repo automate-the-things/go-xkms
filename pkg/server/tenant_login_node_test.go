@@ -33,6 +33,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // publicKeyOptions returns the inner "publicKey" member of a WebAuthn
@@ -90,7 +92,7 @@ func newTenantLoginNode(t *testing.T) *tenantLoginNode {
 		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 	}), qrdbsdk.SystemTenantID)
 	for _, id := range []string{"tenant-b", "tenant-c"} {
-		_, err := svc.CreateTenant(adminCtx, &transport.CreateTenantRequest{ID: id, Name: id})
+		_, err := svc.CreateTenant(adminCtx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: id, Name: id})
 		require.NoError(t, err, "CreateTenant %s", id)
 	}
 

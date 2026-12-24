@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
@@ -206,6 +207,7 @@ func TestImportKeyHandler_ReachableWithoutExportSupport(t *testing.T) {
 	xkms.Reset()
 	ks := newImportOnlyKeyStore()
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"import-only": ks},
 		DefaultBackend: "import-only",
 	})
@@ -236,6 +238,7 @@ func TestExportKeyHandler_PrecisePer_CapabilityRefusal(t *testing.T) {
 	xkms.Reset()
 	ks := newImportOnlyKeyStore()
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"import-only": ks},
 		DefaultBackend: "import-only",
 	})
@@ -264,6 +267,7 @@ func TestGetImportParametersHandler_ReachableWithoutExportSupport(t *testing.T) 
 	xkms.Reset()
 	ks := newImportOnlyKeyStore()
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"import-only": ks},
 		DefaultBackend: "import-only",
 	})
@@ -438,6 +442,7 @@ func TestExportKeyHandler_ReachableWithoutImportSupport(t *testing.T) {
 	ks := newExportOnlyKeyStore()
 	ks.provider.inner.SetKey("export-only-key", mustGenerateRSAKey(t))
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"export-only": ks},
 		DefaultBackend: "export-only",
 	})
@@ -468,6 +473,7 @@ func TestImportKeyHandler_PrecisePer_CapabilityRefusal_ExportOnly(t *testing.T) 
 	xkms.Reset()
 	ks := newExportOnlyKeyStore()
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"export-only": ks},
 		DefaultBackend: "export-only",
 	})

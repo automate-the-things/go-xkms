@@ -103,6 +103,9 @@ type (
 	DPoPKey = pkg.DPoPKey
 	// DPoPProofOptions tunes a DPoP proof.
 	DPoPProofOptions = pkg.DPoPProofOptions
+	// DPoPSigner signs DPoP proofs with a key held outside the process; it
+	// receives the complete signing input, never a digest.
+	DPoPSigner = pkg.DPoPSigner
 )
 
 var (
@@ -118,6 +121,10 @@ var (
 	GenerateDPoPKey = pkg.GenerateDPoPKey
 	// DeserializeDPoPKey parses a PEM-encoded DPoP key.
 	DeserializeDPoPKey = pkg.DeserializeDPoPKey
+	// NewDPoPKeyFromSigner returns a DPoP key that signs through a DPoPSigner.
+	NewDPoPKeyFromSigner = pkg.NewDPoPKeyFromSigner
+	// ErrDPoPKeyNotExportable is returned when serializing a signer-held DPoP key.
+	ErrDPoPKeyNotExportable = pkg.ErrDPoPKeyNotExportable
 )
 
 // The loopback redirect listener.

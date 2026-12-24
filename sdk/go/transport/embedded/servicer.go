@@ -47,3 +47,4 @@ type SealStoreServicer = pkgtransport.SealStoreServicer
 type TPMPolicyServicer = pkgtransport.TPMPolicyServicer
 type TenantServicer = pkgtransport.TenantServicer
 type CredentialManagementServicer = pkgtransport.CredentialManagementServicer
+type DeviceServicer = pkgtransport.DeviceServicer

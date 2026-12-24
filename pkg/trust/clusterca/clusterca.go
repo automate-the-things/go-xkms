@@ -304,9 +304,12 @@ func (p *Provisioner) expectedNodeURI() string {
 // verifyLeafAgainstAnchor verifies that leaf chains to the anchor pool
 // (optionally through intermediates) and carries this node's SPIFFE SAN.
 func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermediates []*x509.Certificate, anchorPEM []byte) error {
+	// Only the self-signed roots of the bundle are trust anchors; its
+	// intermediates are chain material, so a name constraint above an
+	// intermediate still applies (#3426).
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(anchorPEM) {
-		return &ErrAnchorMismatch{Reason: "trust anchor contains no parseable certificates"}
+	if !roots.AppendCertsFromPEM(anchorRootsPEM(anchorPEM)) {
+		return &ErrAnchorMismatch{Reason: "trust anchor contains no self-signed root certificate"}
 	}
 	pool := x509.NewCertPool()
 	for _, ic := range intermediates {

@@ -78,3 +78,56 @@ func TestNewEmbeddedService_AttestationEndorsementsPersist(t *testing.T) {
 		t.Fatalf("listed %+v, want the ak-ca endorsement the first service stored", listed.Endorsements)
 	}
 }
+
+// An embedded service keeps every appraisal result on its own storage, as
+// xkmsd does: a new embedded service on the same KeyDir finds a result the
+// first one returned by its identifier.
+func TestNewEmbeddedService_AttestationResultsPersist(t *testing.T) {
+	dir := t.TempDir()
+	defer Reset()
+	ctx := context.Background()
+
+	akCA, err := appraisaltest.NewAuthority("AK CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := appraisaltest.IssueAttestationKey(akCA, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: dir})
+	if err != nil {
+		t.Fatalf("NewEmbeddedService() returned error: %v", err)
+	}
+	client, err := NewEmbedded(first)
+	if err != nil {
+		t.Fatalf("NewEmbedded() returned error: %v", err)
+	}
+	result, err := embeddedAppraiser(t, first).AppraiseQuote(ctx, "acme", &AppraiseAttestationQuoteRequest{AKCertificatePEM: ak.CertificatePEM()})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if result.ID == "" {
+		t.Fatal("the appraisal returned no result identifier")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close() returned error: %v", err)
+	}
+
+	second, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: dir})
+	if err != nil {
+		t.Fatalf("second NewEmbeddedService() returned error: %v", err)
+	}
+	results := embeddedAppraiser(t, second).Results()
+	if results == nil {
+		t.Fatal("the embedded Appraiser keeps no results")
+	}
+	kept, found, err := results.Get(ctx, "acme", result.ID)
+	if err != nil || !found {
+		t.Fatalf("Get(%q) after reopening: found=%v err=%v", result.ID, found, err)
+	}
+	if kept.ID != result.ID || kept.Verified != result.Verified {
+		t.Fatalf("kept result %+v, want the one the first service returned %+v", kept, result)
+	}
+}

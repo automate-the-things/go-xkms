@@ -172,6 +172,9 @@ type TenantUserResolver struct {
 	system       refreshUserResolver
 	tenantUsers  func(tenantID string) qrdbtransport.UserClient
 	admit        func(ctx context.Context, tenantID string) (bool, error)
+	// admitSystem applies admit to the system tenant too: it is an
+	// ordinary tenant (a host's configured default login tenant).
+	admitSystem bool
 }
 
 // NewTenantUserResolver builds a TenantUserResolver. tenantUsers returning
@@ -189,10 +192,19 @@ func (r *TenantUserResolver) WithTenantAdmission(admit func(ctx context.Context,
 	return r
 }
 
+// WithSystemAdmission makes the admission check of WithTenantAdmission
+// cover the system tenant as well (and an empty tenant, which names it):
+// set it when the system tenant is an ordinary tenant, as a host's
+// configured default login tenant is, so suspending it ends its refreshes.
+func (r *TenantUserResolver) WithSystemAdmission(on bool) *TenantUserResolver {
+	r.admitSystem = on
+	return r
+}
+
 // ResolveUser re-checks id through the resolver its tenant selects.
 func (r *TenantUserResolver) ResolveUser(ctx context.Context, id *Identity) (*Identity, error) {
-	if id != nil && id.TenantID != "" && id.TenantID != r.systemTenant && r.admit != nil {
-		admitted, err := r.admit(ctx, id.TenantID)
+	if id != nil && r.admit != nil && (r.admitSystem || r.effectiveTenant(id.TenantID) != r.systemTenant) {
+		admitted, err := r.admit(ctx, r.effectiveTenant(id.TenantID))
 		if err != nil {
 			return nil, err
 		}

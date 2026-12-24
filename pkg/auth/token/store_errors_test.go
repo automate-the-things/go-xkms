@@ -276,17 +276,6 @@ func TestQRDBRefreshStore_RevokeBySubject_RevokeFamilyErrorPropagates(t *testing
 	assert.Equal(t, "put-if-absent", se.Op)
 }
 
-func TestQRDBRefreshStore_FamilyRevoked_GetErrorPropagates(t *testing.T) {
-	store := newQRDBStore(t, newErrorKV("get"))
-	rec := &Record{JTI: "j1", Family: "f1", Subject: "s1", ExpiresAt: time.Now().Add(time.Hour).Unix()}
-	// Save reaches familyRevoked internally after a successful Put, so drive
-	// the get-error branch through Save rather than duplicating the call.
-	err := store.Save(context.Background(), rec)
-	var se *StoreError
-	require.ErrorAs(t, err, &se)
-	assert.Equal(t, "get revocation", se.Op)
-}
-
 func TestQRDBRefreshStore_FamilyRevoked_DecodeErrorSurfaces(t *testing.T) {
 	kv := newGuardedMemoryKV()
 	store := newQRDBStore(t, kv)

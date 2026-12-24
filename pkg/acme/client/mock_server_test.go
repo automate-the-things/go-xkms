@@ -500,6 +500,9 @@ func (m *mockTPMForEnrollment) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *mockTPMForEnrollment) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *mockTPMForEnrollment) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *mockTPMForEnrollment) IAKAttributes() (*KeyAttributes, error) {
 	if err, ok := m.errors["IAKAttributes"]; ok {

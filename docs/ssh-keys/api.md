@@ -12,7 +12,7 @@ only on `s.sshHandlers != nil` (the `hasSSH` gate,
 config carries an SSH client (`cfg.SSHClient != nil`,
 `pkg/api/rest/server.go:489`).
 
-Permission: each route gates on its own `auth.ResourceSSH` action
+Permission: each route gates on its own `qrdbsdk.PermissionSSH*` permission
 (`pkg/api/rest/routes.go:476-503`) — `ssh:read` to read, `ssh:write` to
 create, `ssh:delete` to remove, the same pairs the MCP `ssh.*` methods
 (`pkg/api/mcp/server.go:499-517`) and the gRPC `qrdb.v1.permission` options

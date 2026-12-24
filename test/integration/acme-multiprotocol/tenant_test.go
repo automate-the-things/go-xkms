@@ -47,10 +47,10 @@ func testTenantLifecycle(t *testing.T, ctx context.Context, adapter api.AdminAda
 	tenantID := "test-tenant-" + string(protocol)
 
 	// Create tenant
-	tenant, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+	tenant, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 		ID:   tenantID,
 		Name: "Test Tenant (" + string(protocol) + ")",
-	})
+	}))
 	require.NoError(t, err, "CreateTenant should succeed via %s", protocol)
 	assert.Equal(t, tenantID, tenant.ID)
 	assert.Equal(t, "Test Tenant ("+string(protocol)+")", tenant.Name)
@@ -106,10 +106,10 @@ func testEABLifecycle(t *testing.T, ctx context.Context, adapter api.AdminAdapte
 	tenantID := "eab-test-tenant-" + string(protocol)
 
 	// Create tenant first
-	_, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+	_, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 		ID:   tenantID,
 		Name: "EAB Test Tenant (" + string(protocol) + ")",
-	})
+	}))
 	require.NoError(t, err)
 	defer func() { _ = adapter.DeleteTenant(ctx, tenantID) }()
 
@@ -233,10 +233,10 @@ func BenchmarkTenantCreateMultiProtocol(b *testing.B) {
 		b.Run(p.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				tenantID := "bench-tenant-" + string(rune('a'+i%26))
-				_, _ = p.adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+				_, _ = p.adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 					ID:   tenantID,
 					Name: "Benchmark Tenant",
-				})
+				}))
 				_ = p.adapter.DeleteTenant(ctx, tenantID)
 			}
 		})

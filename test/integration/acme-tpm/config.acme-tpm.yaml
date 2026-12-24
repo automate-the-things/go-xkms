@@ -121,6 +121,26 @@ ca:
       keystore-type: "software"
       is-root: true
       max-path-length: 1
+    # The TPM endorsement intermediate signs EK certificates, never the TLS
+    # issuer (TCG DevID v1.10 §5.7 Fig. 7; EK Credential Profile §2.2). The
+    # root stays the issuing CA (selected-ca: 0).
+    - subject:
+        cn: "ACME TPM Integration Test Endorsement CA"
+        organization: "go-xkms Integration Tests"
+        country: "US"
+      valid: 5
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          signature-algorithm: "ECDSAWithSHA256"
+          store: "software"
+          key-type: "CA"
+      keystore-type: "software"
+      parent-ca: "ACME TPM Integration Test Root CA"
+      purpose: "tpm-endorsement"
+      max-path-length-zero: true
   selected-ca: 0
   default-validity-days: 365
   include-localhost-sans: true

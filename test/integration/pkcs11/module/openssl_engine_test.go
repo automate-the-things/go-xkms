@@ -50,11 +50,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -317,35 +314,16 @@ func TestOpenSSL_EngineTLSHandshake(t *testing.T) {
 	)
 	require.NoErrorf(t, err, "issuing the server certificate failed: %s", stderr)
 
-	port := freeTCPPort(t)
-	server := exec.Command(opensslEngineBinary(), "s_server",
+	// The helper binds a kernel-assigned loopback port and connects once
+	// s_server reports it listens; its failure carries s_server's output,
+	// the only useful evidence when the ENGINE cannot load the key (#2994).
+	out := opensslTLSHandshake(t, opensslEngineBinary(), cfg.OpenSSLConfig, "xkms-engine-tls",
 		"-engine", "pkcs11", "-keyform", "engine",
 		"-key", keyURI, "-cert", certFile,
-		"-accept", strconv.Itoa(port), "-naccept", "1", "-www",
 	)
-	server.Env = append(os.Environ(), "OPENSSL_CONF="+cfg.OpenSSLConfig)
-
-	// The server's own output is the only useful evidence when it refuses to
-	// start: an ENGINE that cannot load the key exits before binding, and the
-	// client then reports nothing but "connection refused".
-	var serverOut lockedBuffer
-	server.Stdout = &serverOut
-	server.Stderr = &serverOut
-	require.NoError(t, server.Start(), "starting s_server with the ENGINE failed")
-	defer func() {
-		_ = server.Process.Kill()
-		_ = server.Wait()
-	}()
-
-	// The port is deliberately NOT probed first: -naccept 1 means s_server
-	// serves exactly one connection, and a probe would consume it and leave the
-	// real client with a refused connection.
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	out := tlsHandshakeTranscriptDiag(t, addr, "xkms-engine-tls", serverOut.String)
 
 	assert.Containsf(t, out, "Protocol version",
-		"s_client must report a completed handshake; s_client output:\n%s\n"+
-			"s_server output:\n%s", out, serverOut.String())
+		"s_client must report a completed handshake; s_client output:\n%s", out)
 
 	// TLS 1.3 signs the CertificateVerify with RSASSA-PSS, so a handshake that
 	// completed with an RSA server key is independent confirmation that the
@@ -355,8 +333,7 @@ func TestOpenSSL_EngineTLSHandshake(t *testing.T) {
 	assert.Truef(t,
 		strings.Contains(out, "RSA-PSS") || strings.Contains(out, "rsa_pss_"),
 		"the handshake did not report an RSASSA-PSS signature, so the module's "+
-			"RSA key did not sign the CertificateVerify. s_client output:\n%s\n"+
-			"s_server output:\n%s", out, serverOut.String())
+			"RSA key did not sign the CertificateVerify. s_client output:\n%s", out)
 }
 
 // =============================================================================

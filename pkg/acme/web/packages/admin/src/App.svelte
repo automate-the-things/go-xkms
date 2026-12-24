@@ -32,6 +32,7 @@
   let activeView = $state('dashboard');
   let selectedTenantId: string | null = $state(null);
   let selectedOrderId: string | null = $state(null);
+  let selectedOrderAccountId: string | null = $state(null);
 
   const navItems = [
     // Overview
@@ -55,6 +56,7 @@
     activeView = event.detail;
     selectedTenantId = null;
     selectedOrderId = null;
+    selectedOrderAccountId = null;
   }
 
   function handleViewTenant(tenantId: string) {
@@ -62,14 +64,16 @@
     activeView = 'tenant-detail';
   }
 
-  function handleViewOrder(event: CustomEvent<string>) {
-    selectedOrderId = event.detail;
+  function handleViewOrder(event: CustomEvent<{ id: string; accountId: string }>) {
+    selectedOrderId = event.detail.id;
+    selectedOrderAccountId = event.detail.accountId;
     activeView = 'order-detail';
   }
 
   function handleOrderBack() {
     activeView = 'orders';
     selectedOrderId = null;
+    selectedOrderAccountId = null;
   }
 
   function handleSetupComplete(): void {
@@ -140,8 +144,8 @@
         <Accounts />
       {:else if activeView === 'orders'}
         <Orders on:viewOrder={handleViewOrder} />
-      {:else if activeView === 'order-detail' && selectedOrderId}
-        <OrderDetail orderId={selectedOrderId} on:back={handleOrderBack} />
+      {:else if activeView === 'order-detail' && selectedOrderId && selectedOrderAccountId}
+        <OrderDetail orderId={selectedOrderId} accountId={selectedOrderAccountId} on:back={handleOrderBack} />
       {:else if activeView === 'ca-manager'}
         <CAManager />
       {:else if activeView === 'tenants'}

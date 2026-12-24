@@ -67,7 +67,7 @@ func TestAuthorizeMCPMethod_LogsDenialCause(t *testing.T) {
 	assert.Contains(t, logs, "ACME admin authorization denied")
 	assert.Contains(t, logs, "subject=tester")
 	assert.Contains(t, logs, "tenant=t1")
-	assert.Contains(t, logs, "resource="+auth.ResourceCerts)
+	assert.Contains(t, logs, "resource=certs")
 	assert.Contains(t, logs, "action="+auth.ActionRevoke)
 	assert.Contains(t, logs, "method=admin.revokeCertificate")
 	assert.Contains(t, logs, "error=\""+errTestDenied.Error()+"\"")

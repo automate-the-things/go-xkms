@@ -4,7 +4,17 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v8 (ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# in-toolchain-template: v9 (go-xkms #3336; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# v9: a `pr` or `mq` volume is no longer seeded from main's (go-xkms #3336).
+#   v8's `cp -a ... 2>/dev/null || true` hid a copy cut off partway, which
+#   left root directories of mode 700 that the root-only chown check
+#   skipped, so every later job on the volume failed with "permission
+#   denied". Now a new volume starts empty, only its top directory is given
+#   to IN_IMAGE_UID, and the first job fills it. A volume whose top
+#   directory has another owner (or is root's and not empty) is refused by
+#   name. SEED_MIN_KIB is gone. A pr or mq set is named per job uid
+#   (<prefix>cache-<class>-u<uid>-<kind>, #3356), so a uid change gets
+#   new empty volumes. `main` is unchanged.
 # v8: a `pr` or `mq` volume that is nearly empty is seeded too, not only an
 #   empty one: each kind (gobuild, golangci, gomod) is copied from main's
 #   when the class's holds less than SEED_MIN_KIB (512 MiB) and less than a
@@ -60,7 +70,8 @@
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod} (v9: pr
+# and mq add -u<uid> before the kind), one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
@@ -109,8 +120,27 @@
 # uid the command runs as (default 10001; devcontainer.md §5: any non-root uid).
 set -euo pipefail
 
-# v8: the size under which a pr or mq cache volume counts as nearly empty.
-SEED_MIN_KIB=524288
+# v9: hands a pr or mq volume's top directory to the job, in a root
+# container holding CHOWN only:
+#   sh -c "$CLAIM_SH" claim <uid> <volume dir> <volume name prefix> <class>
+# A top directory the job uid owns is used as it is. A new volume (top
+# directory owned by root and empty) has its top directory, and nothing
+# else, given to the job uid. Anything else is refused by name: nothing is
+# copied into a volume, so a half copy can never be trusted again.
+# shellcheck disable=SC2016 # expands in the container, not here
+CLAIM_SH='set -eu
+uid=$1 c=$2 vols=$3 class=$4
+for k in gobuild golangci gomod; do
+  d=$c/$k/.
+  o=$(stat -c %u:%g "$d")
+  [ "$o" = "$uid:$uid" ] && continue
+  if [ "$o" = 0:0 ] && [ -z "$(ls -A "$d")" ]; then
+    chown "$uid:$uid" "$d"
+    continue
+  fi
+  echo "in-toolchain-image: the $class cache volume $vols-$k is owned by $o, not the job'"'"'s $uid:$uid, and is not a new empty volume; remove it (docker volume rm $vols-$k) and the next job starts it empty" >&2
+  exit 1
+done'
 
 if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
@@ -235,22 +265,26 @@ if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
   fi
 elif [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
-  main="${prefix}cache-main"
-  # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
-  # and under a quarter of main's, by du -sk) starts from main's (read-only
-  # here); main's is never mounted writable by another class.
-  seed=
-  if [ "$class" != main ]; then
-    seed="for k in gobuild golangci gomod; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+  # v9 (#3356): a pr or mq volume set is per job uid,
+  # <prefix>cache-<class>-u<uid>-<kind>, so a change of IN_IMAGE_UID starts a
+  # new empty set instead of reusing one the previous uid owns (which the
+  # new uid could not write, nor traverse into its mode-700 entries). The
+  # old set is never chowned or emptied under a job that may still use it;
+  # scripts/trim-ci-caches.sh removes it once unused. CLAIM_SH still refuses
+  # a set whose top directory another uid owns.
+  if [ "$class" != main ]; then vols="$vols-u$uid"; fi
+  vargs=(-v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod")
+  if [ "$class" = main ]; then
+    docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+      --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
+  else
+    # v9: nothing is seeded from main's (one slower first job is cheaper
+    # than a shared copy that can break many): CLAIM_SH, above.
+    docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+      --security-opt no-new-privileges:true --user 0:0 "${vargs[@]}" \
+      "$image" sh -c "$CLAIM_SH" claim "$uid" /c "$vols" "$class" >/dev/null
   fi
-  margs=()
-  if [ -n "$seed" ]; then
-    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
-  fi
-  docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
-    --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
-    "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci

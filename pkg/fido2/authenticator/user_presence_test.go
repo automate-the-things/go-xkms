@@ -615,7 +615,9 @@ func TestInteractiveHandler_ReadPIN_TrimsAndSealsPIN(t *testing.T) {
 			writer := &bytes.Buffer{}
 			handler := NewInteractiveHandlerWithIO(reader, writer, -1)
 
+			handler.mu.Lock() // readPIN reads through the shared line reader
 			buf, err := handler.readPIN(context.Background())
+			handler.mu.Unlock()
 			if err != nil {
 				t.Fatalf("readPIN: %v", err)
 			}

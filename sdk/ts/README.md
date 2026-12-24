@@ -8,6 +8,14 @@ console** client (xterm.js + the go-xkms console WebSocket protocol), reusable
 by any web UI: xkey (Svelte), the xkms web UI, and go-trusted-platform's device
 view (React).
 
+**TypeScript version.** A consumer that loads the package by `require`
+(CommonJS) needs **TypeScript 5.3 or later** to type-check against it: each
+class in the CommonJS declarations (`.d.cts`) is an alias of the class in the
+ES module declarations, named through an `import()` type with
+`resolution-mode`, which TypeScript accepts from 5.3. This is a breaking
+change for CommonJS consumers on an older TypeScript. ES module consumers
+(`import`) are unaffected.
+
 ## REST client
 
 ```ts
@@ -140,7 +148,11 @@ encoding and are tested independently of the DOM.
 
 ```bash
 npm install
-npm run build      # tsup → dist (ESM + CJS + d.ts)
+npm run build      # tsup → dist (ESM + CJS), tsc → .d.ts, then the .d.cts twins
 npm test           # vitest (REST clients, webauthn bridge, console protocol)
 npm run typecheck  # tsc --noEmit
 ```
+
+`dist/` is committed and carries no source maps. `npm test` builds `src` into
+a scratch directory and fails unless the committed `dist/` is byte for byte
+that build, so after changing `src` run `npm run build` and commit `dist/`.

@@ -16,7 +16,6 @@ package truststore
 import (
 	"context"
 	"encoding/pem"
-	"errors"
 	"testing"
 	"time"
 
@@ -96,61 +95,13 @@ func TestDAOStore_ConfigSeed_LegacyRecordIsSeeded(t *testing.T) {
 	require.NoError(t, legacyDAO.Save(ctx, legacy))
 
 	err = runBounded(t, 10*time.Second, func() error {
-		return seedErr(store.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
+		return store.SeedConfig(ctx, []ConfigRoot{{Cert: cert, Purpose: PurposeIDevIDIssuer}})
 	})
-	require.ErrorIs(t, err, ErrCertificateExists)
+	require.NoError(t, err)
 
 	stored, err := store.dao.Get(ctx, store.computeID(fp))
 	require.NoError(t, err)
 	require.True(t, stored.ConfigSeeded, "the legacy root is recorded as a config root")
 	require.False(t, stored.Removed)
 	require.Equal(t, string(PurposeIDevIDIssuer), stored.Purpose)
-}
-
-// neverSwapDAO reports every swap as lost and every re-read as the same
-// unseeded record: a swap that can never succeed.
-type neverSwapDAO struct {
-	qrdbsdk.GenericDAO[*TrustCertEntity]
-	record *TrustCertEntity
-	swaps  int
-}
-
-func (n *neverSwapDAO) CompareAndSwap(_ context.Context, _, _ *TrustCertEntity) (bool, error) {
-	n.swaps++
-	return false, nil
-}
-
-func (n *neverSwapDAO) Get(_ context.Context, _ uint64) (*TrustCertEntity, error) {
-	e := *n.record
-	return &e, nil
-}
-
-// TestDAOStore_MarkConfigSeeded_NeverSwapsReturnsError: a swap that never
-// succeeds ends with an error after a bounded number of attempts.
-func TestDAOStore_MarkConfigSeeded_NeverSwapsReturnsError(t *testing.T) {
-	store := newTestDAOTrustStore(t)
-	record := &TrustCertEntity{ID: 7, Fingerprint: "ab", Purpose: string(PurposeIDevIDIssuer)}
-	never := &neverSwapDAO{GenericDAO: store.dao, record: record}
-	store.dao = never
-
-	err := runBounded(t, 10*time.Second, func() error {
-		return store.markConfigSeeded(context.Background(), record)
-	})
-	require.ErrorIs(t, err, ErrConfigSeedConflict)
-	require.Equal(t, maxConfigSeedAttempts, never.swaps)
-}
-
-// TestDAOStore_MarkConfigSeeded_HonoursContext: a cancelled context stops
-// the retry loop with the context's error.
-func TestDAOStore_MarkConfigSeeded_HonoursContext(t *testing.T) {
-	store := newTestDAOTrustStore(t)
-	record := &TrustCertEntity{ID: 7, Fingerprint: "ab", Purpose: string(PurposeIDevIDIssuer)}
-	store.dao = &neverSwapDAO{GenericDAO: store.dao, record: record}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := runBounded(t, 10*time.Second, func() error {
-		return store.markConfigSeeded(ctx, record)
-	})
-	require.True(t, errors.Is(err, context.Canceled), "got %v", err)
 }

@@ -24,6 +24,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // A tenant ID the core create path refuses (not a SPIFFE trust-domain name,
@@ -33,7 +35,7 @@ func TestHandleTenantError_RefusedTenantIDIsBadRequest(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			svc := &xkms.XKMSService{}
 			svc.SetSPIFFETrustDomain("cluster.example")
-			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
+			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: id, Name: "Tenant"}, nil)
 			require.Error(t, err)
 
 			w := httptest.NewRecorder()

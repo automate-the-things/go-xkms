@@ -30,13 +30,13 @@ func TestRevocationPersistence_SurvivesReload(t *testing.T) {
 	backend := storage.NewMemory()
 	serial := big.NewInt(424242)
 
-	ca1 := &CA{revocationStore: backend, revocations: make(map[string]*RevocationInfo)}
+	ca1 := &CA{unloggedIssuance: true, revocationStore: backend, revocations: make(map[string]*RevocationInfo)}
 	if err := ca1.recordRevocation(context.Background(), serial, 1, false); err != nil {
 		t.Fatalf("recordRevocation: %v", err)
 	}
 
 	// A fresh CA over the same backend models a restart.
-	ca2 := &CA{revocationStore: backend, revocations: make(map[string]*RevocationInfo)}
+	ca2 := &CA{unloggedIssuance: true, revocationStore: backend, revocations: make(map[string]*RevocationInfo)}
 	if err := ca2.loadPersistedRevocations(context.Background()); err != nil {
 		t.Fatalf("loadPersistedRevocations: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestRevocationPersistence_SurvivesReload(t *testing.T) {
 // TestRevocationPersistence_AlreadyRevoked verifies the duplicate-revocation
 // guard holds with a backing store.
 func TestRevocationPersistence_AlreadyRevoked(t *testing.T) {
-	ca := &CA{revocationStore: storage.NewMemory(), revocations: make(map[string]*RevocationInfo)}
+	ca := &CA{unloggedIssuance: true, revocationStore: storage.NewMemory(), revocations: make(map[string]*RevocationInfo)}
 	if err := ca.recordRevocation(context.Background(), big.NewInt(1), 0, false); err != nil {
 		t.Fatalf("first recordRevocation: %v", err)
 	}

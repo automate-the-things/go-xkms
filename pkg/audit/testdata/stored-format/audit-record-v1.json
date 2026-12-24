@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-16T12:00:00Z","actor":"alice","tenant_id":"acme","role":"operator","resource":"keys","action":"sign","outcome":"allow","attributes":{"remote_addr":"10.0.0.7","resource_id":"key-1","role":"operator","transport":"grpc"},"client_ip":"10.0.0.7"}

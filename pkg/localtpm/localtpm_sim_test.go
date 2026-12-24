@@ -182,6 +182,8 @@ func TestHost_ServesThePolicyAPI(t *testing.T) {
 	assert.False(t, verified.Match)
 	_, err = host.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot"})
 	require.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
+	_, err = host.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot", Branch: "branch-1"})
+	require.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate, "a pcr branch needs signed reference values")
 	_, err = host.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot", Branch: "branch-1", ReferenceValues: []byte{0xd2, 0x84, 0x43, 0xa1, 0x01, 0x26}})
 	require.ErrorIs(t, err, tpmpolicy.ErrNoReferenceSigner)
 	verified, err = host.TPMPolicyVerify(ctx, boot)

@@ -17,7 +17,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -104,6 +106,48 @@ func TestPossessionTemplateAcceptsBothClaimsSetVersions(t *testing.T) {
 			assert.Nil(t, request)
 		})
 	}
+}
+
+// Version-2 possession vector (issue #2569): the version-1 vector's key,
+// nonce, ueid and measurements, with eat_profile (265) naming
+// dice.ProfileAliasClaimsSetV2 and submods (266) naming the security-event
+// Detached Submodule Digest of an empty record under SHA-256. The UCCS
+// extension carries { 10, 256, 265, 266, 273 } in deterministic order.
+const (
+	vectorCRIV2       = "308201d202010030003059301306072a8648ce3d020106082a8648ce3d03010703420004798953e7e8134fdf3c139f63d3fbccc252a28b6ca5059e618374a81231240f3fc83267aec725e18b66176c3685d1257201a67033819585a22a296350159ae70ba082016e3082016a06092a864886f70d01090e3182015b3082015730400603551d110101ff04363034a03206082b06010505070803a02630240c22303161316232633364346535663630373138323933613462356336643765386639303082011106066781050504060101ff048201023081ff0481fca50a5820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f1901005101a1b2c3d4e5f60718293a4b5c6d7e8f90190109783568747470733a2f2f6769746875622e636f6d2f6a6572656d796861686e2f747275737465642d6669726d776172652f756363732f3219010aa1626136822f5820fecdc391e0f949cbd6ac73a0cbe90a1c211c10f0489786310061821b6df59b2f19011181821901025854a50050bcc710071a6653c1967ef0d3d5ede421016374667702a2181f6374667718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
+	vectorCRIV2SHA256 = "bbfda633ddaa23ab8b9f00b27c635c6e7d04851826fa24657ade9ee6753b002f"
+)
+
+// TestPossessionVectorV2 pins the CertificationRequestInfo the template
+// builds for the version-2 claims set, as TestPossessionVector pins it for
+// version 1, and shows the server reads a CSR signed over it back to the
+// same claims, device and evidence.
+func TestPossessionVectorV2(t *testing.T) {
+	claims := vectorClaimsV2(t, v2SecurityEventDigest(t))
+	cri, err := BuildPossessionCRI(vectorPublicKey(t), claims, mustHex(t, vectorNonce))
+	require.NoError(t, err)
+	assert.Equal(t, vectorCRIV2, hex.EncodeToString(cri))
+	digest := sha256.Sum256(cri)
+	assert.Equal(t, vectorCRIV2SHA256, hex.EncodeToString(digest[:]))
+
+	t.Run("the server reads a CSR signed over the vector back", func(t *testing.T) {
+		key := signingKey(t)
+		signed, err := BuildPossessionCRI(&key.PublicKey, claims, mustHex(t, vectorNonce))
+		require.NoError(t, err)
+		der, err := SignPossessionCSR(key, claims, mustHex(t, vectorNonce))
+		require.NoError(t, err)
+		csr, err := x509.ParseCertificateRequest(der)
+		require.NoError(t, err)
+		assert.Equal(t, signed, csr.RawTBSCertificateRequest)
+		request, err := ParsePossessionCSR(csr)
+		require.NoError(t, err)
+		assert.Equal(t, mustHex(t, vectorDeviceID), request.DeviceID)
+		assert.Equal(t, mustHex(t, vectorApplicationEvidence), request.ApplicationEvidence)
+		assert.Equal(t, mustHex(t, vectorNonce), request.Claims.Nonce)
+		assert.Equal(t, claims.Other, request.Claims.Other)
+		assert.True(t, dice.IsClaimsSetV2(request.Claims))
+		assert.Equal(t, entities.ACMEIdentifier{Type: "permanent-identifier", Value: vectorDeviceID}, request.Identifier())
+	})
 }
 
 func TestPossessionTemplateRefusesABadClaimsSetV2(t *testing.T) {

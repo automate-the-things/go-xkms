@@ -174,19 +174,6 @@ func buildSoftwareTCGCSR(t *testing.T, model, serial string) *softwareTCGCSR {
 func buildSoftwareTCGCSRWithEK(t *testing.T, model, serial string, withEKCert bool) *softwareTCGCSR {
 	t.Helper()
 
-	iakKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate iak key: %v", err)
-	}
-	idevidKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate idevid key: %v", err)
-	}
-
-	attestPub := eccPublicArea(t, &iakKey.PublicKey, true)
-	signingPub := eccPublicArea(t, &idevidKey.PublicKey, false)
-	certifyInfo, certifySig := certifySubjectWithIAK(t, iakKey, signingPub)
-
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate ek key: %v", err)
@@ -218,6 +205,27 @@ func buildSoftwareTCGCSRWithEK(t *testing.T, model, serial string, withEKCert bo
 	if !withEKCert {
 		ekDER = nil
 	}
+	return buildSoftwareTCGCSRWithEKCert(t, model, serial, ekDER)
+}
+
+// buildSoftwareTCGCSRWithEKCert is buildSoftwareTCGCSR carrying the given
+// endorsement key certificate (DER), so a test can enroll a TPM whose EK
+// certificate a particular issuer signed; a nil ekDER carries none.
+func buildSoftwareTCGCSRWithEKCert(t *testing.T, model, serial string, ekDER []byte) *softwareTCGCSR {
+	t.Helper()
+
+	iakKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate iak key: %v", err)
+	}
+	idevidKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate idevid key: %v", err)
+	}
+
+	attestPub := eccPublicArea(t, &iakKey.PublicKey, true)
+	signingPub := eccPublicArea(t, &idevidKey.PublicKey, false)
+	certifyInfo, certifySig := certifySubjectWithIAK(t, iakKey, signingPub)
 
 	content := &tpm2.TCG_IDEVID_CONTENT{
 		ProdModel:         []byte(model),

@@ -1,6 +1,6 @@
 # Key Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -106,5 +106,6 @@ for the software backend it is held under the barrier
 - **It does not own the barrier, the seal registry, Shamir custody, the
   ceremony, or the identity/RBAC model.** Those are go-qrdb's; go-xkms
   implements their seams.
-- **Key versioning is not implemented.** The RPCs are declared and unserved —
-  see `api.md`.
+- **It does not rename a key on rotation.** Rotation adds a numbered version
+  under the same key ID; the version RPCs are served on every transport — see
+  `api.md`, "Key versioning".

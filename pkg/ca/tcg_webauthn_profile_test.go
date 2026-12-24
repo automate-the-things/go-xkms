@@ -120,13 +120,13 @@ func decodeBasicConstraintsLikeGoWebAuthn(t *testing.T, cert *x509.Certificate) 
 func TestIssueEKCertificate_EKUInStandardExtension(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	issuerCert := createSelfSignedCACert(t, signerKey)
+	issuerCert := createSelfSignedEndorsementCACert(t, signerKey)
 	ekKey := generateTestECDSAKey(t)
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test EK WebAuthn Profile"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestIssueAKCertificate_WebAuthnProfile(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test AK WebAuthn Profile"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestIssueAKCertificate_EKUDecodesLikeGoWebAuthn(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test AK go-webauthn Decode"
 
-	cert, err := ca.IssueAKCertificate(context.Background(), request, akKey.Public())
+	cert, err := ca.issueAKCertificate(context.Background(), request, akKey.Public())
 	if err != nil {
 		t.Fatalf("IssueAKCertificate() returned unexpected error: %v", err)
 	}

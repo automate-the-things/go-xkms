@@ -81,6 +81,33 @@ func TestModuleRESTServer_LazilyBuildsAndCaches(t *testing.T) {
 	assert.Same(t, first, second)
 }
 
+// TestModuleRESTServer_FailedBuildIsRetried (#3426): a failed build of the
+// module REST binding is not spent once: the next request builds it again,
+// so a transient failure does not leave the module surface answering 503 for
+// the life of the daemon.
+func TestModuleRESTServer_FailedBuildIsRetried(t *testing.T) {
+	s := moduleServerTestFixture(t)
+	require.Nil(t, s.restServer)
+	s.config.Server.TrustedProxies = []string{"lb.example.com"}
+	require.Nil(t, s.ModuleRESTServer(), "the failed build yields no server")
+	s.config.Server.TrustedProxies = nil
+	assert.NotNil(t, s.ModuleRESTServer(), "the next request builds the binding")
+}
+
+// TestModuleRESTServer_BindsWithoutServerCertificate (#3426): the module
+// binding never listens, so it binds while no TLS server certificate is
+// available (an offline-root CA before its import).
+func TestModuleRESTServer_BindsWithoutServerCertificate(t *testing.T) {
+	s := moduleServerTestFixture(t)
+	require.Nil(t, s.restServer)
+	s.config.TLS.Enabled = true
+	s.config.TLS.CertFile, s.config.TLS.KeyFile = "", ""
+	s.config.TLS.ServerCN = ""
+	_, err := s.buildTLSConfig()
+	require.Error(t, err, "no server certificate is available")
+	assert.NotNil(t, s.ModuleRESTServer())
+}
+
 // TestModuleMCPServer_ComposingReturnsNil mirrors
 // TestModuleRESTServer_ComposingReturnsNil for the MCP module surface.
 func TestModuleMCPServer_ComposingReturnsNil(t *testing.T) {

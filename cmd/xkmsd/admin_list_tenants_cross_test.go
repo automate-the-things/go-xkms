@@ -17,8 +17,6 @@ import (
 	"context"
 	"testing"
 
-	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -29,7 +27,6 @@ import (
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
 // permTenantsList is the ordinary tenant-list grant, the permission
@@ -39,8 +36,9 @@ const permTenantsList qrdbsdk.Permission = "tenants:list"
 // TestAdminPlane_ListTenantsNeedsCrossGrantOnUnifiedListeners verifies the
 // AdminService xkmsd publishes for the unified listener refuses to list every
 // tenant to a system-tenant caller whose role holds tenants:list and nothing
-// else, on gRPC and on the MCP tool AdminModule serves, while the first-boot
-// administrator, who holds tenants:list:cross, still lists every tenant.
+// else, while the first-boot administrator, who holds tenants:list:cross,
+// still lists every tenant. The MCP tool go-qrdb derives from the RPC
+// (trustedca_admin_v1_AdminService_ListTenants) calls this same service.
 //
 // The unified server's qrdb chain authorizes each admin RPC and MCP tool by
 // its static descriptor permission, which for ListTenants is tenants:list:
@@ -82,27 +80,6 @@ func TestAdminPlane_ListTenantsNeedsCrossGrantOnUnifiedListeners(t *testing.T) {
 			"the administrator's list lacks the system tenant: %v", resp.GetTenants())
 	})
 
-	t.Run("MCP", func(t *testing.T) {
-		m, err := newAdminModule()
-		require.NoError(t, err)
-		srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
-		m.RegisterMCP(srv)
-		name := mcptool.ToolName("admin.listTenants")
-		tool := srv.GetTool(name)
-		require.NotNil(t, tool, "the ListTenants tool is not registered")
-		require.Equal(t, permTenantsList, m.MCPToolPermissions()[name],
-			"the unified MCP middleware authorizes the tool on tenants:list")
-
-		res, err := tool.Handler(listerCtx, mcpgo.CallToolRequest{})
-		require.NoError(t, err)
-		require.NotNil(t, res)
-		assert.True(t, res.IsError, "a system-tenant role with tenants:list only listed every tenant over MCP: %+v", res.Content)
-
-		res, err = tool.Handler(adminCtx, mcpgo.CallToolRequest{})
-		require.NoError(t, err)
-		require.NotNil(t, res)
-		assert.False(t, res.IsError, "the administrator's ListTenants tool call failed: %+v", res.Content)
-	})
 }
 
 // containsTenant reports whether resp lists the tenant id.

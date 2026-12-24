@@ -45,8 +45,10 @@ func (f *fakePlatformKeyStorer) ChangeAuth(string, string) error             { r
 func (f *fakePlatformKeyStorer) GetLockoutInfo() (int, int, int, int, error) { return 0, 0, 0, 0, nil }
 func (f *fakePlatformKeyStorer) DictionaryAttackLockoutReset([]byte) error   { return nil }
 func (f *fakePlatformKeyStorer) IsProvisioned() bool                         { return f.provisioned }
+func (f *fakePlatformKeyStorer) Provisioned() (bool, error)                  { return f.provisioned, nil }
 func (f *fakePlatformKeyStorer) IsAuthReady() bool                           { return f.authReady }
 func (f *fakePlatformKeyStorer) SetAuthReady(ready bool)                     { f.authReady = ready }
+func (f *fakePlatformKeyStorer) CredentialGeneration() uint64                { return 0 }
 
 var _ pkgtpm2.PlatformKeyStorer = (*fakePlatformKeyStorer)(nil)
 

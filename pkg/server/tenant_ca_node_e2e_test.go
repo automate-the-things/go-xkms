@@ -19,6 +19,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // tenantLoginCADER returns the login CA certificate the server's factory
@@ -95,7 +97,7 @@ func TestServer_TenantLoginCANodeE2E_OnboardLoginRestart(t *testing.T) {
 
 	ctx := context.Background()
 	const tenantID = "e2e-tenant"
-	_, err = s.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{ID: tenantID, Name: "E2E Tenant"})
+	_, err = s.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: tenantID, Name: "E2E Tenant"})
 	require.NoError(t, err)
 	caDER := tenantLoginCADER(t, s, tenantID)
 

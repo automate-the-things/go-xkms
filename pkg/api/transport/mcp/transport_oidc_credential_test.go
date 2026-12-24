@@ -58,7 +58,7 @@ func TestOIDCCredential_CallsTheTool(t *testing.T) {
 // is the method's error.
 func TestOIDCCredential_ToolErrorReachesTheCaller(t *testing.T) {
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if strings.HasPrefix(req.Method, "oidc.credential.") {
+		if strings.HasPrefix(req.Method, "OIDCCredential") {
 			return jsonrpcResponse{ErrorText: "oidc credential: not found"}
 		}
 		return jsonrpcResponse{Result: json.RawMessage(`{"status":"ok","version":"1.0.0"}`)}

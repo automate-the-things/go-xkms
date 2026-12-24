@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -337,6 +338,7 @@ func twoBackendServer(t *testing.T, keyID string) (*Server, *rsa.PublicKey, *rsa
 	namedKS, namedPub := build(types.StoreTPM2)
 
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": defaultKS, "tpm2": namedKS},
 		DefaultBackend: "software",
 	}))

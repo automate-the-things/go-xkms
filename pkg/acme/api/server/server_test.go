@@ -174,6 +174,10 @@ type mockTenantService struct {
 	updateUserErr        error
 	deleteUserErr        error
 	listUsersErr         error
+
+	// gotStatusTenantID and gotStatus record the last UpdateTenantStatus call.
+	gotStatusTenantID string
+	gotStatus         string
 }
 
 func (m *mockTenantService) CreateTenant(ctx context.Context, req admin.CreateTenantRequest) (*admin.TenantInfo, error) {
@@ -198,6 +202,8 @@ func (m *mockTenantService) UpdateTenant(ctx context.Context, tenantID string, r
 }
 
 func (m *mockTenantService) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
+	m.gotStatusTenantID = tenantID
+	m.gotStatus = status
 	return m.updateStatusErr
 }
 
@@ -744,6 +750,7 @@ func TestHandleMCP_TenantOperations_NoTenantService(t *testing.T) {
 		"admin.createTenant",
 		"admin.getTenant",
 		"admin.updateTenant",
+		"admin.updateTenantStatus",
 		"admin.deleteTenant",
 		"admin.listTenants",
 		"admin.createEAB",
@@ -2408,9 +2415,9 @@ func TestGRPC_ListTenants_Error(t *testing.T) {
 
 // TestGRPC_ListTenants_StatusUnsupported proves the gRPC list path answers
 // the tenant-status refusal as InvalidArgument, not Internal.
-func TestGRPC_ListTenants_StatusUnsupported(t *testing.T) {
+func TestGRPC_ListTenants_StatusInvalid(t *testing.T) {
 	mockTenant := &mockTenantService{
-		listTenantsErr: admin.TenantStatusUnsupported(),
+		listTenantsErr: &admin.InvalidTenantStatusError{Value: "deleted"},
 	}
 	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
 	grpcServer := server.(*adminServiceServer)
@@ -2423,6 +2430,121 @@ func TestGRPC_ListTenants_StatusUnsupported(t *testing.T) {
 	}
 	if st.Code() != codes.InvalidArgument {
 		t.Fatalf("code = %s, want InvalidArgument", st.Code())
+	}
+}
+
+// TestGRPC_UpdateTenantStatus_Sent proves the gRPC UpdateTenantStatus RPC
+// hands the tenant and status to the tenant service (go-xkms#2624).
+func TestGRPC_UpdateTenantStatus_Sent(t *testing.T) {
+	mockTenant := &mockTenantService{}
+	server := NewAdminServiceServer(&mockAdminService{}, mockTenant, newTestLogger())
+	grpcServer := server.(*adminServiceServer)
+
+	_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
+		TenantId: "tenant-1",
+		Status:   "suspended",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-1", mockTenant.gotStatusTenantID)
+	assert.Equal(t, "suspended", mockTenant.gotStatus)
+}
+
+// TestGRPC_UpdateTenantStatus_Refusals proves each tenant status refusal
+// leaves the gRPC surface with its own code and the service's text, which
+// the client adapters read back into the typed error (go-xkms#2624).
+func TestGRPC_UpdateTenantStatus_Refusals(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		code codes.Code
+	}{
+		{"invalid status", &admin.InvalidTenantStatusError{Value: "deleted"}, codes.InvalidArgument},
+		{"refused transition", &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}, codes.Aborted},
+		{"tenant-scoped caller", &admin.PlatformScopeError{}, codes.PermissionDenied},
+		{"missing tenant", admin.ErrTenantNotFound, codes.NotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := NewAdminServiceServer(&mockAdminService{}, &mockTenantService{updateStatusErr: tt.err}, newTestLogger())
+			grpcServer := server.(*adminServiceServer)
+
+			_, err := grpcServer.UpdateTenantStatus(listTenantsIdentity("tenant-1"), &adminv1.UpdateTenantStatusRequest{
+				TenantId: "tenant-1",
+				Status:   "suspended",
+			})
+			st, ok := status.FromError(err)
+			require.True(t, ok, "not a gRPC status: %v", err)
+			assert.Equal(t, tt.code, st.Code())
+			if tt.code != codes.NotFound {
+				assert.Equal(t, tt.err.Error(), st.Message())
+			}
+		})
+	}
+}
+
+// TestGRPC_UpdateTenantStatus_NoTenantService proves the RPC answers
+// Unimplemented when the server runs without a tenant service.
+func TestGRPC_UpdateTenantStatus_NoTenantService(t *testing.T) {
+	server := NewAdminServiceServer(&mockAdminService{}, nil, newTestLogger())
+	grpcServer := server.(*adminServiceServer)
+
+	_, err := grpcServer.UpdateTenantStatus(context.Background(), &adminv1.UpdateTenantStatusRequest{TenantId: "tenant-1", Status: "active"})
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+}
+
+// mcpTenantStatusCall posts admin.updateTenantStatus to the MCP handler.
+func mcpTenantStatusCall(t *testing.T, server *MultiProtocolServer) MCPResponse {
+	t.Helper()
+	params, err := json.Marshal(map[string]string{"tenantId": "tenant-1", "status": "suspended"})
+	require.NoError(t, err)
+	body, err := json.Marshal(MCPRequest{JSONRPC: "2.0", Method: "admin.updateTenantStatus", Params: params, ID: 1})
+	require.NoError(t, err)
+
+	req := mcpAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBuffer(body)))
+	rec := httptest.NewRecorder()
+	server.handleMCP(rec, req)
+
+	var resp MCPResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+	return resp
+}
+
+// TestMCP_UpdateTenantStatus_Sent proves admin.updateTenantStatus hands the
+// tenant and status to the tenant service (go-xkms#2624).
+func TestMCP_UpdateTenantStatus_Sent(t *testing.T) {
+	mockTenant := &mockTenantService{}
+	server := newTestServer(&mockAdminService{}, mockTenant)
+
+	resp := mcpTenantStatusCall(t, server)
+	assert.Nil(t, resp.Error)
+	assert.Equal(t, "tenant-1", mockTenant.gotStatusTenantID)
+	assert.Equal(t, "suspended", mockTenant.gotStatus)
+}
+
+// TestMCP_UpdateTenantStatus_Refusals proves each tenant status refusal
+// leaves the MCP surface with its own code and the service's text as data,
+// instead of a withheld internal error (go-xkms#2624).
+func TestMCP_UpdateTenantStatus_Refusals(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		code    int
+		message string
+	}{
+		{"invalid status", &admin.InvalidTenantStatusError{Value: "deleted"}, -32602, "Invalid params"},
+		{"tenant-scoped caller", &admin.PlatformScopeError{}, -32003, "Forbidden"},
+		{"refused transition", &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}, -32004, "Conflict"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newTestServer(&mockAdminService{}, &mockTenantService{updateStatusErr: tt.err})
+
+			resp := mcpTenantStatusCall(t, server)
+			require.NotNil(t, resp.Error)
+			assert.Equal(t, tt.code, resp.Error.Code)
+			assert.Equal(t, tt.message, resp.Error.Message)
+			assert.Equal(t, tt.err.Error(), resp.Error.Data)
+		})
 	}
 }
 

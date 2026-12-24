@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -191,6 +192,9 @@ func TestRepositorySigner_NamesTheStoreOfItsBackend(t *testing.T) {
 	held, ok := signer.(interface{ KeyStore() types.StoreType })
 	require.True(t, ok, "the repository signer names its key store")
 	assert.Equal(t, types.StoreSoftware, held.KeyStore(), "the software backend holds the key")
+	proven, ok := signer.(interface{ KMSKey() kmsprovenance.Key })
+	require.True(t, ok, "the repository signer carries its backend's proof of the key store")
+	assert.Equal(t, types.StoreSoftware, proven.KMSKey().Store(), "the proof names the software store")
 
 	original, err := svc.lookupBackend("software")
 	require.NoError(t, err)

@@ -250,6 +250,27 @@ func TestVerifySNP_RefusesAnotherNonce(t *testing.T) {
 	}
 }
 
+// TestVerifySNP_AcceptsTheReportVersionsItReads holds the SEV-SNP report
+// versions the stored-format inventory lists: 2 (no CPUID fields, reserved
+// bytes zero) and 3. Versions 1 and 4 are refused by
+// TestVerifySNP_RefusesMalformedReports.
+func TestVerifySNP_AcceptsTheReportVersionsItReads(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	for _, version := range []uint32{2, 3} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			r := f.unsignedReport(testNonce, signingKeyVCEK)
+			binary.LittleEndian.PutUint32(r[offVersion:], version)
+			if version == 2 {
+				r[offCPUIDFamily] = 0
+			}
+			if _, err := v.Verify(context.Background(), snpEvidence(f.sign(t, r)), f.chain(), testNonce); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+		})
+	}
+}
+
 func TestVerifySNP_RefusesMalformedReports(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))

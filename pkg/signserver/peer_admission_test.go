@@ -28,6 +28,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -76,6 +77,7 @@ func TestSignServerAdmitsPeersThroughPeerAdmission(t *testing.T) {
 				DefaultBackend: "software",
 				StateDAOs:      testutil.NewMemoryDAOFactory(),
 				Slots:          []Slot{{Token: testToken, Keys: []string{testLabel}}},
+				KeyUseAudit:    audittest.Discard{},
 			})
 			require.NoError(t, err)
 			key, err := srv.CreateKey(ctx, KeyRequest{

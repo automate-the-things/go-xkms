@@ -1,6 +1,6 @@
 # Multi-Tenancy — User Guide
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Choose the isolation mode with the customer's requirement in front of you
 
@@ -18,7 +18,8 @@ problem rather than a technical one. Everything in `prefix` mode lives under one
 root key.
 
 ```
-xkmsctl tenant create --id acme --name "Acme Corp" --isolation barrier
+xkmsctl tenant create --id acme --name "Acme Corp" --isolation barrier \
+    --admin-username alice --admin-cert alice.pem
 xkmsctl tenant list -o json
 xkmsctl tenant show --id acme -o json
 ```
@@ -29,20 +30,13 @@ below.
 ## Per-tenant barriers
 
 With `barrier` isolation, each tenant has their own root key, initialized and
-unsealed independently:
-
-```
-xkmsctl tenant barrier-init --id acme --strategy shamir --threshold 2 --shares 3
-xkmsctl tenant barrier-status --id acme -o json
-xkmsctl tenant barrier-unseal --id acme --share "$SHARE"
-```
-
-Strategies are the same set as the system barrier.
+unsealed independently. `xkmsctl` has no tenant barrier verbs: the barrier is
+initialized, unsealed and rekeyed through go-qrdb's own barrier verbs.
 
 **The operational consequence:** a tenant's data is unavailable while *their*
 barrier is sealed, regardless of the system barrier. When one customer reports
-an outage and everyone else is fine, `tenant barrier-status --id <them>` is the
-first command to run.
+an outage and everyone else is fine, that tenant's barrier status is the first
+thing to check.
 
 `--barrier-auto-unseal` trades some of that isolation back for availability, and
 needs the `--allow-system-managed` entitlement — which is why it is a grant
@@ -98,7 +92,7 @@ way (an SSH key in `user` scope, say) is owned by `uid:<your uid>`.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| one tenant is down, others are fine | that tenant's barrier is sealed | `tenant barrier-status --id <them>` |
+| one tenant is down, others are fine | that tenant's barrier is sealed | check that tenant's barrier status with go-qrdb's barrier verbs |
 | isolation mode refused at create | the tenant is not entitled to it | `tenant update-entitlements` first |
 | operations rejected as over quota | the tenant hit a limit | `tenant update-quotas`; remember `0` = default |
 | a tenant "does not exist" that you created | you may be in a different scope | cross-tenant access reports not-found |

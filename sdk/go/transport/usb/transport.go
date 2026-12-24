@@ -41,6 +41,12 @@ var (
 	ErrDirtyState = pkgusb.ErrDirtyState
 )
 
+// VaultError is a phone's password-vault refusal as the transport returns
+// it: match it with errors.As to read the phone's code and message. It also
+// matches, with errors.Is, ErrRequestFailed, the pkg/pairingproto sentinel of
+// its code and the vault's typed error.
+type VaultError = pkgusb.VaultError
+
 // Transport is an alias for the canonical USB transport implementation.
 type Transport = pkgusb.Transport
 

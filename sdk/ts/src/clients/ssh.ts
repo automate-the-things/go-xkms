@@ -95,11 +95,17 @@ export class SshClient {
 
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope: string, owner: string, name: string, req: SSHSignRequest): Promise<SSHSignResponse> {
+    // Read each field by name before the call: object spread copies own
+    // fields only and would drop an algorithm a class exposes as a getter,
+    // and the response is judged against the algorithm that was sent, not
+    // whatever the caller's object holds by the time the response arrives.
+    const { digest, algorithm } = req;
+    const sent: SSHSignRequest = algorithm === undefined ? { digest } : { digest, algorithm };
     const res = await this.http.request<SSHSignResponse>('POST', keyReadPath(scope, owner, name, '/sign'), {
-      body: req,
+      body: sent,
     });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    if (algorithm && res.format !== algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(algorithm, res.format);
     }
     return res;
   }

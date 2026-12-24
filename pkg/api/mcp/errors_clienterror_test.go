@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/correlation"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -51,6 +52,7 @@ func newScrubMCPServer(t *testing.T, listErr error) (*Server, *bytes.Buffer) {
 	ks := xkmsmocks.NewMockKeyStore()
 	ks.ListKeysFunc = func() ([]*types.KeyAttributes, error) { return nil, listErr }
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mock": ks},
 		DefaultBackend: "mock",
 	}))

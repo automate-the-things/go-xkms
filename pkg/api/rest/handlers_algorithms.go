@@ -19,10 +19,16 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// AlgorithmsHandler handles GET /api/v1/algorithms requests.
+// AlgorithmsHandler handles GET /api/v1/algorithms requests. The route is
+// public; a request that authenticates (optionalIdentity) also gets its
+// tenant's allowed set (crypto-agility contract §1).
 // It returns all supported algorithms based on compiled backends.
 // This is a public discovery endpoint and does not require authentication.
 func (h *HandlerContext) AlgorithmsHandler(w http.ResponseWriter, r *http.Request) {
-	resp := xkms.DiscoverAlgorithms()
-	writeJSON(w, resp, http.StatusOK)
+	if h.xkmsService == nil {
+		writeJSON(w, xkms.DiscoverAlgorithms(), http.StatusOK)
+		return
+	}
+	resp, err := h.xkmsService.Algorithms(r.Context())
+	respondClassified(w, resp, err, http.StatusOK, cryptoPolicyClassOf)
 }

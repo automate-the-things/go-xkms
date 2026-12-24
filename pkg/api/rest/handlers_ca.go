@@ -103,6 +103,19 @@ var caErrorStatusMap = map[error]int{
 	ca.ErrTCGActivationSecretRequired: http.StatusBadRequest,
 	ca.ErrTCGEnrollmentLimit:          http.StatusServiceUnavailable,
 	ca.ErrTCGActivationRequired:       http.StatusForbidden,
+	// An AK certificate needs TPM residency proof (go-xkms#2859).
+	ca.ErrTCGAKResidencyRequired: http.StatusForbidden,
+	// A CA under an offline root (SPEC row ca-continuity): a certificate it
+	// does not wait for is the caller's error; a CA whose root key is on
+	// the node has nothing to import.
+	ca.ErrIssuedCARefused: http.StatusBadRequest,
+	ca.ErrNotOfflineRoot:  http.StatusConflict,
+	xkms.ErrNotSupported:  http.StatusNotImplemented,
+	// Generic issuance refuses the AK profiles: AK certificates are issued
+	// only through device enrollment (owner ruling 2026, #3013, #3140).
+	ca.ErrAKProfileRefused: http.StatusForbidden,
+	// Generic issuance refuses the publisher profile (publisher-identity).
+	ca.ErrPublisherProfileRefused: http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.
@@ -236,6 +249,12 @@ func (h *CAHandlers) HandleRevokeCertificate(w http.ResponseWriter, r *http.Requ
 		writeError(w, ErrMissingSerialNumber, http.StatusBadRequest)
 		return
 	}
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: the
+	// CA refuses such a reason, and it is the caller's error, not a 500.
+	if !ca.IsValidRevocationReason(req.Reason) {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
 
 	resp, err := h.ca.RevokeCertificate(r.Context(), &req)
 	if err != nil {
@@ -275,6 +294,59 @@ func (h *CAHandlers) HandleGenerateCRL(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("ca: CRL generated")
 
+	writeJSON(w, resp, http.StatusOK)
+}
+
+// caOfflineRootServicer is the part of the CA servicer that serves a CA
+// under an offline root (SPEC row ca-continuity). XKMSService has it; a
+// servicer without it answers 501.
+type caOfflineRootServicer interface {
+	OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error)
+	ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error)
+}
+
+// HandleOfflineSigningRequests returns the signing requests of the children
+// of an offline root still waiting for their certificate.
+// GET /api/v1/ca/offline/requests
+func (h *CAHandlers) HandleOfflineSigningRequests(w http.ResponseWriter, r *http.Request) {
+	offline, ok := h.ca.(caOfflineRootServicer)
+	if !ok {
+		writeError(w, xkms.ErrNotSupported, http.StatusNotImplemented)
+		return
+	}
+	resp, err := offline.OfflineSigningRequests(r.Context(), &transport.OfflineSigningRequestsRequest{})
+	if err != nil {
+		h.logger.Warn("ca: offline signing requests failed",
+			slog.String("error", err.Error()))
+		writeError(w, err, mapCAError(err))
+		return
+	}
+	writeJSON(w, resp, http.StatusOK)
+}
+
+// HandleImportIssuedCA imports one CA certificate the offline root signed.
+// POST /api/v1/ca/offline/import
+func (h *CAHandlers) HandleImportIssuedCA(w http.ResponseWriter, r *http.Request) {
+	offline, ok := h.ca.(caOfflineRootServicer)
+	if !ok {
+		writeError(w, xkms.ErrNotSupported, http.StatusNotImplemented)
+		return
+	}
+	var req transport.ImportIssuedCARequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	resp, err := offline.ImportIssuedCA(r.Context(), &req)
+	if err != nil {
+		h.logger.Warn("ca: import issued CA failed",
+			slog.String("error", err.Error()))
+		writeError(w, err, mapCAError(err))
+		return
+	}
+	h.logger.Info("ca: issued CA certificate imported",
+		slog.String("common_name", resp.CommonName),
+		slog.Int("awaiting", len(resp.Awaiting)))
 	writeJSON(w, resp, http.StatusOK)
 }
 
@@ -327,6 +399,10 @@ func (h *CAHandlers) HandleIsRevoked(w http.ResponseWriter, r *http.Request) {
 
 // mapCAError maps a CA error to the appropriate HTTP status code.
 func mapCAError(err error) int {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if ca.IsProfileRefusal(err) {
+		return http.StatusBadRequest
+	}
 	for sentinelErr, status := range caErrorStatusMap {
 		if errors.Is(err, sentinelErr) {
 			return status

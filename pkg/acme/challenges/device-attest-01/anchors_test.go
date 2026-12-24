@@ -449,8 +449,10 @@ func TestTrustAnchorVerifierDrivesVerifyAttestation(t *testing.T) {
 
 	verified, err := VerifyAttestation(context.Background(), verifier, attestationPayload(t, fixture.object()), diceKeyAuth)
 	require.NoError(t, err)
-	assert.Equal(t, fixture.deviceID.RawSubjectPublicKeyInfo, verified.AttestedSPKI,
-		"the attested SPKI is the provisioned DeviceID certificate's key")
+	leaf, err := x509.ParseCertificate(fixture.leafDER)
+	require.NoError(t, err)
+	assert.Equal(t, leaf.RawSubjectPublicKeyInfo, verified.AttestedSPKI,
+		"the attested SPKI is the key of the alias the provisioned DeviceID certificate issued")
 
 	identity, err := verified.DeviceIdentity()
 	require.NoError(t, err)

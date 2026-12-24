@@ -129,44 +129,6 @@ func TestStoreCRL_EmptyIssuer(t *testing.T) {
 	assert.Equal(t, ErrInvalidIssuer, err)
 }
 
-// TestIsRevoked_LegacyRevokedCertificates tests CRL support for Go <1.21
-// (RevokedCertificates field, replaced by RevokedCertificateEntries in Go 1.21+)
-func TestIsRevoked_LegacyRevokedCertificates(t *testing.T) {
-	cs, err := New(&Config{DAOs: testutil.NewMemoryDAOFactory()})
-	require.NoError(t, err)
-	defer func() { _ = cs.Close() }()
-
-	caCert, caKey := generateTestCert(t, "ca.example.com", true, nil, nil)
-	leafCert, _ := generateTestCert(t, "leaf.example.com", false, caCert, caKey)
-
-	crlTemplate := &x509.RevocationList{
-		Number:     big.NewInt(1),
-		Issuer:     caCert.Subject,
-		ThisUpdate: time.Now(),
-		NextUpdate: time.Now().Add(24 * time.Hour),
-		RevokedCertificateEntries: []x509.RevocationListEntry{
-			{
-				SerialNumber:   leafCert.SerialNumber,
-				RevocationTime: time.Now(),
-			},
-		},
-	}
-
-	crlDER, err := x509.CreateRevocationList(rand.Reader, crlTemplate, caCert, caKey)
-	require.NoError(t, err)
-
-	crl, err := x509.ParseRevocationList(crlDER)
-	require.NoError(t, err)
-
-	err = cs.StoreCRL(crl)
-	require.NoError(t, err)
-
-	// Should detect revocation via legacy RevokedCertificates field
-	revoked, err := cs.IsRevoked(leafCert)
-	assert.NoError(t, err)
-	assert.True(t, revoked)
-}
-
 // TestVerifyCertificate_WithDNSName tests verification with DNSName option
 func TestVerifyCertificate_WithDNSName(t *testing.T) {
 	verifyOpts := &x509.VerifyOptions{
@@ -496,7 +458,10 @@ func TestNew_DefaultVerifyOptions(t *testing.T) {
 	assert.NotNil(t, cs)
 }
 
-// TestIsRevoked_CertWithRevokedCertificateEntries tests the new RevokedCertificateEntries field
+// TestIsRevoked_CertWithRevokedCertificateEntries stores a CRL that lists a
+// leaf in RevokedCertificateEntries and checks IsRevoked reports it revoked.
+// IsRevoked reads only RevokedCertificateEntries; the deprecated
+// RevokedCertificates field is not read, so no test builds a CRL with it.
 func TestIsRevoked_CertWithRevokedCertificateEntries(t *testing.T) {
 	cs, err := New(&Config{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
@@ -505,13 +470,11 @@ func TestIsRevoked_CertWithRevokedCertificateEntries(t *testing.T) {
 	caCert, caKey := generateTestCert(t, "ca.example.com", true, nil, nil)
 	leafCert, _ := generateTestCert(t, "leaf.example.com", false, caCert, caKey)
 
-	// Create CRL with RevokedCertificateEntries (the modern field)
 	crlTemplate := &x509.RevocationList{
 		Number:     big.NewInt(1),
 		Issuer:     caCert.Subject,
 		ThisUpdate: time.Now(),
 		NextUpdate: time.Now().Add(24 * time.Hour),
-		// Using the newer RevokedCertificateEntries field
 		RevokedCertificateEntries: []x509.RevocationListEntry{
 			{
 				SerialNumber:   leafCert.SerialNumber,
@@ -526,10 +489,8 @@ func TestIsRevoked_CertWithRevokedCertificateEntries(t *testing.T) {
 	crl, err := x509.ParseRevocationList(crlDER)
 	require.NoError(t, err)
 
-	err = cs.StoreCRL(crl)
-	require.NoError(t, err)
+	require.NoError(t, cs.StoreCRL(crl))
 
-	// Should detect revocation via RevokedCertificateEntries
 	revoked, err := cs.IsRevoked(leafCert)
 	assert.NoError(t, err)
 	assert.True(t, revoked)

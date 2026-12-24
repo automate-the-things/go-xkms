@@ -14,6 +14,7 @@
 package pintpm2
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 
 	"errors"
@@ -46,6 +47,16 @@ type mockPlatformAuth struct {
 	daResetErr     error
 	verifyErr      error
 	changeErr      error
+	// provisionedErr, when set, is the error Provisioned returns: a read of
+	// the SRK's handle that failed for a reason other than an empty handle.
+	provisionedErr error
+
+	// gen is the credential generation: ChangeAuth advances it on success,
+	// and a test advances it to model a rebind onto another TPM.
+	gen atomic.Uint64
+	// afterVerify, when set, runs once after a successful VerifyAuth and
+	// before it returns, to interleave another operation at that point.
+	afterVerify func()
 
 	verifyCalls  atomic.Int32
 	changeCalls  atomic.Int32
@@ -76,6 +87,10 @@ func (m *mockPlatformAuth) VerifyAuth(pin string) error {
 	if !match {
 		return errors.New("TPM_RC_BAD_AUTH (session 1): authorization failure without DA implications")
 	}
+	if hook := m.afterVerify; hook != nil {
+		m.afterVerify = nil
+		hook()
+	}
 	return nil
 }
 
@@ -90,8 +105,11 @@ func (m *mockPlatformAuth) ChangeAuth(currentPIN, newPIN string) error {
 		return errors.New("TPM_RC_BAD_AUTH (session 1): authorization failure without DA implications")
 	}
 	m.authValue = newPIN
+	m.gen.Add(1)
 	return nil
 }
+
+func (m *mockPlatformAuth) CredentialGeneration() uint64 { return m.gen.Load() }
 
 func (m *mockPlatformAuth) GetLockoutInfo() (int, int, int, int, error) {
 	m.mu.RLock()
@@ -115,6 +133,13 @@ func (m *mockPlatformAuth) DictionaryAttackLockoutReset(lockoutAuth []byte) erro
 
 func (m *mockPlatformAuth) IsProvisioned() bool {
 	return m.provisioned.Load()
+}
+
+func (m *mockPlatformAuth) Provisioned() (bool, error) {
+	if m.provisionedErr != nil {
+		return false, m.provisionedErr
+	}
+	return m.provisioned.Load(), nil
 }
 
 func (m *mockPlatformAuth) IsAuthReady() bool {
@@ -424,6 +449,31 @@ func TestTPM2Backend_VerifyUserPIN_FIDO2HashNotRecachedIfPresent(t *testing.T) {
 	if enc1 != enc2 {
 		t.Fatal("FIDO2 enclave should not be replaced when already cached")
 	}
+}
+
+// TestTPM2Backend_VerifyUserPIN_ReplacesAnotherPINsHash: a live cached hash
+// of another PIN (one an earlier SRK accepted) is replaced by the hash of
+// the PIN just verified, so VerifyFIDO2Hash stops accepting the old one
+// (#3348).
+func TestTPM2Backend_VerifyUserPIN_ReplacesAnotherPINsHash(t *testing.T) {
+	b, mock := newProvisionedTPM2Backend(t, "old-srk-pin")
+	mock.mu.Lock()
+	mock.authValue = "new-srk-pin"
+	mock.mu.Unlock()
+	if err := b.VerifyUserPIN("new-srk-pin"); err != nil {
+		t.Fatalf("VerifyUserPIN: %v", err)
+	}
+	if b.VerifyFIDO2Hash(fido2HashOf("old-srk-pin")) {
+		t.Fatal("the old PIN's FIDO2 hash is still accepted")
+	}
+	if !b.VerifyFIDO2Hash(fido2HashOf("new-srk-pin")) {
+		t.Fatal("the verified PIN's FIDO2 hash is not accepted")
+	}
+}
+
+func fido2HashOf(pin string) []byte {
+	d := sha256.Sum256([]byte(pin))
+	return d[:qrdbsdk.FIDO2PINHashSize]
 }
 
 func TestTPM2Backend_ChangeUserPIN_Success(t *testing.T) {

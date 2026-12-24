@@ -13,7 +13,10 @@
 
 package entities
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ExternalAccountBinding represents an external account binding for enterprise
 // account registration per RFC 8555 Section 7.3.4.
@@ -203,10 +206,42 @@ func (eab *ExternalAccountBinding) CanBeUsed() bool {
 	return eab.IsActive() && !eab.IsExpired()
 }
 
+// IsPendingClaimOf reports whether the binding is marked used by accountID
+// and has not expired: the claim that account's key made, which a retry of
+// the same registration resumes when the account itself was never saved.
+func (eab *ExternalAccountBinding) IsPendingClaimOf(accountID uint64) bool {
+	return accountID != 0 && eab.Status == EABStatusUsed && eab.AccountID == accountID && !eab.IsExpired()
+}
+
 // MarkUsed marks the binding as used and records the bound account ID.
 func (eab *ExternalAccountBinding) MarkUsed(accountID uint64) {
 	now := time.Now()
 	eab.Status = EABStatusUsed
 	eab.AccountID = accountID
 	eab.UsedAt = &now
+}
+
+// TenantBindingKeySeparator separates the tenant from the random part of a
+// tenant binding's key identifier. A tenant ID never contains it
+// (storage.ValidateTenantID refuses a colon), so the tenant a key ID names is
+// always the text before the first separator.
+const TenantBindingKeySeparator = ":"
+
+// TenantBindingKeyID returns the key identifier of a binding that belongs to
+// tenantID: "<tenant>:<random>". The ACME server reads such a binding from
+// that tenant's store only.
+func TenantBindingKeyID(tenantID, random string) string {
+	return tenantID + TenantBindingKeySeparator + random
+}
+
+// BindingKeyIDTenant returns the tenant a binding key identifier names and
+// true, or "" and false for a key identifier without a tenant prefix (a
+// binding in the shared store). A key identifier with an empty tenant before
+// the separator names the tenant "", which no tenant store accepts.
+func BindingKeyIDTenant(kid string) (string, bool) {
+	tenantID, _, ok := strings.Cut(kid, TenantBindingKeySeparator)
+	if !ok {
+		return "", false
+	}
+	return tenantID, true
 }

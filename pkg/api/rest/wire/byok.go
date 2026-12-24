@@ -104,6 +104,21 @@ func (r WrapKeyResponse) Transport() *transport.WrapKeyResponse {
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: r.WrappedKey,
 		Algorithm:          r.Algorithm,
+		ImportToken:        r.ImportToken,
+		Metadata:           r.Metadata,
+	}
+}
+
+// Transport converts the REST export response to the transport contract.
+// The REST body names the ciphertext "wrapped_key" where the transport
+// struct says "wrapped_key_material"; decoding the body straight into the
+// transport struct left the ciphertext empty (go-xkms#3282).
+func (r ExportKeyResponse) Transport() *transport.ExportKeyResponse {
+	return &transport.ExportKeyResponse{
+		KeyID:              r.KeyID,
+		WrappedKeyMaterial: r.WrappedKey,
+		Algorithm:          r.Algorithm,
+		ImportToken:        r.ImportToken,
 		Metadata:           r.Metadata,
 	}
 }

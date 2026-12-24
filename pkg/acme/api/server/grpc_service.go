@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"log/slog"
@@ -28,6 +29,7 @@ import (
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
@@ -116,8 +118,10 @@ func (s *adminServiceServer) CreateTenant(ctx context.Context, req *adminv1.Crea
 	}
 
 	adminReq := admin.CreateTenantRequest{
-		ID:   tenantID,
-		Name: req.Name,
+		ID:                  tenantID,
+		Name:                req.Name,
+		AdminUsername:       req.GetAdminUsername(),
+		AdminKeyFingerprint: req.GetAdminKeyFingerprint(),
 	}
 	if req.Settings != nil {
 		adminReq.Settings = convertProtoSettingsToAdmin(req.Settings)
@@ -162,6 +166,29 @@ func (s *adminServiceServer) UpdateTenant(ctx context.Context, req *adminv1.Upda
 	}
 
 	return convertAdminTenantToProto(tenant), nil
+}
+
+// UpdateTenantStatus moves a tenant to a go-qrdb tenant status. An unknown
+// status answers InvalidArgument, a move go-qrdb's transition table refuses
+// Aborted, a tenant-scoped caller PermissionDenied, each with the service's
+// error text, which the client adapters read back into the typed error. A
+// system-tenant caller naming another tenant also needs
+// tenants:update:cross, as REST requires (authorizeTenantReach); malformed
+// input answers InvalidArgument and a backend fault a fixed Internal message.
+func (s *adminServiceServer) UpdateTenantStatus(ctx context.Context, req *adminv1.UpdateTenantStatusRequest) (*emptypb.Empty, error) {
+	if s.tenantService == nil {
+		return nil, status.Error(codes.Unimplemented, "tenant service not available")
+	}
+
+	if err := authorizeTenantReach(ctx, s.gate, adminv1.AdminService_UpdateTenantStatus_FullMethodName,
+		req.TenantId, qrdbsdk.PermissionTenantsUpdateCross); err != nil {
+		return nil, tenantReachToGRPC(adminv1.AdminService_UpdateTenantStatus_FullMethodName, err)
+	}
+	if err := s.tenantService.UpdateTenantStatus(ctx, req.TenantId, req.Status); err != nil {
+		return nil, s.tenantStatusErrorToGRPC(ctx, err)
+	}
+
+	return &emptypb.Empty{}, nil
 }
 
 func (s *adminServiceServer) DeleteTenant(ctx context.Context, req *adminv1.DeleteTenantRequest) (*emptypb.Empty, error) {
@@ -670,13 +697,21 @@ func (s *adminServiceServer) GetStats(ctx context.Context, _ *emptypb.Empty) (*a
 // Conversion helpers
 
 func convertAdminErrorToGRPC(err error) error {
+	// Malformed input (a *caerrors.TrustedCAError of type Malformed anywhere
+	// in the chain, as admin.FirstAdminRequiredError wraps one) is the
+	// caller's fault, as REST answers 400 for it.
+	var malformed *caerrors.TrustedCAError
 	switch {
 	case admin.IsNotFoundError(err):
 		return status.Error(codes.NotFound, err.Error())
 	case admin.IsValidationError(err):
 		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.As(err, &malformed) && malformed.Type == caerrors.Malformed:
+		return status.Error(codes.InvalidArgument, err.Error())
 	case admin.IsAlreadyExistsError(err):
 		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, admin.ErrTenantStatusTransition):
+		return status.Error(codes.Aborted, err.Error())
 	case admin.IsUnauthorizedError(err):
 		return status.Error(codes.PermissionDenied, err.Error())
 	default:

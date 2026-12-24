@@ -64,8 +64,14 @@ type selectiveFailStorage struct {
 }
 
 func (s *selectiveFailStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if s.failPutIfAbsent {
+	// failPutIfAbsent fails the key blob's creation; a delete's marker is
+	// created as usual. failMetaPut fails the record's creation as it fails
+	// its Put.
+	if s.failPutIfAbsent && !strings.HasPrefix(key, deleteIntentPath("")) {
 		return false, &errs.Message{Msg: "injected putifabsent failure"}
+	}
+	if s.failMetaPut && strings.HasPrefix(key, "meta/") {
+		return false, &errs.Message{Msg: "injected metadata put failure"}
 	}
 	return s.Backend.PutIfAbsent(ctx, key, value)
 }
