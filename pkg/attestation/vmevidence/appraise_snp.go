@@ -222,10 +222,10 @@ func bindingParams(hashName string, suites []string) ([]byte, error) {
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
 	// AMDCRLs returns every DER certificate revocation list the tenant's
-	// cache holds for product ("Milan", "Genoa"): the one the product's ARK
-	// signs, which covers the ASK and ASVK, and the ones an ASK or ASVK
-	// signs, which cover the VCEKs and VLEKs it issued. Nil when none is
-	// cached.
+	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
+	// The one the product's ARK signs, which covers the ASK and ASVK, is
+	// required. AMD publishes no list signed by an ASK or ASVK, so none
+	// covers a VCEK or VLEK; one the cache does hold is enforced.
 	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
@@ -271,12 +271,14 @@ type SNPAppraisal struct {
 // key or under other parameters.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. Every certificate of the chain below the ARK, the report-signing
-// VCEK or VLEK included, must be covered by a CRL coll holds for the
-// report's product, issued and signed by that certificate's issuer in the
-// chain and current at the time of the appraisal, that does not list it:
-// missing, stale or unauthenticated collateral is refused with
-// ErrCollateral, a revoked chain member with ErrRevoked.
+// call. The ASK or ASVK must be covered by a CRL coll holds for the
+// report's product, signed by the ARK and current at the time of the
+// appraisal, that does not list it: missing, stale or unauthenticated
+// collateral is refused with ErrCollateral, a revoked chain member with
+// ErrRevoked. The report-signing VCEK or VLEK is held in the same way to a
+// CRL of the ASK or ASVK that issued it when coll holds one. AMD publishes
+// no such CRL; without one the appraisal goes on, and a revoked
+// report-signing certificate is not detected by a list.
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
@@ -372,12 +374,15 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 	return product, nil
 }
 
-// checkSNPRevocation refuses a verified SEV-SNP chain unless every member
-// below its root (the report-signing VCEK or VLEK, and the ASK or ASVK that
-// issued it) is covered by a CRL coll holds for product: one issued and
-// signed by the member's issuer in the chain, current at now, that does not
-// list the member. A cached CRL naming a chain member's issuer that does
-// not authenticate, or is not current, is refused rather than skipped.
+// checkSNPRevocation refuses a verified SEV-SNP chain unless the member its
+// root issued (the ASK or ASVK) is covered by a CRL coll holds for product:
+// one signed by the root and current at now, that does not list the member.
+// The report-signing VCEK or VLEK is checked against a CRL of the ASK or
+// ASVK only when coll holds one: AMD publishes none, so a revoked
+// report-signing certificate is then not detected by a list. A cached CRL
+// naming a chain member's issuer that does not authenticate, or is not
+// current, is refused rather than skipped. The rule is the one
+// collateral.View.CheckRevocation applies to AMD.
 func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
 	ders, err := coll.AMDCRLs(ctx, product)
 	if err != nil {
@@ -394,7 +399,8 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 		}
 		crls = append(crls, crl)
 	}
-	for i, cert := range chain[:len(chain)-1] {
+	rootIdx := len(chain) - 1
+	for i, cert := range chain[:rootIdx] {
 		issuer := chain[i+1]
 		covered := false
 		for _, crl := range crls {
@@ -417,7 +423,7 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			}
 			covered = true
 		}
-		if !covered {
+		if !covered && i+1 == rootIdx {
 			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
 		}
 	}
@@ -587,11 +593,16 @@ func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manif
 // launch measurements state (MinSVN, a TCB_VERSION as the report packs it),
 // raised SPL by SPL to the policy floor, which can only tighten it. A
 // signed minimum is honoured only in a triple scoped to the product
-// (SNPProductModel); with no floor at all the triple accepts nothing.
+// (SNPProductModel); with no floor at all the triple accepts nothing. An
+// exact SVN is no minimum and the appraisal does not evaluate one, so a
+// launch measurement that states it is refused rather than read without it.
 func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.Measurement, product string, policyFloor *SNPTCB) (SNPTCB, error) {
 	var floor SNPTCB
 	signed := false
 	for _, m := range launches {
+		if m.SVN != nil {
+			return floor, fmt.Errorf("%w: reference values %q: a launch measurement states an exact SVN, want a minimum", ErrReference, name)
+		}
 		if m.MinSVN == nil {
 			continue
 		}

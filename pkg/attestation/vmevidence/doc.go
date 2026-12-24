@@ -23,9 +23,11 @@
 // is false.
 //
 // AppraiseSNP appraises an SEV-SNP report after verifying it, from the
-// tenant's cached collateral and with no network call: every chain member
-// below the ARK, the signing VCEK or VLEK included, must be covered by a
-// current CRL its issuer signed that does not list it; the REPORT_DATA must
+// tenant's cached collateral and with no network call: the ASK or ASVK must
+// be covered by a current CRL the ARK signed that does not list it, and the
+// signing VCEK or VLEK must not be on a CRL of its issuer when the cache
+// holds one (AMD publishes none, so a revoked VCEK or VLEK is then not
+// detected by a list); the REPORT_DATA must
 // be the key-release contract's binding digest of the verifier's nonce, the
 // algorithm parameters and the recipient key (SNPBinding); the guest policy
 // must not allow debugging; the report must come from the reference VMPL;
