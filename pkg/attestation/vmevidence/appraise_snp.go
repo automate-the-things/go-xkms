@@ -4,18 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -96,8 +93,6 @@ type SNPReference struct {
 	HostData []byte
 }
 
-// SNPAppraisal is the outcome of an SEV-SNP report that AppraiseSNP
-// affirmed.
 // snpBindingDomain separates the REPORT_DATA digest from every other use
 // of SHA-512 over the same inputs.
 const snpBindingDomain = "go-xkms vmevidence SEV-SNP REPORT_DATA v1"
@@ -127,29 +122,7 @@ type SNPBinding struct {
 // with no challenge (or one under 16 bytes), no protocol or no recipient
 // key is refused with ErrUnbound.
 func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
-	var out [reportDataSize]byte
-	if len(b.Challenge) < minChallengeLen {
-		return out, fmt.Errorf("%w: challenge of %d bytes, want at least %d", ErrUnbound, len(b.Challenge), minChallengeLen)
-	}
-	if b.Protocol == "" {
-		return out, fmt.Errorf("%w: no protocol", ErrUnbound)
-	}
-	if b.RecipientKey == nil {
-		return out, fmt.Errorf("%w: no recipient key", ErrUnbound)
-	}
-	spki, err := x509.MarshalPKIXPublicKey(b.RecipientKey)
-	if err != nil {
-		return out, fmt.Errorf("%w: recipient key: %w", ErrUnbound, err)
-	}
-	h := sha512.New()
-	for _, field := range [][]byte{[]byte(snpBindingDomain), b.Challenge, []byte(b.Protocol), spki} {
-		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(field)))
-		h.Write(n[:])
-		h.Write(field)
-	}
-	copy(out[:], h.Sum(nil))
-	return out, nil
+	return bindReportData(snpBindingDomain, b.Challenge, b.Protocol, b.RecipientKey)
 }
 
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
@@ -159,13 +132,7 @@ type SNPCollateral interface {
 	// publishes for product ("Milan", "Genoa"), signed by that product's
 	// ARK, as the tenant's cache holds it: nil when none is cached.
 	AMDCRL(ctx context.Context, product string) ([]byte, error)
-	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
-	// stores under name: nil when none is stored.
-	ReferenceValues(ctx context.Context, name string) ([]byte, error)
-	// ReferenceSigners returns the tenant's current reference-signer
-	// endorsements: CA certificates that anchor a signer's x5chain, and
-	// pinned public keys. A withdrawn signer is in neither.
-	ReferenceSigners(ctx context.Context) (roots []*x509.Certificate, keys []crypto.PublicKey, err error)
+	ReferenceStore
 }
 
 // The environment and register under which a signed CoRIM names SEV-SNP
@@ -176,6 +143,8 @@ const (
 	SNPLaunchMeasurementRegister = 0
 )
 
+// SNPAppraisal is the outcome of an SEV-SNP report that AppraiseSNP
+// affirmed.
 type SNPAppraisal struct {
 	// Result is the verified evidence.
 	Result *Result
@@ -303,37 +272,7 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 	if err != nil {
 		return fmt.Errorf("%w: read the %s CRL: %w", ErrCollateral, product, err)
 	}
-	if len(der) == 0 {
-		return fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
-	}
-	crl, err := x509.ParseRevocationList(der)
-	if err != nil {
-		return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
-	}
-	ark := chain[len(chain)-1]
-	if !bytes.Equal(crl.RawIssuer, ark.RawSubject) {
-		return fmt.Errorf("%w: %s CRL issued by %q, not the chain's %q", ErrCollateral, product, crl.Issuer, ark.Subject)
-	}
-	if err := crl.CheckSignatureFrom(ark); err != nil {
-		return fmt.Errorf("%w: %s CRL signature: %w", ErrCollateral, product, err)
-	}
-	if now.Before(crl.ThisUpdate) {
-		return fmt.Errorf("%w: %s CRL not valid before %s", ErrCollateral, product, crl.ThisUpdate.UTC().Format(time.RFC3339))
-	}
-	if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
-		return fmt.Errorf("%w: %s CRL stale since %s", ErrCollateral, product, crl.NextUpdate.UTC().Format(time.RFC3339))
-	}
-	for _, cert := range chain[:len(chain)-1] {
-		if !bytes.Equal(cert.RawIssuer, crl.RawIssuer) {
-			continue
-		}
-		for _, entry := range crl.RevokedCertificateEntries {
-			if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
-				return fmt.Errorf("%w: %q serial %s is on the %s CRL", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product)
-			}
-		}
-	}
-	return nil
+	return checkCRL(der, product, chain[len(chain)-1], chain[:len(chain)-1], now)
 }
 
 // snpMeasurements reads the signed CoRIM coll stores under name, verifies it
@@ -341,61 +280,11 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 // as x5chain anchors, then each pinned key), and returns its SHA-384 SEV-SNP
 // launch measurements.
 func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([][]byte, error) {
-	signed, err := coll.ReferenceValues(ctx, name)
+	manifest, err := v.verifiedReferenceValues(ctx, coll, name)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
+		return nil, err
 	}
-	if len(signed) == 0 {
-		return nil, fmt.Errorf("%w: no reference values %q are stored", ErrReference, name)
-	}
-	roots, keys, err := coll.ReferenceSigners(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: read reference signers: %w", ErrReferenceSigner, err)
-	}
-	if len(roots) == 0 && len(keys) == 0 {
-		return nil, fmt.Errorf("%w: the tenant has no reference signer", ErrReferenceSigner)
-	}
-	now := v.now()
-	var manifest *refvalue.Manifest
-	var failures []error
-	if len(roots) > 0 {
-		pool := x509.NewCertPool()
-		for _, r := range roots {
-			pool.AddCert(r)
-		}
-		manifest, err = refvalue.VerifySigned(signed, refvalue.VerifyOptions{Roots: pool, Now: now})
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	for _, key := range keys {
-		if manifest != nil {
-			break
-		}
-		manifest, err = refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: now})
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	if manifest == nil {
-		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, errors.Join(failures...))
-	}
-	var out [][]byte
-	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Vendor != SNPReferenceVendor || rv.Environment.Model != SNPReferenceModel {
-			continue
-		}
-		for _, m := range rv.Measurements {
-			if m.Key.Kind != refvalue.KeyKindUint || m.Key.Uint != SNPLaunchMeasurementRegister {
-				continue
-			}
-			for _, d := range m.Digests {
-				if h, ok := d.Hash(); ok && h == crypto.SHA384 && len(d.Value) == snpMeasurementLen {
-					out = append(out, d.Value)
-				}
-			}
-		}
-	}
+	out := registerDigests(manifest, SNPReferenceVendor, SNPReferenceModel, SNPLaunchMeasurementRegister, crypto.SHA384, snpMeasurementLen)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement", ErrReference, name)
 	}
