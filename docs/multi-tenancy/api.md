@@ -229,6 +229,11 @@ inlined in the body too, but its own state is not shown: a record is written
 active, and no status change moves it. Deleting a tenant removes it, so no
 status says "deleted"; a tenant to be stopped and kept is `disabled`.
 
+The get and list bodies leave the `status` key out for a tenant created before
+go-qrdb stored a status, even when it has a CA record. A client must not read
+the absence as `active`: go-qrdb itself treats a tenant without a status as not
+active.
+
 ## Versioning and deprecation
 
 `/api/v1/tenants/*`, gRPC package `xkmsv1`. Nothing deprecated.
