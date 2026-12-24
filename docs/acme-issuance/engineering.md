@@ -838,7 +838,7 @@ data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
 **`tpm` at finalization** — `BindCSRKey` (`binding.go:148`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:130`): the entry's
+format's registry entry (`BindCSRKeyIn`, `formats.go:151`): the entry's
 verifier is the format's `CSRBinder`, and a format the registry does not hold,
 or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
 `*format.Error` naming it. It checks the CSR
@@ -1045,8 +1045,13 @@ the attested key says the certificate is for a key some genuine device holds.
 It says nothing about *which* device, and the evidence is not secret, so a
 challenge verifier that stopped there would let a genuine attestation from
 device X satisfy an order for a different identifier Y.
-`VerifiedAttestation.DeviceIdentity` (`identity.go:78`) closes that: it reads
-the RFC 4043 `permanentIdentifier` otherName from the evidence's leaf
+`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:90`) closes that: it
+reads the identity by the rule the format's entry in the format registry
+(`formats`, a `*format.Registry`) was registered with, the `identity` argument
+of `CSRBindingFormatVerifier(verify, identity, bind)` (`formats.go`). A format
+the registry does not hold, one registered without an identity rule, and a rule
+that names no device are refused with `ErrDeviceIdentityUnavailable`. The rules
+of the shipped formats read the RFC 4043 `permanentIdentifier` otherName from the evidence's leaf
 certificate — `x5c[0]` for `tpm`, the alias certificate for `dice` (read as
 the hex-encoded UEID instead, since a DICE leaf carries no otherName; read by
 `dice.DeviceUeid` from the `tcg-dice-Ueid` extension or, as the
@@ -1139,23 +1144,28 @@ into an IDevID or a cluster node certificate, and an order no attestation
 challenge validated (an `ip` identifier `http-01` validated) cannot be
 finalized with a TCG-CSR.
 
-`handlers.NewDeviceAttestVerifier` (`device_attest.go`) is the
-`device-attest-01` entry. It takes the server's trust policy
-(`deviceattest01.AttestationVerifier`) as an argument. The CA handle is not
+`handlers.NewDeviceAttestVerifier(formats, verifier)` (`device_attest.go`) is the
+`device-attest-01` entry. `formats` is the server's evidence format registry
+(`compose.BuildAttestationFormats`): a format it does not hold is refused at the
+challenge and again at finalization, and a nil registry refuses every format.
+`verifier` is the server's trust policy
+(`deviceattest01.AttestationVerifier`). The CA handle is not
 asked to be the verifier, because the shipped `*ca.CA` cannot implement an
 interface defined in a package that imports `pkg/ca`, and the roots that vouch
 for a device are not the CA's issuing configuration. It refuses any identifier
 type other than `permanent-identifier` (`handlers.ErrAttestationIdentifierType`),
-verifies the payload, and returns the evidence's `DeviceIdentity()` with
+verifies the payload, and returns the evidence's `DeviceIdentity(formats)` with
 `VerifiedAttestation.Record` (`persist.go`) as the record. With no policy it
 refuses every attestation (`ErrNoAttestationVerifier`).
 `OrderFinalizeHandler` finds the recorded evidence at finalization
 (`findDeviceAttestation`, scanning the order's authorizations for a `valid`
 `device-attest-01` challenge carrying one) and calls
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
-(`deviceattest01.FromRecord`), checks a `dice` record's possession request with
-`VerifyPossessionCSR`, and re-runs `BindCSRKey` against the submitted CSR
-(`device_attest.go:179-200`, called from `order_finalize.go:605`). A permanent-identifier order reaching this point with no record is
+(`deviceattest01.FromRecord`), binds the submitted CSR's key by the same format
+registry with `BindCSRKeyIn`, and then checks a `dice` record's possession
+request with `VerifyPossessionCSR` (`device_attest.go:225-285`, called from
+`order_finalize.go:974`). With no `device-attest-01` verifier registered it
+refuses the record as `unauthorized`. A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
 order is never anything other than `device-attest-01` once `enroll-01`'s
 TCG-CSR-IDEVID path and `endorse-01`'s EK-public-key identifier have been
@@ -1267,9 +1277,9 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:486`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:645`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
-`http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, deviceAttest)`.
+`http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, formats, deviceAttest)`.
 
 ## Certificate Transparency
 
