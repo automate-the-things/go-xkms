@@ -6,17 +6,18 @@
 #
 # v1 (ci-template v1.22, Tenant Agent m616 item 2). in-toolchain-image.sh v2
 # keeps the build, golangci-lint and module caches in named volumes,
-# <prefix>cache-<class>-locked{gobuild,golangci,gomod} (pre-lock revisions:
-# <prefix>cache-<class>-{gobuild,golangci,gomod}), on the Docker host the job
-# talks to (ci-standard.md §6). Go trims its build cache of entries unused for
+# <prefix>cache-main-locked{gobuild,golangci,gomod} and, for pr and mq, one set
+# per job uid, <prefix>cache-<class>-u<uid>-locked{gobuild,golangci,gomod}
+# (pre-lock revisions: the same names without `locked`, and before v9 without
+# -u<uid>), on the Docker host the job talks to (ci-standard.md §6). Go trims its build cache of entries unused for
 # five days, but nothing trims the module cache, so the volumes would grow
 # without bound. This measures them and, while their total is over <max-gib>,
 # removes the largest one no container is using. A removed volume comes back
 # empty at the next stage, which costs one cold build, never a wrong one.
 #
 # Sizes are measured by `du` in <image> (the toolchain image the job just
-# built: it has du, and it is already on the host), run as IN_IMAGE_UID (the
-# volumes' owner, default 10001) with no network, no capability and the volume
+# built: it has du, and it is already on the host), run as the volume's owner
+# (the uid in its name, else IN_IMAGE_UID, default 10001) with no network, no capability and the volume
 # read-only. A volume any container (running or
 # stopped) mounts is never removed; `docker volume rm` refuses one in use in any
 # case.
@@ -32,11 +33,13 @@
 #   gomod     never trimmed inside (no per-file age trims of the module cache):
 #             reported, and removed whole only once no container uses it.
 #
-# Only the job's own trust class (CI_CACHE_CLASS, default pr) is trimmed
-# inside: the other class's in-use volumes are only reported.
+# Only the job's own set, of its trust class (CI_CACHE_CLASS, default pr) and,
+# for pr and mq, its uid, is trimmed inside: another class's or uid's in-use
+# volumes are only reported. A set an earlier uid left is removed whole, like
+# any other, once no container uses it; no volume is ever chowned here.
 #
 # <max-gib> defaults to CI_CACHE_MAX_GIB, else 32: the bound for this repo's
-# volumes, both trust classes together, on one host.
+# volumes, all trust classes and uids together, on one host.
 #
 # A failed measurement or removal is reported and skipped: this never fails
 # the job. REAP_DRY_RUN=1 prints what would be removed and removes nothing.
@@ -67,14 +70,36 @@ esac
 # write access to a volume main's build reads; main's own jobs trim main's.
 class=${CI_CACHE_CLASS:-pr}
 case $class in
-  pr | main) ;;
-  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
 esac
+# The job's own volumes: main's set, or the pr or mq set of the job's uid.
+own="${prefix}cache-${class}"
+if [ "$class" != main ]; then own="$own-u$uid"; fi
+own="$own-locked"
+
+# owner <volume>: the uid that owns the volume's entries, from the -u<uid>- in
+# a pr or mq volume's name, else the job's.
+owner() {
+  local u=${1#"${prefix}cache-"}
+  case $u in
+    pr-u[1-9]*-* | mq-u[1-9]*-*) u=${u#*-u} u=${u%%-*} ;;
+    *) u= ;;
+  esac
+  case $u in
+    '' | *[!0-9]*) echo "$uid" ;;
+    *) echo "$u" ;;
+  esac
+}
 
 # size <volume>: the volume's size in KiB, or nothing when it cannot be read.
+# It is read as the volume's owner: another uid cannot enter its mode-700
+# entries, so du would miss them and the bound would not see an old uid's set.
 size() {
+  local o
+  o=$(owner "$1")
   docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-    --user "$uid:$uid" -v "$1:/c:ro" --entrypoint du "$image" -sk /c 2>/dev/null | awk '{print $1}'
+    --user "$o:$o" -v "$1:/c:ro" --entrypoint du "$image" -sk /c 2>/dev/null | awk '{print $1}'
 }
 
 list=$(mktemp)
@@ -151,7 +176,7 @@ in_volume() {
     --user "$uid:$uid" -v "$vol:/c" "$@" 2>/dev/null
 }
 
-# Cache volumes are shared by every job of this repo and trust class on the
+# Cache volumes are shared by every job of this repo, trust class and uid on the
 # host, so an in-use volume can belong to another job that is compiling or
 # linking from it. Each volume's lock lives in the volume itself,
 # <volume>/.ci-cache.lock: the jobs are separate containers that reach the
@@ -164,9 +189,9 @@ in_volume() {
 # can exit while the deletion still runs. A held volume is skipped and keeps
 # its size in the total. A lock that cannot be taken (no flock in the image,
 # an unwritable volume) means nothing in use is trimmed inside. A dry run only
-# reports and takes no lock. Only the locked generation,
-# <prefix>cache-<class>-locked*, is trimmed inside: the pre-lock volumes,
-# <prefix>cache-<class>-{gobuild,golangci,gomod}, are mounted by older revisions' stages without the
+# reports and takes no lock. Only the locked generation is trimmed inside: the
+# pre-lock volumes, <prefix>cache-<class>-{gobuild,golangci,gomod} and
+# <prefix>cache-<class>-u<uid>-{gobuild,golangci,gomod}, are mounted by older revisions' stages without the
 # lock, so in use they are only reported, and they go whole once no container
 # uses them.
 # Any job in the same trust class can replace .ci-cache.lock: the lock only orders cooperating jobs.
@@ -207,12 +232,12 @@ while read -r kib vol; do
   [ "$total" -gt "$max_kib" ] || break
   need=$((total - max_kib))
   # Only the locked generation is trimmed inside: older revisions mount
-  # <prefix>cache-<class>-<kind> without taking the lock, so a free lock there
+  # volumes without `locked` in their name and take no lock, so a free lock there
   # proves nothing about a build compiling or linking from the volume.
   case $vol in
-    "${prefix}cache-${class}-locked"*) ;;
+    "$own"*) ;;
     "${prefix}cache-"*-locked*)
-      echo "keep  $vol ($((kib / 1024)) MiB, in use; another trust class's cache, never mounted writable by this job's image)"
+      echo "keep  $vol ($((kib / 1024)) MiB, in use; another trust class's or uid's cache, never mounted writable by this job's image)"
       continue
       ;;
     *)
