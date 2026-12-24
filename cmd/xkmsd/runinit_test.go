@@ -191,6 +191,42 @@ func TestRunInit_LoadsConfigFile(t *testing.T) {
 	}
 }
 
+// TestRefuseBackendsNotCompiledIn_RaftKeyBackend checks init refuses the
+// backend of cluster.raft_enrollment.key_backend only where the server takes
+// the node's Raft transport key from it. No build here carries the
+// imx_edgelock tag.
+func TestRefuseBackendsNotCompiledIn_RaftKeyBackend(t *testing.T) {
+	cases := []struct {
+		name    string
+		change  func(*config.ClusterConfig)
+		refused bool
+	}{
+		{"enrolled key in a two-member cluster", func(*config.ClusterConfig) {}, true},
+		{"cluster disabled", func(c *config.ClusterConfig) { c.Enabled = false }, false},
+		{"single member", func(c *config.ClusterConfig) { c.Peers = "1=localhost:63001" }, false},
+		{"malformed peer list", func(c *config.ClusterConfig) { c.Peers = "1=localhost:63001,2" }, false},
+		{"raft_tls files", func(c *config.ClusterConfig) {
+			c.RaftTLS = config.RaftTLSConfig{CACertFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem"}
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Cluster: config.ClusterConfig{
+				Enabled:        true,
+				NodeID:         1,
+				RaftAddress:    "localhost:63001",
+				Peers:          "1=localhost:63001,2=localhost:63002",
+				RaftEnrollment: config.RaftEnrollmentConfig{KeyBackend: string(xkms.BackendIMXEdgeLock)},
+			}}
+			tc.change(&cfg.Cluster)
+			err := refuseBackendsNotCompiledIn(cfg)
+			if got := errors.Is(err, xkms.ErrFeatureNotCompiled); got != tc.refused {
+				t.Errorf("refuseBackendsNotCompiledIn() = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
 // TestRunInit_BackendNotCompiledIn checks init refuses, before it writes
 // anything, a configuration that server.New refuses because it uses a backend
 // this binary was built without. No build here carries the imx_edgelock tag,
@@ -215,6 +251,9 @@ func TestRunInit_BackendNotCompiledIn(t *testing.T) {
 			defaultSoftware + "barrier:\n  enabled: true\n  strategy: \"gcpkms\"\n", ""},
 		{"rng.fallback_mode", xkms.BackendPKCS11,
 			barrierNone + defaultSoftware + "rng:\n  mode: \"software\"\n  fallback_mode: \"pkcs11\"\n", ""},
+		{"cluster.raft_enrollment.key_backend", xkms.BackendIMXEdgeLock,
+			barrierNone + defaultSoftware + "cluster:\n  enabled: true\n  node_id: 1\n  raft_address: \"localhost:63001\"\n" +
+				"  peers: \"1=localhost:63001,2=localhost:63002\"\n  raft_enrollment:\n    key_backend: \"imxedgelock\"\n", ""},
 	}
 	for _, tc := range cases {
 		if _, err := xkms.RequireBackend(tc.backend); err == nil {

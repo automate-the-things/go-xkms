@@ -47,8 +47,9 @@ func refuseBackendsNotCompiledIn(cfg *config.Config) error {
 
 // configuredBackendNames lists the names cfg uses where a backend can be
 // named. A setting that is not in use is left out: a disabled block, the
-// secret_backend of a disabled frost block, and barrier.strategy when no
-// embedded node seals with it. frost comes after the backend that holds its
+// secret_backend of a disabled frost block, barrier.strategy when no embedded
+// node seals with it, and cluster.raft_enrollment.key_backend when the node
+// enrolls no Raft transport key. frost comes after the backend that holds its
 // shares, as it does at start.
 func configuredBackendNames(cfg *config.Config) []string {
 	var names []string
@@ -76,5 +77,21 @@ func configuredBackendNames(cfg *config.Config) []string {
 	if cfg.CredentialsBarrierStrategySupported() {
 		names = append(names, cfg.Barrier.SealStrategy())
 	}
+	if raftNodeKeyBackendUsed(&cfg.Cluster) {
+		names = append(names, cfg.Cluster.RaftEnrollment.KeyBackend)
+	}
 	return names
+}
+
+// raftNodeKeyBackendUsed reports whether the node's Raft transport key comes
+// from cluster.raft_enrollment.key_backend: only a cluster of more than one
+// member needs Raft mTLS, and operator-supplied raft_tls files replace the
+// enrolled key (resolveRaftMTLS). A malformed peer list is left to the step
+// that builds the node.
+func raftNodeKeyBackendUsed(cluster *config.ClusterConfig) bool {
+	if !cluster.Enabled || cluster.RaftTLS.Enabled() {
+		return false
+	}
+	members, err := cluster.Members()
+	return err == nil && len(members) > 1
 }
