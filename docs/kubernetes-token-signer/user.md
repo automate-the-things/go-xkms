@@ -22,7 +22,13 @@ The signer's client certificate decides the tenant: the key must be in that tena
 xkmsctl key generate sa-signer --key-type signing --key-algorithm ecdsa --curve P-256
 ```
 
-Add `--backend pkcs11` to hold the key in an HSM.
+To hold the key in an HSM, create it in the PKCS#11 backend:
+
+```
+xkmsctl key generate sa-signer --backend pkcs11 --key-type signing --key-algorithm ecdsa --curve P-256
+```
+
+`xkmsctl` looks for a key in the `software` backend unless `--backend` names another, so every later command for an HSM key needs `--backend pkcs11` too. Name `pkcs11` as the `backend` of the policy and of the signer's configuration as well.
 
 Use the key for one cluster only.
 
@@ -37,7 +43,16 @@ curl --cacert ca.pem --cert admin.pem --key admin-key.pem \
   -d '{"backend": "software", "policy": {"allowed_operations": ["sign"], "allowed_principals": ["k8s-signer"]}}'
 ```
 
-`allowed_principals` holds the username of the account the certificate is bound to (`k8s-signer` here), and `backend` the backend that holds the key. Every other caller, an administrator included, is then refused a signature. An administrator can still rotate the key and disable a version, and can change the policy: keep `keys:rotate` from everyone who must not sign.
+`allowed_principals` holds the username of the account the certificate is bound to (`k8s-signer` here), and `backend` the backend that holds the key. Every other caller, an administrator included, is then refused a signature. An administrator can still rotate the key and disable a version.
+
+Two permissions can lift this limit, over REST, gRPC and MCP alike:
+
+| Permission | What it allows |
+| --- | --- |
+| `keys:rotate` | Set the policy or replace it with another |
+| `keys:delete` | Delete the policy; the role's permissions alone then decide who can sign |
+
+Keep both from everyone who must not sign. The signer's own account needs neither.
 
 Set no `max_usage_count` and no `expires_at` in this policy: when either is reached, the cluster can issue no more tokens.
 
@@ -95,7 +110,8 @@ The API server needs the signer when it starts and for each token it issues, and
 1. Rotate:
 
    ```
-   xkmsctl key rotate sa-signer
+   xkmsctl key rotate sa-signer                       # key in the software backend
+   xkmsctl key rotate sa-signer --backend pkcs11      # key in an HSM
    ```
 
    New tokens are signed by the new version. Tokens signed before still verify, because every enabled version stays published. The API server fetches the keys once a minute; a verifier outside the cluster that caches them must fetch them again when it meets a new `kid`.
@@ -105,11 +121,16 @@ The API server needs the signer when it starts and for each token it issues, and
 3. Disable the old version (`1` here):
 
    ```
+   # key in the software backend
    xkmsctl key versions sa-signer
    xkmsctl key version disable sa-signer 1
+
+   # key in an HSM
+   xkmsctl key versions sa-signer --backend pkcs11
+   xkmsctl key version disable sa-signer 1 --backend pkcs11
    ```
 
-   Within about a minute the API server stops publishing it and refuses its tokens. If a workload is refused, `xkmsctl key version enable sa-signer 1` publishes it again.
+   Within about a minute the API server stops publishing it and refuses its tokens. If a workload is refused, `xkmsctl key version enable sa-signer 1` publishes it again (`xkmsctl key version enable sa-signer 1 --backend pkcs11` for a key in an HSM).
 
 If the old version may have been misused, disable it at once and accept that its tokens stop working.
 
