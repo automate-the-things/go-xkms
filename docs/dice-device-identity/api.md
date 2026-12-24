@@ -81,27 +81,27 @@ Verification is therefore two phases:
 | Call | When | Establishes |
 |------|------|-------------|
 | `VerifyAttestation(...) (*VerifiedAttestation, error)` | challenge | Format, registry anchoring, freshness. Returns the **verified leaf**, the **attested SPKI** (the key the provisioning record vouched for) and the **root type** the chain declares. |
-| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers)` | finalization, `dice` only | The CSR is the device's possession request: the fixed template, signed by the alias key, over `DICENonce(keyAuthorization)`, naming exactly the order's identifiers (`possession.go:370`). |
-| `(*VerifiedAttestation).BindCSRKey(csr)` | finalization | The record carries an attested SPKI and the CSR's SubjectPublicKeyInfo is byte-equal to it; the CSR self-signature verifies; the alias certificate carries the same key, through `attestation.VerifyInvariants`. |
+| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers, applicationReference)` | finalization, `dice` only, after `BindCSRKey` | The CSR is the device's possession request: the fixed template, signed by the alias key, over `DICENonce(keyAuthorization)`, naming exactly the order's identifiers and carrying the device's registered application reference (`possession.go:485`). |
+| `(*VerifiedAttestation).BindCSRKey(csr)`, or `BindCSRKeyIn(formats, csr)` by a server's own format registry | finalization, first | The record carries an attested SPKI and the CSR's SubjectPublicKeyInfo is byte-equal to it; the CSR self-signature verifies; the alias certificate carries the same key, through `attestation.VerifyInvariants`. |
 | `(*VerifiedAttestation).ConfirmRegistration(ctx, verifier, record)` | finalization | The device registry still holds the device's record, and it still vouches for the attested SPKI, the alias certificate's key: on a `DeviceIDKey` record the current DeviceID key verifies the alias certificate's signature (the alias carries that key or an alias key it certified), on a `DeviceIDCertificate` record that certificate still issued the alias. The CSR's key must be that alias SPKI. A refusal is `unauthorized`. |
 
 **The `dice` CSR is a possession request.** A template-minting device signs a
 CertificationRequestInfo built from a fixed template whose inputs are the
 attested key, the alias certificate's claims set and `b =
 DICENonce(keyAuthorization)`, and the host wraps the signature
-(`AssemblePossessionCSR`, `possession.go:268`). Its shape is an empty subject,
+(`AssemblePossessionCSR`, `possession.go:375`). Its shape is an empty subject,
 a P-256 key and one `extensionRequest` holding a critical `subjectAltName` with
 the `permanentIdentifier` otherName `hex(ueid)` and a critical
 `tcg-dice-UCCS-evidence` carrying the alias claims `{10: b, 256: ueid, 273:
 measurements}`
 ([architecture.md](architecture.md#possession-at-finalize-the-device-signs-a-fixed-template)).
 The order's identifier is `permanent-identifier` / `hex(ueid)`. The ACME
-finalize handler runs `VerifyPossessionCSR` and then `BindCSRKey` for a `dice`
-record (`pkg/acme/server/handlers/device_attest.go:228-235`); any other request
+finalize handler runs `BindCSRKeyIn` and then `VerifyPossessionCSR` for a `dice`
+record (`pkg/acme/server/handlers/device_attest.go:262-298`); any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
 handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:851`).
+(`order_finalize.go:1254-1261`).
 
 `Verify` — the one-shot `ChallengeVerifierFunc` shape — **refuses** `dice`
 with `ErrKeyBindingRequired`, and `tpm` too: its evidence certifies `pubArea`,

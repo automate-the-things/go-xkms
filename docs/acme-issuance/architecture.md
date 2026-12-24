@@ -81,8 +81,8 @@ the TCG-CSR and SignCSR carriers use. See
 [engineering.md](engineering.md#device-attest-01-key-binding). For the `dice`
 format the CSR is the device's possession request — a fixed template the
 device signs over `SHA-256(keyAuthorization)` — and finalize checks it with
-`VerifyPossessionCSR` before `BindCSRKey`
-(`pkg/acme/server/handlers/device_attest.go:228-235`).
+`VerifyPossessionCSR` once the request's key is bound to the attested key
+(`pkg/acme/server/handlers/device_attest.go:262-298`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a
