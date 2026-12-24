@@ -996,3 +996,32 @@ func TestService_UpdateBranchSHA1BankNeedsSHA1Values(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, p.Branches[0].Reference, "a refused update records no reference")
 }
+
+// TestService_UpdateBranchSHA1BankIsCheckedBeforePrediction proves a CoRIM of
+// SHA-256 components only is refused for the bank it does not state, before
+// the event log is read: a vTPM has none.
+func TestService_UpdateBranchSHA1BankIsCheckedBeforePrediction(t *testing.T) {
+	signer := newSigner(t)
+	reads := 0
+	f := newSimFixture(t, func(c *Config) {
+		c.ReferenceSigner = &refvalue.VerifyOptions{PublicKey: &signer.PublicKey}
+		c.EventLog = func() (*evidence.EventLog, error) {
+			reads++
+			return nil, errors.New("no event log")
+		}
+	})
+	_, err := f.svc.CreatePolicy(f.ctx, "acme", CreatePolicyRequest{Name: "legacy", Branches: []Branch{PCRBranch("sha1", testPCR)}})
+	require.NoError(t, err)
+	scope, err := f.registry.Scope(f.ctx, "acme")
+	require.NoError(t, err)
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "legacy", "branch-1", signedReference(t, signer, registeredImage[:]))
+	var refErr *ReferenceValuesError
+	require.ErrorAs(t, err, &refErr)
+	require.ErrorIs(t, err, ErrPCRBankNotReferenced)
+	assert.Contains(t, err.Error(), "the CoRIM does not authenticate the sha1 bank")
+	assert.Zero(t, reads, "nothing is predicted")
+	counter, err := f.tpm.ReadCounter(tpm2.TPMHandle(scope.Counter))
+	require.NoError(t, err)
+	assert.Equal(t, scope.Epoch, counter, "a refused update moves no counter")
+}
