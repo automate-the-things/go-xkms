@@ -187,6 +187,14 @@ base64 in JSON) approves only the named branch for the PCR values the CoRIM
 predicts; the two come together (`xkms.ErrTPMPolicyBranchUpdate`). A branch is
 named, never indexed: a numeric `branch` is a malformed request.
 
+The CoRIM may leave a PCR of the branch out only while the branch holds a
+current approval that covers its stored values; that PCR then keeps its approved
+value. A revoked branch holds no approval, so it needs a CoRIM that covers every
+PCR of the branch. A CoRIM that states no digests in the branch's PCR bank is
+refused. A `sha1` branch cannot be updated today: the reference-value reader
+selects SHA-256, SHA-384 and SHA-512 digests only, so no CoRIM gives it the
+SHA-1 values the update needs.
+
 ```json
 POST /api/v1/tpm/policies/unlock/update
 {"branch": "next", "reference_values": "0oRDoQEm..."}

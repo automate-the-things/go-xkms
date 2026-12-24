@@ -635,36 +635,38 @@ unseal at boot) before its database is reachable.
 
 A platform update changes PCR values, so a policy captured before the update
 refuses the updated platform. `Service.UpdateBranch`
-(`pkg/tpm2/policy/reference.go:35`) approves one named branch for the values the
+(`pkg/tpm2/policy/reference.go:54`) approves one named branch for the values the
 updated platform will measure, before it boots, from a CoRIM its reference
 value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
-(`pkg/tpm2/policy/errors.go:96`) keeps its meaning.
+(`pkg/tpm2/policy/errors.go:120`) keeps its meaning.
 
 - **Signer.** The CoRIM is verified with `refvalue.VerifySigned`
-  (`pkg/attestation/refvalue/refvalue.go:287`) against the service's
-  `Config.ReferenceSigner` (`pkg/tpm2/policy/service.go:76`). xkmsd fills it
-  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1164`), a pinned
+  (`pkg/attestation/refvalue/refvalue.go:530`) against the service's
+  `Config.ReferenceSigner` (`pkg/tpm2/policy/service.go:78`). xkmsd fills it
+  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1205`), a pinned
   `public_key` or a `roots` certificate bundle (`Server.referenceSigner`,
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
-  (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
+  (`pkg/tpm2/policy/errors.go:132`); xKey's local mode configures none.
 - **Branch.** A branch is updated by name (`Policy.branchIndex`,
-  `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
+  `pkg/tpm2/policy/types.go:278`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
-  `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
-  `errors.go:120`), both as `*InvalidBranchError` (`errors.go:278`;
-  `validateBranches`, `conditions.go:83`). The branch must exist
-  (`ErrNoSuchBranch`, `errors.go:111`; `reference.go:44-46`) and carry a pcr
-  condition (`ErrNoPCRCondition`, `errors.go:124`; `branchPCRCondition`,
-  `reference.go:79`).
+  `errors.go:141`) and unique within the policy (`ErrDuplicateBranch`,
+  `errors.go:145`), both as `*InvalidBranchError` (`errors.go:324`;
+  `validateBranches`, `conditions.go:85`). The branch must exist
+  (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:63-66`) and carry a pcr
+  condition (`ErrNoPCRCondition`, `errors.go:149`; `branchPCRCondition`,
+  `reference.go:148`). The stored branch is checked for its structure before it
+  is signed (`checkStoredBranch`, `conditions.go:357`), by an update and by a
+  re-approval, and is refused with `*InvalidBranchError`.
 - **Unlock.** A policy with branches `current` and `next` lets a platform
   update proceed without a window where nothing unseals: before the update,
   `next` is updated from the new image's CoRIM while `current` still holds for
   the running image, so either image satisfies the policy; after it,
   `current` is updated the same way (`TestService_UpdateBranchFromReferenceValues`,
-  `pkg/tpm2/policy/reference_simulator_test.go:127`).
-- **Prediction.** `predictPCRs` (`reference.go:169`) reads the branch's live
+  `pkg/tpm2/policy/reference_simulator_test.go:158`).
+- **Prediction.** `predictPCRs` (`reference.go:178`) reads the branch's live
   PCRs and calls `attestation.PredictPCRs` (`pkg/attestation/predict.go:48`):
   a final value in the CoRIM replaces the PCR and a component digest is
   replayed through the node's boot event log (see
@@ -672,7 +674,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
 - **Uncovered PCRs.** A PCR of the branch the CoRIM does not cover (no final
-  value, no component; `coveredPCRs`, `reference.go:348`) keeps its
+  value, no component; `coveredPCRs`, `reference.go:375`) keeps its
   previously *approved* value, not its live one: the update never carries
   live drift of a PCR the CoRIM does not describe into the approval. So a
   platform whose uncovered PCR has drifted since the approval still fails to
@@ -680,43 +682,48 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   policy, is the remedy. The stored value is carried forward only while the
   branch holds an approval the policy authority signed at the scope's epoch
   and the stored values hash to the PolicyPCR digest it signs
-  (`authenticatedValues`, `reference.go:227`). A revoked branch holds no
+  (`authenticatedValues`, `reference.go:236`). A revoked branch holds no
   approval, and a record changed since its approval no longer matches it:
   either is updated only from a CoRIM that covers every PCR of the branch,
   else the update is refused with `ErrUncoveredPCRUnauthenticated`
-  (`errors.go:163`). The rule holds for a `sha1` branch too.
-- **Unreferenced banks.** A CoRIM that states no digests in the bank the
-  update reads is refused with `ErrPCRBankNotReferenced` (`errors.go:169`):
-  `refvalue` selects SHA-256, SHA-384 and SHA-512 only, so a `sha1` branch,
-  which needs SHA-1 values the CoRIM states (`sha1BankValues`,
-  `reference.go:279`), is refused with it as well.
+  (`errors.go:163`).
+- **Unreferenced banks.** A CoRIM that states no digest, for any PCR, in the
+  bank the update reads is refused with `ErrPCRBankNotReferenced`
+  (`errors.go:170`) before the live values are read (`statesBank`,
+  `reference.go:357`). It makes no difference whether the CoRIM states final
+  values or components. A CoRIM that states the bank but none of the branch's
+  PCRs is refused with `attestation.ErrNoReferencedPCR`. A `sha1` branch cannot
+  be updated today: it is predicted in the SHA-256 bank and also needs SHA-1
+  values the CoRIM states (`sha1BankValues`, `reference.go:288`), and
+  `refvalue` selects SHA-256, SHA-384 and SHA-512 only, so it is refused with
+  `ErrPCRBankNotReferenced` as well.
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
-  and SHA-256 digest. The scope's counter is incremented and every policy
-  re-signed at the new epoch, the named branch included (`UpdateBranch`,
-  `reference.go:53`). There is no live re-capture: every update of a pcr
-  branch needs a signed CoRIM, and `UpdatePolicy` (`reference.go:108`) is an
-  alias of `UpdateBranch`.
+  `Reference` (`pkg/tpm2/policy/types.go:211`): the CoRIM's id, profile, signer
+  and SHA-256 digest. The scope's counter is incremented, and the named
+  branch and every branch that holds an approval are re-signed at the new epoch;
+  a revoked branch stays revoked (`UpdateBranch`, `reference.go:100-106`).
+  There is no live re-capture: every update of a pcr branch needs a signed
+  CoRIM, and `UpdatePolicy` (`reference.go:112`) is an alias of `UpdateBranch`.
 - **Verify.** `verify` reports each branch by name with its reference
-  (`verifyBranch`, `conditions.go:347`), so a branch that does not match the
+  (`verifyBranch`, `conditions.go:398`), so a branch that does not match the
   running platform but is approved for a registered image says which branch
   and which image.
 - **Refusals.** A CoRIM that is unsigned, signed by another key or tampered
   with, or whose values cannot be predicted, is refused with
-  `*ReferenceValuesError` (`errors.go:390`), classed as an invalid argument.
+  `*ReferenceValuesError` (`errors.go:436`), classed as an invalid argument.
   A refused update leaves the approvals at their epoch
   (`TestService_UpdateBranchRefusals`,
-  `pkg/tpm2/policy/reference_simulator_test.go:173`).
-- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2276`)
+  `pkg/tpm2/policy/reference_simulator_test.go:537`).
+- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2330`)
   carries the branch name in `branch` with `reference_values`; they come
   together or the request is refused with `ErrTPMPolicyBranchUpdate`
-  (`pkg/xkms/errors.go:334`; `TenantTPMPolicies.TPMPolicyUpdate`,
+  (`pkg/xkms/errors.go:380`; `TenantTPMPolicies.TPMPolicyUpdate`,
   `pkg/xkms/tenant_tpm_policies.go:111`). gRPC carries `string branch = 5`
-  (`xkms.proto:3521`, field 3 reserved) and a branch's `name`
-  (`xkms.proto:3455`, `3599`). There is no branch index form. The permission
+  (`xkms.proto:4689`, field 3 reserved) and a branch's `name`
+  (`xkms.proto:4623`, `4817`). There is no branch index form. The permission
   is `tpm_policy:update`, unchanged. xkmsctl and xkey take
   `tpm policy update <name> --branch <name> --reference-values <corim>`
-  (`cmd/xkmsctl/tpm_policy.go:738`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
+  (`cmd/xkmsctl/tpm_policy.go:744`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
   the xKey GUI updates a branch from a CoRIM file in the policy details
   (`TPMPolicyService.UpdateBranch`,
   `go-xkey/pkg/gui/services/tpm_policy_service.go:363`).
