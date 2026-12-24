@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"slices"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"github.com/veraison/go-cose"
 	"github.com/veraison/swid"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -94,10 +96,29 @@ func newSigner(t *testing.T) *ecdsa.PrivateKey {
 // test PCR.
 func unsignedReference(t *testing.T, image []byte) []byte {
 	t.Helper()
-	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1").SetIndex(0)
-	m, err := comid.NewMeasurement(uint64(testPCR), comid.UintType)
+	return unsignedReferenceValue(t, referenceValue{pcr: testPCR, alg: swid.Sha256, digest: image})
+}
+
+// referenceValue is the one PCR measurement of a test CoRIM: digest, of the
+// algorithm alg, is the final value of pcr or, for a component, that of the
+// first event measured into it.
+type referenceValue struct {
+	pcr    uint
+	alg    uint64
+	digest []byte
+	final  bool
+}
+
+// unsignedReferenceValue is a CoRIM stating v.
+func unsignedReferenceValue(t *testing.T, v referenceValue) []byte {
+	t.Helper()
+	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+	if !v.final {
+		class = class.SetIndex(0)
+	}
+	m, err := comid.NewMeasurement(uint64(v.pcr), comid.UintType)
 	require.NoError(t, err)
-	m.AddDigest(swid.Sha256, image)
+	m.AddDigest(v.alg, v.digest)
 	c := comid.NewComid().SetTagIdentity("boot-image", 0).AddReferenceValue(comid.ReferenceValue{
 		Environment:  comid.Environment{Class: class},
 		Measurements: *comid.NewMeasurements().AddMeasurement(m),
@@ -113,10 +134,16 @@ func unsignedReference(t *testing.T, image []byte) []byte {
 // signedReference is unsignedReference signed by key as a COSE_Sign1 CoRIM.
 func signedReference(t *testing.T, key *ecdsa.PrivateKey, image []byte) []byte {
 	t.Helper()
+	return signReference(t, key, unsignedReference(t, image))
+}
+
+// signReference is the CoRIM payload signed by key as a COSE_Sign1 CoRIM.
+func signReference(t *testing.T, key *ecdsa.PrivateKey, payload []byte) []byte {
+	t.Helper()
 	meta, err := corim.NewMeta().SetSigner("Example Reference Value Provider", nil).ToCBOR()
 	require.NoError(t, err)
 	msg := cose.NewSign1Message()
-	msg.Payload = unsignedReference(t, image)
+	msg.Payload = payload
 	msg.Headers.Protected.SetAlgorithm(cose.AlgorithmES256)
 	msg.Headers.Protected[cose.HeaderLabelContentType] = corim.ContentType
 	msg.Headers.Protected[corim.HeaderLabelCorimMeta] = meta
@@ -860,6 +887,62 @@ func TestService_UpdateBranchLegacyUnnamedRecord(t *testing.T) {
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, bootedImage[:]))
 	require.NoError(t, err)
 	require.NoError(t, f.sign("acme", key), "the bound key works again after the signed update")
+}
+
+// TestService_UpdateBranchNamesAnUnreferencedBank proves a signed update tells
+// a CoRIM that states nothing in the branch's PCR bank, by final values or by
+// components, from one that states the bank for another PCR only.
+func TestService_UpdateBranchNamesAnUnreferencedBank(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", PCRBranch("sha384", testPCR))
+	counter := readScopeCounter(t, f, "acme")
+	image384 := sha512.Sum384([]byte("bootloader-v2"))
+
+	for _, tt := range []struct {
+		name  string
+		value referenceValue
+		want  error
+	}{
+		{"component of another bank", referenceValue{pcr: testPCR, alg: swid.Sha256, digest: registeredImage[:]}, ErrPCRBankNotReferenced},
+		{"final value of another bank", referenceValue{pcr: testPCR, alg: swid.Sha256, digest: registeredImage[:], final: true}, ErrPCRBankNotReferenced},
+		{"component of another PCR", referenceValue{pcr: driftPCR, alg: swid.Sha384, digest: image384[:]}, attestation.ErrNoReferencedPCR},
+		{"final value of another PCR", referenceValue{pcr: driftPCR, alg: swid.Sha384, digest: image384[:], final: true}, attestation.ErrNoReferencedPCR},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signReference(t, signer, unsignedReferenceValue(t, tt.value)))
+			var refErr *ReferenceValuesError
+			require.ErrorAs(t, err, &refErr)
+			require.ErrorIs(t, err, tt.want)
+			assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused update moves no counter")
+		})
+	}
+}
+
+// TestService_PredictPCRsRefusesAComponentWithoutTheBank proves a CoRIM that
+// states the bank for some components only keeps its own refusal.
+func TestService_PredictPCRsRefusesAComponentWithoutTheBank(t *testing.T) {
+	f := referenceFixture(t, newSigner(t))
+	f.createComposite("acme", "boot", PCRBranch("sha384", testPCR))
+	st, _, p, unlock, err := f.svc.lockPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	defer unlock()
+	image384 := sha512.Sum384([]byte("bootloader-v2"))
+	component := func(ordinal uint64, d refvalue.Digest) refvalue.ReferenceValue {
+		return refvalue.ReferenceValue{
+			Environment: refvalue.Environment{Index: &ordinal},
+			Measurements: []refvalue.Measurement{{
+				Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: testPCR, String: "23"},
+				Digests: []refvalue.Digest{d},
+			}},
+		}
+	}
+	_, err = f.svc.predictPCRs(st, &p.Branches[0].Conditions[0], &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{
+		component(0, refvalue.Digest{Algorithm: swid.Sha384, Value: image384[:]}),
+		component(1, refvalue.Digest{Algorithm: swid.Sha256, Value: registeredImage[:]}),
+	}}, true)
+	require.ErrorIs(t, err, refvalue.ErrComponentDigest)
+	require.NotErrorIs(t, err, ErrPCRBankNotReferenced)
 }
 
 // TestService_UpdateBranchSHA1Bank proves a revoked SHA-1 policy, which

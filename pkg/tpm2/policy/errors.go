@@ -163,9 +163,10 @@ var (
 	ErrUncoveredPCRUnauthenticated = errors.New("tpmpolicy: the CoRIM does not cover the PCR and no approval the policy authority signed authenticates the branch's value for it")
 
 	// ErrPCRBankNotReferenced is returned (in a ReferenceValuesError) for a
-	// signed update whose CoRIM states no digests in the PCR bank the update
-	// reads (refvalue selects SHA-256, SHA-384 and SHA-512 only, so a CoRIM
-	// never states the SHA-1 values a sha1 branch needs).
+	// signed update whose CoRIM states no digest, for any PCR, in the bank the
+	// update reads. A sha1 branch is always refused with it: refvalue selects
+	// SHA-256, SHA-384 and SHA-512 only, so a CoRIM never states the SHA-1
+	// values the branch needs.
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
 )
 
