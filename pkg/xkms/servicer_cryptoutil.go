@@ -207,6 +207,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	// charged marks the items the run admitted once any item is refused:
 	// only those are charged to the key's usage count.
 	var charged []bool
+	permit := s.permitDecryptVersion(ctx, "")
 	run := func() (string, error) {
 		denials := make([]error, len(req.Items))
 		recorded := make([]bool, len(req.Items))
@@ -217,7 +218,14 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			if u.requested == 0 {
 				continue
 			}
-			_, verr := k.use(u.requested)
+			v, verr := k.use(u.requested)
+			if verr == nil {
+				// Only a policy refusal denies the item here: a fault
+				// reading the policies is the item's own error below.
+				if perr := permit(v); isPolicyRefusal(perr) {
+					verr = perr
+				}
+			}
 			outcome, reason, decided := keyUseDecision(verr)
 			if !decided {
 				continue
@@ -245,7 +253,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 				Tag:            item.Tag,
 				GCMNonceMode:   item.GCMNonceMode,
 				KeyVersion:     item.KeyVersion,
-			}, s.permitDecryptVersion(ctx, ""))
+			}, permit)
 			if err != nil {
 				results[i].Error = err.Error()
 				// A recorded item keeps the event written before it ran.
