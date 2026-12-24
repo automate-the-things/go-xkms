@@ -361,6 +361,7 @@ func tierProblems(wf workflow) []string {
 		return []string{"no " + gateJob + " job"}
 	}
 	tiers, problems := gateTiers(gate)
+	queueRuns := gateQueueRuns(gate)
 
 	if got, want := collapse(wf.Env["CI_FULL_TIER"]), "${{ "+fullTierEnv+" }}"; got != want {
 		problems = append(problems, fmt.Sprintf("env.CI_FULL_TIER is %q, want %q", got, want))
@@ -404,6 +405,18 @@ func tierProblems(wf workflow) []string {
 		// status prefix; the tier is judged on the terms after it.
 		terms, handover := stripHandover(name, j, andTerms(cond))
 		problems = append(problems, handover...)
+		// #3841: a job CI Gate lets a short pull request run skip carries the
+		// term that skips it there, or is full tier; no other job carries it.
+		listed, own := slices.Contains(queueRuns, name), slices.Contains(terms, notShortPR)
+		switch {
+		case own && !listed:
+			problems = append(problems, fmt.Sprintf("%s skips on a short pull request run but queue_runs does not name it", name))
+		case listed && !own && tier != "full":
+			problems = append(problems, fmt.Sprintf("queue_runs names %s but its if: has no %q", name, notShortPR))
+		case own:
+			i := slices.Index(terms, notShortPR)
+			terms = slices.Delete(slices.Clone(terms), i, i+1)
+		}
 		switch tier {
 		case "diff":
 			if !guarded || !sameTerms(terms, diffIf) {
@@ -655,6 +668,8 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 	}{
 		{"none", "", "", ""},
 		{"full job tagged pr", `"${{ needs.race.result }}" full`, `"${{ needs.race.result }}" pr`, "race is tagged pr but its if:"},
+		{"scoped job off the short run, unlisted", " && needs.preflight.outputs.lint_gates != 'false' }}", " && needs.preflight.outputs.lint_gates != 'false' && " + notShortPR + " }}", "queue_runs does not name it"},
+		{"listed job without the short run term", "          check lint  ", "          queue_runs() {\n            case \"$1\" in\n              lint-gates) return 0;;\n            esac\n            return 1\n          }\n          check lint  ", "queue_runs names lint-gates but its if:"},
 		{"pr job tagged full", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" full`, "build is tagged full but its if:"},
 		{"pr job with an if", "needs: [lint]\n", "needs: [lint]\n    if: github.event_name == 'push'\n", "build is tagged pr but its if:"},
 		{"job missing from the gate", "          check race  \"${{ needs.race.result }}\" full\n", "", "race has no check line in CI Gate"},
