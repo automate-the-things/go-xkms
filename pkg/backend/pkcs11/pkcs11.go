@@ -215,12 +215,19 @@ func (b *Backend) SlotModel() pivcert.SlotModel {
 // Quantum capabilities (QuantumSigning and KeyEncapsulation) are dynamically
 // detected from the token's mechanism list during initialization.
 // SecurityLevel is High - keys are protected by local HSM hardware.
+//
+// It takes b.mu for reading, so the caller must not hold it, and the returned
+// ML-DSA sets are the caller's own copy.
 func (b *Backend) Capabilities() types.Capabilities {
+	b.mu.RLock()
+	mldsaSets := slices.Clone(b.mldsaSets)
+	b.mu.RUnlock()
+
 	caps := types.NewHardwareCapabilities()
 	caps.SymmetricEncryption = true
 	caps.Import = true // PKCS#11 supports key import
 	caps.Export = true // PKCS#11 supports key export (if CKA_EXTRACTABLE=true)
-	caps.QuantumSigning = len(b.mldsaSets) > 0
+	caps.QuantumSigning = len(mldsaSets) > 0
 
 	// KeyEncapsulation stays false even on a token that advertises ML-KEM.
 	//
@@ -250,7 +257,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 	}
 	// Only the ML-DSA sets the token reported are declared; ML-KEM keys are
 	// not declared, for the reason KeyEncapsulation is false above.
-	caps.KeyAlgorithms.MLDSA = slices.Clone(b.mldsaSets)
+	caps.KeyAlgorithms.MLDSA = mldsaSets
 	return caps
 }
 
@@ -265,7 +272,15 @@ func (b *Backend) Capabilities() types.Capabilities {
 // mldsaSets receives the ML-DSA parameter sets inside the size range the token
 // reports for CKM_ML_DSA_KEY_PAIR_GEN, and only when the token also lists
 // CKM_ML_DSA to sign with. It stays empty when any query fails.
+//
+// Every one of these fields is reset first, so nothing an earlier token
+// answered outlives it. The caller holds b.mu for writing.
 func (b *Backend) probeQuantumMechanisms() {
+	b.supportsMLDSA = false
+	b.supportsMLKEM = false
+	b.supportsAESCBC = false
+	b.supportsAESCBCPad = false
+	b.supportsAESECB = false
 	b.mldsaSets = nil
 	if b.p11ctx == nil {
 		return
@@ -325,8 +340,9 @@ func (b *Backend) probeSlot() (uint, error) {
 //
 // The unit is the public-key size in bytes: PKCS#11 v3.2 section 6.67 defines
 // ulMinKeySize and ulMaxKeySize of the ML-DSA mechanisms that way, and FIPS 204
-// fixes the sizes at 1312, 1952 and 2592 bytes. A range that holds none of the
-// three, such as one reported in another unit, yields no set.
+// fixes the sizes at 1312, 1952 and 2592 bytes. The numbers are compared as they
+// are: a token that reports another unit breaks the specification, and is not
+// detected here.
 func mldsaSetsInRange(min, max uint) []types.QuantumAlgorithm {
 	var sets []types.QuantumAlgorithm
 	for _, set := range []struct {

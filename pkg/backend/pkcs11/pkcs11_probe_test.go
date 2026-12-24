@@ -175,3 +175,97 @@ func TestGenerateKey_MLDSAAsksTheTokenForItsSetOnly(t *testing.T) {
 		assert.Contains(t, err.Error(), string(set))
 	}
 }
+
+// poolOn opens a one-session pool on the token and closes it with the test.
+func poolOn(t *testing.T, ctx *pkcs11.Ctx, token softhsmtest.Token) *SessionPool {
+	t.Helper()
+
+	pool, err := NewSessionPool(ctx, token.Slot(t, ctx), token.UserPIN, 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	return pool
+}
+
+// TestProbe_SecondPoolKeepsNoEarlierAnswer proves a probe starts from nothing:
+// a token that fails the mechanism query has none of what the one before had.
+func TestProbe_SecondPoolKeepsNoEarlierAnswer(t *testing.T) {
+	tokens := provisionMLDSATokens(t, "mldsa-1312-2592", "mldsa-nolist")
+	owner := loginTo(t, tokens[0])
+	b := &Backend{config: &Config{TokenLabel: tokens[0].Label}}
+
+	b.SetSessionPool(poolOn(t, owner.p11ctx, tokens[0]))
+	assertDeclaredSets(t, b, allMLDSASets...)
+	require.True(t, b.supportsMLDSA)
+	require.True(t, b.supportsMLKEM)
+	require.True(t, b.supportsAESCBC)
+	require.True(t, b.supportsAESCBCPad)
+	require.True(t, b.supportsAESECB)
+
+	b.SetSessionPool(poolOn(t, owner.p11ctx, tokens[1]))
+	assertDeclaredSets(t, b)
+	assert.False(t, b.supportsMLDSA)
+	assert.False(t, b.supportsMLKEM)
+	assert.False(t, b.supportsAESCBC)
+	assert.False(t, b.supportsAESCBCPad)
+	assert.False(t, b.supportsAESECB)
+}
+
+// TestProbe_IncompleteAnswerDeclaresNothing covers each answer that stops the
+// probe short of a parameter set.
+func TestProbe_IncompleteAnswerDeclaresNothing(t *testing.T) {
+	for label, listsGeneration := range map[string]bool{
+		"mldsa-nolist": false, // C_GetMechanismList fails
+		"mldsa-noinfo": true,  // C_GetMechanismInfo fails
+		"mldsa-nosign": true,  // CKM_ML_DSA is not listed
+		"mldsa-1-2":    true,  // the range holds no parameter set
+	} {
+		t.Run(label, func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, label)[0])
+
+			assertDeclaredSets(t, b)
+			assert.Equal(t, listsGeneration, b.supportsMLDSA)
+			for _, set := range allMLDSASets {
+				require.ErrorIs(t, generateMLDSA(b, set), ErrUnsupportedKeyAlgorithm)
+			}
+		})
+	}
+}
+
+// TestCapabilities_ReturnsItsOwnSets proves a caller cannot change what the
+// backend declares through the slice it was given.
+func TestCapabilities_ReturnsItsOwnSets(t *testing.T) {
+	b := &Backend{config: &Config{}, mldsaSets: []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44}}
+
+	b.Capabilities().KeyAlgorithms.MLDSA[0] = types.QuantumAlgorithmMLDSA87
+
+	assertDeclaredSets(t, b, types.QuantumAlgorithmMLDSA44)
+}
+
+// TestProbe_ReadersDuringSetSessionPool proves a reader sees a whole probe
+// answer, never the moment between its reset and its result. The race detector
+// reports a read outside the lock.
+func TestProbe_ReadersDuringSetSessionPool(t *testing.T) {
+	token := provisionMLDSATokens(t, "mldsa-1312-2592")[0]
+	owner := loginTo(t, token)
+	pool := poolOn(t, owner.p11ctx, token)
+	b := &Backend{config: &Config{TokenLabel: token.Label}}
+	b.SetSessionPool(pool)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			b.SetSessionPool(pool)
+		}
+	}()
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		require.Len(t, b.Capabilities().KeyAlgorithms.MLDSA, len(allMLDSASets))
+		_, err := b.requireCipherMechanism(types.CipherModeCBC)
+		require.NoError(t, err)
+	}
+}
