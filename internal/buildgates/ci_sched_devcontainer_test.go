@@ -59,6 +59,8 @@ type splitStep struct {
 	ID   string `yaml:"id"`
 	If   string `yaml:"if"`
 	Run  string `yaml:"run"`
+	// TimeoutMinutes is 0 on a step without a limit of its own.
+	TimeoutMinutes int `yaml:"timeout-minutes"`
 }
 
 func readSplitJobs(t *testing.T) map[string]splitJob {
@@ -277,10 +279,43 @@ func TestCIImageSplitTimeouts(t *testing.T) {
 	if cov <= 0 {
 		t.Fatalf("%s has no timeout-minutes", splitCoverageJob)
 	}
-	for _, name := range []string{splitLintJob, splitBuildJob} {
-		tm := jobs[name].TimeoutMinutes
+	bounded := func(what string, tm int) {
 		if tm <= 0 || tm > 120 || tm >= cov {
-			t.Errorf("%s timeout-minutes = %d, want 1-120 and below %s's %d", name, tm, splitCoverageJob, cov)
+			t.Errorf("%s timeout-minutes = %d, want 1-120 and below %s's %d", what, tm, splitCoverageJob, cov)
+		}
+	}
+	bounded(splitLintJob, jobs[splitLintJob].TimeoutMinutes)
+
+	// #3841: the image job's bound is the build's, as above, plus the limit
+	// of the unit test step that only a short pull request run has. The build
+	// step has a limit of its own, so a hung build ends as early in every
+	// other run as it did before that step came.
+	image := jobs[splitBuildJob]
+	i := stepRunning(image, "make test-affected")
+	if i < 0 {
+		t.Fatalf("%s has no step running make test-affected", splitBuildJob)
+	}
+	unit := image.Steps[i]
+	for _, term := range []string{
+		"github.event_name == 'pull_request'",
+		"vars.CI_MERGE_QUEUE == 'true'",
+		"!contains(github.event.pull_request.labels.*.name, 'ci:full')",
+	} {
+		if !slices.Contains(andTerms(condition(unit.If)), term) {
+			t.Errorf("%s step %q if: lacks %s, so its time would count in every run", splitBuildJob, unit.Name, term)
+		}
+	}
+	if unit.TimeoutMinutes <= 0 {
+		t.Errorf("%s step %q has no timeout-minutes", splitBuildJob, unit.Name)
+	}
+	bounded(splitBuildJob+" without its unit test step", image.TimeoutMinutes-unit.TimeoutMinutes)
+	const hostedLimit = 360 // a hosted runner ends every job after six hours
+	if image.TimeoutMinutes >= hostedLimit {
+		t.Errorf("%s timeout-minutes = %d, want below the hosted runners' %d", splitBuildJob, image.TimeoutMinutes, hostedLimit)
+	}
+	for _, s := range image.Steps {
+		if s.ID == buildStepID {
+			bounded(splitBuildJob+" step "+s.Name, s.TimeoutMinutes)
 		}
 	}
 }
