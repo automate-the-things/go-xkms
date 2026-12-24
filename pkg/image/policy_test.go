@@ -223,17 +223,32 @@ func TestVerifyEnvelope_CryptoPolicyJudgesEachDigest(t *testing.T) {
 		want   error
 	}{
 		{"SHA-384 signature, SHA-384 allowed", current, onlyNames(nameES384), nil},
-		{"SHA-384 signature, SHA-256 allowed", current, onlyNames(nameES256), cryptoagility.ErrNoAllowedAlgorithm},
-		{"SHA-256 signature, SHA-384 allowed", legacy, onlyNames(nameES384), cryptoagility.ErrNoAllowedAlgorithm},
+		{"SHA-384 signature, SHA-256 allowed", current, onlyNames(nameES256), ErrSignatureInvalid},
+		{"SHA-256 signature, SHA-384 allowed", legacy, onlyNames(nameES384), ErrSignatureInvalid},
 		{"SHA-256 signature, SHA-256 allowed", legacy, onlyNames(nameES256), nil},
 		{"SHA-256 signature, in its grace period", legacy, retiredName(nameES384, nameES256, future), nil},
-		{"SHA-256 signature, after its grace period", legacy, retiredName(nameES384, nameES256, past), cryptoagility.ErrAlgorithmRetired},
+		{"SHA-256 signature, after its grace period", legacy, retiredName(nameES384, nameES256, past), ErrSignatureInvalid},
 		{"neither allowed", current, onlyNames(nameEd25519), cryptoagility.ErrNoAllowedAlgorithm},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.ErrorIs(t, verifyEnvelope(tc.env, key.Public(), tc.policy), tc.want)
 		})
+	}
+
+	// Once a permitted digest was tried, a signature that does not verify is
+	// an invalid signature, and the other digest's refusal is only text.
+	otherKey := newP384Key(t).Public()
+	for policy, refusal := range map[*cryptoagility.Policy]error{
+		onlyNames(nameES384):                    cryptoagility.ErrNoAllowedAlgorithm,
+		onlyNames(nameES256):                    cryptoagility.ErrNoAllowedAlgorithm,
+		retiredName(nameES384, nameES256, past): cryptoagility.ErrAlgorithmRetired,
+	} {
+		err = verifyEnvelope(current, otherKey, policy)
+		require.ErrorIs(t, err, ErrSignatureInvalid)
+		require.NotErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+		require.NotErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
+		require.ErrorContains(t, err, refusal.Error())
 	}
 
 	// With nothing allowed the refusal comes before any verification.
