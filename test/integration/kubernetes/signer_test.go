@@ -244,6 +244,44 @@ func (x *signerXkmsd) startSigner(t *testing.T, bin, socket, key string) *plugin
 	})
 }
 
+// pkcs11Xkmsd is the xkmsd binary built with the PKCS#11 backend. The tests
+// that need it share one build; TestMain removes it.
+var pkcs11Xkmsd struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+// TestMain removes the shared xkmsd build after the last test.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if dir := pkcs11Xkmsd.dir; dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "remove the shared xkmsd build: %v\n", err)
+			code = max(code, 1)
+		}
+	}
+	os.Exit(code)
+}
+
+// buildPKCS11Xkmsd returns the path of the xkmsd binary with the PKCS#11
+// backend, which the first caller builds. A failed build fails every caller.
+func buildPKCS11Xkmsd(t *testing.T) string {
+	t.Helper()
+	root := moduleRoot(t)
+	b := &pkcs11Xkmsd
+	b.once.Do(func() {
+		if b.dir, b.err = os.MkdirTemp("", "xkmsd-pkcs11-"); b.err != nil {
+			return
+		}
+		b.err = xkmsdtest.Build(root, "codec_cbor codec_json codec_msgpack pkcs11", filepath.Join(b.dir, "xkmsd"), "./cmd/xkmsd")
+	})
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	return filepath.Join(b.dir, "xkmsd")
+}
+
 // startSoftHSMXkmsd runs the xkmsd binary, built with the PKCS#11 backend,
 // over a new SoftHSM token, and returns it with the credential `xkmsd init`
 // issued. It is a process of its own because PKCS#11 needs a build tag this
@@ -305,10 +343,7 @@ func startSoftHSMXkmsd(t *testing.T) *signerXkmsd {
 			t.Fatal(err)
 		}
 	}
-	bin := filepath.Join(dir, "xkmsd")
-	if err := xkmsdtest.Build(moduleRoot(t), "codec_cbor codec_json codec_msgpack pkcs11", bin, "./cmd/xkmsd"); err != nil {
-		t.Fatal(err)
-	}
+	bin := buildPKCS11Xkmsd(t)
 	run(bin, "init", "--config", seed, "--data-dir", data, "--hostname", "localhost", "--admin-factor", "mtls")
 
 	url := fmt.Sprintf("https://localhost:%d", ports[0])
