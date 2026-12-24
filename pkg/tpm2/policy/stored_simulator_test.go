@@ -288,6 +288,11 @@ func TestService_RevokeEndsAnExportedApprovalWhateverTheRecord(t *testing.T) {
 			p.PolicyRef = pkgtpm2.PolicyRef("acme", "other")
 			p.Approvals = nil
 		}},
+		{"that reference and a completed revoke", func(p *Policy) {
+			p.PolicyRef = pkgtpm2.PolicyRef("acme", "other")
+			p.revokeEpoch = p.Approvals[0].Epoch
+			p.Approvals = nil
+		}},
 		{"no approvals and no revoke", func(p *Policy) { p.Approvals = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
