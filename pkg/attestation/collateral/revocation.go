@@ -14,7 +14,8 @@ type Vendor int
 const (
 	// VendorAMD: AMD's ARK publishes a list that covers the ASK and ASVK,
 	// and it is required. A VCEK or VLEK has no list of its own; a list an
-	// ASK or ASVK issued is read when the cache holds one.
+	// ASK or ASVK issued is read when the cache holds one, and refused when
+	// its issuer lacks the CRL Sign key usage, as those AMD publishes do.
 	VendorAMD Vendor = iota + 1
 	// VendorIntel: every certificate below Intel's root needs its issuer's
 	// list (the root CA list, the PCK Platform or Processor CA list).
