@@ -1621,12 +1621,12 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 		return verifyRSA(pub, attrs, digest, signature)
 	case *ecdsa.PublicKey:
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case ed25519.PublicKey:
 		if !ed25519.Verify(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case *pkcs11QuantumPublicKey:
@@ -1667,7 +1667,7 @@ func verifyQuantum(pub *pkcs11QuantumPublicKey, digest, signature []byte) error 
 
 		if err := pub.pool.Ctx().Verify(session, digest, signature); err != nil {
 			if isSignatureRejection(err) {
-				return &errs.Message{Msg: "signature verification failed"}
+				return signatureRejected()
 			}
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s Verify", pub.algorithm), Err: err}
 		}
@@ -1691,6 +1691,13 @@ func isSignatureRejection(err error) bool {
 		return false
 	}
 	return signatureRejections[ckr]
+}
+
+// signatureRejected is the error of a check that completed and found the
+// signature wrong, marked backend.ErrSignatureInvalid so a caller does not
+// read a device or session fault as an invalid signature.
+func signatureRejected() error {
+	return backend.RejectSignature(&errs.Message{Msg: "signature verification failed"})
 }
 
 // rsaScheme describes how one x509.SignatureAlgorithm verifies an RSA
@@ -1748,7 +1755,7 @@ func verifyRSA(pub *rsa.PublicKey, attrs *types.KeyAttributes, digest, signature
 // verifyRSAPKCS1v15 verifies an RFC 8017 RSASSA-PKCS1-v1_5 signature.
 func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	if err := rsa.VerifyPKCS1v15(pub, hash, digest, signature); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }
@@ -1761,7 +1768,7 @@ func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature [
 func verifyRSAPSS(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}
 	if err := rsa.VerifyPSS(pub, hash, digest, signature, opts); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }

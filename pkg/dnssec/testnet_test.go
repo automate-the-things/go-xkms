@@ -170,7 +170,9 @@ func (z *testZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	m.SetReply(r)
 	q := r.Question[0]
 	name := dns.CanonicalName(q.Name)
-	if cut := z.cut(name); cut != "" {
+	// A delegation's DS records are the delegating zone's: DS at the cut is
+	// answered here, with authority.
+	if cut := z.cut(name); cut != "" && (q.Qtype != dns.TypeDS || cut != name) {
 		m.Ns = z.find(cut, dns.TypeNS)
 		for _, rr := range m.Ns {
 			target := rr.(*dns.NS).Ns
@@ -227,4 +229,34 @@ func (rc rcodeOnly) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	m := new(dns.Msg)
 	m.SetRcode(r, int(rc))
 	_ = w.WriteMsg(m)
+}
+
+// multiZone serves several zones from one address, as an authoritative server
+// that hosts a zone and a zone below it: a query is answered from the zone
+// nearest above its name, so a name in the lower zone is answered with no
+// referral from the upper one. DS records, a delegation's, are answered from
+// the zone nearest above the name's parent. A name in none of the zones is
+// refused.
+type multiZone []*testZone
+
+func (mz multiZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	name := dns.CanonicalName(r.Question[0].Name)
+	if r.Question[0].Qtype == dns.TypeDS && name != "." {
+		if i, end := dns.NextLabel(name, 0); end {
+			name = "."
+		} else {
+			name = name[i:]
+		}
+	}
+	var best *testZone
+	for _, z := range mz {
+		if dns.IsSubDomain(z.origin, name) && (best == nil || dns.CountLabel(z.origin) > dns.CountLabel(best.origin)) {
+			best = z
+		}
+	}
+	if best == nil {
+		rcodeOnly(dns.RcodeRefused).ServeDNS(w, r)
+		return
+	}
+	best.ServeDNS(w, r)
 }
