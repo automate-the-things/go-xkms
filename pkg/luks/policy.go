@@ -19,6 +19,7 @@ package luks
 // policy retired still opens it until its VerifyUntil.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -180,27 +181,83 @@ func (p VolumeParams) choose(policies []*cryptoagility.Policy) (VolumeParams, er
 	return VolumeParams{}, fmt.Errorf("%w: %w", ErrAlgorithmNotAllowed, errors.Join(errs...))
 }
 
-// permitKeyslots returns the keyslots of slots whose header values the
-// policies permit to open now, or the refusals when they permit none. With
+// permitKeyslots returns the keyslots of slots, in their order, whose header
+// values the policies permit to open now, or the refusals when they permit
+// none. With
 // no policy it returns slots.
+// headerValues are the names a LUKS2 header stores that go-luks2's listing
+// does not repeat as they are: it lists an unknown KDF as PBKDF2 and leaves
+// out a segment's integrity mode.
+type headerValues struct {
+	kdfs      map[int]string // by keyslot id
+	integrity []string       // of each segment that states one
+}
+
+// readHeaderValues reads them from h's metadata. A keyslot with no KDF has
+// the empty name, and so has an integrity mode with no type.
+func readHeaderValues(h *luks2.Header) (headerValues, error) {
+	raw, err := h.MarshalJSON()
+	if err != nil {
+		return headerValues{}, fmt.Errorf("luks: read header values: %w", err)
+	}
+	var metadata struct {
+		Keyslots map[string]struct {
+			KDF struct {
+				Type string `json:"type"`
+			} `json:"kdf"`
+		} `json:"keyslots"`
+		Segments map[string]struct {
+			Integrity *struct {
+				Type string `json:"type"`
+			} `json:"integrity"`
+		} `json:"segments"`
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		return headerValues{}, fmt.Errorf("luks: read header values: %w", err)
+	}
+	values := headerValues{kdfs: make(map[int]string, len(metadata.Keyslots))}
+	for name, slot := range metadata.Keyslots {
+		id, err := strconv.Atoi(name)
+		if err != nil || strconv.Itoa(id) != name {
+			continue // not a keyslot id: go-luks2 does not list it
+		}
+		values.kdfs[id] = slot.KDF.Type
+	}
+	for _, segment := range metadata.Segments {
+		if segment.Integrity != nil {
+			values.integrity = append(values.integrity, segment.Integrity.Type)
+		}
+	}
+	return values, nil
+}
+
 func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*cryptoagility.Policy) ([]int, error) {
 	if !listed(policies, cryptoagility.UseLUKS2Cipher, cryptoagility.UseLUKS2KeySize,
 		cryptoagility.UseLUKS2KDF, cryptoagility.UseLUKS2Integrity) {
 		return slots, nil
 	}
-	now := time.Now()
-	if err := permitValue(cryptoagility.UseLUKS2Integrity, integrity, nil, now, policies); err != nil {
+	stored, err := readHeaderValues(h)
+	if err != nil {
 		return nil, err
+	}
+	now := time.Now()
+	for _, mode := range append([]string{integrity}, stored.integrity...) {
+		if err := permitValue(cryptoagility.UseLUKS2Integrity, mode, nil, now, policies); err != nil {
+			return nil, err
+		}
 	}
 	var (
 		permitted []int
 		errs      []error
 	)
-	for _, slot := range h.Keyslots() {
-		if !slices.Contains(slots, slot.ID) {
+	existing := h.Keyslots()
+	for _, id := range slots {
+		i := slices.IndexFunc(existing, func(s luks2.KeyslotInfo) bool { return s.ID == id })
+		if i < 0 {
 			continue
 		}
-		if err := permitKeyslot(h, slot, now, policies); err != nil {
+		slot := existing[i]
+		if err := permitKeyslot(h, slot, stored.kdfs[slot.ID], now, policies); err != nil {
 			errs = append(errs, fmt.Errorf("keyslot %d: %w", slot.ID, err))
 			continue
 		}
@@ -215,10 +272,11 @@ func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*
 	return permitted, nil
 }
 
-// permitKeyslot checks one keyslot: its KDF, and the cipher of each data
-// segment under the volume key the keyslot holds.
-func permitKeyslot(h *luks2.Header, slot luks2.KeyslotInfo, now time.Time, policies []*cryptoagility.Policy) error {
-	if err := permitValue(cryptoagility.UseLUKS2KDF, string(slot.KDF.Type), nil, now, policies); err != nil {
+// permitKeyslot checks one keyslot: kdf, its stored KDF name, and the cipher of each data
+// segment under the volume key the keyslot holds. A value that is no name of
+// its use, an empty one too, is outside every policy over that use.
+func permitKeyslot(h *luks2.Header, slot luks2.KeyslotInfo, kdf string, now time.Time, policies []*cryptoagility.Policy) error {
+	if err := permitValue(cryptoagility.UseLUKS2KDF, kdf, nil, now, policies); err != nil {
 		return err
 	}
 	for _, segment := range h.Segments() {
