@@ -287,10 +287,10 @@ fixed template (empty subject, P-256 key, one `extensionRequest` with a
 critical `subjectAltName` naming `permanentIdentifier` = `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias certificate's claims
 `{10: SHA-256(keyAuthorization), 256: ueid, 273: measurements}`), signed by
-the attested key (`pkg/acme/challenges/device-attest-01/possession.go:38-77`,
-checked by `VerifyPossessionCSR` at `possession.go:370`). A `dice` order therefore names
+the attested key (`pkg/acme/challenges/device-attest-01/possession.go:42-81`,
+checked by `VerifyPossessionCSR` at `possession.go:485`). A `dice` order therefore names
 exactly one `permanent-identifier` and nothing else. The UCCS extension is
-never copied onto the certificate (`order_finalize.go:851`). The request's key must also be the key the device
+never copied onto the certificate (`order_finalize.go:1254-1261`). The request's key must also be the key the device
 registry vouched for at the challenge, and finalize asks the registry again, so
 a device withdrawn or re-keyed since its challenge is `unauthorized`.
 

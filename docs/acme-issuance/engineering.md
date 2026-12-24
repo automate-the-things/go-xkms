@@ -838,7 +838,7 @@ data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
 **`tpm` at finalization** — `BindCSRKey` (`binding.go:148`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:151`): the entry's
+format's registry entry (`BindCSRKeyIn`, `formats.go:162`): the entry's
 verifier is the format's `CSRBinder`, and a format the registry does not hold,
 or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
 `*format.Error` naming it. It checks the CSR
@@ -858,48 +858,54 @@ request: a PKCS#10 CertificationRequestInfo built from a fixed template whose
 inputs are the attested key, the alias certificate's claims set and one
 host-supplied value, `b = DICENonce(keyAuthorization)`, signed by the device
 and wrapped by the host
-(`pkg/acme/challenges/device-attest-01/possession.go:38-77`). The template is an
+(`pkg/acme/challenges/device-attest-01/possession.go:42-81`). The template is an
 empty subject, a P-256 key and one `extensionRequest` holding a critical
 `subjectAltName` with the `permanentIdentifier` otherName `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias claims
 `{10: b, 256: ueid, 273: measurements}`; the ADR's 365-byte vector pins it
-(`possession_test.go:126`). The ACME identifier type is `permanent-identifier`
-(`possession.go:85`).
-`bindDeviceAttestationKey` runs `VerifyPossessionCSR` for every `dice` record
-before `BindCSRKey` (`pkg/acme/server/handlers/device_attest.go:228-235`).
-`ParsePossessionCSR` (`possession.go:318`) refuses anything the template would
-not have written, then five checks run, each its own `badCSR` cause:
+(`possession_test.go:141`). The ACME identifier type is `permanent-identifier`
+(`possession.go:89`).
+`bindDeviceAttestationKey` binds the request's key to the attested key first, for
+every format, with `BindCSRKeyIn` (`pkg/acme/server/handlers/device_attest.go:262`), and
+then runs `VerifyPossessionCSR` for every `dice` record (`:279-298`).
+`ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
+not have written, then seven checks run, each its own `badCSR` cause:
 
 | Check | Error | Where |
 |---|---|---|
-| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:386` |
-| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:389` |
-| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:392` |
-| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
-| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:756` |
+| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:501` |
+| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:504` |
+| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:507` |
+| the application evidence equals the alias certificate's, compared in constant time | `errPossessionEvidenceMismatch` | `possession.go:510` |
+| `eat_profile` (265) and `submods` (266) equal the alias certificate's, or both sets lack them | `ErrPossessionClaimsMismatch` | `possession.go:513` |
+| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:516` |
+| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:525` |
 
 The reference is the provisioning record's `ApplicationReference`
-(`anchors.go:114`), 32 bytes when set; a record carrying any other length is
-`ErrProvisioningRecordInvalid` (`registry.go:178`). The handler re-reads it from
-the registry before the checks (`VerifiedAttestation.ApplicationReference`,
-`registry.go:353`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:205`; called at `handlers/device_attest.go:229`). The reference
+(`anchors.go:120`), 32 bytes when set; a record carrying any other length is
+`ErrProvisioningRecordInvalid` (`registry.go:246`). The handler reads the record
+once, before the checks (`RegistrySnapshot`, `registry.go:626`), and takes the
+reference from it (`VerifiedAttestation.ApplicationReferenceIn`,
+`registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:258`; called at `handlers/device_attest.go:286`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
 reference. There is no option to admit such a device. Tests:
-`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and
-`TestApplicationReference` (`registry_test.go:73`).
+`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
+`TestApplicationReference` (`registry_test.go:75`).
 
-`BindCSRKey` (`binding.go:148`) then refuses, as `ErrKeyBindingUnavailable`
+The key binding that runs before them (`BindCSRKeyIn`, `formats.go:162`;
+`BindCSRKey`, `binding.go:148`, is the same check by the shipped formats)
+refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
 registry vouched for at the challenge, and as `attestation.ErrKeyNotBound` a
 request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 `binding.go:158`).
 
 A request that passes is then **re-confirmed against the device registry**
-(`ConfirmRegistration`, `registry.go:389`, called from
-`bindDeviceAttestationKey`, `handlers/device_attest.go:261`). The confirmation
+(`ConfirmRegistration`, `registry.go:576`, called from
+`bindDeviceAttestationKey`, `handlers/device_attest.go:303`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -912,7 +918,7 @@ state, so the client gets a fixed detail and the cause is logged.
 
 So a `dice` order names one device and nothing else. No requested extension
 reaches the certificate: the handler issues with the attested
-`permanentIdentifier` alone (`order_finalize.go:851`), and the CA hands a CSR's
+`permanentIdentifier` alone (`order_finalize.go:1254-1261`), and the CA hands a CSR's
 extensions only to a certificate profile (`pkg/ca/ca.go:1956`). The profile and
 the rejected alternatives are in
 [dice-device-identity/architecture.md](../dice-device-identity/architecture.md#possession-at-finalize-the-device-signs-a-fixed-template).
@@ -979,13 +985,13 @@ type ProvisionedDevice struct {
   (`ErrPossessionApplicationEvidenceMismatch`): the possession request's
   measurements are matched against the registered reference, always.
 - At finalization the verifier selects the reference through
-  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:118`),
+  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:258`),
   where `record` is the finalization's one registry snapshot
   (`RegistrySnapshot`); a nil `record` means the registry is queried again for
   `ueid`. A verifier that overrides it can refuse the device, and finalization
   honours that refusal.
 
-**The two paths.** `VerifyRegisteredDevice` (`registry.go:116`) reads the UEID
+**The two paths.** `VerifyRegisteredDevice` (`registry.go:149`) reads the UEID
 from the alias leaf only as the lookup key, then anchors the leaf along the path
 its record selects. Nothing else the leaf says is believed until then.
 
@@ -1030,7 +1036,7 @@ answered as `incorrectResponse`.
 | at finalization: the record is gone, or its key is no longer `AttestedSPKI` | the resolver's error, `ErrAttestedKeyMismatch` |
 
 **`AttestedSPKI` is persisted.** `VerifiedAttestation.AttestedSPKI`
-(`binding.go:107`) is stored with the challenge as
+(`binding.go:108`) is stored with the challenge as
 `entities.DeviceAttestation.AttestedSPKI` (`persist.go`) and read back at
 finalization. A `dice` record without one was never anchored in a registry and
 is refused as `badCSR`.
@@ -1045,7 +1051,7 @@ the attested key says the certificate is for a key some genuine device holds.
 It says nothing about *which* device, and the evidence is not secret, so a
 challenge verifier that stopped there would let a genuine attestation from
 device X satisfy an order for a different identifier Y.
-`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:90`) closes that: it
+`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:92`) closes that: it
 reads the identity by the rule the format's entry in the format registry
 (`formats`, a `*format.Registry`) was registered with, the `identity` argument
 of `CSRBindingFormatVerifier(verify, identity, bind)` (`formats.go`). A format
@@ -1163,7 +1169,7 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
 (`deviceattest01.FromRecord`), binds the submitted CSR's key by the same format
 registry with `BindCSRKeyIn`, and then checks a `dice` record's possession
-request with `VerifyPossessionCSR` (`device_attest.go:225-285`, called from
+request with `VerifyPossessionCSR` (`device_attest.go:243-309`, called from
 `order_finalize.go:974`). With no `device-attest-01` verifier registered it
 refuses the record as `unauthorized`. A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
