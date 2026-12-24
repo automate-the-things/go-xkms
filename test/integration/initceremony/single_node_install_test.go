@@ -429,23 +429,74 @@ func TestSingleNodeInstallRefuses(t *testing.T) {
 	}
 
 	// The runbook's block, typed into a shell that goes on after a failed
-	// command: a file that fails its checksum must stop the install.
-	unit := filepath.Join(assets, "xkmsd.service")
-	good, err := os.ReadFile(unit)
+	// command: a file that is absent, has no line in checksums.txt or fails its
+	// checksum must stop the install.
+	runBlock := func(dest string) (string, error) {
+		cmd := exec.Command("bash", "-c", runbookBlocks(t, filepath.Join(assets, singleNodeRunbook))["install"])
+		cmd.Dir, cmd.Env = assets, append(os.Environ(), "DESTDIR="+dest)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	sums := filepath.Join(assets, "checksums.txt")
+	release, err := os.ReadFile(sums)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSingleNodeFile(t, unit, string(good)+"#", 0o644)
-	altered := t.TempDir()
-	cmd := exec.Command("bash", "-c", runbookBlocks(t, filepath.Join(assets, singleNodeRunbook))["install"])
-	cmd.Dir, cmd.Env = assets, append(os.Environ(), "DESTDIR="+altered)
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "xkmsd.service: FAILED") {
-		t.Errorf("install of an altered file = %v, want a refusal:\n%s", err, out)
+	xkmsd, xkmsctl := "xkmsd-"+singleNodeVersion+"-linux-"+runtime.GOARCH, "xkmsctl-"+singleNodeVersion+"-linux-"+runtime.GOARCH
+	for _, name := range []string{xkmsd, xkmsctl, "install.sh", "xkmsd.service", "xkmsd-single-node.yaml"} {
+		file, away := filepath.Join(assets, name), filepath.Join(t.TempDir(), "away")
+		absent := name + ": "
+		if strings.HasSuffix(name, runtime.GOARCH) {
+			absent = strings.TrimSuffix(name, singleNodeVersion+"-linux-"+runtime.GOARCH) + "*-linux-*: not downloaded"
+		}
+		for _, tc := range []struct {
+			fault, why    string
+			spoil, repair func() error
+		}{
+			{"altered", name + ": FAILED", func() error {
+				if err := os.Rename(file, away); err != nil {
+					return err
+				}
+				return os.WriteFile(file, []byte("altered"), 0o600)
+			}, func() error { return os.Rename(away, file) }},
+			{"absent", absent, func() error { return os.Rename(file, away) }, func() error { return os.Rename(away, file) }},
+			{"not in checksums.txt", name + ": not downloaded, or not in checksums.txt", func() error {
+				line := regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(name) + "\n")
+				return os.WriteFile(sums, line.ReplaceAll(release, nil), 0o600)
+			}, func() error { return os.WriteFile(sums, release, 0o600) }},
+		} {
+			if err := tc.spoil(); err != nil {
+				t.Fatal(err)
+			}
+			dest := t.TempDir()
+			if out, err := runBlock(dest); err == nil || !strings.Contains(out, tc.why) {
+				t.Errorf("install with %s %s = %v, want a refusal with %q:\n%s", name, tc.fault, err, tc.why, out)
+			}
+			if left, err := os.ReadDir(dest); err != nil || len(left) != 0 {
+				t.Errorf("installed with %s %s: %v (%v)", name, tc.fault, left, err)
+			}
+			if err := tc.repair(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if left, err := os.ReadDir(altered); err != nil || len(left) != 0 {
-		t.Errorf("an altered file was installed: %v (%v)", left, err)
+
+	// The FIPS build's two names end in -fips.
+	rename := func(from, to string) {
+		t.Helper()
+		for _, name := range []string{xkmsd, xkmsctl} {
+			if err := os.Rename(filepath.Join(assets, name+from), filepath.Join(assets, name+to)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	writeSingleNodeFile(t, unit, string(good), 0o644)
+	rename("", "-fips")
+	writeSingleNodeFile(t, sums, strings.ReplaceAll(string(release), runtime.GOARCH+"\n", runtime.GOARCH+"-fips\n"), 0o644)
+	if out, err := runBlock(t.TempDir()); err != nil {
+		t.Errorf("install of the FIPS build: %v\n%s", err, out)
+	}
+	rename("-fips", "")
+	writeSingleNodeFile(t, sums, string(release), 0o644)
 
 	second := filepath.Join(assets, "xkmsd-0.0.1-linux-"+runtime.GOARCH+"-fips")
 	writeSingleNodeFile(t, second, "", 0o644)
@@ -471,8 +522,69 @@ func TestSingleNodeInstallRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("xkmsd-single-node.yaml is not in")
-	if err := os.Remove(filepath.Join(assets, "xkmsctl-"+singleNodeVersion+"-linux-"+runtime.GOARCH)); err != nil {
+	if err := os.Remove(filepath.Join(assets, xkmsctl)); err != nil {
 		t.Fatal(err)
 	}
 	refused("no xkmsctl-")
+
+	// A bin/ beside the download is not a source checkout's.
+	bin := filepath.Join(filepath.Dir(assets), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSingleNodeFile(t, filepath.Join(bin, "xkmsctl"), "", 0o755)
+	refused("no xkmsctl-")
+}
+
+// TestSingleNodeInstallFromCheckout proves install.sh takes the binaries of
+// bin/ when it is run from configs/ of a source checkout.
+func TestSingleNodeInstallFromCheckout(t *testing.T) {
+	root, checkout, dest := projectRoot(t), t.TempDir(), t.TempDir()
+	for _, dir := range []string{"configs", "bin"} {
+		if err := os.Mkdir(filepath.Join(checkout, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "configs/install.sh", "configs/xkmsd.service", "configs/xkmsd-single-node.yaml"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSingleNodeFile(t, filepath.Join(checkout, name), string(data), 0o644)
+	}
+	for _, name := range []string{"xkmsd", "xkmsctl"} {
+		writeSingleNodeFile(t, filepath.Join(checkout, "bin", name), name, 0o755)
+	}
+	cmd := exec.Command("bash", filepath.Join(checkout, "configs/install.sh"))
+	cmd.Env = append(os.Environ(), "DESTDIR="+dest)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install from a checkout: %v\n%s", err, out)
+	}
+	for _, name := range []string{"xkmsd", "xkmsctl"} {
+		if got, err := os.ReadFile(filepath.Join(dest, "usr/bin", name)); err != nil || string(got) != name {
+			t.Errorf("%s = %q, %v, want the one of bin/", name, got, err)
+		}
+	}
+}
+
+// TestSingleNodeDownload proves the runbook's download stops at the first file
+// it cannot get and says which.
+func TestSingleNodeDownload(t *testing.T) {
+	block := runbookBlocks(t, filepath.Join(projectRoot(t), "docs/deployment", singleNodeRunbook))["download"]
+	script := strings.Replace(block, "VERSION=<version>", "VERSION="+singleNodeVersion, 1)
+	if script == block {
+		t.Fatalf("the download block does not set VERSION:\n%s", block)
+	}
+	cmd := exec.Command("bash", "-c", `curl() { echo "GET ${!###*/}"; [[ "$*" != *xkmsd.service ]]; }`+"\n"+script)
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("download: %v\n%s", err, out)
+	}
+	suffix := "-" + singleNodeVersion + "-linux-" + runtime.GOARCH
+	want := "GET xkmsd" + suffix + "\nGET xkmsctl" + suffix + "\nGET install.sh\nGET xkmsd.service\n" +
+		"the download of xkmsd.service failed, nothing after it is downloaded\n"
+	if string(out) != want {
+		t.Errorf("download =\n%s\nwant\n%s", out, want)
+	}
 }

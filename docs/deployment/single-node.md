@@ -11,13 +11,15 @@ Run every command as root, in one shell. `TestSingleNodeInstall`
 You need a Linux host with systemd, OpenSSL 3 (`libcrypto.so.3`) and `curl`, on amd64 or arm64. Set `VERSION`
 to the release, without its `v`:
 
+<!-- run: download -->
 ```bash
 VERSION=<version>
 ARCH=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
 mkdir xkms-install && cd xkms-install
 for f in "xkmsd-$VERSION-linux-$ARCH" "xkmsctl-$VERSION-linux-$ARCH" \
 	install.sh xkmsd.service xkmsd-single-node.yaml checksums.txt; do
-	curl -fsSLO "https://github.com/jeremyhahn/go-xkms/releases/download/v$VERSION/$f"
+	curl -fsSLO "https://github.com/jeremyhahn/go-xkms/releases/download/v$VERSION/$f" ||
+		{ echo "the download of $f failed, nothing after it is downloaded" >&2; break; }
 done
 ```
 
@@ -30,10 +32,14 @@ For the FIPS build, download the two binaries with `-fips` at the end of the nam
 
 <!-- run: install -->
 ```bash
-sha256sum --ignore-missing -c checksums.txt && bash install.sh
+for f in xkmsd-*-linux-* xkmsctl-*-linux-* install.sh xkmsd.service xkmsd-single-node.yaml; do
+	awk -v f="$f" '$2 == f { print; n++ } END { exit n != 1 }' checksums.txt ||
+		echo "$f: not downloaded, or not in checksums.txt" | tee /dev/stderr
+done | sha256sum --strict -c && bash install.sh
 ```
 
-Nothing is installed when a file fails its checksum: download that file again. The script installs `xkmsd` and
+Every file that is installed must be here and match its line in `checksums.txt`. Nothing is installed otherwise:
+download the file it names again. The script installs `xkmsd` and
 `xkmsctl` in `/usr/bin`, the service unit, the `xkms` user, the empty data directory `/var/lib/xkms` and the
 configuration `/etc/xkms/xkmsd.yaml`. A configuration that is already there is kept.
 
