@@ -90,6 +90,24 @@ func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.
 	}
 }
 
+func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
+	ref := snpReference()
+	// Every SPL at or above its floor, the bootloader and microcode
+	// strictly above.
+	ref.TCBFloor = vmevidence.SNPTCB{Bootloader: tcbBoot - 1, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode - 9}
+	report := snpReportWith(t, f, testNonce, withHostData)
+	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, ref)
+	if err != nil {
+		t.Fatalf("AppraiseSNP: %v", err)
+	}
+	want := vmevidence.SNPTCB{Bootloader: tcbBoot, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode}
+	if got.TCB != want {
+		t.Errorf("TCB = %+v, want the reported %+v", got.TCB, want)
+	}
+}
+
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
@@ -119,6 +137,14 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "microcode below floor", ref: func(ref *vmevidence.SNPReference) {
 			ref.TCBFloor.Microcode = tcbUcode + 1
+		}, want: vmevidence.ErrTCBBelowFloor},
+		// Microcode, the highest-order byte of the packed TCB_VERSION, is
+		// above its floor and the bootloader, the lowest, below it: the
+		// packed reported TCB exceeds the packed floor, so a single integer
+		// comparison would accept this rollback.
+		{name: "bootloader below floor, microcode above", ref: func(ref *vmevidence.SNPReference) {
+			ref.TCBFloor.Bootloader = tcbBoot + 1
+			ref.TCBFloor.Microcode = tcbUcode - 1
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "REPORT_DATA mismatch", nonce: otherNonce, want: vmevidence.ErrNonceMismatch},
 		{name: "unknown measurement", ref: func(ref *vmevidence.SNPReference) {
