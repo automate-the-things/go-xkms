@@ -16,7 +16,7 @@ GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc
 GOLANGCI_VERSION=v2.14.0
 ACTIONLINT_VERSION=v1.7.12
 GOSEC_VERSION=v2.30.0
-XTOOLS_VERSION=v0.52.0
+XTOOLS_VERSION=v0.53.0
 GOVULNCHECK_VERSION=v1.8.0
 PROTOBUF_GO_VERSION=v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION=v1.6.2
@@ -27,8 +27,12 @@ GRPCURL_GRPC_VERSION=v1.85.0
 # go-jose 4.1.4, which grpcurl's go.mod names, carries a HIGH finding fixed
 # in 4.1.6 that Trivy refuses in the toolchain image (DS-11403).
 GRPCURL_GO_JOSE_VERSION=v4.1.6
-# golang.org/x/net raised in the gosec and grpcurl builds (Trivy HIGH fixes).
-XNET_VERSION=v0.62.0
+# golang.org/x/net raised in the gosec, grpcurl and trivy builds (Trivy HIGH
+# fixes).
+XNET_VERSION=v0.65.0
+# trivy is built from source with GO_IMAGE's Go and XNET_VERSION: the v0.77.0
+# release binary fails the trivy publish gate (#3176).
+TRIVY_VERSION=v0.77.0
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
@@ -39,15 +43,21 @@ IMPL_VERSION=v1.5.0
 STATICCHECK_VERSION=v0.8.2
 
 # Release binaries.
-TRIVY_VERSION=v0.77.0
-TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # actionlint runs shellcheck over every run: script, and its findings differ by
 # release: bookworm's apt shellcheck (0.9.0) reports an SC2015 that 0.11.0 does
 # not, in the fleet's code-review.yml (#1558). The image carries this release.
 SHELLCHECK_VERSION=v0.11.0
 SHELLCHECK_SHA256_LINUX_AMD64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_LINUX_ARM64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+# The devcontainer's docker CLI, which the Kubernetes harness and the suites
+# drive over the host's socket: the static client of download.docker.com.
+# bookworm's apt docker.io is 20.10 (API 1.41), which a Docker 29 daemon
+# (minimum API 1.44) refuses; this client negotiates the API version with
+# daemons from Docker 25 (API 1.44) to 29. *_SHA256 is that of
+# docker-${DOCKER_CLI_VERSION}.tgz.
+DOCKER_CLI_VERSION=29.10.2
+DOCKER_CLI_SHA256_LINUX_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+DOCKER_CLI_SHA256_LINUX_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 NODE_VERSION=v26.14.0
 NODE_SHA256_LINUX_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b

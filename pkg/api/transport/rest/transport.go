@@ -676,6 +676,12 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if req.KeyStore != "" {
 		body["key_store"] = req.KeyStore
 	}
+	if req.KeyVersion != 0 {
+		body["key_version"] = req.KeyVersion
+	}
+	if req.SignatureAlgorithm != "" {
+		body["signature_algorithm"] = req.SignatureAlgorithm
+	}
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -979,12 +985,14 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		return nil, err
 	}
 
-	var resp transport.ExportKeyResponse
+	// The body names the ciphertext "wrapped_key"; map it explicitly
+	// (go-xkms#3282).
+	var resp wire.ExportKeyResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // RotateKey rotates a key.
@@ -1249,7 +1257,7 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
 	path := fmt.Sprintf("/api/v1/certs/%s/chain?backend=%s", url.PathEscape(req.KeyID), url.QueryEscape(req.Backend))
 
-	_, err := t.DoRawRequest(ctx, http.MethodPost, path, req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, path, wire.NewSaveCertChainRequest(req))
 	return err
 }
 
@@ -1262,12 +1270,12 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 		return nil, err
 	}
 
-	var resp transport.GetCertificateChainResponse
+	var resp wire.GetCertChainResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
@@ -1702,6 +1710,38 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 	return &resp, nil
 }
 
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate
+// (GET /api/v1/ca/offline/requests), gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	data, err := t.DoRawRequest(ctx, http.MethodGet, "/api/v1/ca/offline/requests", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.OfflineSigningRequestsResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse offline signing requests response", Err: err}
+	}
+	return &resp, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed
+// (POST /api/v1/ca/offline/import), gated on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/ca/offline/import", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.ImportIssuedCAResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse import issued CA response", Err: err}
+	}
+	return &resp, nil
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	path := fmt.Sprintf("/api/v1/ca/revoked/%s", url.PathEscape(req.SerialNumber))
@@ -2087,7 +2127,9 @@ func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINR
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", req)
+	// The handler reads the PIN from "pin" (rest.VerifyPINRequest), not
+	// from the request type's so_pin.
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", verifyPINBody{PIN: req.SOPIN})
 	return err
 }
 
@@ -2096,8 +2138,14 @@ func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUser
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", verifyPINBody{PIN: req.UserPIN})
 	return err
+}
+
+// verifyPINBody is the body of the REST PIN verify routes
+// (rest.VerifyPINRequest): one "pin" field for the SO and user PIN alike.
+type verifyPINBody struct {
+	PIN string `json:"pin"`
 }
 
 // GetLockoutStatus returns the current PIN lockout status.
@@ -2815,6 +2863,72 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	_, err := t.DoRawRequest(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/tenants/%s", url.PathEscape(tenantID)), nil)
 	return err
+}
+
+// PairDevice pairs req's device into the caller's tenant device registry
+// (POST /api/v1/devices), gated on device:pair.
+func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/devices", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.PairDeviceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse pair device response", Err: err}
+	}
+	return &resp, nil
+}
+
+// RevokeDevice revokes the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/revoke), gated on device:revoke. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	_, err := t.DoRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/revoke", url.PathEscape(deviceID)), nil)
+	return err
+}
+
+// ShareDevice grants subject use of the caller's tenant's device deviceID
+// (POST /api/v1/devices/{id}/share), gated on device:share. An empty
+// deviceID is refused here: it names no route.
+func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "share")
+}
+
+// UnshareDevice withdraws subject's use of the caller's tenant's device
+// deviceID (POST /api/v1/devices/{id}/unshare), gated on device:share. An
+// empty deviceID is refused here: it names no route.
+func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	return t.postDeviceShare(ctx, deviceID, subject, "unshare")
+}
+
+// postDeviceShare posts subject to device deviceID's share or unshare route.
+func (t *Transport) postDeviceShare(ctx context.Context, deviceID, subject, verb string) error {
+	if deviceID == "" {
+		return fmt.Errorf("%w: device id is required", transport.ErrInvalidRequest)
+	}
+	body := map[string]string{"subject": subject}
+	_, err := t.DoRawRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/devices/%s/%s", url.PathEscape(deviceID), verb), body)
+	return err
+}
+
+// SyncDevices returns the caller's tenant's device records with their shares
+// (GET /api/v1/devices), gated on device:sync.
+func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	data, err := t.DoRawRequest(ctx, http.MethodGet, "/api/v1/devices", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.SyncDevicesResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse sync devices response", Err: err}
+	}
+	return &resp, nil
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.

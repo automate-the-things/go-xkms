@@ -15,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral/collateraltest"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -58,8 +59,11 @@ var intelQEVendorID = []byte{
 type tdxFixture struct {
 	root, platformCA, pck *x509.Certificate
 	pckKey, attKey        *ecdsa.PrivateKey
-	rootKey, caKey        *ecdsa.PrivateKey // they sign the CRLs of the root and the platform CA
+	rootKey, caKey        *ecdsa.PrivateKey
 }
+
+// tdxPCKTCB is the TCB the fixture's PCK certificate names.
+var tdxPCKTCB = collateraltest.PCKTCB{FMSPC: [6]byte{0x00, 0x90, 0x6e, 0xd5}, SGX: [16]byte{3, 3, 2, 2}, PCESVN: 11}
 
 func newTDXFixture(t *testing.T) *tdxFixture {
 	t.Helper()
@@ -98,7 +102,9 @@ func newTDXFixtureUnder(t *testing.T, rootName pkix.Name) *tdxFixture {
 	rootTmpl.Subject = rootName
 	root := mustCert(t, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
 	platformCA := mustCert(t, intel(2, "Intel SGX PCK Platform CA", true), root, &caKey.PublicKey, rootKey)
-	pck := mustCert(t, intel(3, "Intel SGX PCK Certificate", false), platformCA, &pckKey.PublicKey, caKey)
+	pckTmpl := intel(3, "Intel SGX PCK Certificate", false)
+	pckTmpl.ExtraExtensions = []pkix.Extension{collateraltest.PCKExtension(t, tdxPCKTCB)}
+	pck := mustCert(t, pckTmpl, platformCA, &pckKey.PublicKey, caKey)
 	return &tdxFixture{root: root, platformCA: platformCA, pck: pck, pckKey: pckKey, attKey: gen(), rootKey: rootKey, caKey: caKey}
 }
 
@@ -133,8 +139,8 @@ type quoteParts struct {
 	// qeReportEdit, when set, changes the QE report after its identity
 	// fields are written and before the PCK key signs it.
 	qeReportEdit func(report []byte)
-	// bodyEdit, when set, changes the TD report body after the MRTD and
-	// REPORTDATA are written and before the quote is signed.
+	// bodyEdit, when set, changes the TD report body before the attestation
+	// key signs it.
 	bodyEdit func(body []byte)
 }
 

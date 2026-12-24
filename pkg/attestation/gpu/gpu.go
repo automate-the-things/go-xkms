@@ -14,8 +14,10 @@
 package gpu
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -139,8 +141,10 @@ var (
 // curve, does not verify ([ErrSignature]); a request nonce that is not
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
-// report data is not the requester nonce followed by 32 zero bytes
-// ([ErrUnbound]); and, when opts.VerifyVMReport is set, a VM report it does
+// report data is not the requester nonce followed by the evidence digest of
+// ev the package documentation defines ([ErrUnbound]), so a VM report binds
+// only the one GPU report it was asked for, never another GPU report under
+// the same challenge; and, when opts.VerifyVMReport is set, a VM report it does
 // not verify ([ErrVMReport], wrapping its error).
 //
 // Verify checks no VM report signature or platform itself. Without
@@ -174,8 +178,8 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
 		return nil, ErrUnbound
 	}
-	var zero [NonceSize]byte
-	if subtle.ConstantTimeCompare(reportData[NonceSize:], zero[:]) != 1 {
+	digest := evidenceDigest(ev)
+	if subtle.ConstantTimeCompare(reportData[NonceSize:], digest[:]) != 1 {
 		return nil, ErrUnbound
 	}
 	profile, verified := ProfileGPUMeasured, false
@@ -193,4 +197,48 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 		OpaqueData:       ex.opaque,
 		Device:           leaf,
 	}, nil
+}
+
+// evidenceDigestLabel separates [evidenceDigest] from every other use of
+// SHA-256 over the same bytes.
+const evidenceDigestLabel = "go-xkms gpu-evidence report-data v1\x00"
+
+// evidenceDigest is the SHA-256 commitment to ev a VM report carries: over a
+// domain label, then the request, the signed response and each certificate
+// of the chain, leaf first, each preceded by its length as a big-endian
+// uint64, the certificates preceded by their count. It commits to the
+// measurements, the nonce, the signature and the device key, so two GPU
+// reports that differ in any of them have different digests.
+func evidenceDigest(ev Evidence) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write([]byte(evidenceDigestLabel))
+	var n [8]byte
+	put := func(b []byte) {
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write(n[:])
+		h.Write(b)
+	}
+	put(ev.Request)
+	put(ev.Response)
+	binary.BigEndian.PutUint64(n[:], uint64(len(ev.CertChain)))
+	h.Write(n[:])
+	for _, der := range ev.CertChain {
+		put(der)
+	}
+	var out [sha256.Size]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// boundReportData is the 64-byte report data a confidential VM asks its platform
+// to attest over to bind ev, the GPU report it requested with nonce: the
+// nonce followed by [evidenceDigest] of ev. A guest gets ev from its GPU
+// first, then requests its SNP report or TD quote over boundReportData; a VM
+// report verifier checks the VM report over the same bytes.
+func boundReportData(nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
+	var out [2 * NonceSize]byte
+	copy(out[:NonceSize], nonce[:])
+	d := evidenceDigest(ev)
+	copy(out[NonceSize:], d[:])
+	return out
 }

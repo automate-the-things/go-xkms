@@ -19,10 +19,16 @@
 // GPU's signed MEASUREMENTS response, and the GPU's certificate chain.
 // [Verify] verifies the chain to the GPU vendor roots the caller holds, the
 // response signature by the GPU's leaf key, and the report's binding to the
-// confidential VM's report: the VM report's report data begins with the
-// 32-byte requester nonce of the GPU request, the value a guest asks both
-// its GPU and its platform to attest over (pkg/enclaveprovider/confidentialvm
-// Attest zero-pads a 32-byte nonce to the 64-byte report data). A verified,
+// confidential VM's report: the VM report's 64-byte report data is
+// the 32-byte requester nonce of the GPU request, the value a guest asks
+// both its GPU and its platform to attest over, followed by the evidence
+// digest of this GPU report: SHA-256 over the domain label
+// "go-xkms gpu-evidence report-data v1" and a zero byte, then the request,
+// the signed response and each certificate of the chain, leaf first, each
+// preceded by its length as a big-endian uint64, the certificates preceded
+// by their count as a big-endian uint64. So the VM report commits to the one
+// GPU report, its measurements and its device key, and another GPU report
+// answering the same nonce is refused. A verified,
 // bound report yields [ProfileGPUMeasured] claims, each signed measurement
 // block of class [ClassMeasured]; an unbound report is refused with
 // [ErrUnbound].

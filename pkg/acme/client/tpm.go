@@ -21,11 +21,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -130,6 +133,17 @@ type TPMModule interface {
 	//   - The manufacturer code
 	//   - An error if the TPM's fixed properties cannot be read
 	TPMManufacturer() (string, error)
+
+	// TPMDescription returns the TPM's model, firmware version and the TPM
+	// specification it implements, as TPM2_GetCapability reports them.
+	// endorse-01 asks the CA to record all of them in the EK certificate:
+	// TCG EK Credential Profile v2.6 §3.2.9 makes the model and firmware
+	// version mandatory in its subjectAltName, and the CA never defaults the
+	// TPM specification attribute.
+	//
+	// Returns an error if the TPM's fixed properties cannot be read or
+	// report none of them.
+	TPMDescription() (*TPMDescription, error)
 
 	// IAKAttributes returns the Initial Attestation Key (IAK) attributes.
 	// The IAK is used to sign attestation data and create IDevID credentials.
@@ -387,6 +401,49 @@ func (a *XKMSTPMAdapter) TPMManufacturer() (string, error) {
 		return "", caerrors.NotFoundError("TPM manufacturer not available: the TPM reported no manufacturer code")
 	}
 	return props.ManufacturerCode, nil
+}
+
+// TPMDescription describes the TPM chip an endorse-01 EK certificate names:
+// its model and firmware version (tcg-at-tpmModel, tcg-at-tpmVersion) and the
+// TPM specification it implements (tcg-at-tpmSpecification).
+type TPMDescription struct {
+	Model           string
+	FirmwareVersion string
+	Specification   ca.TCGTPMSpecification
+}
+
+// TPMDescription returns the TPM's model, firmware version and TPM
+// specification from its fixed properties.
+func (a *XKMSTPMAdapter) TPMDescription() (*TPMDescription, error) {
+	props, err := a.tpm.FixedProperties()
+	if err != nil {
+		return nil, caerrors.NotFoundError("TPM description not available: %v", err)
+	}
+	return tpmDescriptionFromProperties(props.Model, props.FwMajor, props.FwMinor, props.Family, props.Level, props.Revision)
+}
+
+// tpmDescriptionFromProperties builds a TPMDescription from the TPM's fixed
+// properties. Refuses a TPM that reports no model, no specification family
+// or a revision that is not pkg/tpm2's "major.minor" rendering of
+// TPM_PT_REVISION (e.g. "1.38" for 138); the revision is turned back into
+// the integer the TPM specification attribute carries.
+func tpmDescriptionFromProperties(model string, fwMajor, fwMinor int64, family string, level uint32, revision string) (*TPMDescription, error) {
+	if strings.TrimSpace(model) == "" {
+		return nil, caerrors.NotFoundError("TPM description not available: the TPM reported no model")
+	}
+	if strings.TrimSpace(family) == "" {
+		return nil, caerrors.NotFoundError("TPM description not available: the TPM reported no specification family")
+	}
+	major, minor, ok := strings.Cut(revision, ".")
+	rev, err := strconv.Atoi(major + minor)
+	if !ok || err != nil || rev < 0 || minor == "" {
+		return nil, caerrors.NotFoundError("TPM description not available: TPM revision %q is not major.minor", revision)
+	}
+	return &TPMDescription{
+		Model:           model,
+		FirmwareVersion: fmt.Sprintf("%d.%d", fwMajor, fwMinor),
+		Specification:   ca.TCGTPMSpecification{Family: family, Level: int(level), Revision: rev},
+	}, nil
 }
 
 // IAKAttributes returns the Initial Attestation Key attributes

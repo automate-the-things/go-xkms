@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
@@ -245,17 +247,17 @@ func writeCLIDeviceConfig(t *testing.T, suite *cliDeviceConfigSuite, ekCertPEM s
 }
 
 // runCLIDeviceEnroll runs `device enroll edge01 --config-out out` and
-// returns its combined output and exit error.
-func runCLIDeviceEnroll(t *testing.T, bin, cfgPath, out string) (string, error) {
+// returns its stdout and its stderr, captured apart, and its exit error.
+func runCLIDeviceEnroll(t *testing.T, bin, cfgPath, out string) (stdout, stderr string, err error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--config", cfgPath, "device", "enroll", "edge01", "--config-out", out)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	err := cmd.Run()
-	return buf.String(), err
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return outBuf.String(), errBuf.String(), err
 }
 
 // TestCLIDeviceEnroll_WritesTheDeviceConfiguration: a device whose tenant
@@ -277,12 +279,12 @@ func TestCLIDeviceEnroll_WritesTheDeviceConfiguration(t *testing.T) {
 
 	cfgPath := writeCLIDeviceConfig(t, suite, ekCertPEM)
 	out := filepath.Join(t.TempDir(), "device.conf")
-	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
-	require.NoError(t, err, "device enroll: %s", stdout)
+	stdout, stderr, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
+	require.NoError(t, err, "device enroll: %s%s", stdout, stderr)
 	require.Positive(t, suite.finalizes.Load(), "the order must be finalized")
 
 	got, err := os.ReadFile(out)
-	require.NoError(t, err, "read the device configuration: %s", stdout)
+	require.NoError(t, err, "read the device configuration: %s%s", stdout, stderr)
 	require.Equal(t, template, got)
 	info, err := os.Stat(out)
 	require.NoError(t, err)
@@ -307,10 +309,21 @@ func TestCLIDeviceEnroll_NoConfigurationNamesEndorse01(t *testing.T) {
 
 	cfgPath := writeCLIDeviceConfig(t, suite, ekCertPEM)
 	out := filepath.Join(t.TempDir(), "device.conf")
-	stdout, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
-	require.Error(t, err, "device enroll must fail: %s", stdout)
-	require.Contains(t, stdout, "endorse-01", "the failure must name endorse-01")
+	stdout, stderr, err := runCLIDeviceEnroll(t, bin, cfgPath, out)
+	require.Error(t, err, "device enroll must fail: %s%s", stdout, stderr)
+	require.Contains(t, stderr, "endorse-01", "the failure must name endorse-01")
+	require.NotContains(t, stderr, "Endorsement request:", "the endorsement request goes to stdout, not stderr")
 	require.Zero(t, suite.finalizes.Load(), "nothing may be finalized")
+
+	// Handed to endorse-01: the CLI prints the swtpm's endorsement request.
+	const label = "  Endorsement request: "
+	_, rest, found := strings.Cut(stdout, label)
+	require.True(t, found, "the CLI must print the endorse-01 endorsement request: %s", stdout)
+	encoded, _, _ := strings.Cut(rest, "\n")
+	req, err := endorsement.ParseRequest(strings.TrimSpace(encoded))
+	require.NoError(t, err)
+	require.Equal(t, ekDER, req.EKPublic, "the request names the swtpm's EK")
+	require.Equal(t, cliDeviceConfigMAC, req.MAC.String(), "the request names the device's MAC")
 	_, statErr := os.Stat(out)
 	require.True(t, os.IsNotExist(statErr), fmt.Sprintf("no configuration file may be written, stat: %v", statErr))
 }

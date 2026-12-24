@@ -92,7 +92,7 @@ func recorded(t *testing.T) (Evidence, [NonceSize]byte, *x509.CertPool) {
 
 func TestVerify_RecordedH100ReportBoundToVMReportYieldsConfidentialClaims(t *testing.T) {
 	ev, nonce, roots := recorded(t)
-	for name, vm := range vmReports(nonce) {
+	for name, vm := range vmReports(nonce, ev) {
 		t.Run(name, func(t *testing.T) {
 			asked := 0
 			verify := func(VMReport) error { asked++; return nil }
@@ -128,7 +128,7 @@ func TestVerify_RefusesRecordedH100ReportUnbound(t *testing.T) {
 	ev, nonce, roots := recorded(t)
 	other := nonce
 	other[0] ^= 0xFF
-	for name, vm := range vmReports(other) {
+	for name, vm := range vmReports(other, ev) {
 		t.Run(name, func(t *testing.T) {
 			asked := 0
 			verify := func(VMReport) error { asked++; return nil }
@@ -145,7 +145,7 @@ func TestVerify_RefusesRecordedH100ReportUnbound(t *testing.T) {
 
 func TestVerify_RefusesRecordedH100ReportOutsideVendorRoot(t *testing.T) {
 	ev, nonce, roots := recorded(t)
-	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	vm := vmReports(nonce, ev)[VMFormatSEVSNPReport]
 	// Another vendor root: the test-time root from newChain.
 	if _, err := Verify(ev, vm, Options{Roots: newChain(t).roots, Nonce: nonce}); !errors.Is(err, ErrChain) {
 		t.Fatalf("Verify under another root: %v, want ErrChain", err)

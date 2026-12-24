@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
@@ -239,7 +240,7 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 	}
 	// The record must belong to the identity the token names: a token whose
 	// subject or tenant differs from the record it presents is refused.
-	if rec.Subject != claimed.Subject || (rec.TenantID != "" && rec.TenantID != claimed.TenantID) {
+	if rec.Subject != claimed.Subject || (rec.TenantID != "" && qrdbsdk.NormalizeTenantID(rec.TenantID) != qrdbsdk.NormalizeTenantID(claimed.TenantID)) {
 		return nil, &InvalidTokenError{Reason: "refresh token does not match its record"}
 	}
 	// A legacy record carries no tenant. Only a system-tenant user may still
@@ -344,10 +345,13 @@ func (i *Issuer) mintPair(ctx context.Context, id *auth.Identity, family string)
 	}
 
 	if err := i.store.Save(ctx, &Record{
-		JTI:       jti,
-		Family:    family,
-		Subject:   id.Subject,
-		TenantID:  id.TenantID,
+		JTI:     jti,
+		Family:  family,
+		Subject: id.Subject,
+		// Stored canonical: an empty tenant is the system tenant's
+		// spelling, and a stored empty tenant is reserved for legacy
+		// records (Record.ownedBy reads it as a wildcard).
+		TenantID:  qrdbsdk.NormalizeTenantID(id.TenantID),
 		ExpiresAt: refreshExp.Unix(),
 	}); err != nil {
 		return nil, err

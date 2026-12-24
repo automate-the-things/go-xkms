@@ -17,4 +17,5 @@ Source: github.com/NVIDIA/nvtrust,
 are copied unchanged. No private key is copied.
 
 The recording carries no confidential VM report: the tests build the SNP
-report or TD quote whose report data is the recorded request nonce.
+report or TD quote whose report data is the recorded request nonce followed
+by the evidence digest of the recorded report (the encoding the `gpu` package documentation defines).

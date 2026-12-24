@@ -44,7 +44,8 @@ var (
 	// measurement, cannot be read or are missing.
 	ErrReference = errors.New("vmevidence: reference values name nothing to appraise against")
 
-	// ErrDebugPolicy reports a guest whose policy allows debugging.
+	// ErrDebugPolicy reports a guest whose policy allows debugging, or a TD
+	// whose attributes put it under debug.
 	ErrDebugPolicy = errors.New("vmevidence: guest policy allows debugging")
 
 	// ErrVMPL reports evidence requested from another privilege level than
@@ -55,8 +56,8 @@ var (
 	// rolled-back platform.
 	ErrTCBBelowFloor = errors.New("vmevidence: TCB below the floor")
 
-	// ErrMeasurement reports a launch measurement the reference values do
-	// not name.
+	// ErrMeasurement reports a launch measurement, or a TDX runtime
+	// measurement register, the reference values do not name.
 	ErrMeasurement = errors.New("vmevidence: launch measurement not in the reference values")
 
 	// ErrReferenceSigner reports reference values no current reference
@@ -74,9 +75,13 @@ var (
 	ErrRevoked = errors.New("vmevidence: signing chain revoked")
 
 	// ErrUnbound reports an appraisal asked with no challenge, protocol or
-	// recipient key for the REPORT_DATA to bind.
+	// recipient key for the REPORT_DATA (TDX: REPORTDATA) to bind.
 	ErrUnbound = errors.New("vmevidence: nothing to bind the report data to")
 
 	// ErrHostData reports HOST_DATA other than the reference values name.
 	ErrHostData = errors.New("vmevidence: host data does not match")
+
+	// ErrInstance means the only reference values stating the report's
+	// launch measurement are scoped to another instance (CHIP_ID).
+	ErrInstance = errors.New("vmevidence: reference values are for another instance")
 )

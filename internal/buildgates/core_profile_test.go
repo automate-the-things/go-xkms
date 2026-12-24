@@ -249,6 +249,20 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 // with a panic (#2795).
 // initCoreNode initialises a node with the core binary's own init ceremony,
 // so the daemon can be unsealed with coreSOPin.
+// coreChildEnv is the caller's environment without any XKMS_* variable: the
+// config loader lets XKMS_DATASTORE_PATH, XKMS_CONFIG and the rest override
+// the fixture YAML, so an inherited one could point init or the daemon at a
+// directory outside the test's temporary directory.
+func coreChildEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "XKMS_") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 func initCoreNode(t *testing.T, bin, cfg, dir string) {
 	t.Helper()
 	initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
@@ -256,6 +270,7 @@ func initCoreNode(t *testing.T, bin, cfg, dir string) {
 	initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
 		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
 	initCmd.Dir = dir
+	initCmd.Env = coreChildEnv()
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("core xkmsd init: %v\n%s", err, out)
 	}
@@ -286,6 +301,7 @@ func startCoreDaemon(t *testing.T, bin, cfg, dir string) *coreDaemon {
 	t.Cleanup(func() { _ = logFile.Close() })
 	d.cmd = exec.Command(bin, "-config", cfg)
 	d.cmd.Dir = dir
+	d.cmd.Env = coreChildEnv()
 	d.cmd.Stdout, d.cmd.Stderr = logFile, logFile
 	if err := d.cmd.Start(); err != nil {
 		t.Fatalf("start xkmsd: %v", err)
@@ -361,14 +377,11 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		// The unsealed node finishes Server.New (software backend included),
 		// starts its servers and serves /health 200 from the running daemon.
 		// /health can answer before Server.New returns, so the daemon's own
-		// started line is required too.
-		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
+		// started line comes first, and only a request sent after it counts.
 		deadline := time.Now().Add(coreHealthWait)
-		var status int
-		var body string
-		for status != http.StatusOK || !strings.Contains(d.logText(), coreStartedLine) {
+		for !strings.Contains(d.logText(), coreStartedLine) {
 			if time.Now().After(deadline) {
-				t.Fatalf("core xkmsd did not answer %s 200 within %s of the unseal (last %d %s)\n%s", url, coreHealthWait, status, body, d.logText())
+				t.Fatalf("core xkmsd did not log %q within %s of the unseal\n%s", coreStartedLine, coreHealthWait, d.logText())
 			}
 			select {
 			case d.exitErr = <-d.exited:
@@ -376,17 +389,36 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
 			case <-time.After(500 * time.Millisecond):
 			}
+		}
+		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
+		var status int
+		var last string
+		for status != http.StatusOK {
+			if time.Now().After(deadline) {
+				t.Fatalf("running core xkmsd did not answer %s 200 within %s of the unseal (last: %s)\n%s", url, coreHealthWait, last, d.logText())
+			}
+			select {
+			case d.exitErr = <-d.exited:
+				d.stopped = true
+				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
+			case <-time.After(500 * time.Millisecond):
+			}
+			// Every attempt starts from no status: a failed handshake or GET
+			// never leaves an earlier 200 standing.
+			status = 0
 			client, err := coreDaemonClient(storage)
 			if err != nil {
+				last = err.Error()
 				continue
 			}
 			resp, err := client.Get(url)
 			if err != nil {
+				last = err.Error()
 				continue
 			}
 			raw, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			status, body = resp.StatusCode, string(raw)
+			status, last = resp.StatusCode, fmt.Sprintf("%d %s", resp.StatusCode, raw)
 		}
 
 		if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -411,36 +443,86 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		port := freePort(t)
 		pkcs11 := "  pkcs11:\n    enabled: true\n    library: \"/nonexistent/libpkcs11.so\"\n    token: \"core\"\n"
 		cfg := writeCoreConfig(t, dir, port, "pkcs11", pkcs11)
-		initCoreNode(t, bin, cfg, dir)
-		d := startCoreDaemon(t, bin, cfg, dir)
-
-		// No unseal is sent: the refusal needs only the configuration and
-		// the build tags, so an unattended restart reports it at once
-		// instead of waiting on the sealed window.
-		select {
-		case d.exitErr = <-d.exited:
-			d.stopped = true
-		case <-time.After(coreHealthWait):
-			t.Fatalf("core xkmsd naming pkcs11 did not exit within %s without an unseal\n%s", coreHealthWait, d.logText())
-		}
-
-		out := d.logText()
-		if d.exitErr == nil {
-			t.Fatalf("core xkmsd accepted a configuration naming pkcs11\n%s", out)
-		}
-		if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
-			t.Fatalf("core xkmsd panicked on a configuration naming pkcs11\n%s", out)
-		}
-		// The refusal names pkcs11 as not compiled in together with the build
-		// tag that would compile it in, and the daemon fails to start.
-		for _, want := range []string{
-			"PKCS#11 backend enabled in config but not compiled in",
-			"-tags pkcs11",
-			"Failed to create server",
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("core xkmsd refusal lacks %q\n%s", want, out)
-			}
-		}
+		requireCorePKCS11Refusal(t, bin, cfg, dir, "pkcs11")
 	})
+
+	t.Run("refuses an rng pkcs11 fallback as not compiled in before any unseal", func(t *testing.T) {
+		dir := t.TempDir()
+		port := freePort(t)
+		cfg := writeCoreConfig(t, dir, port, "", "")
+		// Config.Validate accepts the fallback in any case; the PIN is a
+		// credential reference the backend-PIN step would wait to resolve.
+		rng := "\nrng:\n  mode: \"software\"\n  fallback_mode: \"PKCS11\"\n  pkcs11:\n    module: \"/nonexistent/libpkcs11.so\"\n    pin_required: true\n    pin: \"credential://rng-pin\"\n"
+		f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(rng); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		requireCorePKCS11Refusal(t, bin, cfg, dir, "an rng pkcs11 fallback")
+	})
+}
+
+// requireCorePKCS11Refusal initializes a node from cfg, starts the core
+// daemon and, sending no unseal, requires it to exit at once with the
+// not-compiled-in refusal for PKCS#11.
+func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
+	t.Helper()
+	initCoreNode(t, bin, cfg, dir)
+	d := startCoreDaemon(t, bin, cfg, dir)
+
+	// No unseal is sent: the refusal needs only the configuration and
+	// the build tags, so an unattended restart reports it at once
+	// instead of waiting on the sealed window.
+	select {
+	case d.exitErr = <-d.exited:
+		d.stopped = true
+	case <-time.After(coreHealthWait):
+		t.Fatalf("core xkmsd naming %s did not exit within %s without an unseal\n%s", what, coreHealthWait, d.logText())
+	}
+
+	out := d.logText()
+	if d.exitErr == nil {
+		t.Fatalf("core xkmsd accepted a configuration naming %s\n%s", what, out)
+	}
+	if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
+		t.Fatalf("core xkmsd panicked on a configuration naming %s\n%s", what, out)
+	}
+	// The refusal names pkcs11 as not compiled in together with the build
+	// tag that would compile it in, and the daemon fails to start.
+	for _, want := range []string{
+		"backend not compiled in: PKCS#11",
+		"-tags pkcs11",
+		"Failed to create server",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("core xkmsd refusal lacks %q\n%s", want, out)
+		}
+	}
+}
+
+// TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child
+// processes inherit no XKMS_* variable that could redirect the datastore or
+// the config away from the test's temporary directory.
+func TestCoreProfile_ChildEnvDropsXKMS(t *testing.T) {
+	outside := t.TempDir()
+	t.Setenv("XKMS_DATASTORE_PATH", outside)
+	t.Setenv("XKMS_CONFIG", filepath.Join(outside, "xkms.yaml"))
+	t.Setenv("CORE_PROFILE_KEEP", "1")
+	var kept bool
+	for _, kv := range coreChildEnv() {
+		if strings.HasPrefix(kv, "XKMS_") {
+			t.Fatalf("child environment carries %q", kv)
+		}
+		if kv == "CORE_PROFILE_KEEP=1" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("child environment dropped a variable outside XKMS_*")
+	}
 }
