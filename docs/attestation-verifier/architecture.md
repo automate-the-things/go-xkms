@@ -350,13 +350,13 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:649`, `:744`, `:823`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:834`) stores a
+  (`pkg/attestation/appraisal/verifier.go:650`, `:745`, `:824`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:835`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:992`,
-  `:1001`, `:1014`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1026`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:993`,
+  `:1002`, `:1015`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1027`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -385,6 +385,15 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
+- **Launch log.** A host's launch (measurement) log is judged by its own
+  chain first: a broken sequence or hash chain is `forged` even when no quote
+  verified or the quoted PCR set is refused. A sound log with no verified
+  quote is `absent`. A launch register the verified quote does not cover is
+  `absent` as well, whatever bank the log names for it; only a covered
+  register can contradict the log. The reason of a passing check names, by
+  bank and index, the registers that were replayed and the logged registers
+  no quote vouches for. A register in another bank is never reported as
+  quoted, and a bank name no TPM holds is not repeated.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
@@ -434,11 +443,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:167`, `:186`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:645`), again on
-  appraisal (`verifier.go:1115`, `host.go:128`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:1218`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:850`), again on
+  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -486,7 +495,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:816).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
