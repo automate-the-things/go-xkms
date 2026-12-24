@@ -82,7 +82,9 @@ var (
 // the shipped formats read and why.
 //
 // A format the registry does not hold, one registered without an identity
-// rule, and a rule that names no device are ErrDeviceIdentityUnavailable.
+// rule, and a rule that names no device are ErrDeviceIdentityUnavailable. A
+// verifier CSRBindingFormatVerifier did not build has no identity rule, also
+// when it implements CSRBinder.
 //
 // It does not compare the identity against anything: the order it must
 // authorize is an ACME concept this package does not know about, so that
@@ -97,7 +99,7 @@ func (v *VerifiedAttestation) DeviceIdentity(formats *format.Registry) (string, 
 	}
 	verifier, ok := entry.Verifier.(bindingVerifier)
 	if !ok || verifier.identity == nil {
-		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(v.Format) + " has no defined device identity source"}
+		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(v.Format) + " has no defined device identity source: a format names its device only by the identity rule given to CSRBindingFormatVerifier"}
 	}
 	identity, err := verifier.identity(v)
 	if err != nil {
