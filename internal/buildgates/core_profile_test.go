@@ -241,14 +241,6 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 	}, nil
 }
 
-// TestCoreProfile_StartsAndRefusesOptional builds xkmsd with only the
-// Makefile's CORE_TAGS (make build-core) and proves the core binary starts
-// and answers /health, and that a configuration naming a backend outside the
-// core (pkcs11) is refused, once the node is initialised and unsealed and
-// its backends load, as not compiled in (naming -tags pkcs11) rather than
-// with a panic (#2795).
-// initCoreNode initialises a node with the core binary's own init ceremony,
-// so the daemon can be unsealed with coreSOPin.
 // coreChildEnv is the caller's environment without any XKMS_* variable: the
 // config loader lets XKMS_DATASTORE_PATH, XKMS_CONFIG and the rest override
 // the fixture YAML, so an inherited one could point init or the daemon at a
@@ -263,15 +255,23 @@ func coreChildEnv() []string {
 	return env
 }
 
-func initCoreNode(t *testing.T, bin, cfg, dir string) {
-	t.Helper()
+// runCoreInit runs the core binary's init ceremony from cfg, with dir/data as
+// the data directory, and returns its output.
+func runCoreInit(bin, cfg, dir string) ([]byte, error) {
 	initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
 	defer initCancel()
 	initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
 		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
 	initCmd.Dir = dir
 	initCmd.Env = coreChildEnv()
-	if out, err := initCmd.CombinedOutput(); err != nil {
+	return initCmd.CombinedOutput()
+}
+
+// initCoreNode initialises a node with the core binary's own init ceremony,
+// so the daemon can be unsealed with coreSOPin.
+func initCoreNode(t *testing.T, bin, cfg, dir string) {
+	t.Helper()
+	if out, err := runCoreInit(bin, cfg, dir); err != nil {
 		t.Fatalf("core xkmsd init: %v\n%s", err, out)
 	}
 }
@@ -353,6 +353,12 @@ func unsealCoreDaemon(t *testing.T, d *coreDaemon, storage string, port int) boo
 	}
 }
 
+// TestCoreProfile_StartsAndRefusesOptional builds xkmsd with only the
+// Makefile's CORE_TAGS (make build-core) and proves the core binary starts
+// and answers /health, and that a configuration naming a backend outside the
+// core (pkcs11) is refused as not compiled in rather than with a panic
+// (#2795): by init before it writes anything, and by the daemon of an
+// initialised node before any unseal (#3492).
 func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 	tags := coreTags(t)
 	for _, tag := range tags {
@@ -443,7 +449,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		port := freePort(t)
 		pkcs11 := "  pkcs11:\n    enabled: true\n    library: \"/nonexistent/libpkcs11.so\"\n    token: \"core\"\n"
 		cfg := writeCoreConfig(t, dir, port, "pkcs11", pkcs11)
-		requireCorePKCS11Refusal(t, bin, cfg, dir, "pkcs11")
+		requireCorePKCS11Refusal(t, bin, cfg, dir, port, "pkcs11")
 	})
 
 	t.Run("refuses an rng pkcs11 fallback as not compiled in before any unseal", func(t *testing.T) {
@@ -463,16 +469,58 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
-		requireCorePKCS11Refusal(t, bin, cfg, dir, "an rng pkcs11 fallback")
+		requireCorePKCS11Refusal(t, bin, cfg, dir, port, "an rng pkcs11 fallback")
 	})
 }
 
-// requireCorePKCS11Refusal initializes a node from cfg, starts the core
-// daemon and, sending no unseal, requires it to exit at once with the
-// not-compiled-in refusal for PKCS#11.
-func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
+// requireCoreInitRefusesPKCS11 runs init from cfg, which names PKCS#11, and
+// requires it to fail with an error naming the backend and its build tag, and
+// to leave nothing in the data directory or the datastore.
+func requireCoreInitRefusesPKCS11(t *testing.T, bin, cfg, dir, what string) {
 	t.Helper()
-	initCoreNode(t, bin, cfg, dir)
+	raw, err := runCoreInit(bin, cfg, dir)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("core xkmsd init naming %s: %v, want exit status 1\n%s", what, err, raw)
+	}
+	// The JSON log escapes the quotes of the error text.
+	out := strings.ReplaceAll(string(raw), `\"`, `"`)
+	for _, want := range []string{
+		`backend "pkcs11" is not compiled into this binary`,
+		`build tag "pkcs11"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("core xkmsd init refusal of %s lacks %q\n%s", what, want, out)
+		}
+	}
+	for _, name := range []string{"data", "storage"} {
+		entries, err := os.ReadDir(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read the %s directory after the refused init: %v", name, err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("core xkmsd init naming %s left %v in the %s directory", what, entries, name)
+		}
+	}
+}
+
+// requireCorePKCS11Refusal requires init to refuse cfg, which names PKCS#11.
+// It then initializes the node from the same configuration without PKCS#11,
+// starts the core daemon on that node with cfg and, sending no unseal,
+// requires it to exit at once with the not-compiled-in refusal for PKCS#11.
+func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir string, port int, what string) {
+	t.Helper()
+	requireCoreInitRefusesPKCS11(t, bin, cfg, dir, what)
+
+	named, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// writeCoreConfig writes to the path of cfg, so cfg is put back after init.
+	initCoreNode(t, bin, writeCoreConfig(t, dir, port, "", ""), dir)
+	if err := os.WriteFile(cfg, named, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	d := startCoreDaemon(t, bin, cfg, dir)
 
 	// No unseal is sent: the refusal needs only the configuration and
