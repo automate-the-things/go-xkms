@@ -101,22 +101,27 @@ func TestRun_ReferencePasses(t *testing.T) {
 	})
 }
 
-// mutants each break one rule of the reference implementation.
+// mutants each break one rule of the reference implementation; want is a
+// part of what the rule then reports.
 var mutants = []struct {
 	name string
 	rule string
+	want string
 	edit func(c *Config)
 }{
 	{
 		"a class is left out without a word", "every class is supported or reported absent",
+		"Names has no hybrid name, and Absent gives no reason",
 		func(c *Config) { c.Names = []cryptoagility.Name{ecdsa256, ecdsa384, mldsa65} },
 	},
 	{
 		"a class is reported absent and supported", "every class is supported or reported absent",
+		"class hybrid is in Absent, but Names has a name of it",
 		func(c *Config) { c.Absent = map[cryptoagility.Class]string{cryptoagility.ClassHybrid: "not built"} },
 	},
 	{
 		"no policy means nothing but the default", "no policy allows every supported name",
+		"new use: cryptoagility: no allowed algorithm",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			if p == (Policies{}) && name != ecdsa384 {
 				return nil, cryptoagility.ErrNoAllowedAlgorithm
@@ -126,6 +131,7 @@ var mutants = []struct {
 	},
 	{
 		"any policy refuses", "an allowed name works",
+		"new use: cryptoagility: no allowed algorithm",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			if p.Operator != nil {
 				return nil, cryptoagility.ErrNoAllowedAlgorithm
@@ -135,18 +141,21 @@ var mutants = []struct {
 	},
 	{
 		"new use never asks the policy", "a name outside the policy is refused",
+		"new use returned error <nil>, want cryptoagility: no allowed algorithm",
 		wrapMake(func(next makeFunc, t testing.TB, _ Policies, name cryptoagility.Name) (any, error) {
 			return next(t, Policies{}, name)
 		}),
 	},
 	{
 		"verification never asks the policy", "a name outside the policy is refused",
+		"verification returned error <nil>, want cryptoagility: no allowed algorithm",
 		wrapVerify(func(next verifyFunc, t testing.TB, _ Policies, name cryptoagility.Name, product any) error {
 			return next(t, Policies{}, name, product)
 		}),
 	},
 	{
 		"the refusal is another error", "a name outside the policy is refused",
+		"new use returned error cryptoagility: unknown algorithm name, want cryptoagility: no allowed algorithm",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			if _, err := next(t, p, name); err != nil {
 				return nil, cryptoagility.ErrUnknownAlgorithm
@@ -156,12 +165,14 @@ var mutants = []struct {
 	},
 	{
 		"verification stops with use", "a retired name verifies until its last date",
+		"verification before the last date: cryptoagility: algorithm retired",
 		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
 			return next(t, withoutDates(p), name, product)
 		}),
 	},
 	{
 		"new use goes on until the last date", "a retired name verifies until its last date",
+		"new use returned error <nil>, want cryptoagility: no allowed algorithm",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			if retires(p) {
 				return name, nil
@@ -171,6 +182,7 @@ var mutants = []struct {
 	},
 	{
 		"the last date is never read", "a retired name is refused after its last date",
+		"verification returned error <nil>, want cryptoagility: algorithm retired",
 		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
 			if retires(p) {
 				return nil
@@ -180,6 +192,7 @@ var mutants = []struct {
 	},
 	{
 		"the tenant policy replaces the operator's", "a tenant policy only narrows",
+		"the tenant adds a name: new use returned error <nil>",
 		func(c *Config) {
 			wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 				return next(t, tenantFirst(p), name)
@@ -191,6 +204,7 @@ var mutants = []struct {
 	},
 	{
 		"the tenant policy is not read", "a tenant policy only narrows",
+		"the tenant leaves the name out: new use returned error <nil>",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			p.Tenant = nil
 			return next(t, p, name)
@@ -198,10 +212,12 @@ var mutants = []struct {
 	},
 	{
 		"the default stays outside the policy", "the default gives way to the strongest allowed name",
+		`chose "ECDSA-SHA384" among 3 names`,
 		wrapChoose(func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, error) { return ecdsa384, nil }),
 	},
 	{
 		"the default gives way to a weaker name", "the default gives way to the strongest allowed name",
+		`chose "ECDSA-SHA256" among 3 names`,
 		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
 			if name, err := next(t, p); err != nil || name == ecdsa384 {
 				return name, err
@@ -211,6 +227,7 @@ var mutants = []struct {
 	},
 	{
 		"nothing allowed falls back to the default", "nothing allowed is an error",
+		"a call that states no name returned error <nil>, want cryptoagility: no allowed algorithm",
 		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
 			if name, err := next(t, p); err == nil {
 				return name, nil
@@ -220,6 +237,7 @@ var mutants = []struct {
 	},
 	{
 		"new use fails open", "a policy that cannot be read refuses",
+		"new use went ahead",
 		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
 			p.Unreadable = nil
 			return next(t, p, name)
@@ -227,6 +245,7 @@ var mutants = []struct {
 	},
 	{
 		"verification fails open", "a policy that cannot be read refuses",
+		"verification went ahead",
 		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
 			p.Unreadable = nil
 			return next(t, p, name, product)
@@ -234,6 +253,7 @@ var mutants = []struct {
 	},
 	{
 		"the choice fails open", "a policy that cannot be read refuses",
+		"a call that states no name went ahead",
 		wrapChoose(func(next chooseFunc, t testing.TB, p Policies) (cryptoagility.Name, error) {
 			p.Unreadable = nil
 			return next(t, p)
@@ -244,25 +264,26 @@ var mutants = []struct {
 // TestRules_EachFailsAnImplementationThatBreaksIt: the rule a mutant breaks
 // reports it, and no rule is without a mutant.
 func TestRules_EachFailsAnImplementationThatBreaksIt(t *testing.T) {
-	byName := map[string]rule{}
 	broken := map[string]bool{}
+	for _, m := range mutants {
+		broken[m.rule] = true
+	}
+	byName := map[string]rule{}
 	for _, r := range rules {
 		byName[r.name] = r
 		require.NoError(t, r.check(t, signedDocument()), "the reference keeps the rule %q", r.name)
+		assert.True(t, broken[r.name], "no mutant breaks the rule %q", r.name)
 	}
 	for _, m := range mutants {
 		t.Run(m.name, func(t *testing.T) {
 			r, ok := byName[m.rule]
 			require.True(t, ok, "no rule %q", m.rule)
-			broken[m.rule] = true
 			c := signedDocument()
 			m.edit(&c)
 			require.NoError(t, c.validate(), "the mutant breaks a rule, not the configuration")
-			assert.Error(t, r.check(t, c), "the suite passes an implementation that breaks %q", m.rule)
+			require.NotEmpty(t, m.want, "say what the rule reports")
+			assert.ErrorContains(t, r.check(t, c), m.want, "the rule %q", m.rule)
 		})
-	}
-	for _, r := range rules {
-		assert.True(t, broken[r.name], "no mutant breaks the rule %q", r.name)
 	}
 }
 
