@@ -348,15 +348,12 @@ func pcrDigest(pcrs []uint, values map[uint][]byte) []byte {
 	return h.Sum(nil)
 }
 
-// errSelectionNotNormalized is returned (in an InvalidBranchError) for a
-// stored pcr condition whose bank or PCRs are not in the form normalizePCR
-// stores: a lower-case bank and ascending PCRs.
+// errSelectionNotNormalized is returned (in an InvalidBranchError) by
+// checkStoredBranch.
 var errSelectionNotNormalized = errors.New("tpmpolicy: the stored PCR selection is not normalized")
 
 // checkStoredBranch checks the structure of a branch loaded from the registry
-// before an approval of it is signed: at most one condition of each type, and
-// a pcr condition's bank and PCRs in the form normalizePCR stores them. It
-// returns an InvalidBranchError.
+// before an approval of it is signed. It returns an InvalidBranchError.
 func checkStoredBranch(b *Branch) error {
 	seen := make(map[ConditionType]bool, len(b.Conditions))
 	for _, c := range b.Conditions {
@@ -378,8 +375,7 @@ func checkStoredBranch(b *Branch) error {
 	return nil
 }
 
-// completeValues reports whether c stores exactly one value for each PCR it
-// selects and no other, each of the digest size of c's bank.
+// completeValues checks the structure of c's stored values.
 func completeValues(c *Condition) bool {
 	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
 	if err != nil {
