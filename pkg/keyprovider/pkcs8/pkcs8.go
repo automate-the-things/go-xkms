@@ -506,8 +506,8 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 		return nil, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	if attrs.QuantumAttributes != nil {
-		return nil, &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the PKCS#8 backend holds no post-quantum key"}
+	if err := refuseQuantum(attrs); err != nil {
+		return nil, err
 	}
 
 	keyID := attrs.ID()
@@ -1373,11 +1373,26 @@ func (b *PKCS8Backend) Sign(ctx context.Context, attrs *types.KeyAttributes, ran
 	return signer.Sign(rand, digest, opts)
 }
 
+// refuseQuantum returns the typed unsupported error when attrs names a
+// post-quantum key, which this backend does not hold.
+func refuseQuantum(attrs *types.KeyAttributes) error {
+	if attrs.QuantumAttributes == nil {
+		return nil
+	}
+	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the PKCS#8 backend holds no post-quantum key"}
+}
+
 // RotateKey rotates/updates a key identified by attrs.
 // For PKCS#8 software keys, rotation means generating a new key and replacing the old one.
+// Attributes GenerateKey refuses as post-quantum are refused before the old
+// key is deleted.
 func (b *PKCS8Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
+	}
+
+	if err := refuseQuantum(attrs); err != nil {
+		return err
 	}
 
 	// Delete the old key
