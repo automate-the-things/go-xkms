@@ -6232,3 +6232,9 @@ test-affected: check-insecure-tls
 		git status --porcelain; echo "make test-affected left the tree dirty (#454)"; exit 1; \
 	fi
 	@echo "$(GREEN)$(BOLD)✓ Unit tests of the touched packages passed$(RESET)"
+
+.PHONY: print-coverage-unit-tags
+## print-coverage-unit-tags: Print the build tags of the coverage shards and
+## test-affected, for the import graph of CI's package selection (#3841)
+print-coverage-unit-tags:
+	@echo $(call go_tags,$(COVERAGE_UNIT_TAGS))
