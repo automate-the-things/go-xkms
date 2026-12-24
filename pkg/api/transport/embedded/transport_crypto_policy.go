@@ -23,7 +23,7 @@ func (t *Transport) CryptoPolicyGet(ctx context.Context, req *transport.CryptoPo
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CryptoPolicyGet(ctx, req)
+	return t.service.CryptoPolicyGet(t.callContext(ctx), req)
 }
 
 // CryptoPolicySet replaces one crypto policy at the stored revision.
@@ -31,5 +31,5 @@ func (t *Transport) CryptoPolicySet(ctx context.Context, req *transport.CryptoPo
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CryptoPolicySet(ctx, req)
+	return t.service.CryptoPolicySet(t.callContext(ctx), req)
 }
