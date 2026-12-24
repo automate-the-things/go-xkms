@@ -452,10 +452,16 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // delivered after it. A commit event still pending is delivered, as its own
 // writer encoded it, before another replacement can proceed.
 //
+// While one write's commit event is being delivered, other writes of tenant
+// are refused with ErrPolicyConflict. A node that stops during the delivery
+// leaves them refused for up to 60 seconds after its store; the tenant's
+// next replacement after that delivers the event left.
+//
 // An error matching ErrPolicyConflict means this write stored nothing. Once
 // the policy is stored, the commit is delivered also when ctx is canceled; a
-// delivery that fails is returned as an error while the policy is live, and
-// the next replacement delivers the event. An event can be delivered twice.
+// delivery that fails, or that cannot be recorded as done, is returned as an
+// error that says the policy is committed, and the next replacement delivers
+// the event. An event can be delivered twice.
 func (r *Registry) ReplacePolicy(
 	ctx context.Context,
 	tenant string,
@@ -554,7 +560,7 @@ func (r *Registry) ReplacePolicy(
 	// The policy is live. A claim lost to another writer means that writer
 	// delivers the event too; it is no conflict of this write.
 	if _, _, err := r.deliverPolicyCommit(ctx, tenant, next, emitAudit); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("device-share policy of tenant %q serial %d is committed, its audit failed: %w", tenant, next.Serial, err)
 	}
 	return &SignedPolicy{Statement: bytes.Clone(next.Signed.Statement), Signature: bytes.Clone(next.Signed.Signature)}, nil
 }
