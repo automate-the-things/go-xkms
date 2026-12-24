@@ -48,15 +48,19 @@ const StageUnclassified = "unclassified"
 // are named UEFIStageSectionPrefix followed by the section's name, such as
 // "uki.linux".
 const (
-	UEFIStageFirstMeasurement    = "first-measurement"
-	UEFIStageFirmware            = "firmware"
-	UEFIStageOptionROM           = "option-rom"
-	UEFIStageSecureBoot          = "secure-boot"
-	UEFIStagePlatformKey         = "secure-boot-pk"
-	UEFIStageKeyExchangeKey      = "secure-boot-kek"
-	UEFIStageSignatureDB         = "secure-boot-db"
-	UEFIStageForbiddenDB         = "secure-boot-dbx"
-	UEFIStageSecureBootConfig    = "secure-boot-configuration"
+	UEFIStageFirstMeasurement = "first-measurement"
+	UEFIStageFirmware         = "firmware"
+	UEFIStageOptionROM        = "option-rom"
+	UEFIStageSecureBoot       = "secure-boot"
+	UEFIStagePlatformKey      = "secure-boot-pk"
+	UEFIStageKeyExchangeKey   = "secure-boot-kek"
+	UEFIStageSignatureDB      = "secure-boot-db"
+	UEFIStageForbiddenDB      = "secure-boot-dbx"
+	UEFIStageSecureBootConfig = "secure-boot-configuration"
+	// UEFIStageSecureBootAuthority is a variable measured in PCR 7 after the
+	// register's separator: db, or any variable other than SecureBoot, PK,
+	// KEK and dbx. The claim alone does not show that the variable verified
+	// an image.
 	UEFIStageSecureBootAuthority = "secure-boot-authority"
 	UEFIStageUnifiedKernelImage  = "unified-kernel-image"
 	UEFIStageSectionPrefix       = "uki"
@@ -398,9 +402,11 @@ func typeDisagrees(pcr int, eventType uint32) bool {
 }
 
 // secureBoot classes the events of PCR 7. The variables before the separator
-// are the Secure Boot configuration, those after it the authorities that
-// verified an image. malformedVariables has failed each variable event that
-// does not parse or that its data does not hash to.
+// are the Secure Boot configuration. One after it is claimed as an authority,
+// unless it is SecureBoot, PK, KEK or dbx, which is left unclassified; the
+// claim alone does not show that the variable verified an image.
+// malformedVariables has failed each variable event that does not parse or
+// that its data does not hash to.
 func (u *uefiAppraisal) secureBoot() {
 	u.checkSeparators(pcrSecureBoot)
 	separator := u.separator(pcrSecureBoot)

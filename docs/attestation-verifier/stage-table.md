@@ -154,6 +154,10 @@ kernel image's section names in PCR 11, also makes named claims by itself, in
   separator of PCR 7 is not claimed, and none of the five is while an event
   there neither parses as a variable nor hashes to its digest: these events
   are `unclassified`.
+- `secure-boot-authority` is a variable measured in PCR 7 after the
+  register's separator: `db`, or any variable other than `SecureBoot`, `PK`,
+  `KEK` and `dbx`, which are `unclassified` there. The claim alone does not
+  show that the variable verified an image.
 - The other registers make no claim here; the final register values and the
   stage table cover them.
 - Past 1024 claims or 512 KiB of contents, the remaining events are
