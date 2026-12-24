@@ -1028,16 +1028,23 @@ handoff_push() {
   # #2773: GHCR refused the seventh of a run's pushes once, after six
   # had gone through with the same login: a transient refusal is
   # retried with the use side's backoff before the run fails.
+  # #3838: images of equal content share one digest reference, so another
+  # job's handoff release on this daemon can remove it between the push and
+  # the read of the digest: the push is then made again, which restores it.
   for ((try = 1; ; try++)); do
-    docker push "$target" >&2 && break
-    [ "$try" -lt "$attempts" ] || die "$(registry_name "${repo%%/*}") refused the push of $target after $attempts attempts"
-    echo "==> push of $target failed (attempt $try of $attempts); retrying" >&2
+    if docker push "$target" >&2; then
+      while IFS= read -r d; do
+        case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac
+      done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
+      [ -z "$digest" ] || break
+      [ "$try" -lt "$attempts" ] || die "the push of $target reported no digest"
+      echo "==> the push of $target left no digest (attempt $try of $attempts); retrying" >&2
+    else
+      [ "$try" -lt "$attempts" ] || die "$(registry_name "${repo%%/*}") refused the push of $target after $attempts attempts"
+      echo "==> push of $target failed (attempt $try of $attempts); retrying" >&2
+    fi
     sleep $((try * backoff))
   done
-  while IFS= read -r d; do
-    case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac
-  done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
-  [ -n "$digest" ] || die "the push of $target reported no digest"
   # Untag the handoff name only; the image keeps its run tag.
   docker rmi "$target" >/dev/null 2>&1 || true
   check_ref "$repo@$digest"
@@ -1139,7 +1146,8 @@ handoff_note() {
 #
 # The host tag goes last: whatever stops the release before it leaves the
 # reaper its handle. A name already gone is done. An image in use, or any
-# other refusal, is a warning. One removal gets CI_IMAGE_TIMEOUT seconds, 60 at
+# other refusal, is a warning. The closing line counts the names Docker removed
+# apart from those it refused and those already gone. One removal gets CI_IMAGE_TIMEOUT seconds, 60 at
 # most; when the daemon does not answer in that time the rest is the reaper's.
 #
 # The whole release gets HANDOFF_RELEASE_BUDGET seconds, 200 by default, as
@@ -1149,7 +1157,7 @@ handoff_note() {
 # before the step's timeout-minutes, which would fail the job
 # (internal/buildgates, TestHandoffReleaseEndsBeforeItsStep).
 handoff_release() {
-  local record line ref name out rc limit left n=0 i start=$SECONDS budget=${HANDOFF_RELEASE_BUDGET:-200}
+  local record line ref name out rc limit left n=0 i removed=0 refused=0 gone=0 start=$SECONDS budget=${HANDOFF_RELEASE_BUDGET:-200}
   local -a lines=() taken=()
   local -A seen=()
   [[ $budget =~ ^(0|[1-9][0-9]{0,5})$ ]] || budget=200
@@ -1184,7 +1192,10 @@ handoff_release() {
     rc=0
     out=$(timeout -k 5 "$limit" docker rmi "$name" 2>&1) || rc=$?
     case $rc in
-      0) continue ;;
+      0)
+        removed=$((removed + 1))
+        continue
+        ;;
       124 | 137)
         # A removal the budget cut short is one of the names left.
         [ "$limit" -lt "$left" ] || break
@@ -1194,8 +1205,11 @@ handoff_release() {
         ;;
     esac
     case $out in
-      *[Nn]"o such image"* | *"reference does not exist"*) ;;
-      *) warn "handoff release: cannot remove $name: ${out//$'\n'/ }" ;;
+      *[Nn]"o such image"* | *"reference does not exist"*) gone=$((gone + 1)) ;;
+      *)
+        refused=$((refused + 1))
+        warn "handoff release: cannot remove $name: ${out//$'\n'/ }"
+        ;;
     esac
   done
   rm -f -- "$record"
@@ -1203,7 +1217,7 @@ handoff_release() {
     warn "handoff release: the $budget s budget is spent; $((${#taken[@]} - i)) name(s) are left to the reaper"
     return 0
   fi
-  echo "==> handoff release: released $((${#taken[@]} / 2)) handed-over image(s)" >&2
+  echo "==> handoff release: released $removed reference(s); $refused refused, $gone already gone" >&2
 }
 
 handoff() {

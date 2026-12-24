@@ -101,6 +101,14 @@ case "$1" in
     fi
     case "$4" in
       *RepoDigests*)
+        # FAKE_DIGEST_GONE: a marker file; the first read after a push finds
+        # the digest reference removed (another job's release took it) and
+        # creates the marker; "always" makes every read find it removed.
+        if [ "${FAKE_DIGEST_GONE:-}" = always ]; then exit 0; fi
+        if [ -n "${FAKE_DIGEST_GONE:-}" ] && [ ! -e "$FAKE_DIGEST_GONE" ]; then
+          : >"$FAKE_DIGEST_GONE"
+          exit 0
+        fi
         case "${FAKE_REPO_DIGEST:-pushed}" in
           pushed)
             # FAKE_LAN_DIGEST: the digest an image pulled from FAKE_LAN reports.
@@ -1275,6 +1283,28 @@ run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=4
 stdout_lines_are 0
 stderr_has "the push of $HANDOFF_REPO:run-42-3-1 reported no digest"
 
+# pushes_are <n> <ref>: ref was pushed exactly n times.
+pushes_are() {
+  local n
+  n=$(grep -cxF "docker push $2" "$CALL_LOG")
+  if [ "$n" -eq "$1" ]; then pass "pushed $2 $1 time(s)"; else fail "pushed $2 $n time(s), want $1"; fi
+}
+
+# #3838: another job's release removes the digest reference between this
+# job's push and its read of the digest.
+start_case "handoff publish: a digest reference gone after the first push is pushed again"
+rm -f "$WORK_DIR/digest-gone"
+run_script 0 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE="$WORK_DIR/digest-gone"
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1"
+pushes_are 2 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 left no digest (attempt 1 of 3); retrying"
+
+start_case "handoff publish: a digest reference gone after every push fails"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE=always
+stdout_lines_are 0
+pushes_are 3 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 reported no digest"
+
 start_case "handoff publish: refuses without GITHUB_RUN_ID"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=3
 stdout_lines_are 0
@@ -1441,6 +1471,15 @@ run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP"
 removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
 warnings_are 1
 stderr_has "cannot remove $HANDOFF_KEEP"
+
+start_case "handoff release: the count holds only the references Docker removed"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF2"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+stderr_has "released 2 reference(s); 1 refused, 1 already gone"
+printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF"
+stderr_has "released 0 reference(s); 1 refused, 1 already gone"
 
 start_case "handoff release: a bad line in the record reaches no docker call, and the others still go"
 printf '%s\n' "redis:7" "" "--force" "$HANDOFF_REPO@sha256:abc" "$HANDOFF_REF x" "$HANDOFF_REF" >"$HANDOFF_RECORD"
