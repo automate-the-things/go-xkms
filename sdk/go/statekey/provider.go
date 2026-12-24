@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -109,6 +110,19 @@ var (
 	// algorithm's.
 	ErrDataKeySize = errors.New("statekey: the unwrapped data key has the wrong length")
 )
+
+// decryptFailedText is in every error whose text go-xkms shows the client of a
+// failed decryption: the Unix, gRPC and embedded transports.
+const decryptFailedText = "keystore: decryption failed"
+
+// withheldTexts end the errors of the transports that show the client no
+// cause: REST and QUIC, and MCP. go-xkms answers a failed decryption with
+// them, and every other fault of its own; a refused permission, a missing key
+// and a used-up limit each have another text.
+var withheldTexts = []string{
+	"server error: internal server error",
+	"xkms: internal error",
+}
 
 // KeyService encrypts and decrypts under a named go-xkms key. The go-xkms
 // client (sdk/go Client) is one.
@@ -352,8 +366,10 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Met
 // must give dataKey back under its own. The answer to Encrypt cannot tell: an
 // RSA PKCS#1 v1.5 answer, which drops the additional data, is a bare
 // ciphertext, and so is that of an AEAD key in a cloud KMS or Vault. The
-// second decrypt keeps a Decrypt that fails for another reason, such as a
-// missing permission, from passing as proof.
+// first decrypt proves it only with the error of a failed decryption
+// (isDecryptFailure); any other error is returned. The second decrypt shows
+// that the key, its version and the server work, so that a lasting server
+// fault does not pass as proof on a transport that withholds the cause.
 func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
 	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
 	req := transport.DecryptRequest{
@@ -367,14 +383,21 @@ func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Meta
 		KeyVersion:     wrapped.KeyVersion,
 	}
 	other := req
-	if resp, err := svc.Decrypt(ctx, &other); err == nil {
+	resp, err := svc.Decrypt(ctx, &other)
+	if err == nil {
 		if resp != nil {
 			clear(resp.Plaintext)
 		}
 		return fmt.Errorf("%w: key %q does not authenticate the additional data", ErrWrapFailed, wrapped.KeyID)
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, errors.Join(ctxErr, err))
+	}
+	if !isDecryptFailure(err) {
+		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, err)
+	}
 	req.AdditionalData = aad
-	resp, err := svc.Decrypt(ctx, &req)
+	resp, err = svc.Decrypt(ctx, &req)
 	if err != nil {
 		return fmt.Errorf("%w: key %q: check of the new wrap: %w", ErrWrapFailed, wrapped.KeyID, err)
 	}
@@ -386,6 +409,25 @@ func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Meta
 		return fmt.Errorf("%w: key %q: the new wrap does not give the data key back", ErrWrapFailed, wrapped.KeyID)
 	}
 	return nil
+}
+
+// isDecryptFailure reports whether err is the error with which go-xkms says
+// that a decryption failed. No transport gives that error a code of its own,
+// so its text decides.
+func isDecryptFailure(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	text := err.Error()
+	if strings.Contains(text, decryptFailedText) {
+		return true
+	}
+	for _, withheld := range withheldTexts {
+		if strings.HasSuffix(text, withheld) {
+			return true
+		}
+	}
+	return false
 }
 
 // additionalData binds a wrapped data key to this use, its go-xkms key and
