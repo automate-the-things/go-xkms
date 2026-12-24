@@ -25,7 +25,10 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -210,8 +213,42 @@ func TestInitialize(t *testing.T) {
 		assert.Equal(t, CKR_OK, rv)
 		assert.True(t, m.IsInitialized())
 		assert.Equal(t, cfg.Target, m.config.Target)
+		require.NoError(t, m.LastInitError())
 
 		m.Finalize()
+	})
+
+	t.Run("records why it refused, and clears it on success", func(t *testing.T) {
+		// Nothing listens on the socket, which is how a sealed or stopped
+		// xkmsd looks to the module.
+		cfg := DefaultConfig()
+		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "xkms.sock")
+		cfg.Timeout = 2 * time.Second
+		m, err := New()
+		require.NoError(t, err)
+
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
+		assert.False(t, m.IsInitialized())
+		var initErr *InitError
+		require.ErrorAs(t, m.LastInitError(), &initErr)
+		assert.Contains(t, initErr.Error(), cfg.Target)
+		assert.Contains(t, initErr.Error(), "is its barrier unsealed?")
+		require.Error(t, errors.Unwrap(initErr))
+
+		m.client = createTestModule(t).client
+		require.Equal(t, CKR_OK, m.Initialize(cfg))
+		require.NoError(t, m.LastInitError())
+		m.Finalize()
+	})
+
+	t.Run("records an invalid configuration", func(t *testing.T) {
+		m, err := New()
+		require.NoError(t, err)
+		cfg := DefaultConfig()
+		cfg.Target = "xkms.example.com:9443" // no TLS
+
+		require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
+		require.ErrorIs(t, m.LastInitError(), ErrInsecureRemoteTarget)
 	})
 }
 

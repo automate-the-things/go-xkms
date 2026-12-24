@@ -353,6 +353,248 @@ func TestMLDSAVerifyMessage_AdditionalContext(t *testing.T) {
 	}
 }
 
+// TestMLDSAMessage_NullParameterWithLength proves every message call refuses a
+// NULL parameter that has a length, and that the refusal leaves the operation
+// usable.
+func TestMLDSAMessage_NullParameterWithLength(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	pub, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
+	data := []byte("a message without a parameter")
+
+	// call passes the given arguments after a NULL pParameter with a length.
+	call := func(fn any, rest func(ft reflect.Type) []reflect.Value) module.CK_RV {
+		fv := reflect.ValueOf(fn)
+		ft := fv.Type()
+		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, signContextSize)}
+		out := fv.Call(append(args, rest(ft)...))
+		return module.CK_RV(out[0].Uint())
+	}
+	assertRefused := func(name string, rv module.CK_RV) {
+		t.Helper()
+		if rv != module.CKR_ARGUMENTS_BAD {
+			t.Errorf("%s = %s, want CKR_ARGUMENTS_BAD", name, rv)
+		}
+	}
+	noMore := func(reflect.Type) []reflect.Value { return nil }
+
+	if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_ML_DSA), priv); rv != module.CKR_OK {
+		t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+	}
+	lengthQuery := func(ft reflect.Type) []reflect.Value {
+		return []reflect.Value{setBufferPtr(data, ft, 3), scalarOf(ft, 4, uint64(len(data))), reflect.Zero(ft.In(5)), allocOf(ft, 6)}
+	}
+	assertRefused("C_SignMessageBegin", call(C_SignMessageBegin, noMore))
+	assertRefused("C_SignMessageNext", call(C_SignMessageNext, lengthQuery))
+	assertRefused("C_SignMessage", call(C_SignMessage, lengthQuery))
+	signature, rv := signMessageParamViaC(C_SignMessage, session, nil, data, mldsa65.SignatureSize)
+	if rv != module.CKR_OK || !valid(data, "", signature) {
+		t.Fatalf("C_SignMessage after the refusals = %s, want CKR_OK and a valid signature", rv)
+	}
+
+	if rv := messageInitViaC(t, C_MessageVerifyInit, session, buildCMechanism(module.CKM_ML_DSA), pub); rv != module.CKR_OK {
+		t.Fatalf("C_MessageVerifyInit = %s, want CKR_OK", rv)
+	}
+	verify := func(ft reflect.Type) []reflect.Value {
+		return []reflect.Value{setBufferPtr(data, ft, 3), scalarOf(ft, 4, uint64(len(data))), setBufferPtr(signature, ft, 5), scalarOf(ft, 6, uint64(len(signature)))}
+	}
+	assertRefused("C_VerifyMessageBegin", call(C_VerifyMessageBegin, noMore))
+	assertRefused("C_VerifyMessageNext", call(C_VerifyMessageNext, verify))
+	assertRefused("C_VerifyMessage", call(C_VerifyMessage, verify))
+	if rv := verifyMessageParamViaC(C_VerifyMessage, session, nil, data, signature); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessage after the refusals = %s, want CKR_OK", rv)
+	}
+}
+
+// signMessagePartViaC passes one part that is not the last to C_SignMessageNext.
+func signMessagePartViaC(session module.SessionHandle, param, part []byte) module.CK_RV {
+	return messageCallViaC(C_SignMessageNext, session, param, part, nil, func(ft reflect.Type) reflect.Value {
+		return reflect.Zero(ft.In(6))
+	})
+}
+
+// TestMLDSASignMessageNext_ContextIsFixedByFirstPart proves a message that has a
+// part keeps its context and its parts: a call that names another context is
+// refused, and the signature covers every part under the first context.
+func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	_, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
+	first, last := []byte("first part, "), []byte("last part")
+	message := append(bytes.Clone(first), last...)
+	param := signContextBuf(t, hedgePreferred, []byte("message"))
+	sameContext := signContextBuf(t, hedgeRequired, []byte("message"))
+	other := signContextBuf(t, hedgePreferred, []byte("other"))
+
+	// query is the first final call of the message, before the one that names
+	// another context. A size of 0 is the length query.
+	cases := map[string]struct {
+		queryParam []byte
+		querySize  int
+		queryWant  module.CK_RV
+		noQuery    bool
+	}{
+		"after a part":                             {noQuery: true},
+		"after a length query":                     {queryParam: param, queryWant: module.CKR_OK},
+		"after a length query without a parameter": {queryWant: module.CKR_OK},
+		"after a buffer that is too small":         {queryParam: param, querySize: 1, queryWant: module.CKR_BUFFER_TOO_SMALL},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			if rv := messageInitViaC(t, C_MessageSignInit, session, mldsaMechanism(t, hedgePreferred, "operation"), priv); rv != module.CKR_OK {
+				t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+			}
+			defer messageFinalViaC(t, C_MessageSignFinal, session)
+			if rv := messageBeginViaC(C_SignMessageBegin, session, param); rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+			}
+			if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageNext(first part) = %s, want CKR_OK", rv)
+			}
+			if !tt.noQuery {
+				if _, rv := signMessageParamViaC(C_SignMessageNext, session, tt.queryParam, last, tt.querySize); rv != tt.queryWant {
+					t.Fatalf("C_SignMessageNext(last part, %d bytes) = %s, want %s", tt.querySize, rv, tt.queryWant)
+				}
+			}
+
+			if _, rv := signMessageParamViaC(C_SignMessageNext, session, other, last, mldsa65.SignatureSize); rv != module.CKR_ARGUMENTS_BAD {
+				t.Fatalf("C_SignMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			}
+			if rv := signMessagePartViaC(session, other, last); rv != module.CKR_ARGUMENTS_BAD {
+				t.Fatalf("C_SignMessageNext(part) under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			}
+			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
+				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			}
+			if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OPERATION_ACTIVE {
+				t.Fatalf("C_SignMessageBegin inside a message = %s, want CKR_OPERATION_ACTIVE", rv)
+			}
+
+			signature, rv := signMessageParamViaC(C_SignMessageNext, session, sameContext, last, mldsa65.SignatureSize)
+			if rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageNext(last part) = %s, want CKR_OK", rv)
+			}
+			if !valid(message, "message", signature) {
+				t.Fatal("the signature does not cover every part under the context of the message")
+			}
+
+			// The collected message is over, so the next one takes its own context.
+			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageBegin of the next message = %s, want CKR_OK", rv)
+			}
+			signature, rv = signMessageParamViaC(C_SignMessageNext, session, nil, last, mldsa65.SignatureSize)
+			if rv != module.CKR_OK || !valid(last, "other", signature) {
+				t.Fatalf("the next message = %s, want CKR_OK and a signature over its own part and context", rv)
+			}
+			signature, rv = signMessageParamViaC(C_SignMessage, session, nil, first, mldsa65.SignatureSize)
+			if rv != module.CKR_OK || !valid(first, "operation", signature) {
+				t.Fatalf("C_SignMessage after the messages = %s, want CKR_OK and a valid signature", rv)
+			}
+		})
+	}
+}
+
+// TestMLDSASignMessageNext_CollectsWithoutThePart proves the call that collects
+// a kept signature may leave the last part out, and that a different part is
+// refused because the signature does not cover it.
+func TestMLDSASignMessageNext_CollectsWithoutThePart(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	_, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
+	first, last := []byte("first part, "), []byte("last part")
+
+	if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_ML_DSA), priv); rv != module.CKR_OK {
+		t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+	}
+	if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+	}
+	if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageNext(first part) = %s, want CKR_OK", rv)
+	}
+	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 0); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageNext length query = %s, want CKR_OK", rv)
+	}
+	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, []byte("other part"), mldsa65.SignatureSize); rv != module.CKR_ARGUMENTS_BAD {
+		t.Fatalf("C_SignMessageNext(another part) = %s, want CKR_ARGUMENTS_BAD", rv)
+	}
+	if rv := signMessagePartViaC(session, nil, last); rv != module.CKR_ARGUMENTS_BAD {
+		t.Fatalf("C_SignMessageNext(one more part) = %s, want CKR_ARGUMENTS_BAD", rv)
+	}
+	signature, rv := signMessageParamViaC(C_SignMessageNext, session, nil, nil, mldsa65.SignatureSize)
+	if rv != module.CKR_OK || !valid(append(bytes.Clone(first), last...), "", signature) {
+		t.Fatalf("C_SignMessageNext without the part = %s, want CKR_OK and a signature over both parts", rv)
+	}
+}
+
+// TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart proves a message under
+// verification keeps its context and its parts as well.
+func TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	pub, priv, _ := generateMLDSAKeyPairViaC(t, m, session)
+	first, last := []byte("first part, "), []byte("last part")
+	param := signContextBuf(t, hedgePreferred, []byte("message"))
+	other := signContextBuf(t, hedgePreferred, []byte("other"))
+
+	if rv := messageInitViaC(t, C_SignInit, session, mldsaMechanism(t, hedgePreferred, "message"), priv); rv != module.CKR_OK {
+		t.Fatalf("C_SignInit = %s, want CKR_OK", rv)
+	}
+	signature := signViaC(t, session, append(bytes.Clone(first), last...))
+
+	if rv := messageInitViaC(t, C_MessageVerifyInit, session, buildCMechanism(module.CKM_ML_DSA), pub); rv != module.CKR_OK {
+		t.Fatalf("C_MessageVerifyInit = %s, want CKR_OK", rv)
+	}
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, param); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessageBegin = %s, want CKR_OK", rv)
+	}
+	// A NULL signature marks a part that is not the last.
+	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, param, first, nil); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessageNext(first part) = %s, want CKR_OK", rv)
+	}
+	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, other, last, signature); rv != module.CKR_ARGUMENTS_BAD {
+		t.Fatalf("C_VerifyMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	}
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
+		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	}
+	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, nil, last, signature); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessageNext(last part) = %s, want CKR_OK", rv)
+	}
+}
+
+// TestRSASignMessageNext_TwoCallForm proves the last C_SignMessageNext follows
+// the length query and collect convention for a mechanism without a context.
+func TestRSASignMessageNext_TwoCallForm(t *testing.T) {
+	_, session := newCryptoFixture(t)
+	pub, priv := generateRSAKeyPairViaC(t, session)
+	mech := buildCMechanism(module.CKM_SHA256_RSA_PKCS)
+	first, last := []byte("first part, "), []byte("last part")
+
+	if rv := messageInitViaC(t, C_MessageSignInit, session, mech, priv); rv != module.CKR_OK {
+		t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+	}
+	if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+	}
+	if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageNext(first part) = %s, want CKR_OK", rv)
+	}
+	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 0); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageNext length query = %s, want CKR_OK", rv)
+	}
+	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 1); rv != module.CKR_BUFFER_TOO_SMALL {
+		t.Fatalf("C_SignMessageNext(1-byte buffer) = %s, want CKR_BUFFER_TOO_SMALL", rv)
+	}
+	signature, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 256)
+	if rv != module.CKR_OK {
+		t.Fatalf("C_SignMessageNext = %s, want CKR_OK", rv)
+	}
+
+	if rv := messageInitViaC(t, C_VerifyInit, session, mech, pub); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyInit = %s, want CKR_OK", rv)
+	}
+	if rv := verifyViaC(t, session, append(bytes.Clone(first), last...), signature); rv != module.CKR_OK {
+		t.Fatalf("C_Verify over both parts = %s, want CKR_OK", rv)
+	}
+}
+
 // TestRSAMessage_RefusesMLDSAContext proves a well-formed
 // CK_SIGN_ADDITIONAL_CONTEXT is refused for a mechanism that takes no
 // per-message parameter, instead of being ignored.

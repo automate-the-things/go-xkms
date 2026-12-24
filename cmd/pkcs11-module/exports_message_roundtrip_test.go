@@ -493,13 +493,8 @@ func signMessageBeginNextViaC(t *testing.T, session module.SessionHandle, data [
 		return nil, rv
 	}
 
-	// A single call with a generously sized buffer, not the length-query-then-
-	// fill idiom: unlike C_Sign/C_SignMessage (which cache their result so a
-	// repeated call after a length query replays it), C_SignMessageNext calls
-	// Module.SignMessageNext -- and so SignUpdate -- fresh on every invocation
-	// once pulSignatureLen is non-NULL (exports.go's C_SignMessageNext decides
-	// finality solely from that pointer, not from whether this is a repeat
-	// call). A query call would feed the same data through SignUpdate twice.
+	// A single call with a generously sized buffer. The length query and the
+	// collecting call are driven by TestRSASignMessageNext_TwoCallForm.
 	nextFn := reflect.ValueOf(C_SignMessageNext)
 	nft := nextFn.Type()
 	sigBuf := make([]byte, 512) // room for an RSA-2048 signature (256 bytes) with margin.
@@ -1060,12 +1055,9 @@ func TestCSignMessageNext_NonFinalUpdatesWithoutSignature(t *testing.T) {
 
 // TestCSignMessageNext_FinalQueryModeAndBufferTooSmall proves the final
 // leg's two remaining branches: a NULL pSignature length query, and a real
-// but undersized buffer. Each is driven as its own independent
-// C_MessageSignInit/C_SignMessageBegin sequence, since (as
-// signMessageBeginNextViaC's comment explains) C_SignMessageNext re-runs
-// C_SignUpdate on every call once pulSignatureLen is non-NULL, so a second
-// final call under the same process is not the two-call retry PKCS#11 v3.2
-// §5.2 describes for the other streaming verbs.
+// but undersized buffer. Each is driven as its own C_MessageSignInit
+// sequence; TestRSASignMessageNext_TwoCallForm collects the signature after
+// both.
 func TestCSignMessageNext_FinalQueryModeAndBufferTooSmall(t *testing.T) {
 	_, session := newCryptoFixture(t)
 	_, priv := generateRSAKeyPairViaC(t, session)
@@ -1096,7 +1088,7 @@ func TestCSignMessageNext_FinalQueryModeAndBufferTooSmall(t *testing.T) {
 		}
 
 		// SignFinal caches its result but is not finalized until a caller
-		// copies the bytes out (see signMessageBeginNextViaC's comment); the
+		// copies the bytes out; the
 		// query call above never does, so the sign operation is still active
 		// and must be torn down before the next subtest's C_MessageSignInit.
 		_ = messageFinalViaC(t, C_MessageSignFinal, session)

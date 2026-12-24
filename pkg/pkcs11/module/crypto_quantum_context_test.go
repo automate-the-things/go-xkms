@@ -134,6 +134,30 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
 	})
 
+	t.Run("a multi-part message gives one signature until it is collected", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		_, rv := m.SignMessageNext(session, message[:5], false, givenContext("message"))
+		require.Equal(t, CKR_OK, rv)
+		kept, rv := m.SignMessageNext(session, message[5:], true)
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, kept, []byte("message"))
+
+		_, rv = m.SignMessageNext(session, message[5:], true, givenContext("other"))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, rv)
+		for _, part := range [][]byte{message[5:], nil} {
+			again, rv := m.SignMessageNext(session, part, true, givenContext("message"))
+			require.Equal(t, CKR_OK, rv)
+			assert.Equal(t, kept, again)
+		}
+		startNextMessage(t, m, session, OperationSign)
+
+		signature, rv := m.SignMessage(session, message)
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, signature, context)
+		startNextMessage(t, m, session, OperationSign)
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
 	for name, mech := range refusedMLDSAParameters() {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.SignInit(session, mech, priv))
