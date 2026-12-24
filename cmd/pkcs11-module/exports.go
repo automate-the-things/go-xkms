@@ -2703,7 +2703,7 @@ func C_SignMessageBegin(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
 		return crv
 	}
-	mrv := module.GetGlobalModule().SignMessageBegin(module.SessionHandle(hSession))
+	mrv := module.GetGlobalModule().SignMessageBegin(module.SessionHandle(hSession), nil)
 	return C.CK_RV(mrv)
 }
 
@@ -2818,7 +2818,7 @@ func C_VerifyMessageBegin(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
 		return crv
 	}
-	mrv := module.GetGlobalModule().VerifyMessageBegin(module.SessionHandle(hSession))
+	mrv := module.GetGlobalModule().VerifyMessageBegin(module.SessionHandle(hSession), nil)
 	return C.CK_RV(mrv)
 }
 

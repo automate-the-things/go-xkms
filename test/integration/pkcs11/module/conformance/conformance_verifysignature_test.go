@@ -105,7 +105,7 @@ func TestVerifySignature_AcceptsAnIndependentlyProducedSignature(t *testing.T) {
 	pubHandle := importMLDSA44PublicKey(t, env, session, kp, "verifysig-accept")
 
 	message := []byte("conformance VerifySignature payload")
-	signature, err := kp.signer.Sign(message)
+	signature, err := kp.signer.Sign(message, nil)
 	if err != nil {
 		t.Fatalf("dilithium2 Sign failed: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestVerifySignature_RejectsTamperedMessage(t *testing.T) {
 	pubHandle := importMLDSA44PublicKey(t, env, session, kp, "verifysig-tamper")
 
 	message := []byte("original message that will be tampered with")
-	signature, err := kp.signer.Sign(message)
+	signature, err := kp.signer.Sign(message, nil)
 	if err != nil {
 		t.Fatalf("dilithium2 Sign failed: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestVerifySignatureMultiPart_MatchesSinglePart(t *testing.T) {
 		whole = append(whole, p...)
 	}
 
-	signature, err := kp.signer.Sign(whole)
+	signature, err := kp.signer.Sign(whole, nil)
 	if err != nil {
 		t.Fatalf("dilithium2 Sign failed: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestVerifySignature_CannotTerminateAMultiPartOperation(t *testing.T) {
 	pubHandle := importMLDSA44PublicKey(t, env, session, kp, "verifysig-noterm")
 
 	message := []byte("message fed through Update before a terminal call")
-	signature, err := kp.signer.Sign(message)
+	signature, err := kp.signer.Sign(message, nil)
 	if err != nil {
 		t.Fatalf("dilithium2 Sign failed: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestVerifySignatureInit_RejectsKeyWithoutVerifyAttribute(t *testing.T) {
 	t.Cleanup(func() { env.Module.DestroyObject(session, handle) })
 
 	message := []byte("message")
-	signature, err := kp.signer.Sign(message)
+	signature, err := kp.signer.Sign(message, nil)
 	if err != nil {
 		t.Fatalf("dilithium2 Sign failed: %v", err)
 	}
