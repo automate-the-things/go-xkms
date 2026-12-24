@@ -690,6 +690,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		KeyID:              req.KeyID,
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -841,7 +843,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 	expiresAt := ""
 	if resp.ExpiresAt != nil {
-		expiresAt = resp.ExpiresAt.AsTime().String()
+		// RFC 3339 in UTC: the format every transport writes and the CLI parses.
+		expiresAt = resp.ExpiresAt.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	return &transport.GetImportParametersResponse{
@@ -876,6 +879,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -1774,6 +1779,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 			Name:        s.Name,
 			Description: s.Description,
 			HasCert:     s.HasCert,
+			HasKey:      s.HasKey,
 			Subject:     s.Subject,
 			Algorithm:   s.Algorithm,
 			KeySize:     int(s.KeySize),

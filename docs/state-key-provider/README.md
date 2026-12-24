@@ -1,5 +1,7 @@
 # OpenTofu state key provider
 
+> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-23
+
 SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
 plan files with a key that never leaves go-xkms, through OpenTofu's external
 key-provider hook.
