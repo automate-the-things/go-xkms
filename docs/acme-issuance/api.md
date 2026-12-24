@@ -519,8 +519,8 @@ reach.
 |---|---|---|---|
 | any `/api/v1/tenants/{id}/...` route naming another tenant | `404`, detail `Tenant not found` — the body a missing tenant gets | `NotFound` | `checkTenantAccess`, `pkg/acme/admin/tenant_handlers.go:72`; service `admitTenant`, `pkg/acme/admin/tenant_binding.go:105` |
 | a role or user of another tenant under its own `{id}` (every caller, the platform included) | `404`, `Role not found` / `User not found` | `NotFound` | `tenantRole` / `tenantUser`, `pkg/acme/admin/tenant_service.go:1598`, `:1705` |
-| `GET /api/v1/tenants` | `200`, its own tenant only | same | `pkg/acme/admin/tenant_service.go:547` |
-| `POST /api/v1/tenants` | `403`, detail `Creating a tenant requires a platform identity` | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/tenant_service.go:195`; `pkg/acme/admin/tenant_handlers.go:143-144` |
+| `GET /api/v1/tenants` (core REST API) | `200`, its own tenant only | same | `XKMSService.ListTenantDetails`, `pkg/xkms/servicer_tenant.go:257`; gRPC `ListTenants`, `pkg/acme/admin/tenant_service.go:914` |
+| `POST /api/v1/tenants` (core REST API) | `403`, `Access denied: insufficient permissions` | `PermissionDenied` | `TenantGate.Require`, `pkg/api/rest/rbac_middleware.go:127`; gRPC `CreateTenant`, `pkg/acme/admin/tenant_service.go:286` |
 | `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:416` |
 | `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:551-694` |
 
@@ -534,7 +534,7 @@ gRPC maps these through `convertAdminErrorToGRPC`
 ### Admin API tenant routes
 
 The ACME admin plane's tenant routes (`tenantRoutes`,
-`pkg/acme/admin/routes.go:183`, part of `admin.Routes()`) are distinct from the key-management
+`pkg/acme/admin/routes.go:186`, part of `admin.Routes()`) are distinct from the key-management
 tenant routes in [`../multi-tenancy/api.md`](../multi-tenancy/api.md): these
 carry the ACME tenant's CA hierarchy, settings and EABs
 ([`engineering.md`](engineering.md#acme-tenant-ca-hierarchy)). Each route is

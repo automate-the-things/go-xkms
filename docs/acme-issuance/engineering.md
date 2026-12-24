@@ -462,8 +462,9 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
     (`tenant_service.go:195`) and the audit trail (`handlers.go:416`) — whose
     events carry no tenant to filter by — to a cross-tenant caller. Tenant
     creation refuses with `*PlatformScopeError` (`tenant_binding.go:63`),
-    which unwraps to `ErrForbidden` and is answered `403`
-    (`tenant_handlers.go:143-144`); the audit trail answers with the gate's own
+    which unwraps to `ErrForbidden` and is answered `PermissionDenied` on gRPC
+    (`convertAdminErrorToGRPC`); the core REST route refuses the caller at its
+    permission gate with `403`; the audit trail answers with the gate's own
     denial body (`writePermissionDenied`, `authz.go:170`).
   - The admin plane carries no `/admin/barrier/*` routes: the barrier is
     go-qrdb's and the ACME admin API does not re-expose it.

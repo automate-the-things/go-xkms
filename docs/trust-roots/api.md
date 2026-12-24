@@ -67,6 +67,7 @@ Status codes: list, get, import and quarantine answer `200`; remove answers
 |---|---|---|---|
 | Tenant-scoped caller; unknown fingerprint | 404 | `NotFound` | not found |
 | Malformed fingerprint, purpose, certificate or body | 400 | `InvalidArgument` | invalid params |
+| Change to a root a signed trust-root list manages, or an import to a purpose the list replaces | 409 | `FailedPrecondition` | internal error |
 | Store not composed or closed | 503 | `Unavailable` | service unavailable |
 | Missing permission | 403 | `PermissionDenied` | permission denied |
 
