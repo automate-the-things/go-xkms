@@ -166,10 +166,11 @@ func branchPCRCondition(b *Branch) *Condition {
 // that value (see authenticatedValues); without one an uncovered PCR is
 // refused with ErrUncoveredPCRUnauthenticated. The CoRIM is the branch's
 // reference, so it must never carry live drift of a PCR it does not
-// describe, nor an unauthenticated stored value, into the approval. A
-// covered set that is empty is refused (attestation.ErrNoReferencedPCR), and
-// a CoRIM that states no digests in the bank read is refused with
-// ErrPCRBankNotReferenced.
+// describe, nor an unauthenticated stored value, into the approval. A CoRIM
+// that states no digest in the bank read, for any PCR, is refused with
+// ErrPCRBankNotReferenced before the live values are read; one that states
+// the bank but covers none of c's PCRs is refused with
+// attestation.ErrNoReferencedPCR.
 //
 // A SHA-1 branch is predicted in the SHA-256 bank, and is updated only when
 // the CoRIM also authenticates the SHA-1 bank itself (see sha1BankValues):
@@ -186,18 +187,18 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 	if legacy {
 		predictBank, predictName = tpm2.TPMAlgSHA256, "sha256"
 	}
-	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
-	if err != nil {
-		return nil, err
-	}
 	hash, err := predictBank.Hash()
 	if err != nil {
 		return nil, &InvalidPCRBankError{Bank: predictName}
 	}
-	covered, err := coveredPCRs(m, hash)
-	if errors.Is(err, refvalue.ErrUnsupportedHash) {
-		err = errors.Join(ErrPCRBankNotReferenced, err)
+	if !statesBank(m, hash) {
+		return nil, &ReferenceValuesError{Op: "read the CoRIM's " + predictName + " digests", Err: ErrPCRBankNotReferenced}
 	}
+	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
+	if err != nil {
+		return nil, err
+	}
+	covered, err := coveredPCRs(m, hash)
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "read the CoRIM's PCR coverage", Err: err}
 	}
@@ -349,6 +350,24 @@ func containsDigest(values [][]byte, want []byte) bool {
 	for _, v := range values {
 		if bytes.Equal(v, want) {
 			return true
+		}
+	}
+	return false
+}
+
+// statesBank reports whether m states a digest in hash for any PCR, as a final
+// value or as a component.
+func statesBank(m *refvalue.Manifest, hash crypto.Hash) bool {
+	for _, rv := range m.ReferenceValues {
+		for _, measurement := range rv.Measurements {
+			if measurement.Key.Kind != refvalue.KeyKindUint {
+				continue
+			}
+			for _, d := range measurement.Digests {
+				if h, ok := d.Hash(); ok && h == hash {
+					return true
+				}
+			}
 		}
 	}
 	return false
