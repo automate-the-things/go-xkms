@@ -91,8 +91,35 @@
 //
 // For in-process usage without network overhead:
 //
-//	service := xkms.NewXKMSService(...)
+//	service, err := xkms.NewEmbeddedService(xkms.EmbeddedServiceConfig{
+//	    KeyDir: "/var/lib/my-app/keys",
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //	client, _ := xkms.NewEmbedded(service)
+//
+// No transport authenticates an in-process call, and the client carries no
+// identity of its own, whether it comes from NewEmbedded or
+// NewEmbeddedClient. Bind the caller's identity on the context of each call
+// with WithIdentity of github.com/jeremyhahn/go-xkms/sdk/go/auth:
+//
+//	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+//	    Subject:  "my-app",
+//	    TenantID: "tenant-1",
+//	})
+//	resp, err := client.GenerateKey(ctx, &xkms.GenerateKeyRequest{
+//	    KeyID:     "my-key",
+//	    Backend:   "software",
+//	    KeyType:   "signing",
+//	    Algorithm: "EC",
+//	    Curve:     "P-256",
+//	})
+//
+// A key, certificate or other tenant operation called without an identity is
+// refused with ErrUnauthenticated of github.com/jeremyhahn/go-xkms/pkg/auth,
+// which errors.Is matches. Set TenantID to the caller's tenant: an empty one
+// is read as the system tenant, which is the platform scope.
 //
 // # Supported Backends
 //
