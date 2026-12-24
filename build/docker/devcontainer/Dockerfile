@@ -649,6 +649,20 @@ COPY --from=node /opt/node /opt/node
 ENV PATH=/opt/node/bin:$PATH
 
 # ---------------------------------------------------------------------------
+# apksigner: the Android SDK's APK signer, one jar out of the pinned
+# build-tools archive.
+# ---------------------------------------------------------------------------
+FROM ${GO_IMAGE} AS apksigner
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN . /tmp/tool-pins.sh && \
+    zip="build-tools_${ANDROID_BUILD_TOOLS_VERSION}_linux.zip" && \
+    mkdir /tmp/dl /out && cd /tmp/dl && \
+    curl -fsSL --retry 8 --retry-all-errors --retry-max-time 300 --connect-timeout 20 -o "${zip}" "https://dl.google.com/android/repository/${zip}" && \
+    echo "${ANDROID_BUILD_TOOLS_SHA256}  ${zip}" | sha256sum -c - && \
+    python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n, = [n for n in z.namelist() if n.endswith("/lib/apksigner.jar")]; open("/out/apksigner.jar", "wb").write(z.read(n))' "${zip}" && \
+    rm -rf /tmp/dl
+
+# ---------------------------------------------------------------------------
 # devcontainer: the interactive harness (compose.yaml, devcontainer.json).
 # ---------------------------------------------------------------------------
 FROM toolchain AS devcontainer
@@ -673,6 +687,9 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     # Chromium, and with it the browser runtime libraries Playwright needs,
     # for the WebAuthn RP ceremony suite (test/integration/webauthn-browser)
     chromium \
+    # keytool, jarsigner and the JVM apksigner runs on, for the Android
+    # signing suite (test/integration/pkcs11/androidsigning)
+    openjdk-17-jdk-headless \
     # docker-compose; the docker CLI is the pinned static client from the
     # tools stage (/usr/local/bin/docker), not apt's docker.io (20.10, API 1.41)
     docker-compose \
@@ -694,6 +711,7 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     sudo \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=tools /devout/ /usr/local/bin/
+COPY --from=apksigner /out/apksigner.jar /usr/local/lib/android/apksigner.jar
 
 # Non-root user for VS Code
 ARG USERNAME=vscode
