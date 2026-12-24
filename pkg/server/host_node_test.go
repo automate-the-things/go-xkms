@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -60,28 +63,57 @@ func TestStartHostNode_RefusesMissingConfig(t *testing.T) {
 }
 
 func TestStartHostNode_RefusesBadModules(t *testing.T) {
+	type modules = []qrdbserver.ServiceModule
+	named := func(name string) qrdbserver.ServiceModule { return &fakeServiceModule{name: name} }
 	tests := []struct {
 		name string
-		mods []qrdbserver.ServiceModule
+		// mods go through HostNodeConfig.Modules, each opts entry through
+		// its own WithExtraModules in HostNodeConfig.Options.
+		mods modules
+		opts []modules
 		want HostModuleError
 	}{
-		{"nil", []qrdbserver.ServiceModule{&fakeServiceModule{name: "a"}, nil},
+		{"nil", modules{named("a"), nil}, nil,
 			HostModuleError{Index: 1, Reason: "module is nil"}},
-		{"unnamed", []qrdbserver.ServiceModule{&fakeServiceModule{}},
+		{"nil pointer", modules{(*fakeServiceModule)(nil)}, nil,
+			HostModuleError{Index: 0, Reason: "module is nil"}},
+		{"unnamed", modules{named("")}, nil,
 			HostModuleError{Index: 0, Reason: "module has no name"}},
-		{"duplicate", []qrdbserver.ServiceModule{&fakeServiceModule{name: "a"}, &fakeServiceModule{name: "a"}},
+		{"duplicate", modules{named("a"), named("a")}, nil,
 			HostModuleError{Index: 1, Name: "a", Reason: "name is already mounted"}},
-		{"the xkms module's name", []qrdbserver.ServiceModule{&fakeServiceModule{name: apimodule.ModuleName}},
+		{"the xkms module's name", modules{named(apimodule.ModuleName)}, nil,
+			HostModuleError{Index: 0, Name: apimodule.ModuleName, Reason: "name is already mounted"}},
+		{"nil through Options", nil, []modules{{named("a"), nil}},
+			HostModuleError{Index: 1, Reason: "module is nil"}},
+		{"nil pointer through Options", nil, []modules{{(*fakeServiceModule)(nil)}},
+			HostModuleError{Index: 0, Reason: "module is nil"}},
+		{"unnamed through Options", nil, []modules{{named("")}},
+			HostModuleError{Index: 0, Reason: "module has no name"}},
+		{"duplicate through Options", nil, []modules{{named("a"), named("a")}},
+			HostModuleError{Index: 1, Name: "a", Reason: "name is already mounted"}},
+		{"duplicate across two Options", nil, []modules{{named("a")}, {named("a")}},
+			HostModuleError{Index: 1, Name: "a", Reason: "name is already mounted"}},
+		{"duplicate between Modules and Options", modules{named("a"), named("b")}, []modules{{named("a")}},
+			HostModuleError{Index: 2, Name: "a", Reason: "name is already mounted"}},
+		{"the xkms module's name through Options", nil, []modules{{named(apimodule.ModuleName)}},
 			HostModuleError{Index: 0, Name: apimodule.ModuleName, Reason: "name is already mounted"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hn, err := StartHostNode(HostNodeConfig{Config: &config.Config{}, Modules: tt.mods})
+			nodeBuilt := false
+			opts := []Option{func(s *Server) {
+				s.nodeOptionsObserver = func([]qrdbserver.ServerOption, []qrdbnode.NodeOption) { nodeBuilt = true }
+			}}
+			for _, mods := range tt.opts {
+				opts = append(opts, WithExtraModules(mods...))
+			}
+			hn, err := StartHostNode(HostNodeConfig{Config: qrdbBarrierConfig(t), Modules: tt.mods, Options: opts})
 			var modErr *HostModuleError
 			require.ErrorAs(t, err, &modErr)
 			assert.Equal(t, tt.want, *modErr)
 			assert.Contains(t, err.Error(), tt.want.Reason)
 			assert.Nil(t, hn)
+			assert.False(t, nodeBuilt, "refused before the node is built")
 		})
 	}
 }
@@ -116,6 +148,49 @@ func TestStartHostNode_HostAuditLogger(t *testing.T) {
 	assert.NotEmpty(t, host.Records(), "boot is audited to the host's logger")
 
 	require.NoError(t, hn.Server.Shutdown())
+	assert.Zero(t, host.closes.Load(), "the host closes its own logger")
+}
+
+// TestStartHostNode_FailedStartLeavesHostLoggerIdle proves what
+// HostNodeConfig.AuditLogger promises for a failed start: work the start
+// began has ended when StartHostNode returns, so nothing writes to the host's
+// logger afterwards, and the logger is left for the host to close.
+func TestStartHostNode_FailedStartLeavesHostLoggerIdle(t *testing.T) {
+	xkms.Reset()
+	defer xkms.Reset()
+
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	// Refused by one of the last steps of New, with the node up.
+	cfg.Invite = &config.InviteConfig{DefaultTTL: "not-a-duration"}
+
+	host := &closeCountingLogger{}
+	finished := make(chan struct{})
+	// The certificate issuance that waits for an offline CA is in flight
+	// when the start fails, and audits as it ends.
+	issuing := func(s *Server) {
+		started := make(chan struct{})
+		s.caAwaitRetryInterval = time.Millisecond
+		s.ensureTLSCertFn = func(tlsBootstrapCA, types.StoreType) error {
+			close(started)
+			<-s.ctx.Done()
+			time.Sleep(200 * time.Millisecond)
+			defer close(finished)
+			return host.Emit(context.Background(), qrdbsdk.NodeAuditEvent{})
+		}
+		s.upgradeTLSCertFn = func(caBundleSource) error { return nil }
+		s.awaitIssuedTLSServerCert(nil, "")
+		<-started
+	}
+
+	hn, err := StartHostNode(HostNodeConfig{Config: cfg, AuditLogger: host, Options: []Option{issuing}})
+	atReturn := len(host.Records())
+	var parseErr *InviteConfigParseError
+	require.ErrorAs(t, err, &parseErr)
+	assert.Nil(t, hn)
+
+	<-finished
+	assert.Len(t, host.Records(), atReturn, "no write after StartHostNode returned")
 	assert.Zero(t, host.closes.Load(), "the host closes its own logger")
 }
 

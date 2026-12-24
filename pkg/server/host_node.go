@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -22,7 +23,9 @@ var ErrHostNodeConfigMissing = errors.New("host node: configuration is required"
 // HostModuleError refuses a host's module list before anything is started:
 // go-qrdb panics on a duplicate name, and a nil module has none.
 type HostModuleError struct {
-	// Index is the module's position in HostNodeConfig.Modules.
+	// Index is the module's position among all the host's modules:
+	// HostNodeConfig.Modules first, then each WithExtraModules option's in
+	// the order the options are applied.
 	Index int
 	// Name is the module's name; empty for a nil module.
 	Name string
@@ -35,12 +38,13 @@ func (e *HostModuleError) Error() string {
 	return fmt.Sprintf("host node: module %d (%q): %s", e.Index, e.Name, e.Reason)
 }
 
-// checkHostModules refuses a nil module, one without a name, and a name taken
-// by the xkms module or by an earlier host module.
+// checkHostModules refuses a nil module (a nil pointer included), one without
+// a name, and a name taken by the xkms module or by an earlier host module.
+// New runs it on the server's full list once every option is applied.
 func checkHostModules(mods []qrdbserver.ServiceModule) error {
 	taken := map[string]struct{}{apimodule.ModuleName: {}}
 	for i, m := range mods {
-		if m == nil {
+		if v := reflect.ValueOf(m); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 			return &HostModuleError{Index: i, Reason: "module is nil"}
 		}
 		name := m.Name()
@@ -66,9 +70,15 @@ type HostNodeConfig struct {
 	// module (WithExtraModules).
 	Modules []qrdbserver.ServiceModule
 	// AuditLogger is the host's audit logger: the node's audit sink, the
-	// CA's and every service's (WithAuditLogger). The host owns it and
-	// closes it after Server.Shutdown. Nil opens the sink the configuration
-	// names, which the server owns.
+	// CA's and every service's (WithAuditLogger). The host owns it, and the
+	// server never closes it. After a successful start the host closes it
+	// once Server.Shutdown has returned. When StartHostNode returns an
+	// error, the node is closed and nothing writes to the logger any more,
+	// so the host may close it at once, with one exception: an error
+	// BootCompletionFailure matches still owns the open node, and the host
+	// closes the logger after ServeBootFailure or QRDBNodeError.Close has
+	// returned. Nil opens the sink the configuration names, which the
+	// server owns.
 	AuditLogger qrdbsdk.NodeAuditLogger
 	// BootContext bounds the boot (WithBootContext). Nil leaves the
 	// server's default.
@@ -105,9 +115,6 @@ type HostNode struct {
 func StartHostNode(hc HostNodeConfig) (*HostNode, error) {
 	if hc.Config == nil {
 		return nil, ErrHostNodeConfigMissing
-	}
-	if err := checkHostModules(hc.Modules); err != nil {
-		return nil, err
 	}
 	opts := make([]Option, 0, len(hc.Options)+3)
 	if len(hc.Modules) > 0 {
