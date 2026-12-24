@@ -234,6 +234,23 @@ func TestRefusals(t *testing.T) {
 	stdout, stderr, err = runProvider(t, tr, id+"-missing", nil)
 	assertRefused(t, "missing key", stdout, stderr, err)
 
+	unversioned := *stored
+	unversioned.KeyVersion = 0
+	stdout, stderr, err = runProvider(t, tr, id, &unversioned)
+	assertRefused(t, "metadata without a key version", stdout, stderr, err)
+	if !strings.Contains(stderr, "no key version") {
+		t.Fatalf("metadata without a key version: stderr does not name the cause: %s", stderr)
+	}
+
+	rsaID := id + "-rsa"
+	stdout, stderr, err = xkmsctl(tr, nil, "key", "generate", rsaID, "--backend", "software",
+		"--key-type", "rsa", "--key-size", "2048")
+	if err != nil {
+		t.Fatalf("key generate %s: %v\nstdout: %s\nstderr: %s", rsaID, err, stdout, stderr)
+	}
+	stdout, stderr, err = runProvider(t, tr, rsaID, nil)
+	assertRefused(t, "RSA key", stdout, stderr, err)
+
 	stdout, stderr, err = xkmsctl(tr, []byte(`{"external_data":`), "key", "state-provider", id, "--backend", "software")
 	assertRefused(t, "malformed input", stdout, stderr, err)
 }

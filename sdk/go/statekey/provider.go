@@ -28,12 +28,17 @@
 // the stored data key under the stored key version, so rotating the go-xkms
 // key changes nothing in the stack: new files wrap under the new version and
 // old files still unwrap under theirs while that version is enabled.
+//
+// Metadata always names a key version, and Run answers with a wrap only
+// after go-xkms has shown that the wrapping key authenticates the additional
+// data the wrap is bound to.
 package statekey
 
 import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -251,6 +256,10 @@ func readInput(in io.Reader) (*Metadata, error) {
 	if len(stored.Ciphertext) == 0 {
 		return nil, fmt.Errorf("%w: external_data has no ciphertext", ErrMalformedInput)
 	}
+	// Decrypt reads version zero as "try every enabled version".
+	if stored.KeyVersion == 0 {
+		return nil, fmt.Errorf("%w: external_data has no key version", ErrMalformedInput)
+	}
 	return &stored, nil
 }
 
@@ -319,7 +328,10 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Met
 	if resp == nil || len(resp.Ciphertext) == 0 {
 		return nil, fmt.Errorf("%w: key %q: empty ciphertext", ErrWrapFailed, cfg.KeyID)
 	}
-	return &Metadata{
+	if resp.KeyVersion == 0 {
+		return nil, fmt.Errorf("%w: key %q: the answer has no key version", ErrWrapFailed, cfg.KeyID)
+	}
+	wrapped := &Metadata{
 		Version:      MetadataVersion,
 		KeyID:        cfg.KeyID,
 		KeyVersion:   resp.KeyVersion,
@@ -328,7 +340,52 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Met
 		Nonce:        resp.Nonce,
 		Tag:          resp.Tag,
 		GCMNonceMode: resp.GCMNonceMode,
-	}, nil
+	}
+	if err := checkBinding(ctx, svc, cfg, wrapped, dataKey); err != nil {
+		return nil, err
+	}
+	return wrapped, nil
+}
+
+// checkBinding proves that the key that made wrapped authenticates the
+// additional data: wrapped must not decrypt under other additional data, and
+// must give dataKey back under its own. The answer to Encrypt cannot tell: an
+// RSA PKCS#1 v1.5 answer, which drops the additional data, is a bare
+// ciphertext, and so is that of an AEAD key in a cloud KMS or Vault. The
+// second decrypt keeps a Decrypt that fails for another reason, such as a
+// missing permission, from passing as proof.
+func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
+	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
+	req := transport.DecryptRequest{
+		Backend:        cfg.Backend,
+		KeyID:          wrapped.KeyID,
+		Ciphertext:     wrapped.Ciphertext,
+		Nonce:          wrapped.Nonce,
+		Tag:            wrapped.Tag,
+		GCMNonceMode:   wrapped.GCMNonceMode,
+		AdditionalData: append(bytes.Clone(aad), "\x00binding check"...),
+		KeyVersion:     wrapped.KeyVersion,
+	}
+	other := req
+	if resp, err := svc.Decrypt(ctx, &other); err == nil {
+		if resp != nil {
+			clear(resp.Plaintext)
+		}
+		return fmt.Errorf("%w: key %q does not authenticate the additional data", ErrWrapFailed, wrapped.KeyID)
+	}
+	req.AdditionalData = aad
+	resp, err := svc.Decrypt(ctx, &req)
+	if err != nil {
+		return fmt.Errorf("%w: key %q: check of the new wrap: %w", ErrWrapFailed, wrapped.KeyID, err)
+	}
+	if resp == nil {
+		return fmt.Errorf("%w: key %q: check of the new wrap: empty response", ErrWrapFailed, wrapped.KeyID)
+	}
+	defer clear(resp.Plaintext)
+	if subtle.ConstantTimeCompare(resp.Plaintext, dataKey) != 1 {
+		return fmt.Errorf("%w: key %q: the new wrap does not give the data key back", ErrWrapFailed, wrapped.KeyID)
+	}
+	return nil
 }
 
 // additionalData binds a wrapped data key to this use, its go-xkms key and

@@ -20,6 +20,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -34,9 +35,11 @@ import (
 // fakeKeys is a key service holding one versioned AES-256-GCM key per name.
 type fakeKeys struct {
 	keys       map[string][][]byte
+	encrypts   int
 	decrypts   int
 	encryptErr error
 	plaintext  []byte // when set, Decrypt returns it instead
+	noVersion  bool   // when set, Encrypt answers no key version
 }
 
 func newFakeKeys(t *testing.T, names ...string) *fakeKeys {
@@ -69,6 +72,7 @@ func gcm(key []byte) cipher.AEAD {
 }
 
 func (f *fakeKeys) Encrypt(_ context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
+	f.encrypts++
 	if f.encryptErr != nil {
 		return nil, f.encryptErr
 	}
@@ -83,8 +87,12 @@ func (f *fakeKeys) Encrypt(_ context.Context, req *transport.EncryptRequest) (*t
 	}
 	sealed := aead.Seal(nil, nonce, req.Plaintext, req.AdditionalData)
 	cut := len(sealed) - aead.Overhead()
+	version := uint32(len(versions))
+	if f.noVersion {
+		version = 0
+	}
 	return &transport.EncryptResponse{
-		Ciphertext: sealed[:cut], Nonce: nonce, Tag: sealed[cut:], KeyVersion: uint32(len(versions)),
+		Ciphertext: sealed[:cut], Nonce: nonce, Tag: sealed[cut:], KeyVersion: version,
 	}, nil
 }
 
@@ -155,7 +163,6 @@ func TestRun_NullInputGivesWrappedEncryptionKey(t *testing.T) {
 	assert.Equal(t, uint32(1), m.KeyVersion)
 	assert.Equal(t, "AES-256-GCM", m.DataKey)
 	assert.NotContains(t, string(m.Ciphertext), string(answer.Keys.EncryptionKey), "the data key is stored only wrapped")
-	assert.Zero(t, svc.decrypts)
 }
 
 func TestRun_StoredMetadataGivesTheDataKeyBack(t *testing.T) {
@@ -270,9 +277,140 @@ func TestRun_KeyMismatchNeverCallsTheKeyService(t *testing.T) {
 	svc := newFakeKeys(t, "state", "other")
 	good, _, err := call(t, svc, Config{KeyID: "other"}, "null")
 	require.NoError(t, err)
+	svc.encrypts, svc.decrypts = 0, 0
 	_, _, err = call(t, svc, Config{KeyID: "state"}, metaInput(t, good.Meta.ExternalData))
 	require.ErrorIs(t, err, ErrKeyMismatch)
-	assert.Zero(t, svc.decrypts)
+	assert.Zero(t, svc.encrypts+svc.decrypts)
+}
+
+func TestRun_MetadataWithoutKeyVersionNeverCallsTheKeyService(t *testing.T) {
+	svc := newFakeKeys(t, "state")
+	good, _, err := call(t, svc, Config{KeyID: "state"}, "null")
+	require.NoError(t, err)
+	versioned := metaInput(t, good.Meta.ExternalData)
+	require.Contains(t, versioned, `"key_version":1,`)
+	svc.encrypts, svc.decrypts = 0, 0
+	for name, in := range map[string]string{
+		"absent": strings.Replace(versioned, `"key_version":1,`, "", 1),
+		"zero":   strings.Replace(versioned, `"key_version":1,`, `"key_version":0,`, 1),
+		"null":   strings.Replace(versioned, `"key_version":1,`, `"key_version":null,`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, written, err := call(t, svc, Config{KeyID: "state"}, in)
+			require.ErrorIs(t, err, ErrMalformedInput)
+			assert.ErrorContains(t, err, "key version")
+			headerOnly(t, written)
+			assert.Zero(t, svc.encrypts+svc.decrypts, "the refusal comes before any service call")
+		})
+	}
+}
+
+func TestRun_AnswerWithoutKeyVersionRefused(t *testing.T) {
+	svc := newFakeKeys(t, "state")
+	svc.noVersion = true
+	_, written, err := call(t, svc, Config{KeyID: "state"}, "null")
+	require.ErrorIs(t, err, ErrWrapFailed)
+	assert.ErrorContains(t, err, "key version")
+	headerOnly(t, written)
+}
+
+// rsaKeys is a key service over one RSA key: like xkmsd's PKCS#1 v1.5
+// fallback, it drops the additional data without a word.
+type rsaKeys struct{ key *rsa.PrivateKey }
+
+func (r rsaKeys) Encrypt(_ context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, &r.key.PublicKey, req.Plaintext)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.EncryptResponse{Ciphertext: ciphertext, KeyVersion: 1}, nil
+}
+
+func (r rsaKeys) Decrypt(_ context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+	plaintext, err := rsa.DecryptPKCS1v15(rand.Reader, r.key, req.Ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.DecryptResponse{Plaintext: plaintext, KeyVersion: 1}, nil
+}
+
+// decryptHook is fakeKeys with its Decrypt replaced.
+type decryptHook struct {
+	*fakeKeys
+	decrypt func(req *transport.DecryptRequest) (*transport.DecryptResponse, error)
+}
+
+func (d decryptHook) Decrypt(_ context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+	return d.decrypt(req)
+}
+
+func TestRun_KeyThatIgnoresAdditionalDataRefused(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	_, written, err := call(t, rsaKeys{key}, Config{KeyID: "state"}, "null")
+	require.ErrorIs(t, err, ErrWrapFailed)
+	assert.ErrorContains(t, err, "does not authenticate")
+	headerOnly(t, written)
+}
+
+// A failing Decrypt alone does not prove the binding: the new wrap must also
+// give its data key back under its own additional data.
+func TestRun_UnprovenBindingRefused(t *testing.T) {
+	denied := errors.New("decrypt denied")
+	keys := newFakeKeys(t, "state")
+	own := additionalData("state", DefaultDataKey)
+	for name, tc := range map[string]struct {
+		decrypt func(*transport.DecryptRequest) (*transport.DecryptResponse, error)
+		cause   error
+	}{
+		"every decrypt fails": {
+			decrypt: func(*transport.DecryptRequest) (*transport.DecryptResponse, error) { return nil, denied },
+			cause:   denied,
+		},
+		"empty response": {
+			decrypt: func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+				if bytes.Equal(req.AdditionalData, own) {
+					return nil, nil
+				}
+				return nil, denied
+			},
+		},
+		"another data key": {
+			decrypt: func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+				if bytes.Equal(req.AdditionalData, own) {
+					return &transport.DecryptResponse{Plaintext: make([]byte, 32)}, nil
+				}
+				return nil, denied
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, written, err := call(t, decryptHook{keys, tc.decrypt}, Config{KeyID: "state"}, "null")
+			require.ErrorIs(t, err, ErrWrapFailed)
+			if tc.cause != nil {
+				require.ErrorIs(t, err, tc.cause)
+			}
+			headerOnly(t, written)
+		})
+	}
+}
+
+func TestRun_BindingCheckNamesTheNewVersion(t *testing.T) {
+	keys := newFakeKeys(t, "state")
+	keys.rotate(t, "state")
+	var seen []*transport.DecryptRequest
+	svc := decryptHook{keys, func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+		seen = append(seen, req)
+		return keys.Decrypt(context.Background(), req)
+	}}
+	_, _, err := call(t, svc, Config{Backend: "software", KeyID: "state"}, "null")
+	require.NoError(t, err)
+	require.Len(t, seen, 2)
+	assert.NotEqual(t, seen[0].AdditionalData, seen[1].AdditionalData)
+	for _, req := range seen {
+		assert.Equal(t, uint32(2), req.KeyVersion)
+		assert.Equal(t, "software", req.Backend)
+	}
 }
 
 func TestRun_WrongUnwrappedLengthRefused(t *testing.T) {

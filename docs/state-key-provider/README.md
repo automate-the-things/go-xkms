@@ -1,6 +1,6 @@
 # OpenTofu state key provider
 
-> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-24
 
 SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
 plan files with a key that never leaves go-xkms, through OpenTofu's external
@@ -62,13 +62,21 @@ Each answer makes a fresh random data key. go-xkms encrypts it under
 |---|---|
 | `version` | metadata version, `1` |
 | `key_id` | the go-xkms key that wrapped the data key |
-| `key_version` | the version of that key that wrapped it |
+| `key_version` | the version of that key that wrapped it, never zero or absent |
 | `data_key` | the data key algorithm |
 | `ciphertext`, `nonce`, `tag`, `gcm_nonce_mode` | the wrapped data key, as go-xkms returned it |
 
 The wrap's additional authenticated data binds the key id and the data key
 algorithm. Metadata that is relabelled, moved to another key or altered fails
 to unwrap.
+
+That holds only for a key that authenticates the additional data, so every new
+wrap is checked before its keys are written: go-xkms must refuse to decrypt it
+under other additional data, and must give the data key back under its own. The
+caller therefore needs permission to encrypt and to decrypt with `<key-id>`,
+also for the first state file, and each answer adds two decrypts to go-xkms'
+audit log and one failed decrypt to its metrics. An RSA key fails the check: its encryption
+ignores the additional data.
 
 ## Rotation
 
@@ -87,9 +95,15 @@ These inputs are refused:
 - stdin that is malformed, has unknown fields or trailing data, or is larger
   than 1 MiB;
 - metadata of an unknown version, or one that names another key;
+- metadata without a `key_version`, or with version zero, before any call to
+  go-xkms: a decrypt that names no version would try every enabled one;
 - a data key go-xkms will not unwrap, or one of the wrong length;
 - a failed wrap, for example because the key does not exist or the caller may
-  not use it.
+  not use it;
+- a wrap whose answer names no key version, as a server older than key
+  versions gives;
+- a wrap under a key that does not authenticate the additional data, such as
+  an RSA key.
 
 go-xkms authorizes each wrap and unwrap as the caller, like any other encrypt
 or decrypt.
