@@ -12,14 +12,34 @@ import tarfile
 import zlib
 
 
-# Paths used by the image build stages and the Go toolchain. The /build/ and
-# /root/ checks distinguish an absolute path from Go package names like
-# go/build and Vault API paths like /pki/root/sign-self-issued.
-BUILDER_PATH = re.compile(rb"(?<![A-Za-z0-9_./@+-])/(?:build|root)/")
+# Paths used by the image build stages and the Go toolchain. /build/ and /root/
+# are found whatever byte stands before them: the linker packs Go strings
+# without a separator, so a leaked path can directly follow any other string.
+# The lookahead leaves the closing slash for a match that starts there.
+BUILDER_PATH = re.compile(rb"/(?:build|root)(?=/)")
+# The only texts in which the match is not a builder path. Each is written out
+# in full and covers just the match inside it, so a builder path before or
+# after one is still found.
+HARMLESS_TEXTS = (
+    # Go standard library package path, linked for its type and symbol names.
+    b"go/build/constraint",
+    # Vault API sudo path, linked from github.com/hashicorp/vault/api.
+    b"/pki/root/sign-self-issued",
+)
 BUILDER_STRINGS = (
     b"/usr/local/go/", b"/go/pkg/mod/", b"/tmp/go-build",
     b"/repro-checkout-", b"xkms-repro-user-", b"xkms-repro-host-",
 )
+
+
+def builder_path(data):
+    for match in BUILDER_PATH.finditer(data):
+        prefix = match.group() + b"/"
+        if not any(data.startswith(text, match.start() - text.index(prefix))
+                   for text in HARMLESS_TEXTS
+                   if prefix in text and match.start() >= text.index(prefix)):
+            return prefix
+    return None
 
 
 def scan_layer(package, member, binary, subject):
@@ -38,8 +58,8 @@ def scan_layer(package, member, binary, subject):
                 for marker in BUILDER_STRINGS:
                     if marker in data:
                         raise ValueError(f"{subject}: {binary} contains builder string {marker.decode()!r}")
-                if match := BUILDER_PATH.search(data):
-                    raise ValueError(f"{subject}: {binary} contains builder string {match.group().decode()!r}")
+                if prefix := builder_path(data):
+                    raise ValueError(f"{subject}: {binary} contains builder string {prefix.decode()!r}")
                 found = True
     except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
         raise ValueError(f"{subject}: cannot read OCI layer: {exc}") from exc
