@@ -12,7 +12,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // rotateOnLimitService is a scheduler-ready service with an AES-GCM key
@@ -257,45 +256,9 @@ func TestRotateOnLimit_OnSafetyLevelReportsEachRiseOnce(t *testing.T) {
 	require.Error(t, err, "at the limit")
 }
 
-// hookedBackend serves provider in place of its backend's key provider.
-type hookedBackend struct {
-	Backend
-	provider types.KeyProvider
-}
-
-func (b *hookedBackend) KeyProvider() types.KeyProvider { return b.provider }
-
-// hookedProvider runs before, once, as its first encrypter starts to encrypt:
-// inside the backend call, after admission and before the late charge.
-type hookedProvider struct {
-	types.SymmetricKeyProvider
-	before func()
-}
-
-func (p *hookedProvider) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
-	enc, err := p.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedEncrypter{SymmetricEncrypter: enc, p: p}, nil
-}
-
-type hookedEncrypter struct {
-	types.SymmetricEncrypter
-	p *hookedProvider
-}
-
-func (e *hookedEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (*types.EncryptedData, error) {
-	if before := e.p.before; before != nil {
-		e.p.before = nil
-		before()
-	}
-	return e.SymmetricEncrypter.Encrypt(plaintext, opts)
-}
-
 // An unauthenticated mode the backend ignores is charged after the backend
-// ran (meterLate), to the version that encrypted. A rotation that lands
-// between the encryption and that charge refuses the call with a
+// ran (meterLate), to the version that encrypted. A rotation recorded in the
+// key's policy record before that charge refuses the call with a
 // *KeyVersionMissingError: the new version's counters stay at zero and it is
 // not marked due for the old version's use.
 func TestRotateOnLimit_LateMeterSparesTheNewVersion(t *testing.T) {
@@ -304,9 +267,10 @@ func TestRotateOnLimit_LateMeterSparesTheNewVersion(t *testing.T) {
 	require.NoError(t, err)
 	setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour))
 	blind := installModeBlind(t, svc)
-	p := &hookedProvider{SymmetricKeyProvider: blind}
-	p.before = func() { rotate(t, svc, "", "aead") }
-	svc.backends["software"] = &hookedBackend{Backend: svc.backends["software"], provider: p}
+	blind.onEncrypt = func() {
+		blind.onEncrypt = nil // the retry below runs without a rotation
+		rotate(t, svc, "", "aead")
+	}
 
 	_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
 	var missing *KeyVersionMissingError
@@ -364,8 +328,8 @@ func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
 
 // Saving a rotation policy keeps the due mark a use left, unless the
 // operator names another time or stops automatic rotation: a client that
-// saves back what it read leaves a rotation_required key usable, decrypt
-// included, and the next tick rotates it; a save with NextRotation 0 leaves
+// saves back what it read, before or after that use, leaves a
+// rotation_required key usable, decrypt included, and the next tick rotates it; a save with NextRotation 0 leaves
 // it due; another time replaces the mark; auto-rotate off drops it.
 func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 	// marked is a service whose "aead" key, with rotation_required, a use
@@ -407,6 +371,29 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		assert.Equal(t, before, rot.NextRotation, "still due")
 		assert.Equal(t, deadline, rot.Deadline, "the schedule's deadline is kept")
 		require.NoError(t, decryptOf(svc, "aead", first), "rotation_required does not refuse the key")
+		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"aead"}, rotated, "the next tick rotates it")
+	})
+
+	t.Run("read, cross, save", func(t *testing.T) {
+		svc := rotateOnLimitService(t)
+		_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 2, RotateAtPercent: 50})
+		require.NoError(t, err)
+		scheduled := time.Now().Add(time.Hour).Unix()
+		setScheduledRotation(t, svc, "aead", true, time.Unix(scheduled, 0))
+		read, err := svc.GetKeyRotationPolicy(ctxFor(""), keyRequest("aead"))
+		require.NoError(t, err)
+		require.Equal(t, scheduled, read.Policy.NextRotation)
+
+		encryptOnce(t, svc, "aead") // 50%: marks the key due
+		marked := rotationOf(t, svc, "aead").NextRotation
+		require.LessOrEqual(t, marked, time.Now().Unix(), "marked due")
+
+		save(t, svc, read.Policy)
+		rot := rotationOf(t, svc, "aead")
+		assert.Equal(t, marked, rot.NextRotation, "still due")
+		assert.Equal(t, scheduled, rot.Deadline, "the schedule's deadline is kept")
 		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
 		require.NoError(t, err)
 		assert.Equal(t, []string{"aead"}, rotated, "the next tick rotates it")
