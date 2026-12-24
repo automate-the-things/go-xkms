@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -450,19 +451,30 @@ func TestBackend_ProbeQuantumMechanisms_RealToken(t *testing.T) {
 	mechs, err := b.p11ctx.GetMechanismList(slot)
 	require.NoError(t, err)
 
-	var advertisesMLDSA, advertisesMLKEM bool
+	var advertisesMLDSA, signsMLDSA, advertisesMLKEM bool
 	for _, mech := range mechs {
 		switch mech.Mechanism {
 		case CKM_ML_DSA_KEY_PAIR_GEN:
 			advertisesMLDSA = true
+		case CKM_ML_DSA:
+			signsMLDSA = true
 		case CKM_ML_KEM_KEY_PAIR_GEN:
 			advertisesMLKEM = true
 		}
 	}
 
+	var sets []types.QuantumAlgorithm
+	if advertisesMLDSA && signsMLDSA {
+		info, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)})
+		require.NoError(t, err)
+		sets = mldsaSetsInRange(info.MinKeySize, info.MaxKeySize)
+	}
+
 	caps := b.Capabilities()
-	assert.Equal(t, advertisesMLDSA, caps.QuantumSigning,
-		"QuantumSigning must mirror the token's ML-DSA mechanism list")
+	assert.Equal(t, sets, caps.KeyAlgorithms.MLDSA,
+		"the declared sets need both the generation and the signing mechanism")
+	assert.Equal(t, len(sets) > 0, caps.QuantumSigning,
+		"QuantumSigning must be true exactly when a parameter set is declared")
 	// KeyEncapsulation is deliberately NOT mirrored from the token. This
 	// asserted that it was, which pinned the defect: the capability feeds the
 	// algorithms API and published ML-KEM-1024 as an offered algorithm, while

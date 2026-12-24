@@ -156,7 +156,13 @@ const cbcIVSize = aes.BlockSize
 // backend.ErrOperationNotSupported -- so a genuinely unavailable mechanism is
 // classified as a capability boundary (501 / Unimplemented) at the service
 // layer rather than surfacing as a 500 or an opaque CKR_MECHANISM_INVALID.
+//
+// It takes b.mu for reading, because SetSessionPool probes again under that
+// lock; the caller must not hold it.
 func (b *Backend) requireCipherMechanism(mode types.CipherMode) (uint, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
 	var mechanism uint
 	var mechanismName string
 	var supported bool
