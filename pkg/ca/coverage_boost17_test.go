@@ -307,7 +307,7 @@ func TestEndorsementKeyCertificate_EKOIDFound_B17(t *testing.T) {
 		Valid:    1,
 	})
 
-	issuedCert, err := ca.IssueEKCertificate(context.Background(), req, &ekKey.PublicKey)
+	issuedCert, err := issueEKActivated(t, ca, context.Background(), req, &ekKey.PublicKey)
 	require.NoError(t, err)
 	require.NotNil(t, issuedCert)
 

@@ -107,7 +107,7 @@ account-scoped objects.
 | `dns-01` | resolves `_acme-challenge.<identifier>` TXT | `pkg/acme/challenges/dns-01` |
 | `device-attest-01` | verifies the attestation object the client POSTs to the challenge URL (`{"attObj": base64url(CBOR)}`); contacts nothing | `pkg/acme/challenges/device-attest-01` |
 | `enroll-01` | `TPM2_MakeCredential` / `ActivateCredential` against a verified EK, from a TCG-CSR-IDEVID | `pkg/acme/challenges/enroll-01` |
-| `endorse-01` | endorsement by an existing trusted party, with EAB | `pkg/acme/challenges/endorse-01`, `handlers/endorse_eab.go` |
+| `endorse-01` | endorsement by an existing trusted party, with EAB, then `TPM2_MakeCredential` / `ActivateCredential` against the bound EK over two POSTs to the challenge URL (see [endorse-01 credential activation](#endorse-01-credential-activation)) | `pkg/acme/challenges/endorse-01`, `handlers/endorse_eab.go`, `handlers/endorse_activation.go` |
 
 `enroll-01` and `endorse-01` are go-xkms extensions. A standard client never
 selects them and is unaffected by their presence.
@@ -122,6 +122,40 @@ large"` or `"... redirect not permitted"`, or `incorrectResponse` with
 `"Challenge validation failed"` / `"... invalid validation target"` -- never
 the server's dial error, resolved address or the target's status code
 (go-xkms#1172).
+
+### endorse-01 credential activation
+
+The CA issues an EK certificate only after the device proves that it holds
+the EK's private half. The proof is a `TPM2_MakeCredential` challenge against
+the EK, which only that TPM can answer with `TPM2_ActivateCredential` (TCG EK
+Credential Profile v2.6 §2.2). endorse-01's identifier is the EK, not an
+address, so the server never contacts the device. The exchange runs over two
+JWS POSTs to the challenge URL:
+
+1. `{"activationKey": base64url(TPMT_PUBLIC)}`: the TPM's activation key
+   (`tpm2.CreateActivationKey`). The server builds the challenge against the
+   EK the account's binding authorizes, never a key the payload names. It
+   answers `200` with the challenge object, still `pending`, carrying
+   `"ekActivation": {"challengeId", "credentialBlob", "encryptedSecret",
+   "expires"}` (byte fields base64url).
+2. `{"challengeId": ..., "secret": base64url(secret)}`: the secret the TPM
+   recovered (`tpm2.AnswerCredentialChallenge`). The CA checks it for the
+   account's tenant and mints a single-use token bound to the EK and that
+   tenant. The token is recorded on the challenge, and the challenge becomes
+   `valid`. Finalize spends the token on the EK certificate.
+
+| Condition | Result |
+|---|---|
+| any other answer: an empty payload, a wrong secret, a `challengeId` never begun or already answered, begin and complete fields mixed | the challenge does not validate |
+| too many pending activations for the tenant | `rateLimited` at the begin step |
+| the token is for another EK or another tenant, or was already spent | the CA refuses issuance at finalize |
+
+A pending activation is single use and expires after five minutes, and an
+unspent token after ten.
+`acmeclient.RequestEndorsementKeyCertificate` runs both steps through the
+TPM module (`EKActivator`). A module that cannot answer a credential
+challenge is refused (`ErrEKActivationUnsupported`) before the challenge is
+answered.
 
 ### endorse-01 finalize
 
@@ -149,8 +183,9 @@ public key the order asserts. An operator who registers the device through an
 EAB with `deviceInfo.tpmManufacturer` bounds it: the device may assert only
 that code, whether or not EAB is required for endorse-01.
 
-endorse-01 itself proves nothing about the key, so the External Account Binding
-is its only control:
+Credential activation proves that the device holds the EK. It does not
+prove that the EK belongs to a genuine TPM, or to this account. The
+External Account Binding decides which EK the account may certify:
 
 | Condition | Problem |
 |---|---|
