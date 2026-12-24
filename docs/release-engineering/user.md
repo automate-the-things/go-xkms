@@ -230,3 +230,30 @@ asset set — the build matrix plus `checksums.txt` — names anything `missing:
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run.
+
+On GitHub, where the images are pushed, its last step also asks the registry
+for `xkms-server` and `xkms-cli` at the release's version and requires
+linux/amd64 and linux/arm64 of each (`release-assets.sh verify-images`,
+go-xkms#3601). It runs even when an earlier check of the job failed, so one run
+shows both reasons. Each finding is one line:
+
+| Line | Meaning |
+|---|---|
+| `missing: IMAGE:VERSION` | the registry has no such image |
+| `missing: IMAGE:VERSION linux/arm64` | the image lacks that platform |
+| `error: IMAGE:VERSION: ...` | the registry failed, did not answer in time or gave an unreadable answer, three times; the image may exist |
+
+After an `error:` line alone, re-run the job. To repair a release that lacks an
+image, build it again from `main`:
+
+```bash
+gh workflow run release.yml --ref main -f tag=vX.Y.Z-alpha -f per_push=true
+```
+
+Leave `per_push=true` out for a hand-cut tag; the failed step prints the command
+that fits. Files already on the release are kept or replaced as under
+[Recovery](#recovery).
+
+A dispatch from `main` also moves the `latest` tag of both images to the version
+it builds, even when a newer release exists. After repairing an older release,
+dispatch the newest one again the same way.

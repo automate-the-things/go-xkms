@@ -1,0 +1,99 @@
+package buildgates
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// go-xkms#3601: the GitHub release is public before its images are built,
+// and several releases lacked an image without anything naming it.
+// verify-release-assets must therefore ask the registry for both images at
+// the release's version, also when an earlier step of the job failed.
+func TestReleaseVerifiesItsImages(t *testing.T) {
+	const (
+		path   = ".github/workflows/release.yml"
+		wantIf = "always() && needs.create-release.result == 'success' && github.server_url == 'https://github.com'"
+		// The step's command with quotes and line continuations removed.
+		wantRun = ".release-tools/scripts/release-assets.sh verify-images ${{ needs.create-release.outputs.version }}" +
+			" ${REGISTRY}/${IMAGE_NAME_SERVER} ${REGISTRY}/${IMAGE_NAME_CLI}"
+	)
+	data, err := os.ReadFile(filepath.Join(repoRoot, path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var wf struct {
+		Env  map[string]string `yaml:"env"`
+		Jobs map[string]struct {
+			Env   map[string]string `yaml:"env"`
+			Steps []struct {
+				If              string            `yaml:"if"`
+				Uses            string            `yaml:"uses"`
+				Run             string            `yaml:"run"`
+				ContinueOnError any               `yaml:"continue-on-error"`
+				With            map[string]string `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if wf.Env["REGISTRY"] == "" {
+		t.Errorf("%s sets no REGISTRY", path)
+	}
+
+	verify, ok := wf.Jobs["verify-release-assets"]
+	if !ok {
+		t.Fatalf("%s has no verify-release-assets job", path)
+	}
+	// The names checked are the names pushed.
+	for key, builder := range map[string]string{
+		"IMAGE_NAME_SERVER": "build-docker",
+		"IMAGE_NAME_CLI":    "build-docker-cli",
+	} {
+		pushed := wf.Jobs[builder].Env[key]
+		if pushed == "" {
+			t.Errorf("%s sets no %s", builder, key)
+		}
+		if got := verify.Env[key]; got != pushed {
+			t.Errorf("verify-release-assets %s = %q, want %q as %s pushes it", key, got, pushed, builder)
+		}
+	}
+
+	login, check := -1, -1
+	for i, s := range verify.Steps {
+		if strings.HasPrefix(s.Uses, "docker/login-action@") {
+			login = i
+		}
+		if strings.Contains(s.Run, "release-assets.sh verify-images") {
+			check = i
+		}
+	}
+	if check < 0 {
+		t.Fatal("verify-release-assets never runs release-assets.sh verify-images: a release without its container images would pass")
+	}
+	step := verify.Steps[check]
+	run := strings.NewReplacer("\\\n", " ", `"`, "").Replace(step.Run)
+	if got := strings.Join(strings.Fields(run), " "); got != wantRun {
+		t.Errorf("image check runs %q, want %q", got, wantRun)
+	}
+	if step.If != wantIf {
+		t.Errorf("image check if = %q, want %q", step.If, wantIf)
+	}
+	if step.ContinueOnError != nil {
+		t.Error("image check has continue-on-error: a missing image would not fail the release")
+	}
+
+	if login < 0 || login > check {
+		t.Fatalf("verify-release-assets logs in to the registry at step %d, want before the image check at step %d", login, check)
+	}
+	if got := verify.Steps[login].If; got != wantIf {
+		t.Errorf("registry login if = %q, want %q", got, wantIf)
+	}
+	if got := verify.Steps[login].With["registry"]; got != "${{ env.REGISTRY }}" {
+		t.Errorf("registry login registry = %q, want ${{ env.REGISTRY }}", got)
+	}
+}
