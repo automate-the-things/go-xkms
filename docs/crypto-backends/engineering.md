@@ -129,8 +129,8 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 |---|---|---|---|---|---|---|
 | software | — | no | yes | no | via PKCS#8 mechanism | default; material under the barrier |
 | symmetric | — | no | policy | no | — | AEAD key provider |
-| pkcs8 | — | no | yes | no | HKDF + AES-GCM | file-backed key provider |
-| quantum | — | no | policy | no | — | ML-DSA signing, ML-KEM encapsulation |
+| pkcs8 | — | no | no | no | HKDF + AES-GCM | file-backed key provider; the software backend imports and exports for it |
+| quantum | — | no | no | no | — | ML-DSA signing, ML-KEM encapsulation |
 | tpm2 | — | **yes** | no when `FixedTPM` | **yes** | PCR-bound | highest `SecurityLevel` |
 | pkcs11 | `pkcs11` | **yes** | token policy | token-dependent | HSM-resident KEK | slots + SO/user PINs |
 | awskms | `awskms` | provider HSM | wrapped | provider | envelope | import needs wrapping params |
@@ -660,8 +660,10 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
   stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:277`,
   `:333`) via `github.com/youmark/pkcs8` (`:688`, `:726`).
 - **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:820`) supports X25519 and
-  the NIST curves; `Capabilities` reports `KeyAgreement: true` and
-  `SymmetricEncryption`/`ECIES: false` (`pkcs8.go:75-79`).
+  the NIST curves; `Capabilities` reports `KeyAgreement` and
+  `Sealing: true`, and `Import`, `Export`, `SymmetricEncryption` and
+  `ECIES: false`. A post-quantum `GenerateKey` is refused with
+  `backend.ErrOperationNotSupported`.
 - **Sealing.** `Seal` derives an AES-256-GCM key from the private key with
   stdlib HKDF-SHA256 (`pkg/keyprovider/pkcs8/sealer.go:305`).
 - **Close.** Every operation after `Close` returns `pkcs8.ErrStorageClosed`
