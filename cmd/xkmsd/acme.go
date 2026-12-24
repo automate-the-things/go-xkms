@@ -51,7 +51,6 @@ import (
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
@@ -278,11 +277,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "build device-attest-01 verifier", Sentinel: ErrACMEDeviceAttestAnchors, Err: err}
 	}
-	// The formats it verifies are the ones the attestation appraiser is
-	// composed with, so the two agree on what counts as evidence.
-	formats, err := compose.BuildAttestationFormats()
-	if err != nil {
-		return nil, &acmeInitError{Stage: "build evidence format registry", Err: err}
+	// The formats it verifies are the attestation appraiser's own registry,
+	// so the two agree on what counts as evidence.
+	var formats *format.Registry
+	if deviceAttest != nil {
+		if formats, err = appraiserFormats(srv); err != nil {
+			return nil, &acmeInitError{Stage: "resolve evidence format registry", Err: err}
+		}
 	}
 
 	ds := srv.Datastore()
