@@ -5433,7 +5433,7 @@ func (m *Module) SignMessageBegin(sessionHandle SessionHandle, messageContext fu
 		return CKR_OPERATION_NOT_INITIALIZED
 	}
 
-	return setQuantumMessageContext(opState, messageContext)
+	return setQuantumMessageContext(session, opState, messageContext)
 }
 
 // SignMessageNext continues a multiple-part message signing operation.
@@ -5631,7 +5631,7 @@ func (m *Module) VerifyMessageBegin(sessionHandle SessionHandle, messageContext 
 		return CKR_OPERATION_NOT_INITIALIZED
 	}
 
-	return setQuantumMessageContext(opState, messageContext)
+	return setQuantumMessageContext(session, opState, messageContext)
 }
 
 // VerifyMessageNext continues a multiple-part message verification operation.

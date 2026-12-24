@@ -36,6 +36,8 @@
 //   - NIST FIPS 204 (ML-DSA)
 package module
 
+import "bytes"
+
 // mldsaSignatureVendorMechanism maps a resolved ML-DSA security level to the
 // per-level vendor mechanism the QuantumCryptoManager dispatches signing and
 // verification against.
@@ -191,7 +193,7 @@ func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte
 // is well formed. It is a function, not the bytes, because the structure holds a
 // pointer: only an operation known to be CKM_ML_DSA may follow it, and any other
 // operation refuses the parameter unread.
-func setQuantumMessageContext(opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
+func setQuantumMessageContext(session *Session, opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
 	var current *[]byte
 	var initial []byte
 	switch op := opState.CryptoOp.(type) {
@@ -204,20 +206,27 @@ func setQuantumMessageContext(opState *OperationState, parameter func() ([]byte,
 			current, initial = &op.context, op.initContext
 		}
 	}
-	if parameter == nil {
-		if current != nil {
-			*current = initial
+	context := initial
+	if parameter != nil {
+		if current == nil || opState.Mechanism != CKM_ML_DSA {
+			return CKR_MECHANISM_PARAM_INVALID
 		}
+		named, ok := parameter()
+		if !ok || len(named) > maxMLDSAContextSize {
+			return CKR_MECHANISM_PARAM_INVALID
+		}
+		context = copyBytes(named)
+	}
+	if current == nil {
 		return CKR_OK
 	}
-	if current == nil || opState.Mechanism != CKM_ML_DSA {
-		return CKR_MECHANISM_PARAM_INVALID
+	// A length query leaves its signature cached for the call that collects it.
+	// That signature is over the context of the query, so a call that names
+	// another one must not receive it.
+	if opState.ResultReady && !bytes.Equal(*current, context) {
+		releaseResult(session, opState.Type)
 	}
-	context, ok := parameter()
-	if !ok || len(context) > maxMLDSAContextSize {
-		return CKR_MECHANISM_PARAM_INVALID
-	}
-	*current = copyBytes(context)
+	*current = context
 	return CKR_OK
 }
 

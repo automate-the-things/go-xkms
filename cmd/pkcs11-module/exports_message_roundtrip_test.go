@@ -996,8 +996,8 @@ func TestCDecryptMessage_BufferTooSmall(t *testing.T) {
 
 // TestCSignMessageBegin_NonNilParamIsRefused proves C_SignMessageBegin (and,
 // sharing rejectSignMessageParam, C_SignMessageNext) refuses a per-message
-// parameter: no signature mechanism this module implements takes one (see
-// rejectSignMessageParam's doc comment in exports.go).
+// parameter shorter than CK_SIGN_ADDITIONAL_CONTEXT, the only one a signature
+// mechanism takes (see rejectSignMessageParam's doc comment in exports.go).
 func TestCSignMessageBegin_NonNilParamIsRefused(t *testing.T) {
 	_, session := newCryptoFixture(t)
 	_, priv := generateRSAKeyPairViaC(t, session)
@@ -1132,7 +1132,7 @@ func TestCSignMessageNext_FinalQueryModeAndBufferTooSmall(t *testing.T) {
 }
 
 // TestCVerifyMessageFamily_NonNilParamIsRefused proves C_VerifyMessage,
-// C_VerifyMessageBegin and C_VerifyMessageNext each refuse a per-message
+// C_VerifyMessageBegin and C_VerifyMessageNext each refuse a too short per-message
 // parameter through their shared rejectSignMessageParam check, for the
 // reason TestCSignMessageBegin_NonNilParamIsRefused gives on the sign side.
 func TestCVerifyMessageFamily_NonNilParamIsRefused(t *testing.T) {

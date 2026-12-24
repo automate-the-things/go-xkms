@@ -117,6 +117,23 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
 	})
 
+	t.Run("a kept signature is not given out under another context", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ML_DSA}, priv))
+		sign := func(name string) []byte {
+			require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext(name)))
+			signature, rv := m.SignMessage(session, message)
+			require.Equal(t, CKR_OK, rv)
+			assertContext(t, signature, []byte(name))
+			return signature
+		}
+		// A length query keeps the signature for the call that collects it.
+		kept := sign("first")
+		assert.Equal(t, kept, sign("first"))
+		sign("second")
+		startNextMessage(t, m, session, OperationSign)
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
 	for name, mech := range refusedMLDSAParameters() {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.SignInit(session, mech, priv))
@@ -138,11 +155,12 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 
 	t.Run("other mechanism refuses the parameter unread", func(t *testing.T) {
 		rsaState := &OperationState{Type: OperationSign, Mechanism: CKM_RSA_PKCS, CryptoOp: &SignOperation{}}
-		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, setQuantumMessageContext(rsaState, func() ([]byte, bool) {
+		sess := mustSession(t, m, session)
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, setQuantumMessageContext(sess, rsaState, func() ([]byte, bool) {
 			t.Error("the parameter was read")
 			return nil, true
 		}))
-		assert.Equal(t, CKR_OK, setQuantumMessageContext(rsaState, nil))
+		assert.Equal(t, CKR_OK, setQuantumMessageContext(sess, rsaState, nil))
 	})
 
 	assert.False(t, client.signCalled, "no ML-DSA signature may come from the transport")
