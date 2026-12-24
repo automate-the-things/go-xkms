@@ -44,9 +44,9 @@ type tpmPolicyRESTFixture struct {
 	svc      *xkms.XKMSService
 }
 
-func newTPMPolicyRESTFixture(t *testing.T) *tpmPolicyRESTFixture {
+func newTPMPolicyRESTFixture(t *testing.T, opts ...tpmpolicytest.Option) *tpmPolicyRESTFixture {
 	t.Helper()
-	policies, registry := tpmpolicytest.NewOffline(t)
+	policies, registry := tpmpolicytest.NewOffline(t, opts...)
 	svc := &xkms.XKMSService{}
 	svc.SetTPMPolicyService(policies)
 	return &tpmPolicyRESTFixture{t: t, policies: policies, registry: registry, svc: svc}
@@ -152,7 +152,8 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 	}
 	// The text a row's response must carry, so the row cannot pass on another
 	// refusal that maps to the same status: the mode-none update is an empty
-	// re-approval, which needs no signer and so reaches the tenant's scope.
+	// re-approval, which needs no signer and so reaches the tenant's scope
+	// (TestTPMPolicyREST_ModeNoneRefusesASignedUpdate sends the signed form).
 	wantText := map[string]string{
 		"mode none refuses update":          tpmpolicy.ErrTPMModeNone.Error(),
 		"reference values without a signer": tpmpolicy.ErrNoReferenceSigner.Error(),
@@ -164,6 +165,27 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 			if text, ok := wantText[tt.name]; ok {
 				assert.Contains(t, w.Body.String(), text)
 			}
+		})
+	}
+}
+
+// TestTPMPolicyREST_ModeNoneRefusesASignedUpdate proves a signed named-branch
+// update reaches the caller's own scope and is refused for its mode: with a
+// reference signer configured the service's signer check passes, so only the
+// tenant scope can refuse it. The empty re-approval is refused the same way.
+func TestTPMPolicyREST_ModeNoneRefusesASignedUpdate(t *testing.T) {
+	f := newTPMPolicyRESTFixture(t, tpmpolicytest.WithReferenceSigner(t))
+	require.NoError(t, f.registry.PutScope(context.Background(), &tpmpolicy.Scope{Tenant: "initech", Mode: tpmpolicy.ModeNone}))
+
+	for name, body := range map[string]string{
+		"signed branch update": `{"branch":"next","reference_values":"0oQ="}`,
+		"re-approval":          `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := f.serve("initech", http.MethodPost, "/api/v1/tpm/policies/boot/update", body)
+			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tpmpolicy.ErrTPMModeNone.Error())
+			assert.NotContains(t, w.Body.String(), tpmpolicy.ErrNoReferenceSigner.Error())
 		})
 	}
 }
